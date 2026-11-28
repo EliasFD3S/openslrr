@@ -1,0 +1,195 @@
+# Building and running in detail
+
+The [README](../../README.md) covers the short path: requirements, a
+one-command branch build, the manual build and the basic launch commands.
+This page keeps the full details. Build-system issue notes live in
+[build.md](build.md); compile-speed edge cases are in
+[AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases).
+
+## Branch helper
+
+`scripts/build-run-branch.ps1 -Branch <name> -GameRoot <path>` builds and
+launches one branch (see the README's quick start).
+
+The execution-policy override applies only to that PowerShell process and must
+be permitted by your organization. The helper prints the fetched branch commit
+before building and the exact executable path/commit before launch; check those
+messages to confirm which revision is running. Replace `main` with the desired branch and
+the path with your SLRR 2.2.1 MWM installation. The helper fetches the latest branch tip on every run and checks it out in a separate checkout under
+`%LOCALAPPDATA%\OpenSLRR-branch-builds`, builds Release, applies every payload
+folder from that checkout's `patch/` to `GameRoot`, verifies copied file hashes,
+and launches it. This installs the branch's compiled game scripts/UI and assets,
+not just the engine. Top-level patch documentation is not copied. Existing files
+are backed up before deployment under `<Workspace>/patch-backups/<unique-id>/`,
+with a manifest recording the commit and newly added files. Backups must remain
+outside `GameRoot` so old classes cannot shadow the new ones. A failed deployment
+stops launch; it may leave a partially applied patch (use the backup to restore).
+Files absent from the new patch are not removed automatically, so use a fresh
+copy of the stock game when switching branches to avoid leftover branch files.
+Do not run multiple helpers against the same game folder concurrently. Pass
+`-Workspace 'D:\OpenSLRR-builds'` to change the checkout location.
+`-ToolsCacheDir` enables the shared shader tool cache. Existing CMake cache
+settings persist between runs. The helper uses the bgfx.cmake pin and build/launch
+commands documented here; branches with different requirements may need a manual
+build. Only build trusted branches and use a trusted workspace: CMake and the
+resulting game execute code. The game can change saves and options in `GameRoot`;
+use separate copies if running branches concurrently or to protect existing saves.
+
+## Toolchain and video codecs
+
+The original intros and the menu background are Cinepak AVI files with PCM sound, which Open SLRR decodes itself; 64-bit Windows has no Cinepak codec, and no VLC installation is needed. Other formats, such as H.264/AAC in MP4, need **VLC 3.x for Windows x64**. Open SLRR looks in the standard VideoLAN installation directory. For a custom installation, set `SLRR_VLC_DIR` to the absolute folder containing `libvlc.dll`, `libvlccore.dll`, and `plugins`.
+
+## Dependencies
+
+CMake downloads the hash-pinned SDL 3.4.20 and SDL3_mixer 3.2.4 sources and builds them statically (peripherals, audio output, WAV and MP3 decoding); no SDL DLL is needed. Offline builds can supply `-DFETCHCONTENT_SOURCE_DIR_SDL3=<SDL source directory>` and `-DFETCHCONTENT_SOURCE_DIR_SDL3_MIXER=<SDL_mixer source directory>`.
+
+Dependency locations follow the paths selected by the pinned `bgfx.cmake`:
+its in-tree `bgfx`/`bimg`/`bx` checkouts, explicit `BGFX_DIR`/`BIMG_DIR`/`BX_DIR`,
+or FetchContent. A custom `FETCHCONTENT_BASE_DIR` is supported; the host uses
+the same sources for ImGui, shader includes and bimg headers as the libraries.
+For pre-existing source checkouts, pass absolute paths with
+`-DFETCHCONTENT_SOURCE_DIR_BGFX=...`, `-DFETCHCONTENT_SOURCE_DIR_BIMG=...` and
+`-DFETCHCONTENT_SOURCE_DIR_BX=...`. Keep their revisions aligned with the pinned
+wrapper. `FETCHCONTENT_FULLY_DISCONNECTED=ON` requires sources already present;
+it does not download a missing dependency.
+
+### Faster builds
+
+- Every target compiles its files in parallel (`/MP`). Set `-DSLRR_COMPILE_JOBS=<n>` to cap the `cl.exe` processes per project; the default uses all logical processors. `slrr_host` also precompiles the standard headers most sources include.
+- The shader compiler `shaderc` (with glslang, SPIRV-Tools and Tint) is most of bgfx's build time and is the same for every checkout. To build it once and reuse it from any number of checkouts or worktrees, set `-DSLRR_TOOLS_CACHE_DIR=<dir>` or the environment variable of that name. The first build fills `<dir>/shaderc-<key>` under a lock while other builds wait; the key covers the revisions and uncommitted changes of bgfx.cmake, bgfx, bimg and bx and the compiler, so a changed pin, edit or toolchain builds a new copy. Leave it unset to build `shaderc` inside the build directory. See [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
+
+## Regression tests
+
+Audio regressions (muted, through the real SDL audio device):
+
+```powershell
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --config Release --target audio_recovery --parallel
+ctest --test-dir build -C Release --output-on-failure
+# Optional: also start all four playlists from a private game copy.
+.\build\Release\audio_recovery.exe --root data\game
+# Cinepak PCM, clock fallback, looping and video cancellation regressions.
+powershell -File scripts/run_save_io_tests.ps1 -Suite video_safety
+```
+
+## Benchmarks and performance
+
+To measure frame time on a repeatable Valo City drive (the same street, frame by frame, for every build):
+
+```powershell
+.\build\Release\slrr_host.exe --game --window --root data\game --no-vsync `
+  --spawn-car cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-drive 40 --bench-time 13 `
+  --perf-log city.csv
+```
+
+That straight run leaves the road after about 12 s. For measurements, replay a
+recorded drive instead: play normally with `--record-path drive.path`, then
+run the benchmark with `--replay-path drive.path` (no `--bench-drive`; the
+drive lasts the recording). `scripts/perf_baseline.ps1 -SourceRoot game -Out
+DIR -ReplayPath assets\validation\perf-baseline\drive.path` replays the
+reference drive by day and night, on all cores, four P-cores and four
+E-cores, with the saved settings and a low preset, and writes a summary.
+`--seed N` fixes the script random numbers.
+
+For career-only performance issues, use `--bench-career save/carrer/NAME`
+instead of `--spawn-car`, with `--bench-map ValoCity`. This invokes the original
+career loader; use a copied game/save root for repeatable measurements because
+normal career working files and options can be written. `--bench-realtime` keeps
+wall-clock frame deltas, including stalls/catch-up, rather than the default
+fixed 1/60 s simulation benchmark. Its two-second warm-up and drive duration are
+wall-clock durations. `--bench-traffic 0..1` sets the city traffic density for
+the run (the perf roots have none); with 1, about 100 cars share the physics
+thread.
+
+Opening the debug overlay starts frame timing automatically. The Renderer tab
+shows CPU scripts, traffic, physics (with vehicle, pedestrian and collision
+subtimes), collection, shadows, reflections, presentation wait and GC. Physics
+and flush totals include their subtimes; do not sum every displayed row.
+Physics steps on its own thread while the frame is drawn: the physics total is
+the host's share (preparing the batch, waiting for it, publishing it), and the
+vehicle time is the physics thread's batch, not part of that total. Add
+`--physics-inline` to step physics on the host thread instead, for debugging or
+comparison; from the same starting state the fixed-step drive gives the same
+car states either way. Values
+are from the last completed measurement window, alongside bgfx's delayed render
+and GPU counters. A large GPU reading alone does not identify the whole frame's
+bottleneck.
+
+The Renderer tab is organised in sections. **Timings** lists the GPU time of
+every bgfx view (sun cascades, lamp and car lamp shadow tiles, AO passes,
+reflection faces, world, OSD), sorted by cost, with a 120-frame average,
+minimum and maximum, the CPU time of renderer phases (collection, prop
+batches, lamp selection, sun/vehicle/lamp shadows, fixture shadows, AO,
+reflections, submission), draws, primitives, instances, batches, texture and
+render-target memory; **Freeze**, **Copy to clipboard** and **Log** take a
+snapshot. **Log** also appends it to `perf/renderer_debug_YYYYMMDD_HHMMSS.txt`
+next to `slrr_host.exe` (for example `build/Release/perf/`); the menu shows
+the path. **Passes** and **Budgets and quality** are debug overrides that are
+not saved: AO, each sun cascade, shadow caching, vehicle and character
+casters, garage fixture shadows, street lamp lighting and shadows, car lamp
+tiles, reflections, sky, clouds, fog, MSAA, anisotropic filtering, map props,
+vehicles, characters and the OSD; lamp count and distance, shadowed lamps, car
+lamp tiles, shadow tile sizes, cascade radius scale, AO resolution,
+reflection faces per frame, map prop LOD bias, forcing the highest prop LOD,
+and the far size cull (4 px by default). **Buffers** shows the lamp/fixture shadow atlas,
+the sun cascade atlas and the AO buffer. **Options (saved)** holds the saved
+Enhanced graphics options as before.
+
+`--perf-log` prints one `[perf]` line per simulated second and writes the same fields to the CSV file. Add `--bench-shots DIR` to capture the window every 10 seconds. The run writes `save/game/options` on exit like a normal session.
+The CSV's `interpolation_ms` field measures render-pose publication inside Physics, not downstream pose readers or scene-cache work. Do not add it to the inclusive Physics total.
+During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. On a map without ground props, such as the drag strip (`--bench-map Drag_Track`, about 12 s of straight road), the drive starts once the car has rested on all its wheels for 5 s.
+
+Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
+telemetry** to hold a sample. **Tuning** changes tyre parameters and
+simulation speed live. **Renderer** has visual toggles. **Section** shows
+VM statistics and lets you opt into editing numeric fields of the active
+script object. **OSD** and **Input** show interface and controller state.
+Debug tuning and render settings last for the current session.
+
+Use **Game Options** for transmission, distance units, GPS mode, damage difficulty and driver assists. **Advanced Game Options** adjusts cockpit motion from steering, speed and acceleration. **Sound Options** controls the three audio volumes. The game restores these values from `save/game/options` at startup.
+
+In the garage, **right-click and drag**, the **arrow keys**, and the **scroll wheel** control the camera. From the garage, enter the **Test Track** to drive with your keyboard or SDL3 peripherals. Connect wheels, separate pedals and shifters before opening the control options, then bind each device's axes/buttons there. Reopen the options after adding a new device. The primary gamepad retains the existing default driving controls and saved `XInput Gamepad` profile name; it is now polled through SDL3. **Escape** skips the intros.
+
+You can also set the game path with `$env:SLRR_GAME_ROOT`. The `--root` option takes priority. Without either, the host looks for `data/game`, then `game` and `../game`. Run `slrr_host.exe --help` for all options.
+
+Cars out in the world drive through a gusty wind: by default a 4 m/s breeze, as a weather report measures it at 10 m height, blowing towards 60° from +Z towards +X. `--wind M/S[,HEADING]` changes it, and `--wind 0` gives calm air, for example to compare bench runs.
+
+## Outline fonts
+
+
+The text renderer prefers `frontend/fonts/<stem>.ttf`, then `.otf`, in the game
+root. Bake the nine stock text fonts from your own installation once (Python
+3.10+; these packages are conversion tools, not engine/build dependencies):
+
+```powershell
+py -m pip install Pillow fonttools
+py scripts/bake_slrr_fonts.py --root data/game
+```
+
+The converter traces the white glyph fill at quarter-pixel coverage resolution,
+strips baked black effects, and preserves the SCX byte mapping, advances and bearings. It produces real TrueType
+outlines, not embedded bitmap strikes. It does not recreate the original design
+curves: contours are traced from the available pixels. Generated fonts remain in
+your game copy; original game assets are not distributed in this repository.
+Missing/invalid outline fonts fall back to the stock SCX/atlas path, so existing
+installs and mods still work. Symbol-pointer icons and vehicle-instrument atlases
+keep their authored bitmap resources. Restart after replacing a font.
+
+TTF (TrueType outlines) and OTF (CFF outlines) share one SDF text shader with
+independent outline and drop-shadow colours/options. Stock SL/SLII fonts default to
+a black outline and shadow; other fonts default to plain fill. Engine callers
+can override a line with `slrr_text_set_effects`: outline width 0–2 pixels, shadow
+X/Y offsets −3–3 pixels, and ARGB effect colours (alpha zero disables an effect).
+These are engine-side text options, not new Java natives or saved game settings.
+Legacy bitmap fonts keep their authored effects. Text remains byte-indexed,
+without Unicode shaping or kerning. Replacement fonts are trusted local assets;
+the bundled stb font parser is not a sandbox for untrusted font files.
+
+Font regressions, after baking and building:
+
+```powershell
+py tests/test_bake_slrr_fonts.py
+py tests/test_bake_slrr_fonts.py --write-otf build/font-fixtures/test.otf
+powershell -File scripts/run_save_io_tests.ps1 -Suite outline_font
+powershell -File scripts/run_save_io_tests.ps1 -Suite osd_text_batch
+```

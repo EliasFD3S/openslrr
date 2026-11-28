@@ -27,7 +27,7 @@ of their subsystem, not in the knowledge base.
 | [ui/](ui/) — OSD, viewports, cameras, input, garage paint | [osd-v2.md](ui/osd-v2.md) (OSD v2 contract, osdx package, Options screen); see [scripting/runtime.md](scripting/runtime.md) for sections and dialogs | [notes.md](ui/notes.md) |
 | [saves/](saves/) — saves, files, options | [json-schema.md](saves/json-schema.md) | [notes.md](saves/notes.md) |
 | [resources/](resources/) — SCX/RPK/RPAK, audio, video | knowledge base §5.4 | [notes.md](resources/notes.md) |
-| [platform/](platform/) — build system | knowledge base §3, [AGENTS.md](../AGENTS.md#build-speed-and-its-edge-cases) | [build.md](platform/build.md) |
+| [platform/](platform/) — build system | [build-and-run.md](platform/build-and-run.md) (branch helper, dependencies, tests, benchmarks, fonts), knowledge base §3, [AGENTS.md](../AGENTS.md#build-speed-and-its-edge-cases) | [build.md](platform/build.md) |
 
 ## Research and planning
 
