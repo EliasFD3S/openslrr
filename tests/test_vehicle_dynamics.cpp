@@ -174,7 +174,7 @@ SLRR_TEST(tyre_grip_follows_the_tyre_script) {
   // 3500 N, 5.7 degrees of slip angle.
   const auto reference = tire_forces(3500, 1, 20, 20, 2, TireParameters{});
   SLRR_REQUIRE(reference.longitudinal == 0);
-  SLRR_REQUIRE(std::abs(reference.lateral + 3973.602191) < 1e-5);
+  SLRR_REQUIRE(std::abs(reference.lateral + 3936.641786) < 1e-5);  // #510 slide share
 }
 
 SLRR_TEST(tyre_stiffness_and_sliction_shape_the_curve) {
@@ -199,9 +199,10 @@ SLRR_TEST(tyre_stiffness_and_sliction_shape_the_curve) {
   const auto sliding = [](const TireParameters& t) {
     return std::abs(tire_forces(3000, 1, 20, 20, 20 * std::tan(1.4), t).lateral);
   };
-  SLRR_REQUIRE(sliding(low) < sliding(high) * .6);
+  // Only 60 % of the script's drop applies (#510): sliction 0.4 keeps 0.64.
+  SLRR_REQUIRE(sliding(low) < sliding(high) * .75);
   SLRR_REQUIRE(sliding(high) > peak_lateral(high, 3000) * .97);
-  SLRR_REQUIRE(sliding(low) < peak_lateral(low, 3000) * .6);
+  SLRR_REQUIRE(sliding(low) < peak_lateral(low, 3000) * .75);
 }
 
 SLRR_TEST(tyre_load_capacity_has_progressive_efficiency) {
@@ -1412,7 +1413,9 @@ SLRR_TEST(abs_keeps_the_wheels_turning_and_stops_shorter_than_locked) {
   }
   SLRR_REQUIRE(result[0].locked > 1);
   SLRR_REQUIRE(result[1].locked < .05);
-  SLRR_REQUIRE(result[1].distance < result[0].distance - 1);
+  // A locked tyre keeps 0.84 of its peak since #510, so ABS gains less
+  // (37.75 against 38.45 m).
+  SLRR_REQUIRE(result[1].distance < result[0].distance - .5);
   SLRR_REQUIRE(result[1].distance > 25);  // still bounded by the tyres
 }
 
@@ -1591,10 +1594,11 @@ SLRR_TEST(tyres_warm_up_rolling_and_sliding_and_set_the_grip) {
   SLRR_REQUIRE(tyre_grip_temperature(spin) - kAmbientTemperature < .6 * flash);
   SLRR_REQUIRE(spin.tread > kAmbientTemperature + 10);
   // Grip: cold below the window, full in it, falling past it; a racing
-  // compound is weaker cold than a street one.
-  SLRR_REQUIRE(tyre_grip_factor(street, 25) < 1 && tyre_grip_factor(street, 25) > .9);
+  // compound is weaker cold than a street one. A tenth of each curve's
+  // loss applies (#510): a street tyre at 180 deg C keeps 98 %.
+  SLRR_REQUIRE(tyre_grip_factor(street, 25) < 1 && tyre_grip_factor(street, 25) > .99);
   SLRR_REQUIRE(tyre_grip_factor(street, 70) == 1);
-  SLRR_REQUIRE(tyre_grip_factor(street, 180) < .85);
+  SLRR_REQUIRE(std::abs(tyre_grip_factor(street, 180) - .98) < 1e-9);
   SLRR_REQUIRE(tyre_grip_factor(race, 25) < tyre_grip_factor(street, 25));
   SLRR_REQUIRE(tyre_grip_factor(race, 100) == 1);
   // Without the patched Tyre: ambient and the scripted grip.

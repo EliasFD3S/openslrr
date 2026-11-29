@@ -21,6 +21,8 @@ namespace {
 // The MF coefficients below are typical passenger/sport tyre values
 // (OpenSLRR tuning, not recovered from the original exe).
 constexpr double kPeakFriction = 1.15;
+// The share of the script's slide drop (1 - sliction) that applies (#510).
+constexpr double kSlideDropShare = .6;
 // E of both curves, the original's setPacejka(8) value.
 constexpr double kCurvature = -1;
 // Nominal load when the script gives no setMaxLoad (N).
@@ -95,8 +97,11 @@ double peak_friction(const TireParameters& tire) {
 }
 
 // C such that the curve ends at `slide` times its peak (1: no drop).
+// Mark's test (#510): past its peak the tyre "gave up". A road tyre keeps
+// 0.85-0.9 of its peak in a full slide; the scripts' sliction (0.72-0.76)
+// keeps 0.74, so 60 % of the script's drop applies (0.74 -> 0.84).
 double shape(const TireParameters& tire) {
-  const double slide = std::clamp(tire.sliction, 0.4, 1.0);
+  const double slide = 1 - kSlideDropShare * (1 - std::clamp(tire.sliction, 0.4, 1.0));
   return 2 - 2 / std::numbers::pi * std::asin(slide);
 }
 

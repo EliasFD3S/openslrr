@@ -33,7 +33,10 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
   the patched `Tyre` ([notes](notes.md#tyre-pressure-424)) also scales the
   friction with the pressure and allows over-inflation.
 - C from `setSliction`, the slide/grip ratio its script documents: the curve
-  ends at sliction × the peak (sliction clamped to 0.4–1; 1 keeps the peak).
+  ends at 1 - 0.6 (1 - sliction) × the peak (sliction clamped to 0.4–1; 1
+  keeps the peak). Only 60 % of the script's drop applies since #510: the
+  stock 0.74 keeps 0.84 of the peak in a full slide, as a road tyre does
+  ([notes](notes.md#tyre-grip-temperature-slide-and-compounds-510)).
 - Cornering stiffness Kya = s Fz0 sin(2 atan(Fz / (2 Fz0))) / sin(2 atan(0.5)):
   the zero-slip slope per unit load is s at Fz0 and saturates with load
   (0.625 s per newton at 2 Fz0). s is `setStiffness` (clamped 4–60, times
@@ -323,7 +326,9 @@ Notes and measurements: [notes](notes.md#brakes-as-hardware-abs-and-asr-446).
   the rim) heat the carcass; all cool faster with speed. The tread rubber's
   temperature (`tyre_grip_temperature`, the mean of skin and bulk, what the
   HUD shows) scales the tyre's friction (`TireParameters::friction`) for the
-  force law and the sticking limits alike, through a curve per compound.
+  force law and the sticking limits alike, through a curve per compound,
+  of which a tenth of the loss applies since #510 (a street tyre at 180 deg C
+  keeps 98 %).
   Wear and rubber smoke follow the skin.
 - **Feedback.** Each time ABS releases a front wheel (a channel opens its
   outlet valve), a force feedback wheel gets a short knock; each release on
