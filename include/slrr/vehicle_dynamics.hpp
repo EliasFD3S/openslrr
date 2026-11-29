@@ -302,6 +302,33 @@ inline constexpr double kPinchSpeed = 2.5;
 struct AntiRollConfig {
   double stiffness = 0, damping = 0;
 };
+// A differential (#506): between the two wheels of an axle, or between the
+// front and rear axles (the centre of an AWD car). Its locking torque is the
+// largest torque difference it lets between its two sides, beyond the even
+// (open) split; within it the two sides turn together.
+struct Differential {
+  enum class Type { Open, ClutchPack, Viscous, Torsen, Locked };
+  Type type = Type::Open;
+  // Locking torque (Nm) with no input torque: a clutch pack's spring
+  // preload, a viscous or Torsen unit's static friction.
+  double preload = 0;
+  // ClutchPack: locking torque as a fraction of the input torque under
+  // power and on the coast (1-way: coast 0; 2-way: coast = power). Torsen:
+  // the torque bias ratio (>= 1) under power and on the coast.
+  double power = 0, coast = 0;
+  // Viscous: locking torque per rad/s of speed difference (Nm s/rad).
+  double viscous = 0;
+};
+// A clutch pack's locking fraction for a ramp angle in degrees (#506):
+// 0.5 / tan(angle), 45 deg about 50 %, 30 deg about 87 %, 90 deg none.
+double clutch_pack_lock(double ramp_degrees);
+// The impulse (N m s) a differential moves from side a to side b in one
+// step of `dt`: `delta` is the speed difference a - b (rad/s), `inertia`
+// the two sides' joint inertia Ia Ib / (Ia + Ib), `input` the impulse the
+// engine puts through it this step and `power` whether it drives (true) or
+// holds back (false) the wheels.
+double differential_transfer(const Differential &diff, double delta, double inertia,
+                             double input, bool power, double dt);
 struct DriveWheel {
   double weight = 0, steer = 0, brake = 0, handbrake = 0, bearing = 0;
   double rolling_resistance = 0;
@@ -342,7 +369,10 @@ struct DriveInput {
   // pedal) the rear pressure rises by `slope` only. Knee 0 disables it; an
   // active ABS replaces it with its electronic distribution.
   double rear_valve_knee = 0, rear_valve_slope = 1;
-  double differential_lock = 0;
+  // Axle differentials, front (wheels 0, 1) then rear (2, 3), and the centre
+  // between the axles when both are driven (#506). All open by default.
+  std::array<Differential, 2> axle_differential{};
+  Differential center_differential{};
   double inertia = 0, idle = 0, limit = 0, starter = 0;
   double clutch = 1;
   // Ignition and starter (#504). Without the ignition the engine does not

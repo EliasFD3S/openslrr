@@ -2622,6 +2622,71 @@ SLRR_TEST(the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks) {
   SLRR_REQUIRE(car.dynamics.engine_running);
 }
 
+SLRR_TEST(each_differential_moves_at_most_its_locking_torque) {
+  const double dt = .001, inertia = .8, delta = 10, input = 400 * dt;  // 400 Nm in
+  const double even = delta * inertia;
+  const auto moved = [&](Differential d, bool power, double in = 400 * .001) {
+    return differential_transfer(d, delta, inertia, in, power, dt);
+  };
+  Differential d;
+  SLRR_REQUIRE(moved(d, true) == 0);
+  d.type = Differential::Type::Locked;
+  SLRR_REQUIRE(moved(d, true) == even);
+  // A 1.5-way clutch pack: 40 % under power, 20 % on the coast, 50 Nm preload.
+  d = {Differential::Type::ClutchPack, 50, .4, .2, 0};
+  SLRR_REQUIRE(std::abs(moved(d, true) - (50 + .4 * 400) * dt / 2) < 1e-12);
+  SLRR_REQUIRE(std::abs(moved(d, false) - (50 + .2 * 400) * dt / 2) < 1e-12);
+  // 1-way: the preload alone on the coast; never more than evens the sides.
+  d.coast = 0;
+  SLRR_REQUIRE(std::abs(moved(d, false) - 50 * dt / 2) < 1e-12);
+  d.preload = 1e6;
+  SLRR_REQUIRE(moved(d, false) == even);
+  // A Torsen with a bias ratio of 3 lets the sides' torques differ by half
+  // the input: 300 / 100 Nm of 400.
+  d = {Differential::Type::Torsen, 0, 3, 3, 0};
+  SLRR_REQUIRE(std::abs(moved(d, true) - 200 * dt / 2) < 1e-12);
+  SLRR_REQUIRE(moved(d, true, 0) == 0);  // no input torque, no bias
+  // A viscous unit: grows with the speed difference, never overshoots.
+  d = {Differential::Type::Viscous, 0, 0, 0, 20};
+  const double viscous = moved(d, true);
+  SLRR_REQUIRE(viscous > 0 && viscous < even);
+  SLRR_REQUIRE(std::abs(viscous - 20 * delta * dt) / (20 * delta * dt) < .03);
+  d.viscous = 1e7;
+  SLRR_REQUIRE(moved(d, true) <= even && moved(d, true) > .99 * even);
+  SLRR_REQUIRE(differential_transfer(d, -delta, inertia, input, true, dt) >= -even);
+  // Ramp angles.
+  SLRR_REQUIRE(std::abs(clutch_pack_lock(45) - .5) < 1e-9);
+  SLRR_REQUIRE(clutch_pack_lock(90) == 0 && clutch_pack_lock(30) > .85);
+}
+
+SLRR_TEST(a_limited_slip_differential_drives_off_a_split_surface) {
+  // Full throttle from rest with the left rear tyre on ice (#506): the open
+  // differential spins it and the car barely moves; locking helps.
+  const auto launch = [](Differential diff, double& spin_gap) {
+    Car car;
+    car.dynamics.drive.wheels[2].tyre.friction *= .1;
+    car.dynamics.drive.axle_differential[1] = diff;
+    car.run(.5, 0, 1, 0);
+    car.run(2, 1, 0, 0);
+    spin_gap = std::abs(car.dynamics.state[2].spin - car.dynamics.state[3].spin);
+    return car.speed();
+  };
+  double open_gap, lsd_gap, torsen_gap, viscous_gap, locked_gap;
+  const double open = launch({}, open_gap);
+  const double lsd = launch({Differential::Type::ClutchPack, 60, .5, .25, 0}, lsd_gap);
+  const double torsen = launch({Differential::Type::Torsen, 0, 3, 3, 0}, torsen_gap);
+  const double viscous = launch({Differential::Type::Viscous, 0, 0, 0, 30}, viscous_gap);
+  const double locked = launch({Differential::Type::Locked, 0, 0, 0, 0}, locked_gap);
+  std::printf("DIFF split-mu 2 s: open %.2f lsd %.2f torsen %.2f viscous %.2f locked %.2f m/s;"
+              " wheel gap %.1f %.1f %.1f %.1f %.1f rad/s\n",
+              open, lsd, torsen, viscous, locked, open_gap, lsd_gap, torsen_gap, viscous_gap,
+              locked_gap);
+  SLRR_REQUIRE(open_gap > 20);
+  SLRR_REQUIRE(lsd > open * 1.3 && torsen > open && viscous > open);
+  SLRR_REQUIRE(locked >= lsd * .95 && locked_gap < 2);
+  SLRR_REQUIRE(lsd_gap < open_gap && viscous_gap < open_gap);
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       hot_tyres_gain_pressure_and_soften, the_tread_wears_with_hot_sliding,
@@ -2685,6 +2750,8 @@ int main() {
       the_engine_beating_weak_rear_brakes_spins_the_driven_wheels,
       a_car_without_an_engine_coasts_and_still_brakes,
       the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks,
+      each_differential_moves_at_most_its_locking_torque,
+      a_limited_slip_differential_drives_off_a_split_surface,
       preapplied_brakes_hold_against_drive_in_both_directions,
       abs_releases_a_locked_wheel_while_the_road_moves,
       sliding_backwards_in_a_forward_gear_keeps_the_wheels_rolling,

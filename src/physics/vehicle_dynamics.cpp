@@ -1291,6 +1291,51 @@ double limiter_factor(double rpm, double previous, double limit) {
 }
 } // namespace
 
+double clutch_pack_lock(double ramp_degrees) {
+  // A ramp at angle a turns the input torque into a separating force
+  // T / (r tan a) on the clutch pack, whose plates then hold a torque
+  // proportional to it: a lock of k / tan(a). k 0.5 (friction 0.12 to 0.15,
+  // 8 to 10 faces, plate radius about half the ramp's) puts 45 deg near the
+  // 40-55 % commonly quoted for road and club LSDs.
+  if (!std::isfinite(ramp_degrees) || ramp_degrees >= 89.9)
+    return 0;
+  const double angle = std::clamp(ramp_degrees, 10.0, 89.9) * std::numbers::pi / 180;
+  return std::clamp(.5 / std::tan(angle), 0.0, 1.0);
+}
+
+double differential_transfer(const Differential &diff, double delta, double inertia,
+                             double input, bool power, double dt) {
+  // The impulse that evens the two sides; a differential never moves more
+  // (it would reverse the slip). A locking torque T lets the two sides'
+  // torques differ by T, so it moves at most T dt / 2.
+  const double even = delta * inertia;
+  const double input_torque = std::abs(input) / std::max(dt, 1e-9);
+  double locking = std::max(0.0, diff.preload);
+  switch (diff.type) {
+  case Differential::Type::Open:
+    return 0;
+  case Differential::Type::Locked:
+    return even;
+  case Differential::Type::ClutchPack:
+    locking += input_torque * std::clamp(power ? diff.power : diff.coast, 0.0, 1.0);
+    break;
+  case Differential::Type::Viscous: {
+    // Implicit over the step: the fluid's torque c * delta falls as the
+    // sides close up, so even a stiff coupling never overshoots.
+    const double c = std::max(0.0, diff.viscous) * dt;
+    return std::clamp(even * c / (c + inertia) + std::copysign(diff.preload * dt / 2, delta),
+                      std::min(0.0, even), std::max(0.0, even));
+  }
+  case Differential::Type::Torsen: {
+    const double bias = std::max(1.0, power ? diff.power : diff.coast);
+    locking += input_torque * (bias - 1) / (bias + 1);
+    break;
+  }
+  }
+  const double limit = locking * dt / 2;
+  return std::clamp(even, -limit, limit);
+}
+
 void VehicleDynamics::update_gear(double rpm, double shaft,
                                   double road_shaft) {
   const bool shift_pressed = drive.shift && drive.shift != previous_shift_;
@@ -1588,33 +1633,49 @@ void VehicleDynamics::step_drive() {
                              -std::expm1(-dt_ / .07) * braking_clutch_);
   }
 
-  // Différentiel autobloquant (LSD 1.5-way avec précharge minimale)
-  if (drive.differential_lock > 0 && weights > 0) {
-    const double lock_ratio = std::clamp(drive.differential_lock, 0.0, 1.0);
-    for (size_t left = 0; left < wheels.size(); left += 2) {
+  // Differentials (#506): the drive impulse above is split by the wheels'
+  // drive weights, an open differential everywhere (and an open centre on
+  // an AWD car). Each differential then moves part of the impulse from its
+  // faster side to its slower one, up to its locking torque. The centre
+  // works on the two axles' mean spins; each axle then on its two wheels.
+  // "Power" is the engine driving the wheels in the gear's direction.
+  if (weights > 0) {
+    const bool power = drive_impulse * ratio > 0;
+    const auto driven_axle = [&](size_t left) {
       const size_t right = left + 1;
-      if (right >= wheels.size())
-        break;
-      const double left_weight = drive.wheels[left].weight;
-      const double right_weight = drive.wheels[right].weight;
-      if (!wheels[left].enabled || !wheels[right].enabled ||
-          left_weight <= 0 || right_weight <= 0)
+      return right < wheels.size() && wheels[left].enabled && wheels[right].enabled &&
+             drive.wheels[left].weight > 0 && drive.wheels[right].weight > 0;
+    };
+    const auto axle_weight = [&](size_t left) {
+      return drive.wheels[left].weight + drive.wheels[left + 1].weight;
+    };
+    if (driven_axle(0) && driven_axle(2) &&
+        drive.center_differential.type != Differential::Type::Open) {
+      double inertia[2]{}, spin[2]{};
+      for (size_t axle = 0; axle < 2; ++axle)
+        for (size_t i = axle * 2; i < axle * 2 + 2; ++i) {
+          const double it = spin_inertia(wheels[i]);
+          inertia[axle] += it;
+          spin[axle] += it * state[i].spin;
+        }
+      spin[0] /= inertia[0];
+      spin[1] /= inertia[1];
+      const double transfer = differential_transfer(
+          drive.center_differential, spin[0] - spin[1],
+          inertia[0] * inertia[1] / (inertia[0] + inertia[1]), drive_impulse, power, dt_);
+      for (size_t i = 0; i < 4; ++i)
+        state[i].spin += (i < 2 ? -transfer / inertia[0] : transfer / inertia[1]);
+    }
+    for (size_t left = 0; left < wheels.size(); left += 2) {
+      if (!driven_axle(left))
         continue;
-
-      // The impulse that evens the two spins: half the inertia when equal.
-      const double left_inertia = spin_inertia(wheels[left]), right_inertia = spin_inertia(wheels[right]);
-      double transfer = (state[left].spin - state[right].spin) * left_inertia * right_inertia /
-                        (left_inertia + right_inertia);
-      if (lock_ratio < 1.0) {
-        const double axle_share = (left_weight + right_weight) / weights;
-        const double preload = 35.0 * lock_ratio * dt_;
-        // Plein verrouillage sous couple positif, ~40% en décélération (1.5-way)
-        const double ramp = drive_impulse >= 0.0 ? 1.0 : 0.4;
-        const double limit =
-            preload +
-            std::abs(drive_impulse) * axle_share * lock_ratio * ramp;
-        transfer = std::clamp(transfer, -limit, limit);
-      }
+      const size_t right = left + 1;
+      const double left_inertia = spin_inertia(wheels[left]),
+                   right_inertia = spin_inertia(wheels[right]);
+      const double transfer = differential_transfer(
+          drive.axle_differential[left / 2], state[left].spin - state[right].spin,
+          left_inertia * right_inertia / (left_inertia + right_inertia),
+          drive_impulse * axle_weight(left) / weights, power, dt_);
       state[left].spin -= transfer / left_inertia;
       state[right].spin += transfer / right_inertia;
     }

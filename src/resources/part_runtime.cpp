@@ -98,6 +98,14 @@ struct WheelPhys {
   // setAnti (patched suspensions, #469): the share of the axle's load
   // transfer the arms carry, braking and driving; -1 when not set.
   float anti_brake = -1, anti_drive = -1;
+  // setDifferential / setCenterDifferential (patched WheelRef, #506): the
+  // axle's and the centre's differential; type -1 when not set (the host
+  // then uses the stock diff_lock).
+  struct Diff {
+    int type = -1;
+    float preload = 0, power = 0, coast = 0, viscous = 0;
+  };
+  Diff diff, center_diff;
   // setCamberGain (patched suspensions, #481): degrees per 25 mm of bump at
   // the static height and its change per 25 mm.
   bool has_camber_gain = false;
@@ -180,6 +188,9 @@ struct Record {
   bool ignition = false, ignition_down = false, engine_auto = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
+  // The stock transmission's and centre extension's differentials (#506,
+  // stock_diff), found by dynamics_wheels; null for other parts.
+  const struct StockDiff *stock_axle_diff = nullptr, *stock_center_diff = nullptr;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -1875,6 +1886,7 @@ void refresh_chassis(Object *chassis) {
     wheel.damp_bound = wheel.damp_rebound = 0.f;
     wheel.has_damping_curve = false;
     wheel.bump_stop_length = wheel.bump_stop_rate = 0.f;
+    wheel.diff = wheel.center_diff = {};
   }
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
@@ -2948,7 +2960,87 @@ double corner_hardware_reach(Record &rec, size_t corner) {
   }
   return reach;
 }
+// Stock differentials (#506): each stock transmission's real counterpart's
+// typical unit, front axle, rear axle and (on the centre-differential
+// extensions of the AWD boxes) the centre. A clutch pack with `slider`
+// takes its power locking from the Transmission's tuning slider (diff_lock,
+// the "lock rate"), and its coast locking as `coast` times that. Values
+// are typical figures for the kind of car, not data from the game.
+struct StockAxleDiff {
+  physics::Differential::Type type = physics::Differential::Type::Open;
+  double preload = 0, power = 0, coast = 0, viscous = 0;
+  bool slider = false;
+};
+struct StockDiff {
+  const char *transmission;
+  StockAxleDiff front, rear, center;
+  bool has_center = false;
+};
+const StockDiff *stock_diff(const std::string &class_name) {
+  using T = physics::Differential::Type;
+  constexpr StockAxleDiff open{};
+  static const StockDiff table[] = {
+      // Baiern: street I6 boxes. The 5-speed (a 325i-like coupe) has an open
+      // rear; the 6-speed (an M3-like car) a 25 % 2-way clutch pack; the
+      // RaceMan6 a 1.5-way race unit on the slider.
+      {"Baiern_Tourist_transmission", open, open},
+      {"Baiern_Devils_Tourist6_transmission", open, {T::ClutchPack, 40, .25, .25}},
+      {"Baiern_Devils_RaceMan6_transmission", open, {T::ClutchPack, 80, 0, .5, 0, true}},
+      // Emer Nonus: road supercar 1.5-way clutch pack; GT2 race unit.
+      {"Emer_StreetGT_transmission", open, {T::ClutchPack, 50, .25, .125}},
+      {"Emer_MotorSport_GT2_transmission", open, {T::ClutchPack, 100, 0, .6, 0, true}},
+      // Duhen (Civic-like FWD): open, the 2.0 a helical (Torsen) front like
+      // a Type R; the Racing SunStrip AWD extension a viscous centre and a
+      // 1.5-way rear.
+      {"Duhen_D15V_transmission", open, open},
+      {"Duhen_D20CV_transmission", {T::Torsen, 0, 2.5, 2.5}, open},
+      {"Duhen_D22V_transmission", open, open},
+      {"Duhen_D20CV_transmission_RWD_extension", open, {T::ClutchPack, 60, .4, .2},
+       {T::Viscous, 0, 0, 0, 30}, true},
+      // Einvagen (Golf-like FWD): open fronts (their brake-based EDL is not
+      // modelled); the GTA a 1.5-way front on the slider and a Haldex-like
+      // viscous centre with an open rear.
+      {"Einvagen_110_GT_transmission", open, open},
+      {"Einvagen_110_GTK_transmission", open, open},
+      {"Einvagen_PerPro_GTA_transmission", {T::ClutchPack, 30, 0, .5, 0, true}, open},
+      {"Einvagen_PerPro_GTA_transmission_RWD_extension", open, open, {T::Viscous, 0, 0, 0, 25},
+       true},
+      // Faktun Tran6 (an Impreza-like AWD): a 1.5-way front on the slider, a
+      // Torsen rear and a viscous centre.
+      {"Faktun_Group_Tran6_transmission", {T::ClutchPack, 40, 0, .5, 0, true},
+       {T::Torsen, 0, 3, 3}},
+      {"Faktun_Group_Tran6_transmission_RWD_extension", open, {T::Torsen, 0, 3, 3},
+       {T::Viscous, 0, 0, 0, 35}, true},
+      // Shimutshibu (a Lancer Evolution-like AWD): helical front, 1.5-way
+      // rear, viscous centre.
+      {"Shimutshibu_RC_T5600R1_transmission", {T::Torsen, 0, 2.5, 2.5},
+       {T::ClutchPack, 60, .4, .2}},
+      {"Shimutshibu_RC_X8550SR5_transmission_RWD_extension", open, {T::ClutchPack, 60, .4, .2},
+       {T::Viscous, 0, 0, 0, 30}, true},
+      // MC, Prime and Hauler (American V8s): 2-way clutch packs
+      // (Traction-Lok / Eaton-like), the Prime on the slider.
+      {"MC_GT_transmission", open, {T::ClutchPack, 60, .3, .3}},
+      {"MC_GTLE_transmission", open, {T::ClutchPack, 80, .4, .4}},
+      {"MC_Prime_SuperDuty_transmission", open, {T::ClutchPack, 80, 0, 1, 0, true}},
+      {"SuperDuty_500_transmission", open, {T::ClutchPack, 60, .3, .3}},
+      {"SuperDuty_Extra_750_transmission", {T::ClutchPack, 60, .3, .3},
+       {T::ClutchPack, 60, .3, .3}},
+  };
+  const auto dot = class_name.rfind('.');
+  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  for (const auto &entry : table)
+    if (name == entry.transmission) return &entry;
+  return nullptr;
+}
+
 void dynamics_wheels(Record &rec) {
+  // The stock transmission and centre extension (#506), for their
+  // differentials; parts only change while the car is parked.
+  rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+  if (runtime && rec.state.object)
+    for (const auto &installed : part_installed_tree(rec.state.object))
+      if (const auto *spec = stock_diff(installed.object->class_name))
+        (spec->has_center ? rec.stock_center_diff : rec.stock_axle_diff) = spec;
   for (size_t i = 0; i < 4; ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     const auto &live = rec.wheels[i];
@@ -3810,7 +3902,66 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.handbrake = !autonomous && controls ? kHandbrakeFull * handbrake_pull : 0;
   drive.abs_strength = rec.abs_strength;
   drive.asr_strength = rec.asr_strength;
-  drive.differential_lock = std::clamp(comp(chassis, "diff_lock"), 0.f, 1.f);
+  // Differentials (#506). A wheel's setDifferential (patched WheelRef) sets
+  // its axle's, setCenterDifferential the centre's. Without them a stock
+  // transmission gives its real counterpart's unit (stock_diff; a centre
+  // extension the centre's and the rear's). Any other transmission's
+  // diff_lock (its tuning slider) gives what it always did: a 1.5-way clutch
+  // pack on the driven axles, preload 70 Nm and power / coast locking 2 /
+  // 0.8 times the lock (1: locked); the centre stays open.
+  {
+    const float lock = std::clamp(comp(chassis, "diff_lock"), 0.f, 1.f);
+    const auto from_stock = [](const StockAxleDiff &spec, float lock) {
+      physics::Differential out;
+      out.type = spec.type;
+      out.preload = spec.preload;
+      out.power = spec.slider ? lock : spec.power;
+      out.coast = spec.slider ? lock * spec.coast : spec.coast;
+      out.viscous = spec.viscous;
+      return out;
+    };
+    const auto convert = [](const WheelPhys::Diff &d) {
+      physics::Differential out;
+      out.type = static_cast<physics::Differential::Type>(d.type);
+      out.preload = d.preload;
+      out.power = d.power;
+      out.coast = d.coast;
+      out.viscous = d.viscous;
+      return out;
+    };
+    for (size_t axle = 0; axle < 2; ++axle) {
+      const WheelPhys::Diff *set = nullptr;
+      for (size_t i = axle * 2; i < axle * 2 + 2 && i < rec.wheels.size(); ++i)
+        if (!set && rec.wheels[i].diff.type >= 0) set = &rec.wheels[i].diff;
+      physics::Differential diff;
+      const StockDiff *stock = rec.stock_axle_diff ? rec.stock_axle_diff : rec.stock_center_diff;
+      if (set) {
+        diff = convert(*set);
+      } else if (stock) {
+        // A centre extension's rear unit wins for the rear axle it drives.
+        const StockAxleDiff &spec = axle == 1 && rec.stock_center_diff ? rec.stock_center_diff->rear
+                                    : axle == 0                        ? stock->front
+                                                                       : stock->rear;
+        diff = from_stock(spec, lock);
+      } else if (lock >= 1.f) {
+        diff.type = physics::Differential::Type::Locked;
+      } else if (lock > 0.f) {
+        diff.type = physics::Differential::Type::ClutchPack;
+        diff.preload = 70.0 * lock;
+        diff.power = std::min(1.0, 2.0 * lock);
+        diff.coast = std::min(1.0, .8 * lock);
+      }
+      drive.axle_differential[axle] = diff;
+    }
+    drive.center_differential = {};
+    if (rec.stock_center_diff)
+      drive.center_differential = from_stock(rec.stock_center_diff->center, lock);
+    for (const auto &wheel : rec.wheels)
+      if (wheel.center_diff.type >= 0) {
+        drive.center_differential = convert(wheel.center_diff);
+        break;
+      }
+  }
   drive.clutch = autonomous ? (ai.start ? 1.f : 0.f) : controls ? 1.f - std::clamp(in.drive_clutch, 0.f, 1.f) : 0.f;
   drive.idle = std::max(400.f, comp(chassis, "engine_rpm_idle"));
   drive.limit = std::max(drive.idle + 100.0, double(comp(chassis, "RPM_limit")));
@@ -10520,6 +10671,51 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       if (!std::isfinite(length) || !std::isfinite(rate)) return;
       w.bump_stop_length = std::clamp(length, 0.f, .1f);
       w.bump_stop_rate = std::clamp(rate, 0.f, 1000.f);
+    });
+  });
+  // OpenSLRR natives declared by the patched WheelRef (#506): the
+  // differential of this wheel's axle, or with setCenterDifferential the
+  // centre between the axles. Type 0 open, 1 clutch pack (preload Nm, power
+  // and coast locking 0 to 1), 2 viscous (preload Nm, coupling Nm per rad/s
+  // in `power`), 3 Torsen (preload Nm, power and coast bias ratios), 4
+  // locked. setDifferentialRamps sets a clutch pack from its ramp angles in
+  // degrees (90: no locking on that side, a 1-way unit).
+  const auto set_differential = [](WheelPhys::Diff &d, const std::vector<Value> &a) {
+    const int type = number(a, 0);
+    const float preload = scalar(a, 1, 0), power = scalar(a, 2, 0), coast = scalar(a, 3, 0);
+    if (type < 0 || type > 4 || !std::isfinite(preload) || !std::isfinite(power) ||
+        !std::isfinite(coast))
+      return;
+    d.type = type;
+    d.preload = std::clamp(preload, 0.f, 2000.f);
+    d.power = d.coast = 0;
+    d.viscous = 0;
+    if (type == 1) {
+      d.power = std::clamp(power, 0.f, 1.f);
+      d.coast = std::clamp(coast, 0.f, 1.f);
+    } else if (type == 2) {
+      d.viscous = std::clamp(power, 0.f, 1000.f);
+    } else if (type == 3) {
+      d.power = std::clamp(power, 1.f, 10.f);
+      d.coast = std::clamp(coast, 1.f, 10.f);
+    }
+  };
+  wheel("setDifferential", "(IFFF)V", [put, set_differential](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) { set_differential(w.diff, a); });
+  });
+  wheel("setCenterDifferential", "(IFFF)V",
+        [put, set_differential](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) { set_differential(w.center_diff, a); });
+  });
+  wheel("setDifferentialRamps", "(FFF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float preload = scalar(a, 0, 0), power = scalar(a, 1, 0), coast = scalar(a, 2, 0);
+      if (!std::isfinite(preload) || !std::isfinite(power) || !std::isfinite(coast)) return;
+      w.diff.type = 1;
+      w.diff.preload = std::clamp(preload, 0.f, 2000.f);
+      w.diff.power = static_cast<float>(physics::clutch_pack_lock(power));
+      w.diff.coast = static_cast<float>(physics::clutch_pack_lock(coast));
+      w.diff.viscous = 0;
     });
   });
   wheel("setRestLen", "(F)V", [put](Object *s, const std::vector<Value> &a) {

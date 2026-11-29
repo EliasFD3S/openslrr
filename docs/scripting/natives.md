@@ -545,6 +545,23 @@ the fast slope is clamped to 0.05 to 2 times the slow one.
 the damping; no stock part calls it, and without it there is none (the
 tyre takes a bottomed wheel, as before).
 
+`WheelRef.setDifferential(type, preload, power, coast)` (#506): the
+differential of the wheel's axle (either wheel; the left one wins). Type 0
+open; 1 clutch-pack LSD (preload Nm, power and coast locking 0 to 1 as
+fractions of the input torque); 2 viscous (preload Nm, coupling 0 to 1000
+Nm per rad/s in `power`); 3 Torsen (preload Nm, power and coast bias ratios
+1 to 10); 4 locked. `setDifferentialRamps(preload, powerAngle, coastAngle)`
+sets a clutch pack from ramp angles in degrees, lock 0.5 / tan(angle) (90:
+none). `setCenterDifferential(type, preload, power, coast)` sets the centre
+of a car driving both axles. All are cleared on every `updatevariables`
+pass. No stock part calls them; without them a stock transmission (and its
+centre extension) gets its real counterpart's typical units from a host
+table keyed by its class name (`stock_diff`), some of whose clutch packs
+take their locking from the tuning slider (`Chassis.diff_lock`). Any other
+transmission's `diff_lock` becomes a 1.5-way clutch pack, preload 70 Nm,
+power / coast 2 / 0.8 times the lock (1 locked), what the solver did before,
+with an open centre ([notes](../vehicles/notes.md#differential-types-506)).
+
 ### Math functions (#463)
 
 The patched `system/Scripts/lang/Math.java` declares, besides the stock

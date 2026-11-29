@@ -3124,3 +3124,119 @@ on the engine's temperature or the part (a typical 1 s for every car); one
 key sound for every car; scripts that expect the player's
 car to be running (a race start, a test drive) do not start it, the player
 does.
+
+## Differential types (#506)
+
+Request: the drivetrain stage's differentials, moddable, with typical
+fallbacks: open, clutch-pack LSD (1, 1.5, 2-way, preload, ramp angles),
+viscous, Torsen (bias ratio).
+
+Cause: `step_drive` had one differential for every driven axle, a pass after
+the drive impulse that moved impulse between the two wheels up to
+`35 x lock x dt + |drive impulse| x axle share x lock x ramp`, the lock from
+the stock `Transmission.diff_lock` (0 to 1) and the ramp 1 when the impulse
+was positive, 0.4 otherwise (a 1.5-way unit; in reverse the power side used
+the coast ramp). The centre of an AWD car was always open (the drive
+weights' split).
+
+Stock data: `Transmission` carries `diff_lock` (min / max / default, the
+"Limited slip differential lock rate" tuning slider) and `drive_front`; the
+stock values run from 0.10 to 0.90. Nothing names a type, a preload or a
+ramp. SLRR_rev (`mechanical-system.ts`) has no differential model to port.
+
+Fix (OpenSLRR):
+
+- `Differential` (`vehicle_dynamics.hpp`): type (open, clutch pack,
+  viscous, Torsen, locked), preload (Nm), power / coast (a clutch pack's
+  locking fractions, a Torsen's bias ratios) and a viscous coupling (Nm per
+  rad/s). `DriveInput::axle_differential` (front, rear) and
+  `center_differential`, open by default.
+- `differential_transfer`: the impulse moved from the faster side to the
+  slower one in a step, never more than evens them. Locking torque T (the
+  largest torque difference between the sides) moves at most T dt / 2: a
+  clutch pack's preload + fraction x input; a Torsen's preload + input x
+  (bias - 1) / (bias + 1), nothing with no input; a viscous unit's coupling
+  x speed difference, implicit over the step so a stiff unit cannot
+  overshoot; a locked unit evens the sides. "Power" is now the engine driving
+  in the gear's direction (`drive_impulse x ratio > 0`).
+- `step_drive`: the centre first (when both axles are driven), on the axles'
+  inertia-weighted mean spins, each axle's wheels moved by the same amount
+  per unit inertia; then each driven axle on its two wheels, its input the
+  drive impulse times its share of the drive weights.
+- `clutch_pack_lock(angle)`: 0.5 / tan(angle), clamped 0 to 1, 90 deg none
+  (typical ramp geometry; 45 deg about 50 %).
+- Natives (patched `WheelRef`, cleared on every `updatevariables` pass):
+  `setDifferential(type, preload, power, coast)` for the wheel's axle,
+  `setDifferentialRamps(preload, powerAngle, coastAngle)` and
+  `setCenterDifferential(type, preload, power, coast)`.
+- Stock cars (Elias asked for each car's real unit): `stock_diff`, a host
+  table keyed by the installed transmission's class name (found by
+  `dynamics_wheels` in the part tree), gives each stock transmission its
+  real counterpart's typical differentials, and each centre-differential
+  extension of the AWD boxes its centre (and the rear it drives). A
+  clutch pack marked `slider` takes its power locking from the
+  Transmission's tuning slider (`diff_lock` as the lock fraction, its real
+  meaning, no longer doubled) and its coast as a share of it. No Java is
+  patched (the MWM transmission classes would have to be rebuilt and
+  checked one by one):
+
+  | Transmission (car) | Front | Rear | Centre |
+  | --- | --- | --- | --- |
+  | Baiern Tourist 5-sp (CoupeSport) | - | open | - |
+  | Baiern Devils Tourist6 | - | clutch 2-way 25 %, 40 Nm | - |
+  | Baiern Devils RaceMan6 (race) | - | clutch 1.5-way, slider, coast 0.5, 80 Nm | - |
+  | Emer StreetGT (Nonus) | - | clutch 1.5-way 25 / 12.5 %, 50 Nm | - |
+  | Emer MotorSport GT2 (race) | - | clutch 1.5-way, slider, coast 0.6, 100 Nm | - |
+  | Duhen D15V, D22V (SunStrip) | open | - | - |
+  | Duhen D20CV | Torsen 2.5 | - | - |
+  | Duhen D20CV RWD extension | - | clutch 1.5-way 40 / 20 %, 60 Nm | viscous 30 |
+  | Einvagen 110 GT, GTK | open | - | - |
+  | Einvagen PerPro GTA (140 GTA) | clutch 1.5-way, slider, coast 0.5, 30 Nm | - | - |
+  | Einvagen GTA centre differential | - | open | viscous 25 |
+  | Faktun Tran6 (Enula) | clutch 1.5-way, slider, coast 0.5, 40 Nm | Torsen 3 | - |
+  | Faktun Tran6 centre differential | - | Torsen 3 | viscous 35 |
+  | Shimutshibu RC-T5600R1 (Focer) | Torsen 2.5 | clutch 1.5-way 40 / 20 %, 60 Nm | - |
+  | Shimutshibu RC-X8550SR5 centre | - | clutch 1.5-way 40 / 20 %, 60 Nm | viscous 30 |
+  | MC GT / GT-B | - | clutch 2-way 30 %, 60 Nm | - |
+  | MC GTLE | - | clutch 2-way 40 %, 80 Nm | - |
+  | Prime DLH | - | clutch 2-way, slider, 80 Nm | - |
+  | Hauler's SuperDuty 500 | - | clutch 2-way 30 %, 60 Nm | - |
+  | Hauler's SuperDuty Extra 750 | clutch 2-way 30 %, 60 Nm | same | - |
+
+  (viscous in Nm per rad/s; "-" an undriven axle, or the open centre.)
+  The counterparts are the usual reading of the stock cars (Baiern a BMW
+  3-series, Duhen a Honda Civic, Einvagen a Golf, Enula an Impreza, Focer a
+  Lancer Evolution, MC and Prime American V8s); EDL, AYC and other
+  brake- or electronically-controlled systems are not modelled.
+- Fallback for any other transmission (a mod's that calls no native):
+  `diff_lock` becomes a clutch pack with preload 70 x lock Nm and power /
+  coast locking 2 / 0.8 times the lock (1: locked), exactly the old
+  limiter; the centre stays open.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 90/90 with two new tests: `differential_transfer`'s
+  limits for each type (open, locked, a 1.5-way and a 1-way clutch pack, a
+  Torsen with and without input torque, a viscous unit at a moderate and a
+  huge coupling, the ramp angles); full throttle from rest with the left
+  rear on ice (friction x 0.1), speed after 2 s and the rear wheels' spin
+  gap: open 1.63 m/s, 101.5 rad/s; clutch pack 60 Nm, 0.5 / 0.25: 3.68,
+  72.1; Torsen 3: 3.42, 77.4; viscous 30 Nm s/rad: 3.72, 15.3; locked 3.70,
+  0.6.
+- Tsukuba bench: the CoupeSport 0x6 found `Baiern_Tourist_transmission`
+  (now an open rear) and the Enula 0x6 `Faktun_Group_Tran6_transmission` and
+  its centre extension (a temporary trace); CoupeSport 9.29 / 36.88 / 75.32
+  km/h at 1 / 3 / 6 s, the same as before (a straight launch on even grip
+  does not load the differential); Enula 45.48 km/h at 3 s.
+- Not checked in game: the natives from a script (no part calls them),
+  the feel of each type on Mark's wheel, the cars other than those two.
+
+Limitations: the stock units are typical values for the real counterparts,
+not data from the game, and they replace the 1.5-way limiter every stock
+car had (some cars now have an open differential); no
+active or electronic differentials, no viscous hump, no clutch wear or
+heat; the tuning slider only moves the clutch packs marked `slider` and
+the fallback, not a scripted differential; a Torsen's bias acts on the input torque only (a braked
+wheel does not load it).
