@@ -2309,6 +2309,116 @@ SLRR_TEST(a_live_axle_beam_shares_its_mass_and_winds_up_under_a_launch) {
   SLRR_REQUIRE(launch.speed() > 3 && std::isfinite(launch.speed()));
 }
 
+SLRR_TEST(a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body) {
+  // #502: the test saloon on firm 4000 N s/m dampers, linear or bending to
+  // 0.45 of the slope past 0.1 m/s in bump (0.55 past 0.13 m/s in rebound).
+  // The curve itself is continuous at the knee and digressive past it. At
+  // 15 m/s over a 5 cm, 20 cm long kerb under the left track the digressive
+  // damper passes less of the strike into the body; a slow steering ramp
+  // rolls the body the same with both, its travel mostly below the knees.
+  WheelConfig curve;
+  curve.bump_damping = curve.rebound_damping = 4000;
+  curve.bump_knee = .1, curve.bump_high = .45, curve.rebound_knee = .13, curve.rebound_high = .55;
+  SLRR_REQUIRE(std::abs(damper_force(curve, -.05) - 200) < 1e-9);
+  SLRR_REQUIRE(std::abs(damper_force(curve, -.1) - damper_force(curve, -.1 - 1e-9)) < 1e-3);
+  SLRR_REQUIRE(std::abs(damper_force(curve, -.5) - (400 + .45 * 4000 * .4)) < 1e-9);
+  SLRR_REQUIRE(std::abs(damper_force(curve, .5) + (520 + .55 * 4000 * .37)) < 1e-9);
+  const auto setup = [](Car& car, bool digressive) {
+    for (auto& w : car.dynamics.wheels) {
+      w.bump_damping = w.rebound_damping = 4000;
+      if (digressive)
+        w.bump_knee = .1, w.bump_high = .45, w.rebound_knee = .13, w.rebound_high = .55;
+    }
+  };
+  const auto kerb_run = [&](bool digressive) {
+    Car car;
+    setup(car, digressive);
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -15});
+    for (auto& s : car.dynamics.state) s.spin = 15 / .31;
+    const double start = car.dynamics.body.position.z - 3 - 1.3;
+    const Terrain kerb = [start](double x, double z, double, GroundHit& hit) {
+      hit = {};
+      if (x < 0 && z < start && z > start - .2) hit.height = .05;
+      return true;
+    };
+    double jolt = 0, fastest = 0, last = car.dynamics.body.velocity.y;
+    for (int k = 0; k < 240; ++k) {
+      car.dynamics.advance(1. / 240, kerb);
+      const double vy = car.dynamics.body.velocity.y;
+      jolt = std::max(jolt, std::abs(vy - last) * 240);
+      last = vy;
+      fastest = std::max(fastest, std::abs(car.dynamics.state[0].speed));
+    }
+    SLRR_REQUIRE(std::isfinite(jolt) && car.up() > .99);
+    return std::pair{jolt, fastest};
+  };
+  const auto roll_run = [&](bool digressive) {
+    Car car;
+    setup(car, digressive);
+    car.run(2, 0, 0, 0);
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -12});
+    for (auto& s : car.dynamics.state) s.spin = 12 / .31;
+    double most = 0, fastest = 0;
+    for (int k = 0; k < 120; ++k) {
+      car.run(1. / 60, .2, 0, .06 * std::min(1.0, k / 60.0));
+      most = std::max(most, std::abs(car.roll()));
+      for (const auto& s : car.dynamics.state) fastest = std::max(fastest, std::abs(s.speed));
+    }
+    return std::pair{most, fastest};
+  };
+  const auto [linear_jolt, linear_strike] = kerb_run(false);
+  const auto [soft_jolt, soft_strike] = kerb_run(true);
+  const auto [linear_roll, linear_rate] = roll_run(false);
+  const auto [soft_roll, soft_rate] = roll_run(true);
+  std::printf("DAMPER kerb jolt %.2f -> %.2f m/s2 (travel %.2f / %.2f m/s), roll %.3f -> %.3f deg (travel %.3f / %.3f m/s)%c",
+              linear_jolt, soft_jolt, linear_strike, soft_strike, linear_roll * 180 / std::numbers::pi,
+              soft_roll * 180 / std::numbers::pi, linear_rate, soft_rate, 10);
+  SLRR_REQUIRE(linear_strike > .2);
+  SLRR_REQUIRE(soft_jolt < linear_jolt * .85);
+  SLRR_REQUIRE(linear_rate < linear_strike * .2);
+  SLRR_REQUIRE(std::abs(soft_roll - linear_roll) < .03 * linear_roll);
+}
+
+SLRR_TEST(a_bump_stop_cushions_a_bottoming_wheel) {
+  // #502: the test saloon with 2 cm of bump travel left at every corner
+  // lands flat at 1 m/s (a 5 cm drop). Without a stop the wheels hit the
+  // limit and the tyres take the rest; a 2 cm stop of 150 N/mm (450 at full
+  // squash) catches them first: fewer steps at the limit and a smaller peak
+  // tyre load. The stop's force and rate follow k x (1 + x / L).
+  WheelConfig stop;
+  stop.minimum = .3, stop.bump_stop_length = .02, stop.bump_stop_rate = 80000;
+  SLRR_REQUIRE(bump_stop(stop, .33).force == 0 && bump_stop(stop, .32).force == 0);
+  SLRR_REQUIRE(std::abs(bump_stop(stop, .31).force - 80000 * .01 * 1.5) < 1e-6);
+  SLRR_REQUIRE(std::abs(bump_stop(stop, .30).rate - 240000) < 1e-6);
+  const auto run = [](bool cushioned) {
+    Car car;
+    for (auto& w : car.dynamics.wheels) {
+      w.minimum = .337;
+      if (cushioned) w.bump_stop_length = .02, w.bump_stop_rate = 150000;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.body.velocity.y = -1;
+    int bottomed = 0;
+    double peak = 0;
+    for (int k = 0; k < 240; ++k) {
+      car.dynamics.advance(1. / 240, flat_ground);
+      if (car.dynamics.state[0].length <= .337 + 1e-4) ++bottomed;
+      peak = std::max(peak, car.dynamics.state[0].force);
+    }
+    SLRR_REQUIRE(std::isfinite(peak) && car.up() > .99);
+    return std::pair{bottomed, peak};
+  };
+  const auto [hard_steps, hard_peak] = run(false);
+  const auto [soft_steps, soft_peak] = run(true);
+  std::printf("BUMPSTOP steps at the limit %d -> %d, peak tyre load %.0f -> %.0f N%c", hard_steps,
+              soft_steps, hard_peak, soft_peak, 10);
+  SLRR_REQUIRE(hard_steps > 0);
+  SLRR_REQUIRE(soft_steps < hard_steps);
+  SLRR_REQUIRE(soft_peak < hard_peak);
+}
+
 SLRR_TEST(a_migrating_roll_centre_drops_on_the_loaded_wheel) {
   // #496: the test saloon on swing arms in a steady left turn, its roll
   // centres 10 cm up, fixed or dropping 2 m per metre of bump (an instant
@@ -2490,6 +2600,8 @@ int main() {
       a_live_axle_keeps_its_wheels_square_to_the_beam_and_steers_in_roll,
       a_raised_roll_centre_takes_roll_moment_off_the_springs,
       a_live_axle_beam_shares_its_mass_and_winds_up_under_a_launch,
+      a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body,
+      a_bump_stop_cushions_a_bottoming_wheel,
       a_migrating_roll_centre_drops_on_the_loaded_wheel,
       a_panhard_rod_pulls_the_axle_towards_its_body_end,
       a_lighter_wheel_spins_down_faster_under_the_same_brake,
