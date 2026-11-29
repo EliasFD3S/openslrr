@@ -545,6 +545,13 @@ the fast slope is clamped to 0.05 to 2 times the slow one.
 the damping; no stock part calls it, and without it there is none (the
 tyre takes a bottomed wheel, as before).
 
+`WheelRef.setMotionRatio(ratio)` (#512): the corner's spring and damper
+travel per unit of wheel travel (0.3 to 1.2); the wheel feels `setForce`
+and `setDamping` times its square. Cleared on every `updatevariables` pass.
+Without it every stock corner uses 0.71 (ratio^2 0.5) and gets at least 65
+mm of bump and 55 mm of droop from its parked length
+([notes](../vehicles/notes.md#suspension-wheel-rates-and-travel-512)).
+
 `WheelRef.setDifferential(type, preload, power, coast)` (#506): the
 differential of the wheel's axle (either wheel; the left one wins). Type 0
 open; 1 clutch-pack LSD (preload Nm, power and coast locking 0 to 1 as

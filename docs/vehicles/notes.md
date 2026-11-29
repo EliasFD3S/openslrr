@@ -3389,3 +3389,55 @@ not touched); not checked in game.
 Limitations: one gain for every car (a big race caliper keeps its margin
 over a small one); the lock point is an estimate from the hardware
 figures, not measured per car.
+
+## Suspension wheel rates and travel (#512)
+
+Request (Mark, with #510's notes): no suspension travel; no feeling of the
+car leaning on its suspension; a big input and the rear lets go.
+
+Cause: the host applied the stock springs' `setForce` and the dampers'
+`setDamping` as wheel rates, and their lengths as the wheel's travel.
+Measured on the four test cars (a temporary trace of the corner
+configuration at the parked loads):
+
+| Car | Body frequency F / R | Bump F / R | Droop F / R |
+| --- | --- | --- | --- |
+| Baiern DevilSport | 2.7 / 2.3 Hz | 44 / 34 mm | 38 / 49 mm |
+| MC GT | 1.6 / 1.5 Hz | 63 / 82 mm | 86 / 99 mm |
+| Prime DLH 500 | 2.0 / 2.0 Hz | 57 / 48 mm | 54 / 60 mm |
+| Duhen Racing SunStrip 2.0 | 3.0 / 3.3 Hz | 24 / 25 mm | 39 / 38 mm |
+
+Road cars run 1.2 to 1.8 Hz at the wheel with 70 to 100 mm of bump; the
+stock rates read as the springs' own, before the installation lever.
+
+Fix (OpenSLRR, `apply_wheel_rates`, after every `dynamics_wheels`):
+
+- The wheel feels the spring's and the damper's rates times the motion
+  ratio squared: the new `WheelRef.setMotionRatio(ratio)` (0.3 to 1.2), or
+  for every stock spring 0.71 (ratio^2 0.5, a typical coil-over
+  installation). The damping ratio falls by 1 / sqrt(2) with it (0.46 to
+  0.33 on the DevilSport's front, 0.59 to 0.42 on the SunStrip's).
+- The free length grows so the parked spring length (`park_chassis`'s,
+  at the assembly's centre of mass; kept in `Record::rate_parked` and
+  reused each tick) is the same: the ride height does not change.
+- Without a scripted ratio a corner gets at least 65 mm of bump and 55 mm
+  of droop travel from that parked length.
+
+After it: DevilSport about 1.9 / 1.6 Hz, MC GT 1.15 / 1.05, Prime 1.4 /
+1.4, SunStrip 2.1 / 2.3; DevilSport front 66 mm bump / 54 mm droop,
+SunStrip front 64 / 56. With the springs halved the bars' share of the roll
+stiffness grows; the front bars being the larger, the RWD cars understeer
+more.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 92/92 (the solver is not touched).
+- Tsukuba bench at 6 s: DevilSport 107.8 km/h, MC GT 87.1, Prime 106.2,
+  SunStrip 109.7 (the same as with the stock rates within 0.5 km/h).
+- Not checked in game: the feel (Mark).
+
+Limitations: one installation ratio for every stock corner (real struts
+are near 0.9-1, wishbones 0.6-0.7); the extra travel may let a tyre
+touch its arch on some bodies; the anti-roll bars are unchanged.

@@ -98,6 +98,9 @@ struct WheelPhys {
   // setAnti (patched suspensions, #469): the share of the axle's load
   // transfer the arms carry, braking and driving; -1 when not set.
   float anti_brake = -1, anti_drive = -1;
+  // setMotionRatio (patched WheelRef, #512): the wheel's travel per unit of
+  // spring and damper travel, inverted; -1 when not set.
+  float motion_ratio = -1;
   // setDifferential / setCenterDifferential (patched WheelRef, #506): the
   // axle's and the centre's differential; type -1 when not set (the host
   // then uses the stock diff_lock).
@@ -188,6 +191,9 @@ struct Record {
   bool ignition = false, ignition_down = false, engine_auto = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
+  // The corners' parked spring lengths at the scripts' rates (#512,
+  // apply_wheel_rates); 0 until the car is parked.
+  std::array<float, 4> rate_parked{};
   // The stock transmission's and centre extension's differentials (#506,
   // stock_diff), found by dynamics_wheels; null for other parts.
   const struct StockDiff *stock_axle_diff = nullptr, *stock_center_diff = nullptr;
@@ -1890,6 +1896,7 @@ void refresh_chassis(Object *chassis) {
     wheel.has_damping_curve = false;
     wheel.bump_stop_length = wheel.bump_stop_rate = 0.f;
     wheel.diff = wheel.center_diff = {};
+    wheel.motion_ratio = -1;
   }
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
@@ -3500,6 +3507,51 @@ float parked_wheel_load(const Record& rec, size_t i, float mass, const float (&c
   return static_cast<float>(mass * (i < 2 ? front : 1 - front) * (i % 2 ? 1 - left : left));
 }
 
+// Wheel rates and travel (#512). The scripts' setForce / setDamping are the
+// spring's and damper's own rates; the wheel moves 1 / ratio as far as they
+// do, so the wheel feels them times ratio^2 (WheelRef.setMotionRatio, or a
+// typical coil-over installation ratio of 0.71, ratio^2 0.5, for every stock
+// spring: their rates gave 2.3 to 3.3 Hz of body frequency taken at the
+// wheel, where road cars run 1.2 to 1.8 Hz). The free length grows so the
+// car keeps its parked ride height. Without a scripted ratio the corner also
+// gets at least 65 mm of bump and 55 mm of droop travel from that height
+// (the stock springs gave as little as 24 mm of bump).
+constexpr float kStockMotionRatio2 = .5f;
+constexpr double kMinimumBump = .065, kMinimumDroop = .055;
+// With `com` (the assembly's, as park_chassis places the car) the parked
+// lengths are computed and kept (Record::rate_parked); without it (each
+// tick, after dynamics_wheels re-reads the scripts) the kept ones are used,
+// so the ride height cannot drift with a different centre of mass.
+void apply_wheel_rates(Record &rec, float mass, const float (*com)[3], int count) {
+  for (size_t i = 0; i < 4 && i < rec.wheels.size(); ++i) {
+    auto &cfg = rec.dynamics.wheels[i];
+    if (!cfg.enabled || !(cfg.spring > 0)) continue;
+    const float ratio = rec.wheels[i].motion_ratio;
+    const bool scripted = ratio > 0;
+    const double share = scripted ? double(ratio) * ratio : kStockMotionRatio2;
+    float parked = static_cast<float>(cfg.rest);
+    if (com) {
+      if (!part_parked_spring_length(static_cast<float>(cfg.rest), static_cast<float>(cfg.minimum),
+                                     static_cast<float>(cfg.maximum), static_cast<float>(cfg.spring),
+                                     parked_wheel_load(rec, i, mass, *com, count), parked))
+        parked = static_cast<float>(cfg.rest);
+      rec.rate_parked[i] = parked;
+    } else if (rec.rate_parked[i] > 0) {
+      parked = rec.rate_parked[i];
+    } else {
+      continue;  // not parked yet: the stock rates until it is
+    }
+    cfg.rest = parked + (cfg.rest - parked) / share;
+    cfg.spring *= share;
+    cfg.bump_damping *= share;
+    cfg.rebound_damping *= share;
+    if (!scripted) {
+      cfg.minimum = std::max(.03, std::min(cfg.minimum, parked - kMinimumBump));
+      cfg.maximum = std::max(cfg.maximum, parked + kMinimumDroop);
+    }
+  }
+}
+
 // Scrape points the parked car would push into level ground (#467) are
 // raised to 5 mm above it: the plane through the tyre contacts at the parked
 // spring lengths (park_chassis) and the tyres' static deflection under
@@ -3563,6 +3615,7 @@ void park_chassis(Object *chassis, bool shift) {
   for (const auto &wheel : rec->dynamics.wheels)
     if (wheel.enabled)
       ++count;
+  if (mass > 0.f) apply_wheel_rates(*rec, mass, &com, count);
   if (!(mass > 0.f))
     return;
   physics::Vec3 contact;
@@ -3639,6 +3692,7 @@ bool script_pos(void *key, float *x, float *y, float *z) {
   for (const auto &wheel : rec->dynamics.wheels)
     if (wheel.enabled)
       ++count;
+  if (mass > 0.f) apply_wheel_rates(*rec, mass, &com, count);
   if (!(mass > 0.f))
     return false;
   physics::Vec3 contact;
@@ -6910,6 +6964,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
           continue;
         }
         dynamics_wheels(rec);
+        apply_wheel_rates(rec, 0, nullptr, 0);
         configure_anti_roll(rec);
         car.drive = configure_drive(chassis, rec, chassis == controlled);
         car.configured = true;
@@ -10705,6 +10760,15 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
   // bump stop over the last `length` metres of compression (0 to 0.1, 0
   // none), `rate` N/mm as it touches (0 to 1000), three times that at full
   // squash.
+  // OpenSLRR native declared by the patched WheelRef (#512): the corner's
+  // motion ratio, wheel travel per unit of spring travel inverted (0.3 to
+  // 1.2): the wheel feels setForce and setDamping times its square.
+  wheel("setMotionRatio", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float ratio = scalar(a, 0, 0);
+      if (std::isfinite(ratio) && ratio > 0) w.motion_ratio = std::clamp(ratio, .3f, 1.2f);
+    });
+  });
   wheel("setBumpStop", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
     return put(s, [&](WheelPhys &w) {
       const float length = scalar(a, 0, 0), rate = scalar(a, 1, 0);

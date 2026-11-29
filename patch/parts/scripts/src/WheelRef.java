@@ -169,4 +169,11 @@ public class WheelRef extends Native
 	// it the centre is open, splitting the torque by the drive distribution.
 	public native void setCenterDifferential( int type, float preload, float power, float coast );
 
+	// OpenSLRR (#512): the corner's motion ratio: spring and damper travel per
+	// unit of wheel travel (0.3 to 1.2). The wheel feels setForce and
+	// setDamping times its square. Without it the host takes 0.71 (a typical
+	// coil-over installation) and gives the corner at least 65 mm of bump and
+	// 55 mm of droop travel from its parked height.
+	public native void setMotionRatio( float ratio );
+
 }
