@@ -3509,3 +3509,34 @@ not touched; #502's bump stop tests cover the law). Not checked in game.
 
 Limitations: one stop length and rate for every stock corner; the top-out
 (full droop) keeps its existing rebound fade.
+
+## Baiern GT III spins its wheels (#519)
+
+Request (Mark, retesting #510-#513): the CoupeSport GT III, meant to be a
+full-grip GT car, still spins its wheels too much.
+
+Cause (a temporary trace on `Baiern.rpk:0xfd`): 1167 kg, 416 Nm, soft
+racing tyres 255 / 295, the Baiern Devils RaceMan6 box (2.7 ... 1.0 x 2.73:
+1st is 7.37 overall, good for 130 km/h) with its slider at its default and
+minimum 0.10, so #513's pack locked 10 %. In 1st the 3.07 kNm at the wheels
+(10.2 kN) passes what the rear tyres hold (about 2 x 3400 N x 1.45 x 1.05,
+9.9 kN, with the load transfer); past the peak a tyre keeps 0.84 of it, so
+the wheels ran away: on the Tsukuba bench 72 km/h at 7345 rpm in 1st (the
+road's 4690), then a spin (13 km/h at 6 s).
+
+Fix (OpenSLRR):
+
+- `stock_diff`: the race boxes' (RaceMan6, Emer GT2) slider spans race
+  locking, power 0.35 + 0.65 x slider and coast half of it
+  (`StockAxleDiff::base`): the default 0.10 gives 41 / 21 %.
+- Patched `Tyre`: the soft racing compound peaks at a slick's 1.65 (was
+  1.45); street 1.10, sport 1.25 and drag radial 1.15 are unchanged.
+
+Validation: `slrr_host` Release; `Tyre` in `build/brake-compile-root`,
+copied to `patch/` and `build/needle-game`; Tsukuba bench GT III 22.4 /
+48.9 / 75.0 / 100.5 / 118.6 / 134.3 km/h at 1 to 6 s (0-100 km/h in 4.0 s,
+the engine about 9 % above the road in 1st, no spin); with the pack alone
+it still spun. Not checked in game.
+
+Limitations: the GT III's gearing (a very long 1st) and power-to-weight are
+the stock data; every car on soft racing tyres gains the same grip.
