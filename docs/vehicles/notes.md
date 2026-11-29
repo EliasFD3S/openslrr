@@ -3441,3 +3441,48 @@ Validation:
 Limitations: one installation ratio for every stock corner (real struts
 are near 0.9-1, wishbones 0.6-0.7); the extra travel may let a tyre
 touch its arch on some bodies; the anti-roll bars are unchanged.
+
+## Stock differentials: open on the stock boxes (#513)
+
+Request (Elias and Mark, after #506): the stock cars oversteer, while stock
+road cars should understeer; the MC GT drives as if its differential were
+fully locked, while it should be fully open: the stock values are wrong.
+
+Cause: #506's table gave each stock box its assumed real counterpart's
+unit, which put clutch packs on street boxes (MC GT 2-way 30 %, GTLE 40 %,
+Baiern Tourist6 2-way 25 %, Emer StreetGT, the SuperDutys) and Torsens on
+the Duhen D20CV and Shimutshibu fronts. A 2-way 30 % pack on the MC's V8
+in first or second passes over a kilonewton-metre of difference between
+the rear wheels, so it does act nearly locked. The legacy fallback was
+stronger still (power locking twice the slider's value).
+
+Fix (OpenSLRR, `stock_diff` in `part_runtime.cpp`):
+
+- The stock boxes with a fixed lock rate (`diff_lock_min == diff_lock_max`,
+  no tuning slider) have open axle differentials: Baiern Tourist and
+  Tourist6, Emer StreetGT, Duhen D15V / D20CV / D22V, Einvagen 110 GT /
+  GTK, Shimutshibu RC-T5600R1, MC GT and GTLE, the SuperDuty 500 and Extra
+  750.
+- The boxes whose slider moves have a 1.5-way clutch pack on their driven
+  axle, power locking the slider's value and coast half of it: Baiern
+  RaceMan6 (80 Nm preload), Emer GT2 (100), Einvagen PerPro GTA (front,
+  30), Prime DLH (60), Faktun Tran6 (rear, 40).
+- The AWD centre extensions keep a viscous centre (Duhen 30, Einvagen 25,
+  Faktun 35, Shimutshibu 30 Nm s/rad); the rear they drive keeps the main
+  box's unit.
+- Any other box's `diff_lock`: a 1.5-way clutch pack, power the lock, coast
+  half, preload 50 x lock Nm (it was 2 / 0.8 times the lock, 70 Nm).
+
+Note: the "Duhen 2.0" of the test (Racing SunStrip 2.0 CDVC, `Duhen.rpk`
+0x128) carries the D20CV box and its RWD extension: it is an AWD car with
+35 / 65 % of the drive front / rear, not a front-wheel drive.
+
+Validation: `slrr_host` Release; a temporary trace showed the four test
+cars' boxes (DevilSport `Baiern_Devils_Tourist6`, MC GT `MC_GT`, Prime
+`MC_Prime_SuperDuty`, SunStrip 2.0 `Duhen_D20CV` and its extension), now
+open, open, the slider's pack (default 0.35) and open with a viscous
+centre; `vehicle_dynamics` 92/92. Not checked in game.
+
+Limitations: a stock road car that really had an LSD now has none; the
+balance (understeer) also depends on the anti-roll bars and the tyres,
+which this does not change.

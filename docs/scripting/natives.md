@@ -562,12 +562,13 @@ sets a clutch pack from ramp angles in degrees, lock 0.5 / tan(angle) (90:
 none). `setCenterDifferential(type, preload, power, coast)` sets the centre
 of a car driving both axles. All are cleared on every `updatevariables`
 pass. No stock part calls them; without them a stock transmission (and its
-centre extension) gets its real counterpart's typical units from a host
-table keyed by its class name (`stock_diff`), some of whose clutch packs
-take their locking from the tuning slider (`Chassis.diff_lock`). Any other
-transmission's `diff_lock` becomes a 1.5-way clutch pack, preload 70 Nm,
-power / coast 2 / 0.8 times the lock (1 locked), what the solver did before,
-with an open centre ([notes](../vehicles/notes.md#differential-types-506)).
+centre extension) gets its units from a host table keyed by its class
+name (`stock_diff`, #513): open axles on the street boxes, a 1.5-way clutch
+pack whose power locking is the tuning slider's value (`Chassis.diff_lock`)
+on the race and sport boxes, a viscous centre on the AWD extensions. Any
+other transmission's `diff_lock` becomes a 1.5-way clutch pack, preload 50
+x lock Nm, power / coast 1 / 0.5 times the lock (1 locked), with an open
+centre ([notes](../vehicles/notes.md#stock-differentials-open-on-the-stock-boxes-513)).
 
 `DynoData.clutch_torque`, `driveline_stiffness`, `driveline_damping` (#508,
 patched `DynoData`, fields rather than natives): a part's `fillDynoData` may

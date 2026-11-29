@@ -2970,12 +2970,14 @@ double corner_hardware_reach(Record &rec, size_t corner) {
   }
   return reach;
 }
-// Stock differentials (#506): each stock transmission's real counterpart's
-// typical unit, front axle, rear axle and (on the centre-differential
-// extensions of the AWD boxes) the centre. A clutch pack with `slider`
-// takes its power locking from the Transmission's tuning slider (diff_lock,
-// the "lock rate"), and its coast locking as `coast` times that. Values
-// are typical figures for the kind of car, not data from the game.
+// Stock differentials (#506, #513). A stock road car understeers: every
+// stock box with a fixed lock rate (no tuning slider) has open axle
+// differentials, as most of the real road cars had. The race and sport
+// boxes whose "Limited slip differential lock rate" slider moves have a
+// 1.5-way clutch pack on their driven axles, its power locking the slider's
+// value (diff_lock) and its coast half of it (`slider`). The AWD boxes'
+// centre extensions keep a viscous centre. Values are typical figures, not
+// data from the game.
 struct StockAxleDiff {
   physics::Differential::Type type = physics::Differential::Type::Open;
   double preload = 0, power = 0, coast = 0, viscous = 0;
@@ -2989,52 +2991,40 @@ struct StockDiff {
 const StockDiff *stock_diff(const std::string &class_name) {
   using T = physics::Differential::Type;
   constexpr StockAxleDiff open{};
+  // A 1.5-way clutch pack on the slider, with its preload (Nm).
+  constexpr auto slider = [](double preload) {
+    return StockAxleDiff{T::ClutchPack, preload, 0, .5, 0, true};
+  };
   static const StockDiff table[] = {
-      // Baiern: street I6 boxes. The 5-speed (a 325i-like coupe) has an open
-      // rear; the 6-speed (an M3-like car) a 25 % 2-way clutch pack; the
-      // RaceMan6 a 1.5-way race unit on the slider.
+      // Street boxes: open.
       {"Baiern_Tourist_transmission", open, open},
-      {"Baiern_Devils_Tourist6_transmission", open, {T::ClutchPack, 40, .25, .25}},
-      {"Baiern_Devils_RaceMan6_transmission", open, {T::ClutchPack, 80, 0, .5, 0, true}},
-      // Emer Nonus: road supercar 1.5-way clutch pack; GT2 race unit.
-      {"Emer_StreetGT_transmission", open, {T::ClutchPack, 50, .25, .125}},
-      {"Emer_MotorSport_GT2_transmission", open, {T::ClutchPack, 100, 0, .6, 0, true}},
-      // Duhen (Civic-like FWD): open, the 2.0 a helical (Torsen) front like
-      // a Type R; the Racing SunStrip AWD extension a viscous centre and a
-      // 1.5-way rear.
+      {"Baiern_Devils_Tourist6_transmission", open, open},
+      {"Emer_StreetGT_transmission", open, open},
       {"Duhen_D15V_transmission", open, open},
-      {"Duhen_D20CV_transmission", {T::Torsen, 0, 2.5, 2.5}, open},
+      {"Duhen_D20CV_transmission", open, open},
       {"Duhen_D22V_transmission", open, open},
-      {"Duhen_D20CV_transmission_RWD_extension", open, {T::ClutchPack, 60, .4, .2},
-       {T::Viscous, 0, 0, 0, 30}, true},
-      // Einvagen (Golf-like FWD): open fronts (their brake-based EDL is not
-      // modelled); the GTA a 1.5-way front on the slider and a Haldex-like
-      // viscous centre with an open rear.
       {"Einvagen_110_GT_transmission", open, open},
       {"Einvagen_110_GTK_transmission", open, open},
-      {"Einvagen_PerPro_GTA_transmission", {T::ClutchPack, 30, 0, .5, 0, true}, open},
+      {"Shimutshibu_RC_T5600R1_transmission", open, open},
+      {"MC_GT_transmission", open, open},
+      {"MC_GTLE_transmission", open, open},
+      {"SuperDuty_500_transmission", open, open},
+      {"SuperDuty_Extra_750_transmission", open, open},
+      // Race and sport boxes: the slider's clutch pack.
+      {"Baiern_Devils_RaceMan6_transmission", open, slider(80)},
+      {"Emer_MotorSport_GT2_transmission", open, slider(100)},
+      {"Einvagen_PerPro_GTA_transmission", slider(30), open},
+      {"MC_Prime_SuperDuty_transmission", open, slider(60)},
+      {"Faktun_Group_Tran6_transmission", open, slider(40)},
+      // Centre extensions of the AWD boxes: a viscous centre; the rear they
+      // drive keeps the main box's unit (a slider box's on the slider).
+      {"Duhen_D20CV_transmission_RWD_extension", open, open, {T::Viscous, 0, 0, 0, 30}, true},
       {"Einvagen_PerPro_GTA_transmission_RWD_extension", open, open, {T::Viscous, 0, 0, 0, 25},
        true},
-      // Faktun Tran6 (an Impreza-like AWD): a 1.5-way front on the slider, a
-      // Torsen rear and a viscous centre.
-      {"Faktun_Group_Tran6_transmission", {T::ClutchPack, 40, 0, .5, 0, true},
-       {T::Torsen, 0, 3, 3}},
-      {"Faktun_Group_Tran6_transmission_RWD_extension", open, {T::Torsen, 0, 3, 3},
+      {"Faktun_Group_Tran6_transmission_RWD_extension", open, slider(40),
        {T::Viscous, 0, 0, 0, 35}, true},
-      // Shimutshibu (a Lancer Evolution-like AWD): helical front, 1.5-way
-      // rear, viscous centre.
-      {"Shimutshibu_RC_T5600R1_transmission", {T::Torsen, 0, 2.5, 2.5},
-       {T::ClutchPack, 60, .4, .2}},
-      {"Shimutshibu_RC_X8550SR5_transmission_RWD_extension", open, {T::ClutchPack, 60, .4, .2},
+      {"Shimutshibu_RC_X8550SR5_transmission_RWD_extension", open, open,
        {T::Viscous, 0, 0, 0, 30}, true},
-      // MC, Prime and Hauler (American V8s): 2-way clutch packs
-      // (Traction-Lok / Eaton-like), the Prime on the slider.
-      {"MC_GT_transmission", open, {T::ClutchPack, 60, .3, .3}},
-      {"MC_GTLE_transmission", open, {T::ClutchPack, 80, .4, .4}},
-      {"MC_Prime_SuperDuty_transmission", open, {T::ClutchPack, 80, 0, 1, 0, true}},
-      {"SuperDuty_500_transmission", open, {T::ClutchPack, 60, .3, .3}},
-      {"SuperDuty_Extra_750_transmission", {T::ClutchPack, 60, .3, .3},
-       {T::ClutchPack, 60, .3, .3}},
   };
   const auto dot = class_name.rfind('.');
   const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
@@ -3978,11 +3968,11 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.asr_strength = rec.asr_strength;
   // Differentials (#506). A wheel's setDifferential (patched WheelRef) sets
   // its axle's, setCenterDifferential the centre's. Without them a stock
-  // transmission gives its real counterpart's unit (stock_diff; a centre
-  // extension the centre's and the rear's). Any other transmission's
-  // diff_lock (its tuning slider) gives what it always did: a 1.5-way clutch
-  // pack on the driven axles, preload 70 Nm and power / coast locking 2 /
-  // 0.8 times the lock (1: locked); the centre stays open.
+  // transmission gives its unit (stock_diff; a centre extension the
+  // centre's and the rear's). Any other transmission's diff_lock (its
+  // tuning slider) gives a 1.5-way clutch pack on the driven axles, preload
+  // 50 Nm, power / coast locking 1 / 0.5 times the lock (1: locked); the
+  // centre stays open.
   {
     const float lock = std::clamp(comp(chassis, "diff_lock"), 0.f, 1.f);
     const auto from_stock = [](const StockAxleDiff &spec, float lock) {
@@ -4020,10 +4010,12 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       } else if (lock >= 1.f) {
         diff.type = physics::Differential::Type::Locked;
       } else if (lock > 0.f) {
+        // A mod's box (#513): the slider's value is the clutch pack's
+        // locking under power, half of it on the coast (it was doubled).
         diff.type = physics::Differential::Type::ClutchPack;
-        diff.preload = 70.0 * lock;
-        diff.power = std::min(1.0, 2.0 * lock);
-        diff.coast = std::min(1.0, .8 * lock);
+        diff.preload = 50.0 * lock;
+        diff.power = lock;
+        diff.coast = .5 * lock;
       }
       drive.axle_differential[axle] = diff;
     }
