@@ -191,6 +191,9 @@ struct Record {
   // The stock transmission's and centre extension's differentials (#506,
   // stock_diff), found by dynamics_wheels; null for other parts.
   const struct StockDiff *stock_axle_diff = nullptr, *stock_center_diff = nullptr;
+  // The stock clutch's grip (#508): Clutch.maxF / 500 times the flywheel's
+  // surface_roughness, found by dynamics_wheels; 1 without them.
+  float clutch_grip = 1;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -3037,6 +3040,23 @@ void dynamics_wheels(Record &rec) {
   // The stock transmission and centre extension (#506), for their
   // differentials; parts only change while the car is parked.
   rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+  rec.clutch_grip = 1;
+  if (runtime && rec.state.object) {
+    float clutch = 1, flywheel = 1;
+    constexpr const char *kEngineParts = "java.game.parts.enginepart.slidingenginepart."
+                                         "reciprocatingenginepart.";
+    for (const auto &installed : part_installed_tree(rec.state.object)) {
+      if (runtime->tree_instance_of(installed.object, std::string(kEngineParts) + "Clutch")) {
+        const float force = comp(installed.object, "maxF");
+        if (force > 0) clutch = force / 500;
+      } else if (runtime->tree_instance_of(installed.object,
+                                           std::string(kEngineParts) + "Flywheel")) {
+        const float roughness = comp(installed.object, "surface_roughness");
+        if (roughness > 0) flywheel = roughness;
+      }
+    }
+    rec.clutch_grip = std::clamp(clutch * flywheel, .2f, 5.f);
+  }
   if (runtime && rec.state.object)
     for (const auto &installed : part_installed_tree(rec.state.object))
       if (const auto *spec = stock_diff(installed.object->class_name))
@@ -3976,7 +3996,22 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     // may recalculate or release the dyno session.
     drive.torque = dyno_torque_function(dyno, 0);
     drive.nitro_torque = dyno_torque_function(dyno, 1);
-    rec.nitro_input = std::isfinite(in.drive_nitro) ? std::clamp(in.drive_nitro, 0.f, 1.f) : 0.f;
+    // The clutch and the driveline (#508): DynoData.clutch_torque,
+    // driveline_stiffness and driveline_damping when a part sets them;
+    // otherwise a clutch good for 1.6 times the engine's peak torque
+    // (a typical road clutch's margin) times the stock clutch's and
+    // flywheel's grip, about 10 kNm/rad of windup at the driven wheels
+    // (half-shafts, propshaft and gearbox in series) and a damping ratio
+    // of 0.2, which settles the shuffle in two or three swings.
+    double peak = 0;
+    for (double r = drive.idle; r <= drive.limit; r += 250) peak = std::max(peak, drive.torque(r));
+    const float clutch_torque = comp(dyno, "clutch_torque");
+    const float stiffness = comp(dyno, "driveline_stiffness");
+    const float damping = comp(dyno, "driveline_damping");
+    drive.clutch_capacity = clutch_torque > 0 ? clutch_torque
+                                              : std::max(50.0, 1.6 * peak * rec.clutch_grip);
+    drive.driveline_stiffness = stiffness > 0 ? stiffness : 10000.0;
+    drive.driveline_damping = damping > 0 ? std::clamp(damping, .02f, 2.f) : .2;    rec.nitro_input = std::isfinite(in.drive_nitro) ? std::clamp(in.drive_nitro, 0.f, 1.f) : 0.f;
     rec.nitro_requested = controlled && controls && rec.nitro_input > .1f && rec.physics_released;
   } else {
     drive.torque = [](double) { return 0.0; };

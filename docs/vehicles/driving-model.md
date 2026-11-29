@@ -434,6 +434,19 @@ by class name), and any other transmission's `diff_lock` keeps the old
 1.5-way clutch pack with an open centre
 ([notes](notes.md#differential-types-506)).
 
+## Clutch and driveline (#508)
+
+The clutch passes the torque that keeps the engine and the driven wheels
+together, solved implicitly each step, up to its capacity, and slips beyond
+it (`DriveInput::clutch_capacity`, the pedal's bite, the auto clutch's
+engagement rpm as a torque limit). Between the clutch and the wheels a
+torsional spring and damper (`driveline_stiffness` at the wheels,
+`driveline_damping` as a ratio) winds up under load: a throttle step surges
+past the steady pull and rings at 2-4 Hz before settling (the shunt and
+shuffle). Zero capacity and stiffness keep the old rigid exchange. The host
+takes them from the patched `DynoData` or uses typical values
+([notes](notes.md#clutch-capacity-and-driveline-compliance-508)).
+
 ## Nitrous driving and exhaust (#303, #304)
 
 The Part chassis owns a native nitrous aggregate, separate from the script's

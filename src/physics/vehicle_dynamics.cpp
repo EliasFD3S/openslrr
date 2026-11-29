@@ -1580,43 +1580,87 @@ void VehicleDynamics::step_drive() {
   double drive_impulse = 0;
   if (weights > 0 && ratio != 0 && shift_time_ == 0 &&
       (engine_running || !drive.auto_clutch)) {
-    const double transmission =
-        weights * weights / square_weights;
+    // The clutch and the driveline (#508). `transmission` is the driven
+    // wheels' inertia seen at the shaft, `reflected` the same at the clutch.
+    // The torque a holding clutch passes this step is solved implicitly:
+    // with a driveline spring (stiffness k, damping c, wound up by phi at
+    // the clutch) it is k phi + (k dt + c) times the end-of-step speed
+    // difference; with no spring it is the impulse that evens the engine
+    // and the wheels in one step, the old rigid exchange (0.999 of it).
+    // The clutch then passes that torque up to its capacity and slips
+    // beyond it.
+    const double transmission = weights * weights / square_weights;
     const double reflected = transmission / (ratio * ratio);
-    const double mix = reflected / (drive.inertia + reflected);
-    const double mismatch = shaft * ratio - engine_omega;
+    const double inverse_mass = 1 / drive.inertia + 1 / reflected;
+    const double slip = engine_omega - shaft * ratio;
+    const bool compliant = drive.driveline_stiffness > 0;
+    const double stiffness = compliant ? drive.driveline_stiffness / (ratio * ratio) : 0;
+    const double damping =
+        compliant ? 2 * std::max(.01, drive.driveline_damping) *
+                        std::sqrt(stiffness / inverse_mass)
+                  : 0;
+    const double windup = driveline_windup_ * ratio;
     constexpr double exchange_rate = .9990000128746033;
-    const double closed_delta = mismatch * mix * exchange_rate;
-    double grip = drive.clutch;
+    const double gain = stiffness * dt_ + damping;
+    const double locked =
+        compliant ? (stiffness * windup + gain * slip) / (1 + gain * dt_ * inverse_mass)
+                  : exchange_rate * slip / (dt_ * inverse_mass);
+    // Capacity: the clutch's (Nm) times the pedal's bite, or without one
+    // the pedal's share of the locked torque (the old grip).
+    double capacity;
+    if (drive.clutch_capacity > 0) {
+      const double bite = std::clamp((drive.clutch - .15) / .7, 0.0, 1.0);
+      capacity = drive.clutch_capacity * bite * bite * (3 - 2 * bite);
+    } else {
+      capacity = std::abs(locked) * std::clamp(drive.clutch, 0.0, 1.0);
+    }
     const double stall_risk = std::clamp(
         (drive.idle * 1.5 -
          std::min(rpm, std::abs(shaft * ratio) * rpm_per_rad)) /
             std::max(1.0, drive.idle * .5),
         0.0, 1.0);
-    if (drive.auto_clutch && closed_delta < 0) {
+    if (drive.auto_clutch && locked > 0) {
+      // The auto clutch never lets the wheels pull the engine below its
+      // engagement rpm (raised for a launch in first or reverse).
       double engagement_rpm = drive.idle * .85;
       if (drive.automatic_shift && (gear == 1 || gear == 7) &&
           drive.brake < .05 && drive.handbrake < .05 && pedal > 0) {
         engagement_rpm = std::lerp(
             engagement_rpm, std::max(engagement_rpm, drive.limit * .4), pedal);
       }
-      grip = std::min(grip,
-                      std::max(0.0, engine_omega - engagement_rpm / rpm_per_rad) /
-                          -closed_delta);
+      capacity = std::min(capacity, std::max(0.0, engine_omega - engagement_rpm / rpm_per_rad) *
+                                        drive.inertia / dt_);
     }
     if (drive.auto_clutch && pedal <= .05) {
       const double low_speed = std::clamp((12 - kph) / 10, 0.0, 1.0);
-      grip *= 1 - stall_risk * low_speed;
+      capacity *= 1 - stall_risk * low_speed;
     }
-    grip *= 1 - braking_clutch_;
-    engine_omega = std::max(0.0, engine_omega + closed_delta * grip);
-    drive_impulse =
-        -mismatch * (1 - mix) * grip * exchange_rate / ratio * transmission;
+    capacity *= 1 - braking_clutch_;
+    const double torque = std::clamp(locked, -capacity, capacity);
+    clutch_slipping = std::abs(locked) > capacity + 1e-9;
+    if (compliant) {
+      if (!clutch_slipping) {
+        // The spring follows the two sides' end-of-step speeds.
+        driveline_windup_ = (windup + dt_ * (slip - torque * dt_ * inverse_mass)) / ratio;
+      } else {
+        // A slipping clutch passes its capacity: the spring carries that
+        // torque and relaxes toward it through its damper.
+        driveline_windup_ =
+            (windup + dt_ * torque / damping) / (1 + dt_ * stiffness / damping) / ratio;
+      }
+    }
+    engine_omega = std::max(0.0, engine_omega - torque * dt_ / drive.inertia);
+    drive_impulse = torque * ratio * dt_;
     for (size_t i = 0; i < wheels.size(); ++i)
       if (wheels[i].enabled)
         state[i].spin +=
             drive_impulse * drive.wheels[i].weight / (weights * spin_inertia(wheels[i]));
-  } else if (automatic_shift && engine_running) {
+  } else {
+    // Clutch open or no gear: the driveline unwinds.
+    clutch_slipping = false;
+    driveline_windup_ *= std::exp(-dt_ / .02);
+  }
+  if (automatic_shift && engine_running && !(weights > 0 && ratio != 0 && shift_time_ == 0)) {
     const double target =
         std::max(drive.idle, std::abs(road_shaft * ratio) * rpm_per_rad);
     engine_omega = std::lerp(engine_omega, target / rpm_per_rad,
@@ -2443,7 +2487,8 @@ void VehicleDynamics::reset_clock() {
 
 void VehicleDynamics::reset_drive() {
   engine_omega = previous_rpm_ = shift_time_ = 0;
-  starter_remaining_ = service_brake_ = crank_timer_ = 0;
+  starter_remaining_ = service_brake_ = crank_timer_ = driveline_windup_ = 0;
+  clutch_slipping = false;
   gear = previous_shift_ = 0;
   abs_.reset();
   asr_.reset();

@@ -87,6 +87,12 @@ public class DynoData extends Native
 	float	charger_belt_force	= 0;	// N, effective belt tension before slip (0 = no limit)
 	float	charger_pulley_radius	= 0;	// m, blower pulley
 	float	crank_pulley_diameter	= 0;	// mm, blower driver pulley on the crank (0 = none)
+	// OpenSLRR #508: the clutch and the driveline. A part's fillDynoData may set
+	// them; 0 lets the host use typical values (1.6 x the peak torque, 10000
+	// Nm/rad at the driven wheels, damping ratio 0.2).
+	float	clutch_torque		= 0;	// Nm the engaged clutch passes before it slips
+	float	driveline_stiffness	= 0;	// Nm per rad of windup at the driven wheels
+	float	driveline_damping	= 0;	// damping ratio of the driveline's windup
 	String	fuelType = "";
 	float	maxTorque		= 0;
 	float	maxHP			= 0;
@@ -225,6 +231,9 @@ public class DynoData extends Native
 		charger_belt_force	= 0.0;
 		charger_pulley_radius	= 0.0;
 		crank_pulley_diameter	= 0.0;
+		clutch_torque		= 0.0;
+		driveline_stiffness	= 0.0;
+		driveline_damping	= 0.0;
 
 		mixture_ratio	= 14.0;
 		mixture_H	= 1000000.0;

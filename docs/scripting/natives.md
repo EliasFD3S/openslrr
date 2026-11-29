@@ -562,6 +562,14 @@ transmission's `diff_lock` becomes a 1.5-way clutch pack, preload 70 Nm,
 power / coast 2 / 0.8 times the lock (1 locked), what the solver did before,
 with an open centre ([notes](../vehicles/notes.md#differential-types-506)).
 
+`DynoData.clutch_torque`, `driveline_stiffness`, `driveline_damping` (#508,
+patched `DynoData`, fields rather than natives): a part's `fillDynoData` may
+set the clutch's capacity (Nm), the driveline's torsional stiffness at the
+driven wheels (Nm/rad) and its damping ratio; `clear()` resets them to 0,
+which lets the host use 1.6 times the peak torque (times the stock
+`Clutch.maxF / 500` and `Flywheel.surface_roughness`), 10000 Nm/rad and 0.2
+([notes](../vehicles/notes.md#clutch-capacity-and-driveline-compliance-508)).
+
 ### Math functions (#463)
 
 The patched `system/Scripts/lang/Math.java` declares, besides the stock
