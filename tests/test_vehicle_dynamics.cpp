@@ -2381,6 +2381,44 @@ SLRR_TEST(a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body) {
   SLRR_REQUIRE(std::abs(soft_roll - linear_roll) < .03 * linear_roll);
 }
 
+SLRR_TEST(a_bump_stop_cushions_a_bottoming_wheel) {
+  // #502: the test saloon with 2 cm of bump travel left at every corner
+  // lands flat at 1 m/s (a 5 cm drop). Without a stop the wheels hit the
+  // limit and the tyres take the rest; a 2 cm stop of 150 N/mm (450 at full
+  // squash) catches them first: fewer steps at the limit and a smaller peak
+  // tyre load. The stop's force and rate follow k x (1 + x / L).
+  WheelConfig stop;
+  stop.minimum = .3, stop.bump_stop_length = .02, stop.bump_stop_rate = 80000;
+  SLRR_REQUIRE(bump_stop(stop, .33).force == 0 && bump_stop(stop, .32).force == 0);
+  SLRR_REQUIRE(std::abs(bump_stop(stop, .31).force - 80000 * .01 * 1.5) < 1e-6);
+  SLRR_REQUIRE(std::abs(bump_stop(stop, .30).rate - 240000) < 1e-6);
+  const auto run = [](bool cushioned) {
+    Car car;
+    for (auto& w : car.dynamics.wheels) {
+      w.minimum = .337;
+      if (cushioned) w.bump_stop_length = .02, w.bump_stop_rate = 150000;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.body.velocity.y = -1;
+    int bottomed = 0;
+    double peak = 0;
+    for (int k = 0; k < 240; ++k) {
+      car.dynamics.advance(1. / 240, flat_ground);
+      if (car.dynamics.state[0].length <= .337 + 1e-4) ++bottomed;
+      peak = std::max(peak, car.dynamics.state[0].force);
+    }
+    SLRR_REQUIRE(std::isfinite(peak) && car.up() > .99);
+    return std::pair{bottomed, peak};
+  };
+  const auto [hard_steps, hard_peak] = run(false);
+  const auto [soft_steps, soft_peak] = run(true);
+  std::printf("BUMPSTOP steps at the limit %d -> %d, peak tyre load %.0f -> %.0f N%c", hard_steps,
+              soft_steps, hard_peak, soft_peak, 10);
+  SLRR_REQUIRE(hard_steps > 0);
+  SLRR_REQUIRE(soft_steps < hard_steps);
+  SLRR_REQUIRE(soft_peak < hard_peak);
+}
+
 SLRR_TEST(a_migrating_roll_centre_drops_on_the_loaded_wheel) {
   // #496: the test saloon on swing arms in a steady left turn, its roll
   // centres 10 cm up, fixed or dropping 2 m per metre of bump (an instant
@@ -2563,6 +2601,7 @@ int main() {
       a_raised_roll_centre_takes_roll_moment_off_the_springs,
       a_live_axle_beam_shares_its_mass_and_winds_up_under_a_launch,
       a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body,
+      a_bump_stop_cushions_a_bottoming_wheel,
       a_migrating_roll_centre_drops_on_the_loaded_wheel,
       a_panhard_rod_pulls_the_axle_towards_its_body_end,
       a_lighter_wheel_spins_down_faster_under_the_same_brake,

@@ -138,6 +138,11 @@ struct WheelConfig {
   // the force bends down (digressive, high < 1) or up (progressive, > 1).
   // Bump and rebound each; high 1 is the linear damper.
   double bump_knee = .1, rebound_knee = .1, bump_high = 1, rebound_high = 1;
+  // Bump stop (#502): a progressive rubber stop over the last `length`
+  // metres of compression above `minimum`, rate N/m as it touches, rising
+  // to three times that at full squash. Zero length: none (the tyre and
+  // the rigid stop at `minimum` alone).
+  double bump_stop_length = 0, bump_stop_rate = 0;
   // CFG `type` mass. Zero keeps the massless ray. An arm length projects the
   // support onto the native hinge circle; the spring stays the 1-DOF element.
   double unsprung = 0, arm_length = 0;
@@ -358,6 +363,12 @@ struct DamperLine {
   double slope = 0, offset = 0;
 };
 DamperLine damper_line(const WheelConfig &wheel, double velocity);
+// The bump stop's push (N, extending) at a spring length and its rate
+// (N/m, per metre of compression) there (#502).
+struct BumpStop {
+  double force = 0, rate = 0;
+};
+BumpStop bump_stop(const WheelConfig &wheel, double length);
 inline double damper_force(const WheelConfig &wheel, double velocity) {
   const DamperLine line = damper_line(wheel, velocity);
   return -(line.slope * velocity + line.offset);

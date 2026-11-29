@@ -265,8 +265,18 @@ DamperLine damper_line(const WheelConfig &w, double speed) {
   return {high * c, (rebound ? 1.0 : -1.0) * (1.0 - high) * c * knee};
 }
 
+BumpStop bump_stop(const WheelConfig &w, double length) {
+  // F = k x (1 + x / L) over the stop's L: k as it touches, 3 k at full
+  // squash, k L 2 of force there.
+  if (w.bump_stop_length <= 0 || w.bump_stop_rate <= 0) return {};
+  const double x = std::clamp(w.minimum + w.bump_stop_length - length, 0.0, w.bump_stop_length);
+  const double k = w.bump_stop_rate, l = w.bump_stop_length;
+  return {k * x * (1 + x / l), x > 0 ? k * (1 + 2 * x / l) : 0.0};
+}
+
 double suspension_force(double length, double speed, const WheelConfig &w) {
-  return spring_damper(length, speed, w.rest, w.maximum, w.spring, damper_force(w, speed));
+  return spring_damper(length, speed, w.rest, w.maximum, w.spring, damper_force(w, speed)) +
+         bump_stop(w, length).force;
 }
 
 namespace {
@@ -780,6 +790,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     // 7 % of grip in the Lab.
     const double gravity = 0;
     const double spring = s.length < w.rest ? w.spring : 0;
+    const BumpStop stop = bump_stop(w, l0);
     // Solve m (v1 - v0) / dt = suspension(l1, v1) - tyre(l1, v1) g + m gravity
     // with l1 = l0 + dt v1, the tyre active only while it penetrates. The
     // damper is linear in each of its four pieces (#502: bump and rebound,
@@ -792,9 +803,11 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     const double low[4] = {-inf, -bump_knee, 0, rebound_knee};
     const double high[4] = {-bump_knee, 0, rebound_knee, inf};
     const auto solve = [&](bool tyre) {
-      double lhs = m / dt + spring * dt;
+      // The bump stop (#502) linearised about this step's start, like the spring.
+      double lhs = m / dt + spring * dt + stop.rate * dt;
       // The arms' push (#469) acts with the spring between body and wheel.
-      double rhs = m * v0 / dt + spring * (w.rest - l0) + m * gravity + s.jacking + s.axle_coupling;
+      double rhs = m * v0 / dt + spring * (w.rest - l0) + stop.force + m * gravity + s.jacking +
+                   s.axle_coupling;
       if (tyre) {
         lhs += g * (tyre_rate * g * dt + kTyreDamping * g);
         rhs -= g * (tyre_rate * (p0 + body_rate * dt) + kTyreDamping * body_rate);

@@ -2984,26 +2984,49 @@ Fix (OpenSLRR):
   past 0.13 m/s in rebound; oil (twin-tube) 0.6 / 0.7 past 0.15 / 0.18 m/s;
   gas-oil 0.4 / 0.5 past 0.10 / 0.13 m/s. Typical road and sport valving,
   not data from the game. The inline traffic wheel stays linear.
+- An overload in absolute values for mods,
+  `setDampingCurve(slowBump, fastBump, kneeBump, slowRebound, fastRebound,
+  kneeRebound)`, N/(m/s) and m/s: it sets the slow slopes as the
+  `setDamping` coefficients and the fast ones as their ratio.
+- Bump stop: `WheelConfig::bump_stop_length` / `bump_stop_rate` and
+  `bump_stop`, a progressive rubber stop over the last centimetres above
+  `minimum`, force k x (1 + x / L) (k as it touches, 3 k fully squashed).
+  It adds to the spring and damper in `suspension_force`, so every support
+  path feels it, and `solve_linked` linearises it about the step's start
+  like the spring. Set by the new `WheelRef.setBumpStop(length m, rate
+  N/mm)`; without it there is none, as before (the tyre takes a bottomed
+  wheel, then the rigid stop).
 
 Validation:
 
 - Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
   `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
-- `vehicle_dynamics` 86/86 with a new test: on 4000 N s/m dampers, the
+- `vehicle_dynamics` with a new test: on 4000 N s/m dampers, the
   curve's values and continuity at the knee; at 15 m/s over a 5 cm, 20 cm
   kerb under the left track, the body's largest vertical acceleration 5.20
   m/s^2 linear against 3.87 digressive (the wheel moves faster, 1.50 / 1.98
   m/s); a slow steering ramp rolls the body 1.351 / 1.356 deg. At 120 Hz
   (`SLRR_VEHICLE_PHYSICS_HZ=120`) the same test passes (8.36 / 5.66 m/s^2,
   1.470 / 1.470 deg); the two other failures there are on main too.
-  `missing_support` 17/17, `physics_tick_rate` 9/9.
+  A second test lands the test saloon flat at 1 m/s with 2 cm of bump
+  travel left: no stop, 36 steps (of 240 at 240 Hz) at the rigid limit and
+  an 11310 N peak tyre load; a 2 cm, 150 N/mm stop, none and 8953 N (20 /
+  0 steps, 10294 / 8345 N at 120 Hz). On a 13 ms kerb strike a stop
+  matters little: it is for sustained compressions (landings, big dips).
+  `vehicle_dynamics` 87/87, `missing_support` 17/17, `physics_tick_rate`
+  9/9.
 - Tsukuba bench (CoupeSport 0x6, temporary env switch to force the linear
   damper): fallback read 3300 N s/m with knees 0.10 / 0.13 m/s and slopes
   0.45 / 0.55; 9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s with both dampers
-  (the bench's straight is smooth), no missing method.
+  (the bench's straight is smooth), no missing method; the same with the
+  bump stop code (no stock part sets one).
+- Not exercised in game: the two new natives from a script (no part calls
+  them yet); their dispatch follows `setDamping`'s overloads.
 - Not checked: the feel on kerbs and over bumps in game, Mark's wheel.
 
 Limitations: the knees and slopes are typical values, one set per shock
 type, not per car; no stock or patched part calls `setDampingCurve`, and the
-stock tuning menu cannot change the curve; no blow-off or hysteresis, and
-the damper has no temperature fade.
+stock tuning menu cannot change the curve or the stop; no blow-off or
+hysteresis, and the damper has no temperature fade; the stop has no
+typical default and no rebound loss of its own (its energy returns, the
+damper takes it).

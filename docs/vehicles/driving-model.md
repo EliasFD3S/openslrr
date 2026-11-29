@@ -183,7 +183,9 @@ The dampers are digressive (#502,
 and a fraction of that slope past it, from `WheelRef.setDampingCurve` or a
 typical valving for the shock's type. Body roll and pitch stay below the
 knees; kerbs and bumps run past them. The quarter-car solve stays implicit,
-taking the one piece of the curve that holds its own root.
+taking the one piece of the curve that holds its own root. A scripted
+progressive bump stop (`WheelRef.setBumpStop`, `bump_stop`) pushes over the
+last centimetres of compression, linearised in that solve like the spring.
 Wheel YPR and the existing arm/hub kinematics still affect contact geometry.
 Anti-roll bars are an optional host approximation, deliberately enabling a
 stock feature whose Java commands and catalog branch were dormant. The patched

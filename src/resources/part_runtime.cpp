@@ -80,6 +80,9 @@ struct WheelPhys {
   // the slope past them as a fraction of setDamping's; no curve when not set.
   bool has_damping_curve = false;
   float damp_knee_bound = 0, damp_high_bound = 1, damp_knee_rebound = 0, damp_high_rebound = 1;
+  // setBumpStop (patched WheelRef, #502): the stop's length (m) and its
+  // rate as it touches (N/mm); 0 none.
+  float bump_stop_length = 0, bump_stop_rate = 0;
   float rest = 0, min_len = 0, max_len = 0;
   float ic[6]{};
   // Raw setInstantCenter arguments: offsets from the wheel centre. 10000 is
@@ -1861,6 +1864,7 @@ void refresh_chassis(Object *chassis) {
     wheel.force = wheel.rest = wheel.min_len = wheel.max_len = 0.f;
     wheel.damp_bound = wheel.damp_rebound = 0.f;
     wheel.has_damping_curve = false;
+    wheel.bump_stop_length = wheel.bump_stop_rate = 0.f;
   }
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
@@ -3110,6 +3114,9 @@ void dynamics_wheels(Record &rec) {
     // past 0.13 m/s in rebound; an oil twin-tube less (0.6 / 0.7 past 0.15 /
     // 0.18 m/s), a gas-oil one more (0.4 / 0.5). Body motions stay below the
     // knees, so the stock coefficient keeps controlling roll and pitch.
+    // Bump stop (#502): WheelRef.setBumpStop, or none.
+    cfg.bump_stop_length = live.bump_stop_length;
+    cfg.bump_stop_rate = live.bump_stop_rate * 1000.0;
     if (live.has_damping_curve) {
       cfg.bump_knee = live.damp_knee_bound;
       cfg.bump_high = live.damp_high_bound;
@@ -10371,6 +10378,38 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       w.damp_high_bound = std::clamp(high_bound, .05f, 2.f);
       w.damp_knee_rebound = std::clamp(knee_rebound, .01f, 1.f);
       w.damp_high_rebound = std::clamp(high_rebound, .05f, 2.f);
+    });
+  });
+  // The same in absolute values (#502): slow and fast slopes in N/(m/s) and
+  // the knee in m/s, bump then rebound. It sets setDamping's coefficients
+  // to the slow slopes, so call it after setDamping (or alone).
+  wheel("setDampingCurve", "(FFFFFF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      float v[6];
+      for (int i = 0; i < 6; ++i) {
+        v[i] = scalar(a, i, 0);
+        if (!std::isfinite(v[i])) return;
+      }
+      const float slow_bound = std::clamp(v[0], 1.f, 1e6f), slow_rebound = std::clamp(v[3], 1.f, 1e6f);
+      w.damp_bound = slow_bound;
+      w.damp_rebound = slow_rebound;
+      w.has_damping_curve = true;
+      w.damp_high_bound = std::clamp(std::max(0.f, v[1]) / slow_bound, .05f, 2.f);
+      w.damp_knee_bound = std::clamp(v[2], .01f, 1.f);
+      w.damp_high_rebound = std::clamp(std::max(0.f, v[4]) / slow_rebound, .05f, 2.f);
+      w.damp_knee_rebound = std::clamp(v[5], .01f, 1.f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#502): a progressive
+  // bump stop over the last `length` metres of compression (0 to 0.1, 0
+  // none), `rate` N/mm as it touches (0 to 1000), three times that at full
+  // squash.
+  wheel("setBumpStop", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float length = scalar(a, 0, 0), rate = scalar(a, 1, 0);
+      if (!std::isfinite(length) || !std::isfinite(rate)) return;
+      w.bump_stop_length = std::clamp(length, 0.f, .1f);
+      w.bump_stop_rate = std::clamp(rate, 0.f, 1000.f);
     });
   });
   wheel("setRestLen", "(F)V", [put](Object *s, const std::vector<Value> &a) {

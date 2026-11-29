@@ -518,7 +518,7 @@ The patched `Tyre` sends 0.75 of its lateral length for a drag radial and 0
 for the other compounds; with 0, half the lateral length of
 `setRelaxation` ([notes](../vehicles/notes.md#longitudinal-tyre-relaxation-498)).
 
-### Damper curve (#502)
+### Damper curve and bump stop (#502)
 
 `WheelRef.setDampingCurve(kneeBump, highBump, kneeRebound, highRebound)`,
 declared by the patched `parts/scripts/src/WheelRef.java`: the damper's knee
@@ -531,6 +531,19 @@ without it the host uses the corner's `ShockAbsorber.whats_inside`: gas 0.10
 / 0.45 bump and 0.13 / 0.55 rebound (every stock shock), oil 0.15 / 0.6 and
 0.18 / 0.7, gas-oil 0.10 / 0.4 and 0.13 / 0.5
 ([notes](../vehicles/notes.md#nonlinear-dampers-502)).
+
+`WheelRef.setDampingCurve(slowBump, fastBump, kneeBump, slowRebound,
+fastRebound, kneeRebound)` is the same in absolute values: slow and fast
+slopes in N/(m/s), knees in m/s. It also sets the `setDamping` coefficients
+to the slow slopes, so a mod's shock calls it after `setDamping` or alone;
+the fast slope is clamped to 0.05 to 2 times the slow one.
+
+`WheelRef.setBumpStop(length, rate)`: a progressive bump stop over the last
+`length` metres of compression above the minimum length (0 to 0.1, 0 none),
+`rate` N/mm as it touches (0 to 1000), three times that fully squashed
+(force k x (1 + x / length)). Cleared on every `updatevariables` pass like
+the damping; no stock part calls it, and without it there is none (the
+tyre takes a bottomed wheel, as before).
 
 ### Math functions (#463)
 
