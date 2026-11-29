@@ -131,7 +131,9 @@ public class Tyre extends ReciprocatingRGearPart
 			// 345): a wider tyre carries more load (loadcap), so it loses less
 			// grip to load sensitivity.
 			// OpenSLRR (#510, Mark's test): 10 % more grip and a wider spread
-			// between the compounds (was 1.00 / 1.10 / 1.30 / 1.05).
+			// between the compounds (was 1.00 / 1.10 / 1.30 / 1.05). #519: the
+			// soft racing compound is a slick's 1.65 (was 1.45): the GT III's
+			// 416 Nm overpowered its rear tyres.
 			float mu = 1.10;
 			float crr = 0.010;
 			float carcass = 0.95;
@@ -142,7 +144,7 @@ public class Tyre extends ReciprocatingRGearPart
 			} else
 			if (compound == tcSUPERSPORT)
 			{
-				mu = 1.45; crr = 0.013; carcass = 1.15;
+				mu = 1.65; crr = 0.013; carcass = 1.15;
 			} else
 			if (compound == tcDRAGRADIAL)
 			{

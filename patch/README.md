@@ -433,8 +433,8 @@ width alone added 32 % between a 195 and a 345; low-profile tyres sat at the
 stiffness clamp of 40; rolling resistance was 0.004. Now:
 
 - peak friction per compound, warm, at the nominal load: street 1.10, sport
-  1.25, soft racing 1.45, drag radial 1.15 sideways and 1.55 lengthwise
-  (#510; was 1.00 / 1.10 / 1.30 / 1.05 and 1.42);
+  1.25, soft racing 1.65 (a slick's, #519), drag radial 1.15 sideways and
+  1.55 lengthwise (#510; was 1.00 / 1.10 / 1.30 / 1.05 and 1.42);
 - nominal load 4000 N x width / 205 mm (x pressure^0.25): a wider tyre loses
   less grip to load sensitivity instead of having more friction;
 - cornering stiffness 17.68 x (0.45 / aspect ratio)^0.25 x carcass (street

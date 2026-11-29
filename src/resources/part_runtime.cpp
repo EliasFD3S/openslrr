@@ -2982,6 +2982,9 @@ struct StockAxleDiff {
   physics::Differential::Type type = physics::Differential::Type::Open;
   double preload = 0, power = 0, coast = 0, viscous = 0;
   bool slider = false;
+  // A race box's slider spans race locking (#519): power = base + (1 -
+  // base) x slider.
+  double base = 0;
 };
 struct StockDiff {
   const char *transmission;
@@ -2994,6 +2997,12 @@ const StockDiff *stock_diff(const std::string &class_name) {
   // A 1.5-way clutch pack on the slider, with its preload (Nm).
   constexpr auto slider = [](double preload) {
     return StockAxleDiff{T::ClutchPack, preload, 0, .5, 0, true};
+  };
+  // The race boxes' (#519, Mark: the GT III, a full-grip GT car, spun its
+  // wheels): their slider's default is its minimum (the RaceMan6's 0.10),
+  // which left the pack nearly open; it now spans 0.35 to 1 under power.
+  constexpr auto race = [](double preload) {
+    return StockAxleDiff{T::ClutchPack, preload, 0, .5, 0, true, .35};
   };
   static const StockDiff table[] = {
       // Street boxes: open.
@@ -3011,8 +3020,8 @@ const StockDiff *stock_diff(const std::string &class_name) {
       {"SuperDuty_500_transmission", open, open},
       {"SuperDuty_Extra_750_transmission", open, open},
       // Race and sport boxes: the slider's clutch pack.
-      {"Baiern_Devils_RaceMan6_transmission", open, slider(80)},
-      {"Emer_MotorSport_GT2_transmission", open, slider(100)},
+      {"Baiern_Devils_RaceMan6_transmission", open, race(80)},
+      {"Emer_MotorSport_GT2_transmission", open, race(100)},
       {"Einvagen_PerPro_GTA_transmission", slider(30), open},
       {"MC_Prime_SuperDuty_transmission", open, slider(60)},
       {"Faktun_Group_Tran6_transmission", open, slider(40)},
@@ -3991,8 +4000,9 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       physics::Differential out;
       out.type = spec.type;
       out.preload = spec.preload;
-      out.power = spec.slider ? lock : spec.power;
-      out.coast = spec.slider ? lock * spec.coast : spec.coast;
+      const double slid = spec.base + (1 - spec.base) * lock;
+      out.power = spec.slider ? slid : spec.power;
+      out.coast = spec.slider ? slid * spec.coast : spec.coast;
       out.viscous = spec.viscous;
       return out;
     };
