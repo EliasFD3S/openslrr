@@ -3540,3 +3540,34 @@ it still spun. Not checked in game.
 
 Limitations: the GT III's gearing (a very long 1st) and power-to-weight are
 the stock data; every car on soft racing tyres gains the same grip.
+
+## ABS on dry tarmac (#522)
+
+Request (Elias): after #510, ABS on dry tarmac barely beats locked wheels.
+
+Cause: from 100 km/h the test saloon stopped in 37.75 m with ABS and 38.45
+m locked. The test tyre (205, 3500 N, 20 m/s) peaks at 16 % slip (3988 N)
+and still made 3647 N locked, 0.91 of the peak: #510's slide share keeps
+0.84 at an infinite slip, and a locked wheel is only some six times past
+the peak. A real tyre locked on dry tarmac keeps about 0.75-0.85, as rubber
+grips less the faster it slides; the best constant pressure without
+locking (a scan of brake torques) did no better than the ABS, so the
+modulator was not the limit.
+
+Fix (OpenSLRR, `tire_forces`): both forces fall with the patch's sliding
+speed (the slip speed and the lateral sliding speed combined), nothing up
+to 2 m/s, then linearly to 12 % less at 22 m/s and beyond
+(`kSlideSpeedLoss`). The curve then gives 3917 N at 20 % slip, 3568 N at 50
+% and 3253 N locked (0.82 of the 3962 N peak). A drift at 20 deg and 80
+km/h (8 m/s sideways) loses about 3 %; the pinned 5.7 deg sample (2 m/s)
+does not change.
+
+Validation: `vehicle_dynamics` 92/92: the ABS test now requires a 2 m gain
+(37.89 m with ABS, 42.07 m locked: 10 % shorter); the sliction test allows
+the full loss on its 116 m/s slide; the other printed figures move by less
+than 3 %. `slrr_host` Release; Tsukuba bench (launch, no braking)
+unchanged: CoupeSport 9.30 / 36.88 / 75.41 km/h, GT III 22.37 / 74.97 /
+134.27 at 1 / 3 / 6 s. Not run: `physics_tick_rate`. Not checked in game.
+
+Limitations: the loss does not depend on the compound, the temperature or
+the surface; the ABS modulator is unchanged.
