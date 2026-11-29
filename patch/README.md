@@ -4,6 +4,20 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 **Options** (main menu and in-game menu) opens a full-screen screen built on `java.render.osdx` ([docs/ui/osd-v2.md](../docs/ui/osd-v2.md)): Video, Graphics, Sound, Controls (live axis meters, gamma, dead zones, steering speed sensitivity, force feedback), Devices (connected controllers, battery, rumble test, axis calibration) and Game tabs, an info panel that explains the setting under the pointer, and a notification when a preset is applied. Key redefinition, axes and the control files open the classic pages. The classic pages below are still in `OptionsDialog`. The **Video Options** menu applies the resolution and the Enhanced settings in game. A **Preset** choice (Low, Medium, High, Ultra) sets them all at once; changing one setting afterwards shows Custom. **Advanced** opens a second page: VSync, prop detail, fog, car lights, headlight shadows, street lamps, view distance (500–3,000 m, 3 km by default), the number of street lamps that cast shadows and the tyre smoke density (0–400 % of the default, also in **Graphics → World**). **Advanced Game Options** has the pedestrian density slider again (0.5–1.5; an old saved value below 0.5 returns to 1.5). The scenery shadow map and the vehicle shadow map each use a resolution of 2048 × 2048. **Ctrl+F12 → Renderer** also sets how many reflection faces are computed per frame.
 
+## Ignition and starter (#504)
+
+Copy `system`, `sl` and `sound`: the patched `system/Scripts/io/ControlSet.class`
+adds two car controls, IGNITION (a toggle, I by default) and STARTER (held,
+E by default), with a primary and a secondary binding per device class, and
+`sl/Scripts/game/OsdxOptions.class` shows them in Options -> Controls -> CAR
+CONTROLS. A saved control file keeps working and gets the default keys. The
+player's car now starts with the ignition off: turn the ignition on, then hold
+the starter until the engine catches (about a second). Opponents, traffic and
+scripted drivers start by themselves as before. `sound/wav/engine/ignition_key.wav`
+is the key click (a synthesized sound, `scripts/gen_ignition_key_sound.py`);
+replace it with a recording if you like. The starter plays the stock
+`engine/ignition.wav` the chassis already names (`SFX_ignition`).
+
 ## Scripts use the Math functions (#465)
 
 Copy `sl`, `MW_Mod` and `parts` with `system/Scripts/lang/Math.class`: the

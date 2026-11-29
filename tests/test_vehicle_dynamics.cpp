@@ -2586,6 +2586,8 @@ SLRR_TEST(the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks) {
   Car car;
   auto& drive = car.dynamics.drive;
   drive.starter = 25;
+  drive.crank_rpm = 250;
+  drive.crank_time = .9;
   drive.auto_start = drive.ignition = false;
   car.dynamics.engine_running = false;
   car.dynamics.engine_omega = 0;
@@ -2597,10 +2599,14 @@ SLRR_TEST(the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks) {
   // The starter turns the engine, which never fires without the ignition.
   drive.cranking = true;
   car.run(2, 0, 1, 0);
-  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() > 150);
-  // With the ignition on it fires and idles once the starter is released.
+  // It turns at the starter's speed, below the firing rpm.
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() > 120 && rpm() < 250);
+  // With the ignition on it catches after crank_time of cranking, then
+  // idles once the starter is released.
   drive.ignition = true;
-  car.run(1, 0, 1, 0);
+  car.run(.6, 0, 1, 0);
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() < 250);
+  car.run(.6, 0, 1, 0);
   SLRR_REQUIRE(car.dynamics.engine_running);
   drive.cranking = false;
   car.run(2, 0, 1, 0);

@@ -1423,6 +1423,18 @@ void VehicleDynamics::step_drive() {
       (drive.cranking || (drive.auto_start && (accelerator || starter_remaining_ > 0)));
   starter_remaining_ = std::max(0.0, starter_remaining_ - dt_);
   starter_turning = starting;
+  // The starter's torque falls with its speed (#504), so it turns the
+  // engine at about crank_rpm. With the ignition on the cylinders catch
+  // after crank_time of cranking: combustion then runs at full strength
+  // from cranking speed and pulls the engine up to the firing rpm.
+  const double crank_limit =
+      drive.crank_rpm > 0 ? std::clamp(1 - rpm / drive.crank_rpm, 0.0, 1.0) : 1.0;
+  if (starting && drive.ignition && rpm > .3 * drive.crank_rpm)
+    crank_timer_ += dt_;
+  else if (!starting)
+    crank_timer_ = 0;
+  const bool catching = starting && drive.ignition && drive.crank_time > 0 &&
+                        crank_timer_ >= drive.crank_time;
   service_brake_ = std::lerp(service_brake_, drive.brake,
                              -std::expm1(-dt_ / .08));
   const double friction = engine_friction_torque(rpm);
@@ -1497,7 +1509,7 @@ void VehicleDynamics::step_drive() {
       braking_clutch_, braking_target,
       -std::expm1(-dt_ / (braking_target > braking_clutch_ ? .04 : .25)));
   double combustion_torque = 0;
-  if (engine_running && rpm < drive.limit && !automatic_shift) {
+  if ((engine_running || catching) && rpm < drive.limit && !automatic_shift) {
     const double limiter = engine_limit_fraction();
     // Dyno banks are net torque: recover indicated torque before scaling.
     double torque = (drive.torque(rpm) + friction) * gas * limiter;
@@ -1506,7 +1518,7 @@ void VehicleDynamics::step_drive() {
     if (drive.nitro > 0 && drive.nitro_torque)
       torque = std::lerp(torque, drive.nitro_torque(rpm) + friction,
                          std::clamp(drive.nitro, 0.0, 1.0) * limiter);
-    combustion_torque = (torque + idle_torque * limiter) * combustion;
+    combustion_torque = (torque + idle_torque * limiter) * (catching ? 1.0 : combustion);
   }
   previous_rpm_ = rpm;
   // The dyno supplies net WOT torque. Recover its indicated contribution
@@ -1516,7 +1528,7 @@ void VehicleDynamics::step_drive() {
   // With the ignition off (#504) the pumping and compression losses stay
   // whatever the pedal: an open throttle no longer lets a dead engine spin
   // on with nothing but the small friction term to slow it.
-  const double net = combustion_torque + (starting ? 4 * drive.starter : 0) -
+  const double net = combustion_torque + (starting ? 4 * drive.starter * crank_limit : 0) -
                      friction - pumping * (drive.ignition ? 1 - gas : 1);
   engine_omega = std::max(0.0, engine_omega + net * dt_ / drive.inertia);
 
@@ -2370,7 +2382,7 @@ void VehicleDynamics::reset_clock() {
 
 void VehicleDynamics::reset_drive() {
   engine_omega = previous_rpm_ = shift_time_ = 0;
-  starter_remaining_ = service_brake_ = 0;
+  starter_remaining_ = service_brake_ = crank_timer_ = 0;
   gear = previous_shift_ = 0;
   abs_.reset();
   asr_.reset();

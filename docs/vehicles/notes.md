@@ -3076,6 +3076,26 @@ Fix (OpenSLRR):
   200) up to 1.4; it stops when the engine fires or the key is released.
   The stock scripts declare both fields but never used them; the bench
   resolved the chassis' id to that file.
+- Cranking time (Elias's test: the engine fired after about 0.1 s, the
+  starter was barely heard): `DriveInput::crank_rpm` and `crank_time`. The
+  starter's torque falls linearly to zero at `crank_rpm`, so it turns the
+  engine at about 200 rpm instead of spinning it to the firing rpm; with
+  the ignition on, after `crank_time` s of cranking above 30 % of
+  `crank_rpm` the cylinders catch: combustion runs at full strength from
+  cranking speed and pulls the engine up to the firing rpm (the
+  `combustion` ramp alone gives too little torque at 250 rpm). Releasing
+  the starter before that resets the count. The host sets 250 rpm and 1 s
+  for the player's car (typical warm start values); 0 (kernel default,
+  driverless cars, the bench) keeps the instant start.
+- Key sound: each IGNITION press, and an `engine` command that changes the
+  ignition, plays `sound/wav/engine/ignition_key.wav`, a synthesized key
+  click (slide, then two detent clicks; `scripts/gen_ignition_key_sound.py`)
+  shipped in `patch/sound`. The stock sounds have no key sound.
+- Engine sound when switched off: `update_engine_audio` stopped the engine
+  and exhaust loops the moment the engine stopped running. They now go on
+  while the engine spins down (above 100 rpm, not while the starter turns),
+  at half gain times rpm / idle and with the exhaust at its closed-throttle
+  level, so the sound winds down with the engine.
 
 Validation:
 
@@ -3086,17 +3106,21 @@ Validation:
   not inlined into other classes).
 - `vehicle_dynamics` 88/88 with a new test on the test saloon: the
   accelerator alone no longer cranks; the starter turns the engine with the
-  ignition off without firing it; with the ignition on it fires and idles
-  once the starter is released; switching the ignition off stops it at
+  ignition off without firing it (at 120-250 rpm with a 250 rpm starter);
+  with the ignition on it has not fired after 0.6 s of cranking, has after
+  1.2 s (`crank_time` 0.9 s), and idles once the starter is released;
+  switching the ignition off stops it at
   full throttle; auto start still cranks on the accelerator.
 - Tsukuba bench (CoupeSport 0x6): the benchmark drive starts by itself,
   9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s, the same as #502.
 - Not checked in game: the IGNITION and STARTER keys, the CAR CONTROLS
   page with its two new rows (layout and capture), the `engine` command
-  from a script, the starter sound by ear.
+  from a script; the starter, key and spin-down sounds by ear.
 
 Limitations: the classic Options screen does not show the two controls
 (like the pad and wheel slots); no dashboard lamp; the
-starter has no duty limit or battery; scripts that expect the player's
+starter has no duty limit or battery, and the cranking time does not depend
+on the engine's temperature or the part (a typical 1 s for every car); the
+key sound is synthesized, not a recording; scripts that expect the player's
 car to be running (a race start, a test drive) do not start it, the player
 does.

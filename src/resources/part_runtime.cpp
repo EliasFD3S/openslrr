@@ -2231,6 +2231,10 @@ static void apply_driving_options(Record& rec) {
   rec.driving_options_revision = host_driving_options_revision();
 }
 
+namespace {
+void play_ignition_key();
+} // namespace
+
 bool part_command(Object *part, const std::string &command) {
   if (Object* body = as_part(part)) part = body;
   else part = canonical(part);
@@ -2359,7 +2363,10 @@ bool part_command(Object *part, const std::string &command) {
       if (mode == modes[i] || mode == std::to_string(i)) index = i;
     if (index < 0) return false;
     rec->engine_auto = index == 4;
-    if (index != 2) rec->ignition = index != 0;
+    if (index != 2 && rec->ignition != (index != 0)) {
+      rec->ignition = index != 0;
+      if (index != 4) play_ignition_key();
+    }
     // A crank lasts until the engine fires, at most 3 s.
     rec->starter_command = index == 2 || index == 3 ? 3.0 : 0.0;
     return true;
@@ -3707,6 +3714,17 @@ struct DriveRefresh {
   bool autonomous = false, controls = false;
   float ai_steer = 0;
 };
+// The ignition key turned (#504): sound/wav/engine/ignition_key.wav, a
+// synthesized key click shipped with the patch (scripts/
+// gen_ignition_key_sound.py); a mod or a recording can replace the file.
+void play_ignition_key() {
+  if (!index) return;
+  const auto path = std::filesystem::path(index->game_root()) / "sound" / "wav" / "engine" /
+                    "ignition_key.wav";
+  std::error_code error;
+  if (std::filesystem::exists(path, error)) host_sfx_play_file(path.string());
+}
+
 DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   DriveRefresh refresh;
   // Chassis.updatevariables leaves C_drag (fully_stripped_drag less the
@@ -3834,11 +3852,19 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     rec.ignition_down = false;
   } else {
     const bool key = controls && in.drive_ignition;
-    if (key && !rec.ignition_down) rec.ignition = !rec.ignition;
+    if (key && !rec.ignition_down) {
+      rec.ignition = !rec.ignition;
+      play_ignition_key();
+    }
     rec.ignition_down = key;
   }
   drive.ignition = rec.ignition;
   drive.auto_start = engine_auto;
+  // The player's starter turns the engine at about 250 rpm and the engine
+  // catches after a second of cranking, a typical warm start; the old
+  // drivers keep the instant start.
+  drive.crank_rpm = engine_auto ? 0 : 250;
+  drive.crank_time = engine_auto ? 0 : 1;
   drive.cranking = rec.starter_command > 0 || (!engine_auto && controls && in.drive_starter);
   rec.starter_command = rec.dynamics.engine_running
                             ? 0
@@ -4030,6 +4056,14 @@ void update_engine_audio(Record &rec, bool active) {
     host_sfx_stop(rec.starter_voice);
     rec.starter_voice = 0;
   }
+  // Switched off (#504), the engine is heard spinning down, quieter without
+  // combustion, instead of the loops stopping at once.
+  const bool spinning = !active && !rec.dynamics.starter_turning && rec.dynamics.drive.torque &&
+                        rpm > 100;
+  const float fading =
+      active ? 1.f
+             : .5f * std::clamp(rpm / static_cast<float>(std::max(400.0, rec.dynamics.drive.idle)),
+                                0.f, 1.f);
   for (size_t i : {0u, 2u}) {
     const auto table = sfx_items.find(rec.sfx[i]);
     if (table == sfx_items.end()) continue;
@@ -4037,7 +4071,7 @@ void update_engine_audio(Record &rec, bool active) {
     for (size_t j = 0; j < items.size(); ++j) {
       auto &item = items[j];
       float gain = 0;
-      if (active && rpm >= item.pmin && rpm <= item.pmax) {
+      if ((active || spinning) && rpm >= item.pmin && rpm <= item.pmax) {
         const float t = (rpm - item.pmin) / (item.pmax - item.pmin);
         gain = std::lerp(item.vmin, item.vmax, t);
         if (j > 0 && items[j - 1].pmax > item.pmin)
@@ -4046,7 +4080,8 @@ void update_engine_audio(Record &rec, bool active) {
           gain *= std::clamp((item.pmax - rpm) / (item.pmax - items[j + 1].pmin), 0.f, 1.f);
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
-                            static_cast<float>(rec.dynamics.drive.throttle));
+                            active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
+        gain *= fading;
       }
       if (gain > .001f) {
         const float pitch = std::clamp(rpm / item.pitch, .58f, 3.f);

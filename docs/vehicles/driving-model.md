@@ -364,7 +364,10 @@ and the `engine auto` command. The player's car starts with the ignition off
 and uses the IGNITION (toggle) and STARTER (held) car controls. With the
 ignition off the pumping loss applies whatever the pedal, so a dead engine
 spins down in about a second at road-car inertia. While the starter turns
-the engine the chassis' `SFX_ignition` loops (`starter_turning`).
+the engine the chassis' `SFX_ignition` loops (`starter_turning`). The
+starter's torque falls to zero at `crank_rpm`; with `crank_time` set the
+engine catches only after that long cranking with the ignition on (the
+player's car: 250 rpm, 1 s; 0 keeps the instant start).
 These loss curves are empirical, not a new manifold or combustion calibration.
 Stock outputs intentionally change under the issue owner's physical-consistency
 direction; see [the investigation](physics-tick.md).
