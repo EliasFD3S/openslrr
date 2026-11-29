@@ -130,23 +130,25 @@ public class Tyre extends ReciprocatingRGearPart
 			// longer multiplies the friction (it added 32 % between a 195 and a
 			// 345): a wider tyre carries more load (loadcap), so it loses less
 			// grip to load sensitivity.
-			float mu = 1.00;
+			// OpenSLRR (#510, Mark's test): 10 % more grip and a wider spread
+			// between the compounds (was 1.00 / 1.10 / 1.30 / 1.05).
+			float mu = 1.10;
 			float crr = 0.010;
 			float carcass = 0.95;
 			compound_frictn_x = 1.0;
 			if (compound == tcSPORT)
 			{
-				mu = 1.10; crr = 0.011; carcass = 1.00;
+				mu = 1.25; crr = 0.011; carcass = 1.00;
 			} else
 			if (compound == tcSUPERSPORT)
 			{
-				mu = 1.30; crr = 0.013; carcass = 1.15;
+				mu = 1.45; crr = 0.013; carcass = 1.15;
 			} else
 			if (compound == tcDRAGRADIAL)
 			{
 				// soft sidewall and a wrinkle-wall carcass: weak sideways,
 				// strong in a straight line
-				mu = 1.05; crr = 0.015; carcass = 0.75; compound_frictn_x = 1.35;
+				mu = 1.15; crr = 0.015; carcass = 0.75; compound_frictn_x = 1.35;
 			}
 			insider_friction = mu * 1.537939 * grip_factor;
 //			insider_friction = friction * (0.5+0.5*(tyre_width/275.0)) * fric_mul * grip_factor;

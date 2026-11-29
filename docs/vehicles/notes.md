@@ -3317,3 +3317,51 @@ one stiffness for the whole driveline (no separate half-shafts per wheel,
 no propshaft whip); the flywheel's inertia stays in the engine's; no
 stock part sets the new fields; at 120 Hz the shunt is mostly lost to the
 tyre response.
+
+## Tyre grip: temperature, slide and compounds (#510)
+
+Request (Mark, direct-drive wheel, latest main; DevilSport, MC GT, Prime
+DLH, Duhen SunStrip 2.0): the tyres warm up normally but lose too much grip
+with it, which keeps the player from driving ("lower the penalty by 90 %");
+they do not grip enough; there is no sense of compound hardness; and once a
+tyre slides it "gives up", it no longer tries to grip.
+
+Cause: the full temperature curves (`tyre_grip_factor`) took up to 8 % off a
+cold street tyre and 8 to 30 % off a hot one; a slide heats the skin at
+once (`tyre_grip_temperature` is the mean of skin and bulk), so a sliding
+tyre lost 20-30 % more on top of its slide drop: the "giving up". The
+curve's own shape (C from the scripts' sliction 0.72-0.76, E = -1) kept
+0.86 to 0.81 of the peak at 3 to 5 times the peak slip. Compound peaks were
+1.00 / 1.10 / 1.30 (street / sport / soft racing).
+
+Fix (OpenSLRR):
+
+- `tyre_grip_factor` applies a tenth of each compound curve's loss
+  (`kTemperatureGripShare`): a street tyre keeps 99.3 % at 0 deg C and 98 %
+  at 180.
+- `shape` (`tire_model.cpp`): 60 % of the script's slide drop applies
+  (`kSlideDropShare`): the stock 0.74 keeps 0.84 of the peak in a full slide
+  (road tyres keep 0.85-0.9); the peak slip angle of the stock 205 tyre at
+  3500 N moves out a little (inside the 6-10 deg its test checks).
+- Patched `Tyre`: compound peaks street 1.10, sport 1.25, soft racing 1.45,
+  drag radial 1.15 (x 1.35 lengthwise), was 1.00 / 1.10 / 1.30 / 1.05: 10 %
+  more grip on street tyres and a wider step between compounds.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `Tyre` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 92/92. Updated: the temperature test's bounds, the
+  pinned Magic Formula sample (-3936.64 N, was -3973.60), the sliction
+  test (sliction 0.4 now keeps 0.64), and the ABS test: a locked tyre keeps
+  more grip, so ABS stops 37.75 m against 38.45 m locked from 100 km/h (it
+  had to gain 1 m).
+- Tsukuba bench (CoupeSport 0x6): 9.29 / 36.87 / 75.40 km/h at 1 / 3 / 6 s
+  (75.34 before; the launch is clutch- and engine-limited).
+- Not checked in game: the feel (Mark).
+
+Limitations: the values follow one test driver's notes, not data; on dry
+tarmac ABS now gains little over a locked stop (its control lets the
+wheels slip past the peak; a separate tuning); the compound spread is in
+peak grip only (no separate wear rates or heat build per compound beyond
+#472's).
