@@ -1422,6 +1422,7 @@ void VehicleDynamics::step_drive() {
       !engine_running && drive.starter > 0 &&
       (drive.cranking || (drive.auto_start && (accelerator || starter_remaining_ > 0)));
   starter_remaining_ = std::max(0.0, starter_remaining_ - dt_);
+  starter_turning = starting;
   service_brake_ = std::lerp(service_brake_, drive.brake,
                              -std::expm1(-dt_ / .08));
   const double friction = engine_friction_torque(rpm);
@@ -2374,7 +2375,7 @@ void VehicleDynamics::reset_drive() {
   abs_.reset();
   asr_.reset();
   sensors_seeded_ = false;
-  accelerator_down_ = engine_running = forced_reverse_ = false;
+  accelerator_down_ = engine_running = forced_reverse_ = starter_turning = false;
 }
 
 void VehicleDynamics::release_wheels() {

@@ -363,7 +363,8 @@ drivers without the keys: opponents and driverless cars, the benchmark drive
 and the `engine auto` command. The player's car starts with the ignition off
 and uses the IGNITION (toggle) and STARTER (held) car controls. With the
 ignition off the pumping loss applies whatever the pedal, so a dead engine
-spins down in about a second at road-car inertia.
+spins down in about a second at road-car inertia. While the starter turns
+the engine the chassis' `SFX_ignition` loops (`starter_turning`).
 These loss curves are empirical, not a new manifold or combustion calibration.
 Stock outputs intentionally change under the issue owner's physical-consistency
 direction; see [the investigation](physics-tick.md).

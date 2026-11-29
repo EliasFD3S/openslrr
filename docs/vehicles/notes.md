@@ -3069,6 +3069,13 @@ Fix (OpenSLRR):
   empty. An older control file keeps these defaults; the stock reader
   skips the extra slots. CAR CONTROLS in OSD v2 (`OsdxOptions`) shows the
   two rows on each class's page.
+- Starter sound: while the starter turns the engine
+  (`VehicleDynamics::starter_turning`), `update_engine_audio` loops the
+  chassis' `SFX_ignition` (stock sound:0x0A, `sound/wav/engine/ignition.wav`,
+  0.86 s) at the engine, pitch 0.8 + 0.2 x rpm / `sfx_starter_rpm` (stock
+  200) up to 1.4; it stops when the engine fires or the key is released.
+  The stock scripts declare both fields but never used them; the bench
+  resolved the chassis' id to that file.
 
 Validation:
 
@@ -3086,10 +3093,10 @@ Validation:
   9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s, the same as #502.
 - Not checked in game: the IGNITION and STARTER keys, the CAR CONTROLS
   page with its two new rows (layout and capture), the `engine` command
-  from a script.
+  from a script, the starter sound by ear.
 
 Limitations: the classic Options screen does not show the two controls
-(like the pad and wheel slots); no starter sound or dashboard lamp; the
+(like the pad and wheel slots); no dashboard lamp; the
 starter has no duty limit or battery; scripts that expect the player's
 car to be running (a race start, a test drive) do not start it, the player
 does.

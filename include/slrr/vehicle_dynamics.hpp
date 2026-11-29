@@ -436,6 +436,8 @@ public:
   Aerodynamics aero;
   double engine_omega = 0;
   bool engine_running = false;
+  // The starter turned the engine in the last step (#504), for its sound.
+  bool starter_turning = false;
   int gear = 0;
   uint64_t ticks = 0;
   // Runs the whole solver steps owed after adding `seconds`, at most one host

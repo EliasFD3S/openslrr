@@ -179,6 +179,7 @@ struct Record {
   // `engine` command.
   bool ignition = false, ignition_down = false, engine_auto = false;
   double starter_command = 0;
+  int starter_voice = 0, starter_sfx = 0;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -1032,6 +1033,8 @@ Object *add_part(Jvm &jvm, Object *parent, uint32_t resource,
 void release_side(Record &rec) {
   host_sfx_stop(rec.nitro_voice);
   rec.nitro_voice = 0;
+  host_sfx_stop(rec.starter_voice);
+  rec.starter_voice = 0;
   for (auto &voice : rec.traffic_voice) {
     host_sfx_stop(voice);
     voice = 0;
@@ -2070,6 +2073,8 @@ Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
   rec.native_vehicle = script.empty() && cfg->native_kind == "car";
   if (cfg->native_kind == "car")
     rec.nitro_sfx = RpkIndex::make_full_id(resources.open_lib("sound.rpk"), 0x25);
+  if (cfg->native_kind == "car")
+    rec.starter_sfx = RpkIndex::make_full_id(resources.open_lib("sound.rpk"), 0x0A);
   // PE copies the cfg `texture` line onto the part at create. Catalog
   // shows that id on the color chip: cars:0x0025 is default_white.
   rec.state.texture = cfg->texture;
@@ -4001,6 +4006,30 @@ void update_engine_audio(Record &rec, bool active) {
   }
   rec.nitro_sound_down = nitro_down;
   const float rpm = static_cast<float>(rec.dynamics.engine_omega * 9.54929658551372);
+  // The starter motor (#504): the chassis' SFX_ignition (stock sound:0x0A,
+  // engine/ignition.wav) loops while the starter turns the engine, its
+  // pitch following the crank speed about sfx_starter_rpm (stock 200).
+  if (rec.dynamics.starter_turning && index) {
+    const float base = std::max(50.f, comp(rec.state.object, "sfx_starter_rpm"));
+    const float pitch = std::clamp(.8f + .2f * rpm / base, .8f, 1.4f);
+    if (!rec.starter_voice) {
+      const int id = field_int(rec.state.object, "SFX_ignition");
+      auto path = id ? index->payload_prop(static_cast<uint32_t>(id), "sourcefile") : std::string{};
+      if (path.empty())
+        path = index->payload_prop(static_cast<uint32_t>(rec.starter_sfx), "sourcefile");      if (!path.empty()) {
+        std::replace(path.begin(), path.end(), '\\', '/');
+        rec.starter_voice = host_sfx_play_at(
+            (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), pitch, 1.f,
+            true);
+      }
+    } else {
+      host_sfx_update_loop(rec.starter_voice, pitch, 1.f);
+      host_sfx_set_place(rec.starter_voice, engine_place(rec));
+    }
+  } else if (rec.starter_voice) {
+    host_sfx_stop(rec.starter_voice);
+    rec.starter_voice = 0;
+  }
   for (size_t i : {0u, 2u}) {
     const auto table = sfx_items.find(rec.sfx[i]);
     if (table == sfx_items.end()) continue;
@@ -8227,6 +8256,8 @@ void part_pause_engine_audio(bool paused) {
     for (auto &[part, rec] : records) {
       host_sfx_stop(rec.nitro_voice);
       rec.nitro_voice = 0;
+      host_sfx_stop(rec.starter_voice);
+      rec.starter_voice = 0;
     }
   // These voice IDs belong to the engine/exhaust loops, including any
   // currently stopped chassis whose audio was last updated by the solver.
