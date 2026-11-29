@@ -150,4 +150,23 @@ public class WheelRef extends Native
 	// fully squashed. Without it, none: the tyre takes the bottomed wheel.
 	public native void setBumpStop( float length, float rate );
 
+	// OpenSLRR (#506): the differential of this wheel's axle (call it on either
+	// wheel; the left one wins). Type 0 open; 1 clutch-pack LSD: preload in Nm,
+	// power and coast locking as fractions of the input torque (0 to 1; 1-way:
+	// coast 0, 2-way: coast = power); 2 viscous: preload in Nm, the coupling in
+	// Nm per rad/s of speed difference as `power`, `coast` unused; 3 Torsen:
+	// preload in Nm, power and coast torque bias ratios (1 to 10); 4 locked.
+	// Without it the host uses the stock diff_lock as a 1.5-way clutch pack.
+	public native void setDifferential( int type, float preload, float power, float coast );
+
+	// OpenSLRR (#506): a clutch-pack LSD from its ramp angles in degrees, power
+	// then coast (45 locks about 50 %, 30 about 87 %, 90 not at all), and its
+	// preload in Nm.
+	public native void setDifferentialRamps( float preload, float powerAngle, float coastAngle );
+
+	// OpenSLRR (#506): the centre differential between the front and rear axles
+	// of a car driving both, with setDifferential's types and values. Without
+	// it the centre is open, splitting the torque by the drive distribution.
+	public native void setCenterDifferential( int type, float preload, float power, float coast );
+
 }

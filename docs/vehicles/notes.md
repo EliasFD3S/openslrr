@@ -3124,3 +3124,77 @@ on the engine's temperature or the part (a typical 1 s for every car); one
 key sound for every car; scripts that expect the player's
 car to be running (a race start, a test drive) do not start it, the player
 does.
+
+## Differential types (#506)
+
+Request: the drivetrain stage's differentials, moddable, with typical
+fallbacks: open, clutch-pack LSD (1, 1.5, 2-way, preload, ramp angles),
+viscous, Torsen (bias ratio).
+
+Cause: `step_drive` had one differential for every driven axle, a pass after
+the drive impulse that moved impulse between the two wheels up to
+`35 x lock x dt + |drive impulse| x axle share x lock x ramp`, the lock from
+the stock `Transmission.diff_lock` (0 to 1) and the ramp 1 when the impulse
+was positive, 0.4 otherwise (a 1.5-way unit; in reverse the power side used
+the coast ramp). The centre of an AWD car was always open (the drive
+weights' split).
+
+Stock data: `Transmission` carries `diff_lock` (min / max / default, the
+"Limited slip differential lock rate" tuning slider) and `drive_front`; the
+stock values run from 0.10 to 0.90. Nothing names a type, a preload or a
+ramp. SLRR_rev (`mechanical-system.ts`) has no differential model to port.
+
+Fix (OpenSLRR):
+
+- `Differential` (`vehicle_dynamics.hpp`): type (open, clutch pack,
+  viscous, Torsen, locked), preload (Nm), power / coast (a clutch pack's
+  locking fractions, a Torsen's bias ratios) and a viscous coupling (Nm per
+  rad/s). `DriveInput::axle_differential` (front, rear) and
+  `center_differential`, open by default.
+- `differential_transfer`: the impulse moved from the faster side to the
+  slower one in a step, never more than evens them. Locking torque T (the
+  largest torque difference between the sides) moves at most T dt / 2: a
+  clutch pack's preload + fraction x input; a Torsen's preload + input x
+  (bias - 1) / (bias + 1), nothing with no input; a viscous unit's coupling
+  x speed difference, implicit over the step so a stiff unit cannot
+  overshoot; a locked unit evens the sides. "Power" is now the engine driving
+  in the gear's direction (`drive_impulse x ratio > 0`).
+- `step_drive`: the centre first (when both axles are driven), on the axles'
+  inertia-weighted mean spins, each axle's wheels moved by the same amount
+  per unit inertia; then each driven axle on its two wheels, its input the
+  drive impulse times its share of the drive weights.
+- `clutch_pack_lock(angle)`: 0.5 / tan(angle), clamped 0 to 1, 90 deg none
+  (typical ramp geometry; 45 deg about 50 %).
+- Natives (patched `WheelRef`, cleared on every `updatevariables` pass):
+  `setDifferential(type, preload, power, coast)` for the wheel's axle,
+  `setDifferentialRamps(preload, powerAngle, coastAngle)` and
+  `setCenterDifferential(type, preload, power, coast)`.
+- Fallback (`configure_drive`): without them the stock `diff_lock` becomes
+  a clutch pack with preload 70 x lock Nm and power / coast locking 2 / 0.8
+  times the lock (1: locked), which is exactly the old limiter; the centre
+  stays open. No stock transmission is patched.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 90/90 with two new tests: `differential_transfer`'s
+  limits for each type (open, locked, a 1.5-way and a 1-way clutch pack, a
+  Torsen with and without input torque, a viscous unit at a moderate and a
+  huge coupling, the ramp angles); full throttle from rest with the left
+  rear on ice (friction x 0.1), speed after 2 s and the rear wheels' spin
+  gap: open 1.63 m/s, 101.5 rad/s; clutch pack 60 Nm, 0.5 / 0.25: 3.68,
+  72.1; Torsen 3: 3.42, 77.4; viscous 30 Nm s/rad: 3.72, 15.3; locked 3.70,
+  0.6.
+- Tsukuba bench (CoupeSport 0x6, stock `diff_lock`): 9.29 / 36.88 / 75.32
+  km/h at 1 / 3 / 6 s, the same as before (the fallback keeps the old
+  limiter).
+- Not checked in game: the natives from a script (no part calls them),
+  the feel of each type on Mark's wheel.
+
+Limitations: no stock transmission names a type, so every stock car keeps
+its old 1.5-way unit and an open centre; values are typical, not data; no
+active or electronic differentials, no viscous hump, no clutch wear or
+heat; the tuning slider only scales the fallback, not a scripted
+differential; a Torsen's bias acts on the input torque only (a braked
+wheel does not load it).

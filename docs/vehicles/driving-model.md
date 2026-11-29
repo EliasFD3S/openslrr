@@ -413,6 +413,25 @@ subtracts the blower's drive torque from each dyno row and lets an overloaded
 belt slip. `dyno_boost_fraction` follows the same law. See
 [patch](../../patch/README.md#superchargers-positive-displacement-pulleys-and-belt-415).
 
+## Differentials (#506)
+
+The drive impulse is split by the wheels' drive weights (an open
+differential on each axle and an open centre at the drive distribution);
+each `Differential` (`DriveInput::axle_differential`, front then rear, and
+`center_differential`) then moves impulse from its faster side to its slower
+one, up to its locking torque, never past evening the two sides
+(`differential_transfer`). The centre acts first on the two axles' mean
+spins, then each axle on its wheels. Locking torque is the largest torque
+difference allowed between the two sides: a clutch pack's preload plus its
+power or coast fraction of the input torque (1, 1.5, 2-way); a Torsen's
+input x (bias - 1) / (bias + 1); a viscous unit's coupling times the speed
+difference, integrated implicitly; a locked unit evens the sides. "Power"
+is the engine driving the wheels in the gear's direction, so reverse uses
+the power side too. Scripts set them with `WheelRef.setDifferential`,
+`setDifferentialRamps` and `setCenterDifferential`; without them the stock
+`diff_lock` keeps its old 1.5-way clutch pack and the centre stays open
+([notes](notes.md#differential-types-506)).
+
 ## Nitrous driving and exhaust (#303, #304)
 
 The Part chassis owns a native nitrous aggregate, separate from the script's
