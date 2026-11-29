@@ -549,7 +549,9 @@ tyre takes a bottomed wheel, as before).
 travel per unit of wheel travel (0.3 to 1.2); the wheel feels `setForce`
 and `setDamping` times its square. Cleared on every `updatevariables` pass.
 Without it every stock corner uses 0.71 (ratio^2 0.5) and gets at least 65
-mm of bump and 55 mm of droop from its parked length
+mm of bump and 55 mm of droop from its parked length, dampers at 0.7 of
+their rate and, without `setBumpStop`, a 25 mm stop at 1.5 times its wheel
+rate (#518)
 ([notes](../vehicles/notes.md#suspension-wheel-rates-and-travel-512)).
 
 `WheelRef.setDifferential(type, preload, power, coast)` (#506): the
