@@ -436,10 +436,12 @@ difference, integrated implicitly; a locked unit evens the sides. "Power"
 is the engine driving the wheels in the gear's direction, so reverse uses
 the power side too. Scripts set them with `WheelRef.setDifferential`,
 `setDifferentialRamps` and `setCenterDifferential`; without them each stock
-transmission gets its real counterpart's units (`stock_diff`, a host table
-by class name), and any other transmission's `diff_lock` keeps the old
-1.5-way clutch pack with an open centre
-([notes](notes.md#differential-types-506)).
+transmission gets its units from a host table by class name (`stock_diff`,
+#513: open on the street boxes, a 1.5-way clutch pack on the slider on the
+race and sport boxes, a viscous centre on the AWD extensions), and any other
+transmission's `diff_lock` gives a 1.5-way clutch pack (power the lock,
+coast half) with an open centre
+([notes](notes.md#stock-differentials-open-on-the-stock-boxes-513)).
 
 ## Wheel rates and travel (#512)
 

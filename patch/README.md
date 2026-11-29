@@ -32,11 +32,11 @@ Copy `parts`: the patched `WheelRef.class` declares
 (it already holds the wheels for `setDrive`) can give each axle and the
 centre an open, clutch-pack LSD (1, 1.5 or 2-way, with preload, or from
 ramp angles), viscous, Torsen or locked differential. The stock
-transmissions are unchanged; the game gives each one its real counterpart's
-differentials (open on the street Golf, Civic and 325i-like boxes, 2-way
-clutch packs on the American V8s, a helical front and a viscous centre on
-the Evolution-like AWD, and so on). On the race and sport boxes the "Limited
-slip differential lock rate" slider sets the clutch pack's locking.
+transmissions are unchanged; the game gives their street boxes open
+differentials (stock road cars understeer, #513), the race and sport boxes
+(those whose "Limited slip differential lock rate" slider moves) a 1.5-way
+clutch pack set by that slider, and the AWD boxes' centre extensions a
+viscous centre.
 
 ## Ignition and starter (#504)
 
