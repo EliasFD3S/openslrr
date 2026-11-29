@@ -3486,3 +3486,26 @@ centre; `vehicle_dynamics` 92/92. Not checked in game.
 Limitations: a stock road car that really had an LSD now has none; the
 balance (understeer) also depends on the anti-roll bars and the tyres,
 which this does not change.
+
+## Suspension knocks at the end of its travel (#518)
+
+Request (Mark, retesting #510-#513): the suspensions knock a bit too much.
+
+Cause: since #512 the stock springs act at half their rate with at least
+65 mm of bump, and no stock corner has a bump stop (#502: none without
+`WheelRef.setBumpStop`), so a big compression ends on the rigid limit; the
+dampers were halved with the springs, the damping ratio falling to about
+0.22 on the MC GT.
+
+Fix (OpenSLRR, `apply_wheel_rates`, stock corners only, without a scripted
+motion ratio): the dampers keep 0.7 of their scripted rate
+(`kStockDamperShare`; the damping ratio is then about 0.84 of the
+original's, the MC GT's front 0.26); a corner without a scripted stop gets
+a progressive one over its last 25 mm of bump, 1.5 times the wheel rate as
+it touches (#502's law: 3 times that fully squashed).
+
+Validation: `slrr_host` Release; `vehicle_dynamics` 92/92 (the solver is
+not touched; #502's bump stop tests cover the law). Not checked in game.
+
+Limitations: one stop length and rate for every stock corner; the top-out
+(full droop) keeps its existing rebound fade.

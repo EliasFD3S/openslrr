@@ -449,7 +449,10 @@ The stock springs' and dampers' rates are their own: the wheel feels them
 times a motion ratio squared (`WheelRef.setMotionRatio`, 0.71 for stock
 corners), the free length growing so the parked ride height stays; without
 a scripted ratio each corner gets at least 65 mm of bump and 55 mm of droop
-from its parked length ([notes](notes.md#suspension-wheel-rates-and-travel-512)).
+from its parked length ([notes](notes.md#suspension-wheel-rates-and-travel-512)); its
+dampers keep 0.7 of their rate and, without a scripted stop, it gets a 25 mm
+progressive bump stop at 1.5 times its wheel rate
+([notes](notes.md#suspension-knocks-at-the-end-of-its-travel-518)).
 
 ## Clutch and driveline (#508)
 

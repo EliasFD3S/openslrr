@@ -3508,6 +3508,13 @@ float parked_wheel_load(const Record& rec, size_t i, float mass, const float (&c
 // (the stock springs gave as little as 24 mm of bump).
 constexpr float kStockMotionRatio2 = .5f;
 constexpr double kMinimumBump = .065, kMinimumDroop = .055;
+// Stock corners (#518, Mark: the suspension knocked): their dampers keep 0.7
+// of the scripted rate rather than the springs' 0.5 (the damping ratio had
+// fallen to about 0.22 on the MC GT), and, as none has a bump stop, they get
+// a typical progressive one over the last 25 mm of bump, 1.5 times the
+// wheel rate as it touches (#502's law, 3 times that fully squashed), instead
+// of reaching the rigid limit.
+constexpr double kStockDamperShare = .7, kStockBumpStopLength = .025, kStockBumpStopRate = 1.5;
 // With `com` (the assembly's, as park_chassis places the car) the parked
 // lengths are computed and kept (Record::rate_parked); without it (each
 // tick, after dynamics_wheels re-reads the scripts) the kept ones are used,
@@ -3533,11 +3540,16 @@ void apply_wheel_rates(Record &rec, float mass, const float (*com)[3], int count
     }
     cfg.rest = parked + (cfg.rest - parked) / share;
     cfg.spring *= share;
-    cfg.bump_damping *= share;
-    cfg.rebound_damping *= share;
+    const double damper_share = scripted ? share : kStockDamperShare;
+    cfg.bump_damping *= damper_share;
+    cfg.rebound_damping *= damper_share;
     if (!scripted) {
       cfg.minimum = std::max(.03, std::min(cfg.minimum, parked - kMinimumBump));
       cfg.maximum = std::max(cfg.maximum, parked + kMinimumDroop);
+      if (!(cfg.bump_stop_length > 0 && cfg.bump_stop_rate > 0)) {
+        cfg.bump_stop_length = kStockBumpStopLength;
+        cfg.bump_stop_rate = kStockBumpStopRate * cfg.spring;
+      }
     }
   }
 }
@@ -4057,7 +4069,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     drive.clutch_capacity = clutch_torque > 0 ? clutch_torque
                                               : std::max(50.0, 1.6 * peak * rec.clutch_grip);
     drive.driveline_stiffness = stiffness > 0 ? stiffness : 10000.0;
-    drive.driveline_damping = damping > 0 ? std::clamp(damping, .02f, 2.f) : .2;    rec.nitro_input = std::isfinite(in.drive_nitro) ? std::clamp(in.drive_nitro, 0.f, 1.f) : 0.f;
+    drive.driveline_damping = damping > 0 ? std::clamp(damping, .02f, 2.f) : .2;
+    rec.nitro_input = std::isfinite(in.drive_nitro) ? std::clamp(in.drive_nitro, 0.f, 1.f) : 0.f;
     rec.nitro_requested = controlled && controls && rec.nitro_input > .1f && rec.physics_released;
   } else {
     drive.torque = [](double) { return 0.0; };
