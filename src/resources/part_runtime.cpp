@@ -188,6 +188,9 @@ struct Record {
   bool ignition = false, ignition_down = false, engine_auto = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
+  // The stock transmission's and centre extension's differentials (#506,
+  // stock_diff), found by dynamics_wheels; null for other parts.
+  const struct StockDiff *stock_axle_diff = nullptr, *stock_center_diff = nullptr;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -2957,7 +2960,87 @@ double corner_hardware_reach(Record &rec, size_t corner) {
   }
   return reach;
 }
+// Stock differentials (#506): each stock transmission's real counterpart's
+// typical unit, front axle, rear axle and (on the centre-differential
+// extensions of the AWD boxes) the centre. A clutch pack with `slider`
+// takes its power locking from the Transmission's tuning slider (diff_lock,
+// the "lock rate"), and its coast locking as `coast` times that. Values
+// are typical figures for the kind of car, not data from the game.
+struct StockAxleDiff {
+  physics::Differential::Type type = physics::Differential::Type::Open;
+  double preload = 0, power = 0, coast = 0, viscous = 0;
+  bool slider = false;
+};
+struct StockDiff {
+  const char *transmission;
+  StockAxleDiff front, rear, center;
+  bool has_center = false;
+};
+const StockDiff *stock_diff(const std::string &class_name) {
+  using T = physics::Differential::Type;
+  constexpr StockAxleDiff open{};
+  static const StockDiff table[] = {
+      // Baiern: street I6 boxes. The 5-speed (a 325i-like coupe) has an open
+      // rear; the 6-speed (an M3-like car) a 25 % 2-way clutch pack; the
+      // RaceMan6 a 1.5-way race unit on the slider.
+      {"Baiern_Tourist_transmission", open, open},
+      {"Baiern_Devils_Tourist6_transmission", open, {T::ClutchPack, 40, .25, .25}},
+      {"Baiern_Devils_RaceMan6_transmission", open, {T::ClutchPack, 80, 0, .5, 0, true}},
+      // Emer Nonus: road supercar 1.5-way clutch pack; GT2 race unit.
+      {"Emer_StreetGT_transmission", open, {T::ClutchPack, 50, .25, .125}},
+      {"Emer_MotorSport_GT2_transmission", open, {T::ClutchPack, 100, 0, .6, 0, true}},
+      // Duhen (Civic-like FWD): open, the 2.0 a helical (Torsen) front like
+      // a Type R; the Racing SunStrip AWD extension a viscous centre and a
+      // 1.5-way rear.
+      {"Duhen_D15V_transmission", open, open},
+      {"Duhen_D20CV_transmission", {T::Torsen, 0, 2.5, 2.5}, open},
+      {"Duhen_D22V_transmission", open, open},
+      {"Duhen_D20CV_transmission_RWD_extension", open, {T::ClutchPack, 60, .4, .2},
+       {T::Viscous, 0, 0, 0, 30}, true},
+      // Einvagen (Golf-like FWD): open fronts (their brake-based EDL is not
+      // modelled); the GTA a 1.5-way front on the slider and a Haldex-like
+      // viscous centre with an open rear.
+      {"Einvagen_110_GT_transmission", open, open},
+      {"Einvagen_110_GTK_transmission", open, open},
+      {"Einvagen_PerPro_GTA_transmission", {T::ClutchPack, 30, 0, .5, 0, true}, open},
+      {"Einvagen_PerPro_GTA_transmission_RWD_extension", open, open, {T::Viscous, 0, 0, 0, 25},
+       true},
+      // Faktun Tran6 (an Impreza-like AWD): a 1.5-way front on the slider, a
+      // Torsen rear and a viscous centre.
+      {"Faktun_Group_Tran6_transmission", {T::ClutchPack, 40, 0, .5, 0, true},
+       {T::Torsen, 0, 3, 3}},
+      {"Faktun_Group_Tran6_transmission_RWD_extension", open, {T::Torsen, 0, 3, 3},
+       {T::Viscous, 0, 0, 0, 35}, true},
+      // Shimutshibu (a Lancer Evolution-like AWD): helical front, 1.5-way
+      // rear, viscous centre.
+      {"Shimutshibu_RC_T5600R1_transmission", {T::Torsen, 0, 2.5, 2.5},
+       {T::ClutchPack, 60, .4, .2}},
+      {"Shimutshibu_RC_X8550SR5_transmission_RWD_extension", open, {T::ClutchPack, 60, .4, .2},
+       {T::Viscous, 0, 0, 0, 30}, true},
+      // MC, Prime and Hauler (American V8s): 2-way clutch packs
+      // (Traction-Lok / Eaton-like), the Prime on the slider.
+      {"MC_GT_transmission", open, {T::ClutchPack, 60, .3, .3}},
+      {"MC_GTLE_transmission", open, {T::ClutchPack, 80, .4, .4}},
+      {"MC_Prime_SuperDuty_transmission", open, {T::ClutchPack, 80, 0, 1, 0, true}},
+      {"SuperDuty_500_transmission", open, {T::ClutchPack, 60, .3, .3}},
+      {"SuperDuty_Extra_750_transmission", {T::ClutchPack, 60, .3, .3},
+       {T::ClutchPack, 60, .3, .3}},
+  };
+  const auto dot = class_name.rfind('.');
+  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  for (const auto &entry : table)
+    if (name == entry.transmission) return &entry;
+  return nullptr;
+}
+
 void dynamics_wheels(Record &rec) {
+  // The stock transmission and centre extension (#506), for their
+  // differentials; parts only change while the car is parked.
+  rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+  if (runtime && rec.state.object)
+    for (const auto &installed : part_installed_tree(rec.state.object))
+      if (const auto *spec = stock_diff(installed.object->class_name))
+        (spec->has_center ? rec.stock_center_diff : rec.stock_axle_diff) = spec;
   for (size_t i = 0; i < 4; ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     const auto &live = rec.wheels[i];
@@ -3820,12 +3903,23 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.abs_strength = rec.abs_strength;
   drive.asr_strength = rec.asr_strength;
   // Differentials (#506). A wheel's setDifferential (patched WheelRef) sets
-  // its axle's, setCenterDifferential the centre's. Without them the stock
-  // Transmission.diff_lock (its tuning slider) gives what it always did: a
-  // 1.5-way clutch pack on the driven axles, preload 70 Nm and power / coast
-  // locking 2 / 0.8 times the lock (1: locked); the centre stays open.
+  // its axle's, setCenterDifferential the centre's. Without them a stock
+  // transmission gives its real counterpart's unit (stock_diff; a centre
+  // extension the centre's and the rear's). Any other transmission's
+  // diff_lock (its tuning slider) gives what it always did: a 1.5-way clutch
+  // pack on the driven axles, preload 70 Nm and power / coast locking 2 /
+  // 0.8 times the lock (1: locked); the centre stays open.
   {
     const float lock = std::clamp(comp(chassis, "diff_lock"), 0.f, 1.f);
+    const auto from_stock = [](const StockAxleDiff &spec, float lock) {
+      physics::Differential out;
+      out.type = spec.type;
+      out.preload = spec.preload;
+      out.power = spec.slider ? lock : spec.power;
+      out.coast = spec.slider ? lock * spec.coast : spec.coast;
+      out.viscous = spec.viscous;
+      return out;
+    };
     const auto convert = [](const WheelPhys::Diff &d) {
       physics::Differential out;
       out.type = static_cast<physics::Differential::Type>(d.type);
@@ -3840,8 +3934,15 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       for (size_t i = axle * 2; i < axle * 2 + 2 && i < rec.wheels.size(); ++i)
         if (!set && rec.wheels[i].diff.type >= 0) set = &rec.wheels[i].diff;
       physics::Differential diff;
+      const StockDiff *stock = rec.stock_axle_diff ? rec.stock_axle_diff : rec.stock_center_diff;
       if (set) {
         diff = convert(*set);
+      } else if (stock) {
+        // A centre extension's rear unit wins for the rear axle it drives.
+        const StockAxleDiff &spec = axle == 1 && rec.stock_center_diff ? rec.stock_center_diff->rear
+                                    : axle == 0                        ? stock->front
+                                                                       : stock->rear;
+        diff = from_stock(spec, lock);
       } else if (lock >= 1.f) {
         diff.type = physics::Differential::Type::Locked;
       } else if (lock > 0.f) {
@@ -3853,6 +3954,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       drive.axle_differential[axle] = diff;
     }
     drive.center_differential = {};
+    if (rec.stock_center_diff)
+      drive.center_differential = from_stock(rec.stock_center_diff->center, lock);
     for (const auto &wheel : rec.wheels)
       if (wheel.center_diff.type >= 0) {
         drive.center_differential = convert(wheel.center_diff);

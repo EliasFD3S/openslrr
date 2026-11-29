@@ -554,11 +554,13 @@ Nm per rad/s in `power`); 3 Torsen (preload Nm, power and coast bias ratios
 sets a clutch pack from ramp angles in degrees, lock 0.5 / tan(angle) (90:
 none). `setCenterDifferential(type, preload, power, coast)` sets the centre
 of a car driving both axles. All are cleared on every `updatevariables`
-pass. No stock part calls them; without them the host turns the stock
-`Chassis.diff_lock` (the Transmission's tuning slider) into a 1.5-way clutch
-pack, preload 70 Nm, power / coast 2 / 0.8 times the lock (1 locked), which
-is what the solver did before, and leaves the centre open
-([notes](../vehicles/notes.md#differential-types-506)).
+pass. No stock part calls them; without them a stock transmission (and its
+centre extension) gets its real counterpart's typical units from a host
+table keyed by its class name (`stock_diff`), some of whose clutch packs
+take their locking from the tuning slider (`Chassis.diff_lock`). Any other
+transmission's `diff_lock` becomes a 1.5-way clutch pack, preload 70 Nm,
+power / coast 2 / 0.8 times the lock (1 locked), what the solver did before,
+with an open centre ([notes](../vehicles/notes.md#differential-types-506)).
 
 ### Math functions (#463)
 

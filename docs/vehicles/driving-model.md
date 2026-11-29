@@ -428,8 +428,10 @@ input x (bias - 1) / (bias + 1); a viscous unit's coupling times the speed
 difference, integrated implicitly; a locked unit evens the sides. "Power"
 is the engine driving the wheels in the gear's direction, so reverse uses
 the power side too. Scripts set them with `WheelRef.setDifferential`,
-`setDifferentialRamps` and `setCenterDifferential`; without them the stock
-`diff_lock` keeps its old 1.5-way clutch pack and the centre stays open
+`setDifferentialRamps` and `setCenterDifferential`; without them each stock
+transmission gets its real counterpart's units (`stock_diff`, a host table
+by class name), and any other transmission's `diff_lock` keeps the old
+1.5-way clutch pack with an open centre
 ([notes](notes.md#differential-types-506)).
 
 ## Nitrous driving and exhaust (#303, #304)

@@ -3169,10 +3169,49 @@ Fix (OpenSLRR):
   `setDifferential(type, preload, power, coast)` for the wheel's axle,
   `setDifferentialRamps(preload, powerAngle, coastAngle)` and
   `setCenterDifferential(type, preload, power, coast)`.
-- Fallback (`configure_drive`): without them the stock `diff_lock` becomes
-  a clutch pack with preload 70 x lock Nm and power / coast locking 2 / 0.8
-  times the lock (1: locked), which is exactly the old limiter; the centre
-  stays open. No stock transmission is patched.
+- Stock cars (Elias asked for each car's real unit): `stock_diff`, a host
+  table keyed by the installed transmission's class name (found by
+  `dynamics_wheels` in the part tree), gives each stock transmission its
+  real counterpart's typical differentials, and each centre-differential
+  extension of the AWD boxes its centre (and the rear it drives). A
+  clutch pack marked `slider` takes its power locking from the
+  Transmission's tuning slider (`diff_lock` as the lock fraction, its real
+  meaning, no longer doubled) and its coast as a share of it. No Java is
+  patched (the MWM transmission classes would have to be rebuilt and
+  checked one by one):
+
+  | Transmission (car) | Front | Rear | Centre |
+  | --- | --- | --- | --- |
+  | Baiern Tourist 5-sp (CoupeSport) | - | open | - |
+  | Baiern Devils Tourist6 | - | clutch 2-way 25 %, 40 Nm | - |
+  | Baiern Devils RaceMan6 (race) | - | clutch 1.5-way, slider, coast 0.5, 80 Nm | - |
+  | Emer StreetGT (Nonus) | - | clutch 1.5-way 25 / 12.5 %, 50 Nm | - |
+  | Emer MotorSport GT2 (race) | - | clutch 1.5-way, slider, coast 0.6, 100 Nm | - |
+  | Duhen D15V, D22V (SunStrip) | open | - | - |
+  | Duhen D20CV | Torsen 2.5 | - | - |
+  | Duhen D20CV RWD extension | - | clutch 1.5-way 40 / 20 %, 60 Nm | viscous 30 |
+  | Einvagen 110 GT, GTK | open | - | - |
+  | Einvagen PerPro GTA (140 GTA) | clutch 1.5-way, slider, coast 0.5, 30 Nm | - | - |
+  | Einvagen GTA centre differential | - | open | viscous 25 |
+  | Faktun Tran6 (Enula) | clutch 1.5-way, slider, coast 0.5, 40 Nm | Torsen 3 | - |
+  | Faktun Tran6 centre differential | - | Torsen 3 | viscous 35 |
+  | Shimutshibu RC-T5600R1 (Focer) | Torsen 2.5 | clutch 1.5-way 40 / 20 %, 60 Nm | - |
+  | Shimutshibu RC-X8550SR5 centre | - | clutch 1.5-way 40 / 20 %, 60 Nm | viscous 30 |
+  | MC GT / GT-B | - | clutch 2-way 30 %, 60 Nm | - |
+  | MC GTLE | - | clutch 2-way 40 %, 80 Nm | - |
+  | Prime DLH | - | clutch 2-way, slider, 80 Nm | - |
+  | Hauler's SuperDuty 500 | - | clutch 2-way 30 %, 60 Nm | - |
+  | Hauler's SuperDuty Extra 750 | clutch 2-way 30 %, 60 Nm | same | - |
+
+  (viscous in Nm per rad/s; "-" an undriven axle, or the open centre.)
+  The counterparts are the usual reading of the stock cars (Baiern a BMW
+  3-series, Duhen a Honda Civic, Einvagen a Golf, Enula an Impreza, Focer a
+  Lancer Evolution, MC and Prime American V8s); EDL, AYC and other
+  brake- or electronically-controlled systems are not modelled.
+- Fallback for any other transmission (a mod's that calls no native):
+  `diff_lock` becomes a clutch pack with preload 70 x lock Nm and power /
+  coast locking 2 / 0.8 times the lock (1: locked), exactly the old
+  limiter; the centre stays open.
 
 Validation:
 
@@ -3186,15 +3225,18 @@ Validation:
   gap: open 1.63 m/s, 101.5 rad/s; clutch pack 60 Nm, 0.5 / 0.25: 3.68,
   72.1; Torsen 3: 3.42, 77.4; viscous 30 Nm s/rad: 3.72, 15.3; locked 3.70,
   0.6.
-- Tsukuba bench (CoupeSport 0x6, stock `diff_lock`): 9.29 / 36.88 / 75.32
-  km/h at 1 / 3 / 6 s, the same as before (the fallback keeps the old
-  limiter).
+- Tsukuba bench: the CoupeSport 0x6 found `Baiern_Tourist_transmission`
+  (now an open rear) and the Enula 0x6 `Faktun_Group_Tran6_transmission` and
+  its centre extension (a temporary trace); CoupeSport 9.29 / 36.88 / 75.32
+  km/h at 1 / 3 / 6 s, the same as before (a straight launch on even grip
+  does not load the differential); Enula 45.48 km/h at 3 s.
 - Not checked in game: the natives from a script (no part calls them),
-  the feel of each type on Mark's wheel.
+  the feel of each type on Mark's wheel, the cars other than those two.
 
-Limitations: no stock transmission names a type, so every stock car keeps
-its old 1.5-way unit and an open centre; values are typical, not data; no
+Limitations: the stock units are typical values for the real counterparts,
+not data from the game, and they replace the 1.5-way limiter every stock
+car had (some cars now have an open differential); no
 active or electronic differentials, no viscous hump, no clutch wear or
-heat; the tuning slider only scales the fallback, not a scripted
-differential; a Torsen's bias acts on the input torque only (a braked
+heat; the tuning slider only moves the clutch packs marked `slider` and
+the fallback, not a scripted differential; a Torsen's bias acts on the input torque only (a braked
 wheel does not load it).
