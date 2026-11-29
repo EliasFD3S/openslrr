@@ -550,6 +550,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		String[] n = new String[ControlSet.CAR_CONTROLS];
 		n[0] = "ACCELERATE"; n[1] = "BRAKE"; n[2] = "TURN LEFT"; n[3] = "TURN RIGHT"; n[4] = "HAND BRAKE";
 		n[5] = "SHIFT UP"; n[6] = "SHIFT DOWN"; n[7] = "CLUTCH"; n[8] = "ENGAGE NOS"; n[9] = "HONK HORN";
+		n[10] = "IGNITION"; n[11] = "STARTER";
 		for( int i=0; i<ControlSet.CAR_CONTROLS; i++ )
 		{
 			float y = top + 0.16 + i*0.058;

@@ -2581,6 +2581,47 @@ SLRR_TEST(hot_brake_fluid_boils_and_the_pressure_falls) {
   SLRR_REQUIRE(fluid_pressure_factor(BrakeHardware{}, 400) == 1);
 }
 
+SLRR_TEST(the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks) {
+  // The player's car (#504): no auto start, the ignition off, parked.
+  Car car;
+  auto& drive = car.dynamics.drive;
+  drive.starter = 25;
+  drive.crank_rpm = 250;
+  drive.crank_time = .9;
+  drive.auto_start = drive.ignition = false;
+  car.dynamics.engine_running = false;
+  car.dynamics.engine_omega = 0;
+  const auto rpm = [&] { return car.dynamics.engine_omega * 9.549; };
+  car.run(1, 0, 1, 0);
+  // The accelerator alone no longer cranks.
+  car.run(1, 1, 1, 0);
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() < 1);
+  // The starter turns the engine, which never fires without the ignition.
+  drive.cranking = true;
+  car.run(2, 0, 1, 0);
+  // It turns at the starter's speed, below the firing rpm.
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() > 120 && rpm() < 250);
+  // With the ignition on it catches after crank_time of cranking, then
+  // idles once the starter is released.
+  drive.ignition = true;
+  car.run(.6, 0, 1, 0);
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() < 250);
+  car.run(.6, 0, 1, 0);
+  SLRR_REQUIRE(car.dynamics.engine_running);
+  drive.cranking = false;
+  car.run(2, 0, 1, 0);
+  SLRR_REQUIRE(car.dynamics.engine_running && rpm() > 600);
+  // Switching the ignition off stops it, accelerator or not.
+  drive.ignition = false;
+  car.run(4, 1, 1, 0);
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() < 50);
+  // The old drivers (auto start) still crank on the accelerator.
+  drive.ignition = drive.auto_start = true;
+  car.run(.1, 0, 1, 0);
+  car.run(2, 1, 1, 0);
+  SLRR_REQUIRE(car.dynamics.engine_running);
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       hot_tyres_gain_pressure_and_soften, the_tread_wears_with_hot_sliding,
@@ -2643,6 +2684,7 @@ int main() {
       a_brake_stronger_than_the_drive_holds_its_wheels,
       the_engine_beating_weak_rear_brakes_spins_the_driven_wheels,
       a_car_without_an_engine_coasts_and_still_brakes,
+      the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks,
       preapplied_brakes_hold_against_drive_in_both_directions,
       abs_releases_a_locked_wheel_while_the_road_moves,
       sliding_backwards_in_a_forward_gear_keeps_the_wheels_rolling,

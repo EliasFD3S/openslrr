@@ -172,6 +172,14 @@ struct Record {
   physics::Vec3 cockpit_offset;
   bool horn_down = false;
   int horn_slot = 0;
+  // Ignition and starter (#504). The player's car starts with the ignition
+  // off. `engine_auto` (driverless cars, the benchmark, the `engine`
+  // command's auto mode) keeps the ignition on and cranks on the
+  // accelerator. `starter_command` is the time left of a crank asked by the
+  // `engine` command.
+  bool ignition = false, ignition_down = false, engine_auto = false;
+  double starter_command = 0;
+  int starter_voice = 0, starter_sfx = 0;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -1025,6 +1033,8 @@ Object *add_part(Jvm &jvm, Object *parent, uint32_t resource,
 void release_side(Record &rec) {
   host_sfx_stop(rec.nitro_voice);
   rec.nitro_voice = 0;
+  host_sfx_stop(rec.starter_voice);
+  rec.starter_voice = 0;
   for (auto &voice : rec.traffic_voice) {
     host_sfx_stop(voice);
     voice = 0;
@@ -2063,6 +2073,8 @@ Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
   rec.native_vehicle = script.empty() && cfg->native_kind == "car";
   if (cfg->native_kind == "car")
     rec.nitro_sfx = RpkIndex::make_full_id(resources.open_lib("sound.rpk"), 0x25);
+  if (cfg->native_kind == "car")
+    rec.starter_sfx = RpkIndex::make_full_id(resources.open_lib("sound.rpk"), 0x0A);
   // PE copies the cfg `texture` line onto the part at create. Catalog
   // shows that id on the color chip: cars:0x0025 is default_white.
   rec.state.texture = cfg->texture;
@@ -2219,6 +2231,10 @@ static void apply_driving_options(Record& rec) {
   rec.driving_options_revision = host_driving_options_revision();
 }
 
+namespace {
+void play_ignition_key();
+} // namespace
+
 bool part_command(Object *part, const std::string &command) {
   if (Object* body = as_part(part)) part = body;
   else part = canonical(part);
@@ -2331,6 +2347,28 @@ bool part_command(Object *part, const std::string &command) {
     int mode;
     if (!rec || !(input >> mode)) return false;
     rec->transmission = mode;
+    return true;
+  }
+  if (verb == "engine") {
+    // Engine state (#504): "off", "ignition", "starter", "start" (ignition
+    // + starter) or "auto" (ignition on, cranks on the accelerator, as the
+    // driverless cars), or the numbers 0-4 in that order. Every mode but
+    // auto gives the car back to the IGNITION and STARTER controls.
+    auto* rec = record(as_part(part));
+    std::string mode;
+    if (!rec || !(input >> mode)) return false;
+    static constexpr const char* modes[] = {"off", "ignition", "starter", "start", "auto"};
+    int index = -1;
+    for (int i = 0; i < 5; ++i)
+      if (mode == modes[i] || mode == std::to_string(i)) index = i;
+    if (index < 0) return false;
+    rec->engine_auto = index == 4;
+    if (index != 2 && rec->ignition != (index != 0)) {
+      rec->ignition = index != 0;
+      if (index != 4) play_ignition_key();
+    }
+    // A crank lasts until the engine fires, at most 3 s.
+    rec->starter_command = index == 2 || index == 3 ? 3.0 : 0.0;
     return true;
   }
   if (verb == "damage_multiplier") {
@@ -3676,6 +3714,16 @@ struct DriveRefresh {
   bool autonomous = false, controls = false;
   float ai_steer = 0;
 };
+// The ignition key turned (#504): sound/wav/engine/ignition_key.wav,
+// shipped with the patch; a mod can replace the file.
+void play_ignition_key() {
+  if (!index) return;
+  const auto path = std::filesystem::path(index->game_root()) / "sound" / "wav" / "engine" /
+                    "ignition_key.wav";
+  std::error_code error;
+  if (std::filesystem::exists(path, error)) host_sfx_play_file(path.string());
+}
+
 DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   DriveRefresh refresh;
   // Chassis.updatevariables leaves C_drag (fully_stripped_drag less the
@@ -3793,6 +3841,33 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.automatic_shift = autonomous || bench || rec.transmission == 1;
   drive.automatic_first = autonomous || rec.transmission == 5;
   drive.auto_clutch = autonomous || bench || rec.transmission != 2;
+  // Ignition and starter (#504). The player turns the ignition on with the
+  // IGNITION control (a toggle) and cranks with STARTER (held). Driverless
+  // cars, the benchmark and the `engine auto` command keep the ignition on
+  // and crank on the accelerator, as every car did before.
+  const bool engine_auto = autonomous || bench || rec.engine_auto;
+  if (engine_auto) {
+    rec.ignition = true;
+    rec.ignition_down = false;
+  } else {
+    const bool key = controls && in.drive_ignition;
+    if (key && !rec.ignition_down) {
+      rec.ignition = !rec.ignition;
+      play_ignition_key();
+    }
+    rec.ignition_down = key;
+  }
+  drive.ignition = rec.ignition;
+  drive.auto_start = engine_auto;
+  // The player's starter turns the engine at about 250 rpm and the engine
+  // catches after a second of cranking, a typical warm start; the old
+  // drivers keep the instant start.
+  drive.crank_rpm = engine_auto ? 0 : 250;
+  drive.crank_time = engine_auto ? 0 : 1;
+  drive.cranking = rec.starter_command > 0 || (!engine_auto && controls && in.drive_starter);
+  rec.starter_command = rec.dynamics.engine_running
+                            ? 0
+                            : std::max(0.0, rec.starter_command - 1.0 / 60);
   drive.starter = engine ? std::max(0.f, comp(chassis, "starter_torque")) : 0.f;
   const double brake_inertia = std::max(.01f, rec.config->brake_inertia);
   drive.bearing_scale = .1 / brake_inertia;
@@ -3956,6 +4031,38 @@ void update_engine_audio(Record &rec, bool active) {
   }
   rec.nitro_sound_down = nitro_down;
   const float rpm = static_cast<float>(rec.dynamics.engine_omega * 9.54929658551372);
+  // The starter motor (#504): the chassis' SFX_ignition (stock sound:0x0A,
+  // engine/ignition.wav) loops while the starter turns the engine, its
+  // pitch following the crank speed about sfx_starter_rpm (stock 200).
+  if (rec.dynamics.starter_turning && index) {
+    const float base = std::max(50.f, comp(rec.state.object, "sfx_starter_rpm"));
+    const float pitch = std::clamp(.8f + .2f * rpm / base, .8f, 1.4f);
+    if (!rec.starter_voice) {
+      const int id = field_int(rec.state.object, "SFX_ignition");
+      auto path = id ? index->payload_prop(static_cast<uint32_t>(id), "sourcefile") : std::string{};
+      if (path.empty())
+        path = index->payload_prop(static_cast<uint32_t>(rec.starter_sfx), "sourcefile");      if (!path.empty()) {
+        std::replace(path.begin(), path.end(), '\\', '/');
+        rec.starter_voice = host_sfx_play_at(
+            (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), pitch, 1.f,
+            true);
+      }
+    } else {
+      host_sfx_update_loop(rec.starter_voice, pitch, 1.f);
+      host_sfx_set_place(rec.starter_voice, engine_place(rec));
+    }
+  } else if (rec.starter_voice) {
+    host_sfx_stop(rec.starter_voice);
+    rec.starter_voice = 0;
+  }
+  // Switched off (#504), the engine is heard spinning down, quieter without
+  // combustion, instead of the loops stopping at once.
+  const bool spinning = !active && !rec.dynamics.starter_turning && rec.dynamics.drive.torque &&
+                        rpm > 100;
+  const float fading =
+      active ? 1.f
+             : .5f * std::clamp(rpm / static_cast<float>(std::max(400.0, rec.dynamics.drive.idle)),
+                                0.f, 1.f);
   for (size_t i : {0u, 2u}) {
     const auto table = sfx_items.find(rec.sfx[i]);
     if (table == sfx_items.end()) continue;
@@ -3963,7 +4070,7 @@ void update_engine_audio(Record &rec, bool active) {
     for (size_t j = 0; j < items.size(); ++j) {
       auto &item = items[j];
       float gain = 0;
-      if (active && rpm >= item.pmin && rpm <= item.pmax) {
+      if ((active || spinning) && rpm >= item.pmin && rpm <= item.pmax) {
         const float t = (rpm - item.pmin) / (item.pmax - item.pmin);
         gain = std::lerp(item.vmin, item.vmax, t);
         if (j > 0 && items[j - 1].pmax > item.pmin)
@@ -3972,7 +4079,8 @@ void update_engine_audio(Record &rec, bool active) {
           gain *= std::clamp((item.pmax - rpm) / (item.pmax - items[j + 1].pmin), 0.f, 1.f);
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
-                            static_cast<float>(rec.dynamics.drive.throttle));
+                            active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
+        gain *= fading;
       }
       if (gain > .001f) {
         const float pitch = std::clamp(rpm / item.pitch, .58f, 3.f);
@@ -8182,6 +8290,8 @@ void part_pause_engine_audio(bool paused) {
     for (auto &[part, rec] : records) {
       host_sfx_stop(rec.nitro_voice);
       rec.nitro_voice = 0;
+      host_sfx_stop(rec.starter_voice);
+      rec.starter_voice = 0;
     }
   // These voice IDs belong to the engine/exhaust loops, including any
   // currently stopped chassis whose audio was last updated by the solver.

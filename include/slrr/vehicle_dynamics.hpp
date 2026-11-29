@@ -345,6 +345,17 @@ struct DriveInput {
   double differential_lock = 0;
   double inertia = 0, idle = 0, limit = 0, starter = 0;
   double clutch = 1;
+  // Ignition and starter (#504). Without the ignition the engine does not
+  // fire and spins down. `cranking` turns the starter while it is held;
+  // `auto_start` keeps the old behaviour for drivers without the keys
+  // (opponents, the benchmark, tools): pressing the accelerator cranks the
+  // engine for up to 2 s.
+  bool ignition = true, cranking = false, auto_start = true;
+  // The starter motor (#504): its torque falls to zero at `crank_rpm`
+  // (0: no limit), and with the ignition on the engine catches once it has
+  // been cranked for `crank_time` s above 30 % of that speed (0: it fires
+  // as soon as the starter reaches the firing rpm, the old behaviour).
+  double crank_rpm = 0, crank_time = 0;
   // Net open-throttle crank torque (Nm) at the requested rpm, including
   // the shared mechanical friction loss; the solver applies no extra gain.
   std::function<double(double)> torque;
@@ -430,6 +441,8 @@ public:
   Aerodynamics aero;
   double engine_omega = 0;
   bool engine_running = false;
+  // The starter turned the engine in the last step (#504), for its sound.
+  bool starter_turning = false;
   int gear = 0;
   uint64_t ticks = 0;
   // Runs the whole solver steps owed after adding `seconds`, at most one host
@@ -456,7 +469,7 @@ private:
   double accumulator_ = 0;
   double dt_ = timestep;  // length of the step being run
   double previous_rpm_ = 0, shift_time_ = 0;
-  double starter_remaining_ = 0, service_brake_ = 0;
+  double starter_remaining_ = 0, service_brake_ = 0, crank_timer_ = 0;
   // What the ABS/ASR controller measures (#446): the forward speed of the
   // previous step (for the accelerometer), the wheel circumferential speeds
   // and their filtered rates.
