@@ -37,6 +37,10 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
   keeps the peak). Only 60 % of the script's drop applies since #510: the
   stock 0.74 keeps 0.84 of the peak in a full slide, as a road tyre does
   ([notes](notes.md#tyre-grip-temperature-slide-and-compounds-510)).
+- Sliding speed (#522): both forces fall by up to 12 % as the patch's
+  sliding speed rises from 2 to 22 m/s, so a wheel locked at speed keeps
+  about 0.8 of its peak and ABS stops about 10 % shorter on dry tarmac
+  ([notes](notes.md#abs-on-dry-tarmac-522)).
 - Cornering stiffness Kya = s Fz0 sin(2 atan(Fz / (2 Fz0))) / sin(2 atan(0.5)):
   the zero-slip slope per unit load is s at Fz0 and saturates with load
   (0.625 s per newton at 2 Fz0). s is `setStiffness` (clamped 4–60, times

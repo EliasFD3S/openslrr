@@ -23,6 +23,8 @@ namespace {
 constexpr double kPeakFriction = 1.15;
 // The share of the script's slide drop (1 - sliction) that applies (#510).
 constexpr double kSlideDropShare = .6;
+// The grip lost to a fast slide, at 22 m/s of sliding and beyond (#522).
+constexpr double kSlideSpeedLoss = .12;
 // E of both curves, the original's setPacejka(8) value.
 constexpr double kCurvature = -1;
 // Nominal load when the script gives no setMaxLoad (N).
@@ -241,6 +243,20 @@ TireForces tire_forces(double load, double alignment, double wheel_speed,
   lateral += k.thrust * share;
   lateral *= tuning.lateral_grip;
   longitudinal *= tuning.longitudinal_grip;
+  // Rubber grips less the faster it slides (the patch heats and the
+  // hysteresis peak passes; #522). Up to 2 m/s of sliding nothing changes;
+  // past it the grip falls by up to kSlideSpeedLoss at 22 m/s. A wheel
+  // locked at 100 km/h (28 m/s of sliding) keeps about 0.80 of its peak
+  // instead of 0.91, so ABS stops clearly shorter on dry tarmac; a car
+  // drifting at 20 deg and 80 km/h (8 m/s sideways) loses 3 %.
+  {
+    const double slide_x = std::isnan(slipping_speed) ? slip_speed : slipping_speed;
+    const double slide_y = std::isnan(sliding_speed) ? lateral_speed : sliding_speed;
+    const double fade =
+        1 - kSlideSpeedLoss * std::clamp((std::hypot(slide_x, slide_y) - 2) / 20, 0.0, 1.0);
+    lateral *= fade;
+    longitudinal *= fade;
+  }
 
   // Low speed: the force grows with the sliding speed, not the slip, so a
   // car at rest is not pushed around by a finite slip of nearly nothing.

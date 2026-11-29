@@ -201,7 +201,8 @@ SLRR_TEST(tyre_stiffness_and_sliction_shape_the_curve) {
   };
   // Only 60 % of the script's drop applies (#510): sliction 0.4 keeps 0.64.
   SLRR_REQUIRE(sliding(low) < sliding(high) * .75);
-  SLRR_REQUIRE(sliding(high) > peak_lateral(high, 3000) * .97);
+  // The slide is 116 m/s fast: the full sliding-speed loss applies (#522).
+  SLRR_REQUIRE(sliding(high) > peak_lateral(high, 3000) * .97 * .88);
   SLRR_REQUIRE(sliding(low) < peak_lateral(low, 3000) * .75);
 }
 
@@ -1413,9 +1414,9 @@ SLRR_TEST(abs_keeps_the_wheels_turning_and_stops_shorter_than_locked) {
   }
   SLRR_REQUIRE(result[0].locked > 1);
   SLRR_REQUIRE(result[1].locked < .05);
-  // A locked tyre keeps 0.84 of its peak since #510, so ABS gains less
-  // (37.75 against 38.45 m).
-  SLRR_REQUIRE(result[1].distance < result[0].distance - .5);
+  // A wheel locked at speed keeps about 0.8 of its peak (#510's slide
+  // share, #522's sliding-speed loss): ABS 37.89 m against 42.07 m locked.
+  SLRR_REQUIRE(result[1].distance < result[0].distance - 2);
   SLRR_REQUIRE(result[1].distance > 25);  // still bounded by the tyres
 }
 
