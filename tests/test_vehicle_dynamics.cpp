@@ -17,6 +17,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <vector>
 
 namespace {
 using namespace slrr::physics;
@@ -2687,6 +2688,91 @@ SLRR_TEST(a_limited_slip_differential_drives_off_a_split_surface) {
   SLRR_REQUIRE(lsd_gap < open_gap && viscous_gap < open_gap);
 }
 
+SLRR_TEST(a_clutch_slips_past_its_capacity) {
+  // Rolling at 40 km/h in second, full throttle (#508): a clutch good for
+  // 150 Nm cannot pass the 235 Nm engine, which flares; one good for 400 Nm
+  // holds and the engine stays tied to the road.
+  const auto run = [](double capacity, double& flare) {
+    Car car;
+    auto& drive = car.dynamics.drive;
+    drive.clutch_capacity = capacity;
+    drive.driveline_stiffness = 10000;
+    drive.automatic_shift = false;
+    car.dynamics.gear = 2;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -11.1});
+    for (auto& wheel : car.dynamics.state) wheel.spin = 11.1 / .31;
+    car.dynamics.engine_omega = 11.1 / .31 * 7.9;
+    car.run(.5, .3, 0, 0);
+    car.run(1, 1, 0, 0);
+    double shaft = (car.dynamics.state[2].spin + car.dynamics.state[3].spin) / 2;
+    flare = (car.dynamics.engine_omega - shaft * 7.9) * 9.549;
+    return car.dynamics.clutch_slipping;
+  };
+  double weak_flare, strong_flare;
+  const bool weak = run(150, weak_flare), strong = run(400, strong_flare);
+  std::printf("CLUTCH flare over the road rpm: 150 Nm %.0f rpm, 400 Nm %.0f rpm%c", weak_flare,
+              strong_flare, 10);
+  SLRR_REQUIRE(weak && weak_flare > 800);
+  SLRR_REQUIRE(!strong && std::abs(strong_flare) < 150);
+}
+
+SLRR_TEST(the_driveline_shunts_and_settles_on_a_throttle_step) {
+  // Cruising in second, then full throttle (#508): with a compliant
+  // driveline the car's surge overshoots and rings at a few hertz, then
+  // settles; it stays finite at 120 Hz too.
+  const auto step = [](unsigned hz, double stiffness, double& overshoot, double& late,
+                       double& period) {
+    const unsigned old = VehicleDynamics::frequency;
+    VehicleDynamics::set_frequency(hz);
+    Car car;
+    auto& drive = car.dynamics.drive;
+    drive.clutch_capacity = 1000;
+    drive.driveline_stiffness = stiffness;
+    drive.automatic_shift = false;
+    car.dynamics.gear = 2;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -11.1});
+    for (auto& wheel : car.dynamics.state) wheel.spin = 11.1 / .31;
+    car.dynamics.engine_omega = 11.1 / .31 * 7.9;
+    car.run(1.5, .15, 0, 0);
+    std::vector<double> acceleration;
+    double speed = car.speed();
+    for (int i = 0; i < 90; ++i) {  // 1.5 s at 60 Hz
+      car.run(1. / 60, 1, 0, 0);
+      acceleration.push_back((car.speed() - speed) * 60);
+      speed = car.speed();
+    }
+    VehicleDynamics::set_frequency(old);
+    const double settled = (acceleration[80] + acceleration[85] + acceleration[89]) / 3;
+    const double peak = *std::max_element(acceleration.begin(), acceleration.begin() + 30);
+    overshoot = peak / settled;
+    late = 0;
+    for (int i = 60; i < 90; ++i) late = std::max(late, std::abs(acceleration[i] - settled));
+    late /= settled;
+    // Half a period: from the surge's peak to the trough after it.
+    const auto top = std::max_element(acceleration.begin(), acceleration.begin() + 30);
+    const auto bottom = std::min_element(top, top + 30);
+    period = (bottom - top) / 60.;
+    for (double a : acceleration) SLRR_REQUIRE(std::isfinite(a));
+  };
+  double rigid_over, rigid_late, rigid_period, over, late, period, slow_over, slow_late,
+      slow_period;
+  step(1000, 0, rigid_over, rigid_late, rigid_period);
+  step(1000, 10000, over, late, period);
+  step(120, 10000, slow_over, slow_late, slow_period);
+  std::printf("SHUNT overshoot rigid %.2f, compliant %.2f (half period %.3f s, late %.2f), 120 Hz"
+              " %.2f (half period %.3f s, late %.2f)%c",
+              rigid_over, over, period, late, slow_over, slow_period, slow_late, 10);
+  // At 1000 Hz a surge about a third above the settled pull, half a
+  // period of 0.1 to 0.3 s (a 2-5 Hz shuffle), settled within a second.
+  // At 120 Hz the tyres' longitudinal response alone is slow (the rigid
+  // driveline rises over 0.3 s there too), so the shunt is small; it must
+  // stay finite and settle.
+  SLRR_REQUIRE(over > rigid_over + .1);
+  SLRR_REQUIRE(period > .08 && period < .3);
+  SLRR_REQUIRE(late < .15 && slow_late < .2);
+  SLRR_REQUIRE(slow_over > .95 && slow_over < over * 1.5);
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       hot_tyres_gain_pressure_and_soften, the_tread_wears_with_hot_sliding,
@@ -2752,6 +2838,8 @@ int main() {
       the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks,
       each_differential_moves_at_most_its_locking_torque,
       a_limited_slip_differential_drives_off_a_split_surface,
+      a_clutch_slips_past_its_capacity,
+      the_driveline_shunts_and_settles_on_a_throttle_step,
       preapplied_brakes_hold_against_drive_in_both_directions,
       abs_releases_a_locked_wheel_while_the_road_moves,
       sliding_backwards_in_a_forward_gear_keeps_the_wheels_rolling,

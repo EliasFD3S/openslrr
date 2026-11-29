@@ -386,6 +386,13 @@ struct DriveInput {
   // been cranked for `crank_time` s above 30 % of that speed (0: it fires
   // as soon as the starter reaches the firing rpm, the old behaviour).
   double crank_rpm = 0, crank_time = 0;
+  // The clutch and the driveline (#508). `clutch_capacity` is the torque
+  // (Nm) the fully engaged clutch passes before it slips; the pedal
+  // (`clutch`) sets its share through a bite curve. 0: no capacity, the
+  // pedal scales the rigid exchange as before. `driveline_stiffness` is the
+  // driveline's torsional stiffness seen at the driven wheels (Nm per rad
+  // of wheel windup; 0 rigid) and `driveline_damping` its damping ratio.
+  double clutch_capacity = 0, driveline_stiffness = 0, driveline_damping = .2;
   // Net open-throttle crank torque (Nm) at the requested rpm, including
   // the shared mechanical friction loss; the solver applies no extra gain.
   std::function<double(double)> torque;
@@ -473,6 +480,8 @@ public:
   bool engine_running = false;
   // The starter turned the engine in the last step (#504), for its sound.
   bool starter_turning = false;
+  // The clutch slipped in the last step (#508).
+  bool clutch_slipping = false;
   int gear = 0;
   uint64_t ticks = 0;
   // Runs the whole solver steps owed after adding `seconds`, at most one host
@@ -500,6 +509,8 @@ private:
   double dt_ = timestep;  // length of the step being run
   double previous_rpm_ = 0, shift_time_ = 0;
   double starter_remaining_ = 0, service_brake_ = 0, crank_timer_ = 0;
+  // The driveline's windup (rad at the driven wheels, #508).
+  double driveline_windup_ = 0;
   // What the ABS/ASR controller measures (#446): the forward speed of the
   // previous step (for the accelerometer), the wheel circumferential speeds
   // and their filtered rates.

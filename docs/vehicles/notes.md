@@ -3240,3 +3240,80 @@ active or electronic differentials, no viscous hump, no clutch wear or
 heat; the tuning slider only moves the clutch packs marked `slider` and
 the fallback, not a scripted differential; a Torsen's bias acts on the input torque only (a braked
 wheel does not load it).
+
+## Clutch capacity and driveline compliance (#508)
+
+Request: the drivetrain stage's clutch (friction torque capacity, slip,
+engagement) and driveline compliance (torsional stiffness and damping
+between the engine and the wheels: shunt on throttle changes), stable from
+120 to 1000 Hz.
+
+Cause: `step_drive` coupled the engine and the driven wheels by an impulse
+that evened their speeds in one step (0.999 of it), scaled by a grip
+fraction (the pedal, the auto clutch's engagement rpm, the low-speed stall
+guard, the braking declutch). A closed clutch never slipped whatever the
+torque, and the driveline was rigid.
+
+Stock data: `Clutch.maxF` (500 on every stock clutch) and
+`Flywheel.surface_roughness` (a friction multiplier, 1.0) exist, and
+`Flywheel.fillDynoData` multiplies them into a value whose assignment to
+the car is commented out. SLRR_rev's port treats `ClutchF` as no torque cap
+(EXTERNAL_RESEARCH.md section 4), so neither is used as Nm.
+
+Fix (OpenSLRR):
+
+- `DriveInput::clutch_capacity` (Nm), `driveline_stiffness` (Nm per rad
+  of windup at the driven wheels) and `driveline_damping` (damping ratio);
+  `VehicleDynamics::clutch_slipping`. Kernel defaults 0 / 0: the old rigid
+  exchange, identical (every printed figure of `vehicle_dynamics` is
+  unchanged).
+- `step_drive`: the torque a holding clutch passes is solved implicitly. With
+  a driveline spring (k = stiffness / ratio^2 at the clutch, c = 2 zeta
+  sqrt(k I), I the engine and reflected wheels' joint inertia) it is
+  k phi + (k dt + c) times the end-of-step speed difference; without one
+  the rigid exchange. The clutch passes that up to its capacity and slips
+  beyond it. Holding, the windup phi follows the two sides' end-of-step
+  speeds; slipping, the spring carries the capacity and relaxes toward it
+  through its damper; with the clutch open or no gear it unwinds (20 ms).
+  The windup is kept at the wheels, so a gear change does not jump it.
+- Capacity: `clutch_capacity` times the pedal's bite (smoothstep from 15 to
+  85 % of the pedal's travel). The auto clutch keeps its rules as torque
+  limits: never pulling the engine below its engagement rpm (the
+  capacity becomes (engine speed - engagement speed) x inertia / dt, as
+  the old grip did), the low-speed stall guard and the braking declutch
+  scale it.
+- Host (`configure_drive`): `DynoData.clutch_torque`, `driveline_stiffness`
+  and `driveline_damping`, new fields of the patched `DynoData` (cleared
+  by `clear()`) that a part's `fillDynoData` may set; without them a clutch
+  good for 1.6 times the engine's peak net torque (sampled every 250 rpm),
+  times the stock clutch's `maxF / 500` and the flywheel's
+  `surface_roughness` (`dynamics_wheels`), at least 50 Nm; 10000 Nm/rad at
+  the wheels; damping ratio 0.2. Typical road values, not data.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `DynoData` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 92/92 with two new tests:
+  - Rolling at 40 km/h in second, full throttle for 1 s: a 150 Nm clutch
+    slips and the 235 Nm engine runs 1271 rpm above the road; a 400 Nm one
+    holds (35 rpm).
+  - A throttle step from 15 % to full at 40 km/h in second: the rigid
+    driveline's surge peaks at 0.98 of the settled pull; at 1000 Hz with
+    10 kNm/rad it peaks at 1.29, half a period 0.183 s (a 2.7 Hz shuffle),
+    within 5 % after a second. At 120 Hz it stays finite and settles (0.97,
+    within 3 %): there the tyres' own longitudinal response is slow (the
+    rigid driveline also takes 0.3 s to build the pull), so the shunt is
+    hardly seen; at 240 Hz it peaks at 1.21.
+- Tsukuba bench: CoupeSport 0x6, the host's figures 240 Nm peak, 384 Nm
+  clutch, 10000 Nm/rad (a temporary trace); 9.29 / 36.87 / 75.34 km/h at 1 /
+  3 / 6 s (was 9.29 / 36.88 / 75.32). Enula 0x6: 13.94 / 45.49 / 73.54
+  (45.48 at 3 s before).
+- Not checked in game: the shunt and a slipping clutch by feel, the manual
+  pedal's bite, nitrous past the capacity.
+
+Limitations: no clutch heat or wear (capacity does not fade), no judder;
+one stiffness for the whole driveline (no separate half-shafts per wheel,
+no propshaft whip); the flywheel's inertia stays in the engine's; no
+stock part sets the new fields; at 120 Hz the shunt is mostly lost to the
+tyre response.
