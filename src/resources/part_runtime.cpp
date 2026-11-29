@@ -3714,9 +3714,8 @@ struct DriveRefresh {
   bool autonomous = false, controls = false;
   float ai_steer = 0;
 };
-// The ignition key turned (#504): sound/wav/engine/ignition_key.wav, a
-// synthesized key click shipped with the patch (scripts/
-// gen_ignition_key_sound.py); a mod or a recording can replace the file.
+// The ignition key turned (#504): sound/wav/engine/ignition_key.wav,
+// shipped with the patch; a mod can replace the file.
 void play_ignition_key() {
   if (!index) return;
   const auto path = std::filesystem::path(index->game_root()) / "sound" / "wav" / "engine" /

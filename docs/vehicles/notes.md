@@ -3088,8 +3088,8 @@ Fix (OpenSLRR):
   for the player's car (typical warm start values); 0 (kernel default,
   driverless cars, the bench) keeps the instant start.
 - Key sound: each IGNITION press, and an `engine` command that changes the
-  ignition, plays `sound/wav/engine/ignition_key.wav`, a synthesized key
-  click (slide, then two detent clicks; `scripts/gen_ignition_key_sound.py`)
+  ignition, plays `sound/wav/engine/ignition_key.wav` (1.23 s, mono 16-bit
+  44.1 kHz, supplied by Elias; a first synthesized click was replaced),
   shipped in `patch/sound`. The stock sounds have no key sound.
 - Engine sound when switched off: `update_engine_audio` stopped the engine
   and exhaust loops the moment the engine stopped running. They now go on
@@ -3120,7 +3120,7 @@ Validation:
 Limitations: the classic Options screen does not show the two controls
 (like the pad and wheel slots); no dashboard lamp; the
 starter has no duty limit or battery, and the cranking time does not depend
-on the engine's temperature or the part (a typical 1 s for every car); the
-key sound is synthesized, not a recording; scripts that expect the player's
+on the engine's temperature or the part (a typical 1 s for every car); one
+key sound for every car; scripts that expect the player's
 car to be running (a race start, a test drive) do not start it, the player
 does.

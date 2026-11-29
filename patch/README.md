@@ -14,8 +14,7 @@ CONTROLS. A saved control file keeps working and gets the default keys. The
 player's car now starts with the ignition off: turn the ignition on, then hold
 the starter until the engine catches (about a second). Opponents, traffic and
 scripted drivers start by themselves as before. `sound/wav/engine/ignition_key.wav`
-is the key click (a synthesized sound, `scripts/gen_ignition_key_sound.py`);
-replace it with a recording if you like. The starter plays the stock
+is the key turning; a mod can replace the file. The starter plays the stock
 `engine/ignition.wav` the chassis already names (`SFX_ignition`).
 
 ## Scripts use the Math functions (#465)
