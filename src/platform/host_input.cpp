@@ -436,6 +436,8 @@ void host_input_update_controller(Object* controller, float dt) {
   in.free_camera_z = axis(6);
   in.drive_shift = axis(50);
   in.drive_horn = axis(54) > .5f;
+  in.drive_ignition = axis(64) > .5f;
+  in.drive_starter = axis(65) > .5f;
   const bool pad_y_mapped = controller && controller->input &&
       std::any_of(controller->input->bindings.begin(), controller->input->bindings.end(),
                   [](const InputBinding& b) { return b.device == kPad && b.physical == 23; });

@@ -355,6 +355,15 @@ mechanical friction once. The previous drag curve is incremental closed-throttle
 pumping scaled by (1 − effective pedal); it is not subtracted again at WOT.
 The nitrous wet bank is net torque too and blends in the same indicated space.
 Fuel cut retains friction, and existing starter/idle/clutch behavior remains.
+
+Ignition and starter (#504): `DriveInput::ignition` gates combustion and the
+start; `cranking` turns the starter (`4 x starter` Nm) while held, with or
+without the ignition. `auto_start` keeps the accelerator crank (up to 2 s) for
+drivers without the keys: opponents and driverless cars, the benchmark drive
+and the `engine auto` command. The player's car starts with the ignition off
+and uses the IGNITION (toggle) and STARTER (held) car controls. With the
+ignition off the pumping loss applies whatever the pedal, so a dead engine
+spins down in about a second at road-car inertia.
 These loss curves are empirical, not a new manifold or combustion calibration.
 Stock outputs intentionally change under the issue owner's physical-consistency
 direction; see [the investigation](physics-tick.md).

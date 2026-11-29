@@ -1408,11 +1408,19 @@ void VehicleDynamics::step_drive() {
   // so a spin could not be caught.
   const bool automatic_shift = drive.automatic_shift && shift_time_ > 0;
   const bool accelerator = drive.throttle > .1;
-  if (!engine_running && accelerator && !accelerator_down_)
+  if (drive.auto_start && !engine_running && accelerator && !accelerator_down_)
     starter_remaining_ = 2;
+  if (!drive.auto_start)
+    starter_remaining_ = 0;
   accelerator_down_ = accelerator;
-  const bool starting = !engine_running && drive.starter > 0 &&
-                        (accelerator || starter_remaining_ > 0);
+  // Switching the ignition off cuts the fuel and the spark (#504); the
+  // engine then spins down on its friction. The starter turns it with the
+  // ignition off too, but it only fires with the ignition on.
+  if (!drive.ignition)
+    engine_running = false;
+  const bool starting =
+      !engine_running && drive.starter > 0 &&
+      (drive.cranking || (drive.auto_start && (accelerator || starter_remaining_ > 0)));
   starter_remaining_ = std::max(0.0, starter_remaining_ - dt_);
   service_brake_ = std::lerp(service_brake_, drive.brake,
                              -std::expm1(-dt_ / .08));
@@ -1504,8 +1512,11 @@ void VehicleDynamics::step_drive() {
   // before scaling combustion, then apply the shared mechanical loss once.
   // The existing drag curve is incremental closed-throttle pumping, not a
   // second WOT friction loss. Fuel cut leaves mechanical friction active.
+  // With the ignition off (#504) the pumping and compression losses stay
+  // whatever the pedal: an open throttle no longer lets a dead engine spin
+  // on with nothing but the small friction term to slow it.
   const double net = combustion_torque + (starting ? 4 * drive.starter : 0) -
-                     friction - pumping * (1 - gas);
+                     friction - pumping * (drive.ignition ? 1 - gas : 1);
   engine_omega = std::max(0.0, engine_omega + net * dt_ / drive.inertia);
 
   double drive_impulse = 0;
@@ -1599,7 +1610,8 @@ void VehicleDynamics::step_drive() {
   const double next_rpm = engine_omega * rpm_per_rad;
   if (engine_running && next_rpm < std::max(250.0, drive.idle * .35))
     engine_running = false;
-  else if (!engine_running && next_rpm >= std::max(500.0, drive.idle * .65) &&
+  else if (drive.ignition && !engine_running &&
+           next_rpm >= std::max(500.0, drive.idle * .65) &&
            (starting || (!drive.auto_clutch && gas > 0))) {
     engine_running = true;
     starter_remaining_ = 0;

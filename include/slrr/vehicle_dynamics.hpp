@@ -345,6 +345,12 @@ struct DriveInput {
   double differential_lock = 0;
   double inertia = 0, idle = 0, limit = 0, starter = 0;
   double clutch = 1;
+  // Ignition and starter (#504). Without the ignition the engine does not
+  // fire and spins down. `cranking` turns the starter while it is held;
+  // `auto_start` keeps the old behaviour for drivers without the keys
+  // (opponents, the benchmark, tools): pressing the accelerator cranks the
+  // engine for up to 2 s.
+  bool ignition = true, cranking = false, auto_start = true;
   // Net open-throttle crank torque (Nm) at the requested rpm, including
   // the shared mechanical friction loss; the solver applies no extra gain.
   std::function<double(double)> torque;

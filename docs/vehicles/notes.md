@@ -3030,3 +3030,66 @@ stock tuning menu cannot change the curve or the stop; no blow-off or
 hysteresis, and the damper has no temperature fade; the stop has no
 typical default and no rebound loss of its own (its energy returns, the
 damper takes it).
+
+## Ignition and starter (#504)
+
+Request: two new game controls, IGNITION and STARTER; the car starts with
+the engine off; a command keeps a way to put a car in a running state for
+bots and tools. First part of the drivetrain stage (then differentials,
+clutch and driveline compliance, race gearbox).
+
+Cause: the solver cranked the engine for up to 2 s whenever the
+accelerator was pressed with the engine stopped (`starter_remaining_`), so
+there was no ignition and no starter for the player to work.
+
+Fix (OpenSLRR):
+
+- `DriveInput::ignition`, `cranking`, `auto_start` (`step_drive`). Without
+  the ignition the engine stops firing at once and cannot start; the
+  starter turns it with or without the ignition (`4 x starter` Nm, as
+  before), and it fires past the same rpm as before only with the ignition
+  on. A push start with the manual clutch also needs the ignition.
+  `auto_start` keeps the accelerator crank. The kernel defaults (ignition
+  on, auto start) leave tools and the Lab unchanged.
+- With the ignition off the closed-throttle pumping loss applies whatever
+  the pedal; before, an open throttle left only the small friction term
+  and a dead engine spun on for seconds.
+- Host (`configure_drive` in `part_runtime.cpp`): the player's car starts
+  with the ignition off (`Record::ignition`); IGNITION toggles it on
+  each press, STARTER cranks while held. Opponents and other driverless
+  cars, the benchmark drive (`--bench-drive`) and the `engine auto`
+  command keep the ignition on and the accelerator crank.
+- The `engine` chassis command (`GameRef.command` / `queueEvent`):
+  `off`, `ignition`, `starter` (a crank until the engine fires, at most
+  3 s), `start` (ignition and starter), `auto`, or 0-4.
+- Controls: the patched `ControlSet` has 130 controls (was 118) and 12 car
+  controls; IGNITION and STARTER (virtual axes 64 and 65, unused by the
+  stock `Input`) take slots 118-129, a primary and a secondary per device
+  class (`carSlot`). Defaults: I and E on the keyboard, the other slots
+  empty. An older control file keeps these defaults; the stock reader
+  skips the extra slots. CAR CONTROLS in OSD v2 (`OsdxOptions`) shows the
+  two rows on each class's page.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `ControlSet` and
+  `OsdxOptions` in `build/brake-compile-root`, copied to `patch/` and
+  `build/needle-game` (the recompiled `InputDevices` and `OptionsDialog`
+  are byte-identical to the committed ones, so the new constant values are
+  not inlined into other classes).
+- `vehicle_dynamics` 88/88 with a new test on the test saloon: the
+  accelerator alone no longer cranks; the starter turns the engine with the
+  ignition off without firing it; with the ignition on it fires and idles
+  once the starter is released; switching the ignition off stops it at
+  full throttle; auto start still cranks on the accelerator.
+- Tsukuba bench (CoupeSport 0x6): the benchmark drive starts by itself,
+  9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s, the same as #502.
+- Not checked in game: the IGNITION and STARTER keys, the CAR CONTROLS
+  page with its two new rows (layout and capture), the `engine` command
+  from a script.
+
+Limitations: the classic Options screen does not show the two controls
+(like the pad and wheel slots); no starter sound or dashboard lamp; the
+starter has no duty limit or battery; scripts that expect the player's
+car to be running (a race start, a test drive) do not start it, the player
+does.

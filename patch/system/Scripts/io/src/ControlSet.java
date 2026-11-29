@@ -14,13 +14,23 @@ public class ControlSet
 	// OpenSLRR (#405): 118, was 78. The car controls get a primary and a
 	// secondary slot per device class (carSlot). A stock reader skips the
 	// slots past its own NCONTROLS, so a saved file still loads there.
-	final static int	NCONTROLS = 118;
+	// OpenSLRR (#504): 130. IGNITION and STARTER take 118-129; an older
+	// file keeps their defaults.
+	final static int	NCONTROLS = 130;
 
 	// Car controls per device class (#405). Control c (0..9: ACCELERATE..
 	// HONK HORN) of the keyboard and mouse stays in c and c + 15, the stock
 	// primary and secondary; the pad's is in c + 78 and c + 88, the wheel's
 	// (wheels, pedals, shifters, button boxes) in c + 98 and c + 108.
-	final static int	CAR_CONTROLS = 10;
+	// Controls 10 and 11 (IGNITION, STARTER; #504) come after them: control
+	// c of class k, column col is in 118 + (k*2 + col)*2 + c - 10.
+	final static int	CAR_CONTROLS = 12;
+	final static int	STOCK_CAR_CONTROLS = 10;
+	final static int	EXTRA_CAR_SLOTS = 118;
+
+	// Virtual axes of the two controls (#504); the stock Input has none.
+	final static int	AXIS_IGNITION = 64;
+	final static int	AXIS_STARTER = 65;
 	final static int	CLASS_KEYBOARD = 0;
 	final static int	CLASS_PAD = 1;
 	final static int	CLASS_WHEEL = 2;
@@ -263,6 +273,8 @@ public class ControlSet
 	// primary, 1 secondary).
 	public static int carSlot( int deviceClass, int column, int c )
 	{
+		if( c >= STOCK_CAR_CONTROLS )
+			return EXTRA_CAR_SLOTS + (deviceClass*2 + column)*2 + c - STOCK_CAR_CONTROLS;
 		int base = 0;
 		if( deviceClass == CLASS_PAD )
 			base = 78;
@@ -274,7 +286,7 @@ public class ControlSet
 			if( deviceClass == CLASS_KEYBOARD )
 				base = 15;
 			else
-				base = base + CAR_CONTROLS;
+				base = base + STOCK_CAR_CONTROLS;
 		}
 		return base + c;
 	}
@@ -282,12 +294,14 @@ public class ControlSet
 	// The car control (0..9) a slot holds, -1 when it is not a car control.
 	public static int carControl( int slot )
 	{
-		if( slot >= 0 && slot < CAR_CONTROLS )
+		if( slot >= 0 && slot < STOCK_CAR_CONTROLS )
 			return slot;
-		if( slot >= 15 && slot < 15 + CAR_CONTROLS )
+		if( slot >= 15 && slot < 15 + STOCK_CAR_CONTROLS )
 			return slot - 15;
-		if( slot >= 78 && slot < NCONTROLS )
-			return (slot - 78) % CAR_CONTROLS;
+		if( slot >= 78 && slot < EXTRA_CAR_SLOTS )
+			return (slot - 78) % STOCK_CAR_CONTROLS;
+		if( slot >= EXTRA_CAR_SLOTS && slot < NCONTROLS )
+			return STOCK_CAR_CONTROLS + (slot - EXTRA_CAR_SLOTS) % 2;
 		return -1;
 	}
 
@@ -296,6 +310,8 @@ public class ControlSet
 	{
 		if( carControl( slot ) < 0 )
 			return -1;
+		if( slot >= EXTRA_CAR_SLOTS )
+			return (slot - EXTRA_CAR_SLOTS) / 4;
 		if( slot < 78 )
 			return CLASS_KEYBOARD;
 		if( slot < 98 )
@@ -430,14 +446,27 @@ public class ControlSet
 		define (24, 1, Input.AXIS_HORN, -1, -1, 0.0, 1.0, 0.0, 1.0, 0.0 );
 
 		// OpenSLRR (#405): pad and wheel slots, empty like the secondaries.
-		for( int g = 78; g < NCONTROLS; g += CAR_CONTROLS )
+		for( int g = 78; g < EXTRA_CAR_SLOTS; g += STOCK_CAR_CONTROLS )
 		{
-			for( int c = 0; c < CAR_CONTROLS; c++ )
+			for( int c = 0; c < STOCK_CAR_CONTROLS; c++ )
 			{
 				int s = 15 + c;
 				define( g + c, group[s], vaxisID[s], -1, -1, from_min[s], from_max[s], to_min[s], to_max[s], dead_zone[s] );
 			}
 		}
+
+		// OpenSLRR (#504): IGNITION (I) and STARTER (E) on the keyboard;
+		// the other columns and classes start empty.
+		for( int k = 0; k < CLASSES; k++ )
+		{
+			for( int col = 0; col < 2; col++ )
+			{
+				define( carSlot( k, col, 10 ), 1, AXIS_IGNITION, -1, -1, 0.0, 1.0, 0.0, 1.0, 0.0 );
+				define( carSlot( k, col, 11 ), 1, AXIS_STARTER, -1, -1, 0.0, 1.0, 0.0, 1.0, 0.0 );
+			}
+		}
+		change( carSlot( CLASS_KEYBOARD, 0, 10 ), KEYBOARD, Input.RCDIK_I );
+		change( carSlot( CLASS_KEYBOARD, 0, 11 ), KEYBOARD, Input.RCDIK_E );
 
 		// other controls
 		// ezeket nem lehet atdefinialni, tetszoleges sorrendben lehetnek

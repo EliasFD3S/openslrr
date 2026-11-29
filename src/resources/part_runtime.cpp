@@ -172,6 +172,13 @@ struct Record {
   physics::Vec3 cockpit_offset;
   bool horn_down = false;
   int horn_slot = 0;
+  // Ignition and starter (#504). The player's car starts with the ignition
+  // off. `engine_auto` (driverless cars, the benchmark, the `engine`
+  // command's auto mode) keeps the ignition on and cranks on the
+  // accelerator. `starter_command` is the time left of a crank asked by the
+  // `engine` command.
+  bool ignition = false, ignition_down = false, engine_auto = false;
+  double starter_command = 0;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -2333,6 +2340,25 @@ bool part_command(Object *part, const std::string &command) {
     rec->transmission = mode;
     return true;
   }
+  if (verb == "engine") {
+    // Engine state (#504): "off", "ignition", "starter", "start" (ignition
+    // + starter) or "auto" (ignition on, cranks on the accelerator, as the
+    // driverless cars), or the numbers 0-4 in that order. Every mode but
+    // auto gives the car back to the IGNITION and STARTER controls.
+    auto* rec = record(as_part(part));
+    std::string mode;
+    if (!rec || !(input >> mode)) return false;
+    static constexpr const char* modes[] = {"off", "ignition", "starter", "start", "auto"};
+    int index = -1;
+    for (int i = 0; i < 5; ++i)
+      if (mode == modes[i] || mode == std::to_string(i)) index = i;
+    if (index < 0) return false;
+    rec->engine_auto = index == 4;
+    if (index != 2) rec->ignition = index != 0;
+    // A crank lasts until the engine fires, at most 3 s.
+    rec->starter_command = index == 2 || index == 3 ? 3.0 : 0.0;
+    return true;
+  }
   if (verb == "damage_multiplier") {
     auto* rec = record(as_part(part));
     float value;
@@ -3793,6 +3819,25 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.automatic_shift = autonomous || bench || rec.transmission == 1;
   drive.automatic_first = autonomous || rec.transmission == 5;
   drive.auto_clutch = autonomous || bench || rec.transmission != 2;
+  // Ignition and starter (#504). The player turns the ignition on with the
+  // IGNITION control (a toggle) and cranks with STARTER (held). Driverless
+  // cars, the benchmark and the `engine auto` command keep the ignition on
+  // and crank on the accelerator, as every car did before.
+  const bool engine_auto = autonomous || bench || rec.engine_auto;
+  if (engine_auto) {
+    rec.ignition = true;
+    rec.ignition_down = false;
+  } else {
+    const bool key = controls && in.drive_ignition;
+    if (key && !rec.ignition_down) rec.ignition = !rec.ignition;
+    rec.ignition_down = key;
+  }
+  drive.ignition = rec.ignition;
+  drive.auto_start = engine_auto;
+  drive.cranking = rec.starter_command > 0 || (!engine_auto && controls && in.drive_starter);
+  rec.starter_command = rec.dynamics.engine_running
+                            ? 0
+                            : std::max(0.0, rec.starter_command - 1.0 / 60);
   drive.starter = engine ? std::max(0.f, comp(chassis, "starter_torque")) : 0.f;
   const double brake_inertia = std::max(.01f, rec.config->brake_inertia);
   drive.bearing_scale = .1 / brake_inertia;
