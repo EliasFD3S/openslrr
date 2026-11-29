@@ -4059,8 +4059,12 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.bearing_scale = .1 / brake_inertia;
   // The patched DiscBrake (#446) sends each wheel its real torque at full
   // pedal and its hardware (setBrakeSpec): the pedal is then the line
-  // pressure and no gain applies. The handbrake (the rear discs' torque)
-  // keeps a gain of 2: it is meant to lock the rears at once.
+  // pressure. Mark's test (#511): at full pedal (100 bar) a floating 54 mm
+  // caliper on a 300 mm rotor makes about 2.3 kNm, so a road tyre's front
+  // (about 1.4-1.7 kNm) locked at about 60 % of the pedal. 0.8 of it
+  // (kPhysicalBrakeGain), with #510's grip, locks near 80-85 %. The
+  // handbrake (the rear discs' torque) keeps a gain of 2: it is meant to
+  // lock the rears at once.
   const bool physical_brakes = std::any_of(rec.wheels.begin(), rec.wheels.end(),
                                            [](const WheelPhys &w) { return w.brake_diameter > 0; });
   // The stock scripts supply torques about twice too high, divided by the
@@ -4071,7 +4075,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   // (brake_balance.hpp) the deceleration follows the pedal and the wheels
   // lock near full pedal. The handbrake keeps 50.
   constexpr double kBrakeGain = 25, kHandbrakeGain = 50, kPhysicalHandbrakeGain = 2;
-  drive.brake_scale = (physical_brakes ? 1 : kBrakeGain / brake_inertia) *
+  constexpr double kPhysicalBrakeGain = .8;
+  drive.brake_scale = (physical_brakes ? kPhysicalBrakeGain : kBrakeGain / brake_inertia) *
                       std::max(0.f, rec.config->brake_power) / 1000;
   drive.handbrake_scale = (physical_brakes ? kPhysicalHandbrakeGain : kHandbrakeGain / brake_inertia) *
                           std::max(0.f, rec.config->handbrake_power) / 2000;

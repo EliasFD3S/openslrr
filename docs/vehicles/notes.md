@@ -3365,3 +3365,27 @@ tarmac ABS now gains little over a locked stop (its control lets the
 wheels slip past the peak; a separate tuning); the compound spread is in
 peak grip only (no separate wear rates or heat build per compound beyond
 #472's).
+
+## Brakes lock too early (#511)
+
+Request (Mark, with #510's notes): the brakes lock too early, probably too
+much force.
+
+Cause: with the patched `DiscBrake` (#446) the pedal is the line pressure,
+100 bar at full travel; a floating 54 mm caliper on a 300 mm rotor then
+makes about 2.3 kNm (2 faces x 0.4 pad x 22.9 kN x 0.125 m), against the
+1.4 to 1.7 kNm a road tyre's front holds under braking: the fronts locked
+at about 60 % of the pedal.
+
+Fix (OpenSLRR): `configure_drive` applies 0.8 of the hardware torque
+(`kPhysicalBrakeGain`); with #510's 10 % more grip the fronts lock near 80
+to 85 % of the pedal. The scripts' torques, the brake balance valve, the
+rear proportioning valve, ABS and the handbrake gain are unchanged; brakes
+without the patch keep their gain.
+
+Validation: `slrr_host` Release; `vehicle_dynamics` 92/92 (the solver is
+not touched); not checked in game.
+
+Limitations: one gain for every car (a big race caliper keeps its margin
+over a small one); the lock point is an estimate from the hardware
+figures, not measured per car.

@@ -285,7 +285,9 @@ Notes and measurements: [notes](notes.md#brakes-as-hardware-abs-and-asr-446).
 - **Torque.** With the patched `DiscBrake` each wheel's `setBrake` is its
   torque at full pedal (100 bar) and `setBrakeSpec` its pad compound, rotor
   type and diameter. A chassis with any specified wheel uses physical
-  brakes: `brake_scale` is `brakepower / 1000` (1 on every stock car), the
+  brakes: `brake_scale` is 0.8 (`kPhysicalBrakeGain`, #511: the hardware
+  torque locked road tyres at about 60 % of the pedal) times
+  `brakepower / 1000` (1 on every stock car), the
   handbrake gain 2, and `distribute_brakes` (#400) is skipped because the
   patched `Brake` applies the balance as a valve on real front/rear
   hardware. Without the patch nothing changes: gain 25 / `brake_inertia`,
