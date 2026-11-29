@@ -518,6 +518,20 @@ The patched `Tyre` sends 0.75 of its lateral length for a drag radial and 0
 for the other compounds; with 0, half the lateral length of
 `setRelaxation` ([notes](../vehicles/notes.md#longitudinal-tyre-relaxation-498)).
 
+### Damper curve (#502)
+
+`WheelRef.setDampingCurve(kneeBump, highBump, kneeRebound, highRebound)`,
+declared by the patched `parts/scripts/src/WheelRef.java`: the damper's knee
+shaft speed in m/s (0.01 to 1) and its slope past the knee as a fraction of
+the `setDamping` coefficient (0.05 to 2, below 1 digressive), bump then
+rebound. `setDamping` still sets the low-speed coefficients, so the stock
+tuning menu keeps working and the call order does not matter. It is cleared
+with the damping on every `updatevariables` pass. No stock part calls it;
+without it the host uses the corner's `ShockAbsorber.whats_inside`: gas 0.10
+/ 0.45 bump and 0.13 / 0.55 rebound (every stock shock), oil 0.15 / 0.6 and
+0.18 / 0.7, gas-oil 0.10 / 0.4 and 0.13 / 0.5
+([notes](../vehicles/notes.md#nonlinear-dampers-502)).
+
 ### Math functions (#463)
 
 The patched `system/Scripts/lang/Math.java` declares, besides the stock

@@ -2948,3 +2948,62 @@ Limitations: street, sport and soft racing tyres keep half their lateral
 length (only the drag radial sets its own); the load factor follows the
 model's cornering stiffness, not a measured carcass (there is no measured
 data for these tyres).
+
+## Nonlinear dampers (#502)
+
+Cause: `suspension_force` damped with one coefficient per direction (the
+scripts' `WheelRef.setDamping`, bump and rebound), so the force grew
+linearly with the shaft speed. A real damper's valving is digressive: firm
+at low speed, where the body rolls, pitches and heaves, and much softer past
+a knee, where kerbs, bumps and wheel hop move the wheel fast. A linear
+coefficient firm enough for the body passed kerb strikes straight into it.
+
+Fix (OpenSLRR):
+
+- `WheelConfig::bump_knee` / `rebound_knee` (m/s) and `bump_high` /
+  `rebound_high`: up to the knee the damper gives the scripted
+  coefficient, past it the force goes on from the knee's at `high` times
+  that slope (`damper_line`, `damper_force`). High 1 is the old linear
+  damper and is the kernel default, so kernel callers and the Lab keep their
+  behaviour. The top-out fade of rebound near full extension is unchanged.
+- The linked quarter-car solve (`solve_linked`) stays implicit: the damper
+  is linear on each of its four pieces (bump and rebound, below and above
+  the knee) and rises overall, so the solve computes each piece's root and
+  takes the one that lies in its own piece. This replaces the two or three
+  fixed-point passes that chose between bump and rebound. Fixed-travel
+  contacts pass the curve's secant coefficient to the joint support solve;
+  the massless ray and the non-linked paths read the force from the curve.
+- `WheelRef.setDampingCurve(kneeBump, highBump, kneeRebound, highRebound)`, a
+  new native declared by the patched `WheelRef.java` (knees 0.01 to 1 m/s,
+  slopes 0.05 to 2 times setDamping's). It shapes the curve only, so the
+  stock shock tuning menu's `setDamping` still sets the low-speed
+  coefficients and the call order does not matter; it is cleared with the
+  damping on every `updatevariables` pass.
+- Fallback (`dynamics_wheels`): the corner's 301/311 `ShockAbsorber`'s
+  `whats_inside`. Gas (every stock shock): 0.45 past 0.10 m/s in bump, 0.55
+  past 0.13 m/s in rebound; oil (twin-tube) 0.6 / 0.7 past 0.15 / 0.18 m/s;
+  gas-oil 0.4 / 0.5 past 0.10 / 0.13 m/s. Typical road and sport valving,
+  not data from the game. The inline traffic wheel stays linear.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 86/86 with a new test: on 4000 N s/m dampers, the
+  curve's values and continuity at the knee; at 15 m/s over a 5 cm, 20 cm
+  kerb under the left track, the body's largest vertical acceleration 5.20
+  m/s^2 linear against 3.87 digressive (the wheel moves faster, 1.50 / 1.98
+  m/s); a slow steering ramp rolls the body 1.351 / 1.356 deg. At 120 Hz
+  (`SLRR_VEHICLE_PHYSICS_HZ=120`) the same test passes (8.36 / 5.66 m/s^2,
+  1.470 / 1.470 deg); the two other failures there are on main too.
+  `missing_support` 17/17, `physics_tick_rate` 9/9.
+- Tsukuba bench (CoupeSport 0x6, temporary env switch to force the linear
+  damper): fallback read 3300 N s/m with knees 0.10 / 0.13 m/s and slopes
+  0.45 / 0.55; 9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s with both dampers
+  (the bench's straight is smooth), no missing method.
+- Not checked: the feel on kerbs and over bumps in game, Mark's wheel.
+
+Limitations: the knees and slopes are typical values, one set per shock
+type, not per car; no stock or patched part calls `setDampingCurve`, and the
+stock tuning menu cannot change the curve; no blow-off or hysteresis, and
+the damper has no temperature fade.

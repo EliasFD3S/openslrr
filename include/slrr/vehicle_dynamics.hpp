@@ -133,6 +133,11 @@ struct WheelConfig {
   double anchor = 0;
   double anchor_length() const { return anchor > 0 ? anchor : rest; }
   double spring = 0, bump_damping = 0, rebound_damping = 0;
+  // Damper curve (#502): up to the knee shaft speed (m/s) the damper gives
+  // the coefficient above (N per m/s), past it `high` times that slope, so
+  // the force bends down (digressive, high < 1) or up (progressive, > 1).
+  // Bump and rebound each; high 1 is the linear damper.
+  double bump_knee = .1, rebound_knee = .1, bump_high = 1, rebound_high = 1;
   // CFG `type` mass. Zero keeps the massless ray. An arm length projects the
   // support onto the native hinge circle; the spring stays the 1-DOF element.
   double unsprung = 0, arm_length = 0;
@@ -345,6 +350,18 @@ struct DriveInput {
 double suspension_force(double length, double velocity, double rest,
                         double maximum, double spring, double bump,
                         double rebound);
+// The same with the wheel's damper curve (#502).
+double suspension_force(double length, double velocity, const WheelConfig &wheel);
+// The damper alone along its curve (#502): force = -(slope v + offset), N,
+// for a travel speed v (m/s, positive extending) in that piece of the curve.
+struct DamperLine {
+  double slope = 0, offset = 0;
+};
+DamperLine damper_line(const WheelConfig &wheel, double velocity);
+inline double damper_force(const WheelConfig &wheel, double velocity) {
+  const DamperLine line = damper_line(wheel, velocity);
+  return -(line.slope * velocity + line.offset);
+}
 
 // Compile all consumers with the same experimental solver rate (#203).
 // The game additionally requires a multiple of its 60 Hz shared-world tick.

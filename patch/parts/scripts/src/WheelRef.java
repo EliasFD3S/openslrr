@@ -133,4 +133,11 @@ public class WheelRef extends Native
 	// it, half the lateral relaxation length.
 	public native void setLongitudinalRelaxation( float length );
 
+	// OpenSLRR (#502): the damper's curve. Up to the knee shaft speed (m/s) it
+	// gives setDamping's coefficient; past it the slope is `high` times that
+	// (below 1 digressive: the body stays controlled, kerbs are absorbed),
+	// bump then rebound. setDamping still sets the low-speed coefficients.
+	// Without it the host uses a typical valving for the shock's type.
+	public native void setDampingCurve( float kneeBump, float highBump, float kneeRebound, float highRebound );
+
 }

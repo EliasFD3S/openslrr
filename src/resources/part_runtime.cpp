@@ -76,6 +76,10 @@ struct WheelPhys {
   float pacejka[17] = {1.4f, 0, 1.49f,  0,   15.2f,  0,    0, 0, -1.f,
                        0,    0, 8000.f, 1.f, 0.015f, 0.4f, 0, 0};
   float force = 0, damp_bound = 0, damp_rebound = 0;
+  // setDampingCurve (patched WheelRef, #502): knee shaft speeds (m/s) and
+  // the slope past them as a fraction of setDamping's; no curve when not set.
+  bool has_damping_curve = false;
+  float damp_knee_bound = 0, damp_high_bound = 1, damp_knee_rebound = 0, damp_high_rebound = 1;
   float rest = 0, min_len = 0, max_len = 0;
   float ic[6]{};
   // Raw setInstantCenter arguments: offsets from the wheel centre. 10000 is
@@ -1856,6 +1860,7 @@ void refresh_chassis(Object *chassis) {
   for (auto& wheel : rec->wheels) {
     wheel.force = wheel.rest = wheel.min_len = wheel.max_len = 0.f;
     wheel.damp_bound = wheel.damp_rebound = 0.f;
+    wheel.has_damping_curve = false;
   }
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
@@ -3099,6 +3104,30 @@ void dynamics_wheels(Record &rec) {
     cfg.spring = live.force;
     cfg.bump_damping = live.damp_bound;
     cfg.rebound_damping = live.damp_rebound;
+    // Damper curve (#502): WheelRef.setDampingCurve, or a typical digressive
+    // valving for the corner's shock absorber: a gas monotube (every stock
+    // shock) bends to 0.45 of its slope past 0.10 m/s in bump and to 0.55
+    // past 0.13 m/s in rebound; an oil twin-tube less (0.6 / 0.7 past 0.15 /
+    // 0.18 m/s), a gas-oil one more (0.4 / 0.5). Body motions stay below the
+    // knees, so the stock coefficient keeps controlling roll and pitch.
+    if (live.has_damping_curve) {
+      cfg.bump_knee = live.damp_knee_bound;
+      cfg.bump_high = live.damp_high_bound;
+      cfg.rebound_knee = live.damp_knee_rebound;
+      cfg.rebound_high = live.damp_high_rebound;
+    } else {
+      int inside = 0;  // ShockAbsorber.WI_GAS
+      for (int base : {301, 311})
+        if (const auto shock = rec.children.find(base + static_cast<int>(i));
+            shock != rec.children.end() && runtime &&
+            runtime->tree_instance_of(shock->second, "java.game.parts.rgearpart.ShockAbsorber")) {
+          inside = static_cast<int>(comp(shock->second, "whats_inside"));
+          break;
+        }
+      if (inside == 1) cfg.bump_knee = .15, cfg.bump_high = .6, cfg.rebound_knee = .18, cfg.rebound_high = .7;
+      else if (inside == 2) cfg.bump_knee = .10, cfg.bump_high = .4, cfg.rebound_knee = .13, cfg.rebound_high = .5;
+      else cfg.bump_knee = .10, cfg.bump_high = .45, cfg.rebound_knee = .13, cfg.rebound_high = .55;
+    }
     // Unsprung mass (#494): WheelRef.setUnsprungMass, or the parts on the
     // corner: the wheels (rim and tyre) and the brake whole, the arms and
     // upright (the suspension part) six tenths (a live axle's half all of
@@ -3162,6 +3191,7 @@ void dynamics_wheels(Record &rec) {
       cfg.spring = mass * 9.81 / 4 / .1;
       cfg.bump_damping = cfg.rebound_damping =
           2 * std::sqrt(cfg.spring * mass / 4) * .65;
+      cfg.bump_high = cfg.rebound_high = 1;  // TrafficVehicle's linear damper
       cfg.unsprung = 0;
     }
     cfg.arm_length = 0;
@@ -10323,6 +10353,24 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     return put(s, [&](WheelPhys &w) {
       w.damp_bound = scalar(a, 0, 0);
       w.damp_rebound = scalar(a, 1, 0);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#502): the damper's
+  // knee shaft speed in m/s (0.01 to 1) and its slope past the knee as a
+  // fraction of setDamping's coefficient (0.05 to 2; below 1 digressive),
+  // bump then rebound.
+  wheel("setDampingCurve", "(FFFF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float knee_bound = scalar(a, 0, 0), high_bound = scalar(a, 1, 0);
+      const float knee_rebound = scalar(a, 2, 0), high_rebound = scalar(a, 3, 0);
+      if (!std::isfinite(knee_bound) || !std::isfinite(high_bound) ||
+          !std::isfinite(knee_rebound) || !std::isfinite(high_rebound))
+        return;
+      w.has_damping_curve = true;
+      w.damp_knee_bound = std::clamp(knee_bound, .01f, 1.f);
+      w.damp_high_bound = std::clamp(high_bound, .05f, 2.f);
+      w.damp_knee_rebound = std::clamp(knee_rebound, .01f, 1.f);
+      w.damp_high_rebound = std::clamp(high_rebound, .05f, 2.f);
     });
   });
   wheel("setRestLen", "(F)V", [put](Object *s, const std::vector<Value> &a) {

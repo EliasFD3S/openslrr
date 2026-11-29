@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -227,18 +228,45 @@ Vec3 body_point(const RigidBody &body, Vec3 local) {
   return body.position + body.orientation.rotate(local - body.center);
 }
 
-double suspension_force(double length, double speed, double rest, double max,
-                        double k, double bump, double rebound) {
+namespace {
+// The spring and damper along the travel. Rebound fades out near the top
+// of the travel so the wheel tops out without a numerical clack when it
+// lifts off.
+double spring_damper(double length, double speed, double rest, double max, double k,
+                     double damper) {
   if (length >= max)
     return 0.0;
   const double spring_force = (rest - length) * k;
-  const double damping_coeff =
-      speed >= 0.0 ? (rebound > 0.0 ? rebound : 0.7 * bump) : bump;
-  // Atténuation progressive de la détente près de la butée haute (top-out)
-  // pour éviter un claquement numérique quand la roue décolle.
   const double travel_left = std::clamp((max - length) / std::max(0.02, max - rest), 0.0, 1.0);
-  const double effective_damping = speed >= 0.0 ? damping_coeff * travel_left : damping_coeff;
-  return std::max(0.0, spring_force - speed * effective_damping);
+  return std::max(0.0, spring_force + (speed >= 0.0 ? damper * travel_left : damper));
+}
+double rebound_coefficient(double bump, double rebound) {
+  return rebound > 0.0 ? rebound : 0.7 * bump;
+}
+} // namespace
+
+double suspension_force(double length, double speed, double rest, double max,
+                        double k, double bump, double rebound) {
+  const double c = speed >= 0.0 ? rebound_coefficient(bump, rebound) : bump;
+  return spring_damper(length, speed, rest, max, k, -c * speed);
+}
+
+DamperLine damper_line(const WheelConfig &w, double speed) {
+  // Up to the knee the coefficient; past it the force goes on from the
+  // knee's at `high` times that slope (#502). Continuous and rising, so the
+  // implicit solve below has one root.
+  const bool rebound = speed >= 0.0;
+  const double c = rebound ? rebound_coefficient(w.bump_damping, w.rebound_damping)
+                           : w.bump_damping;
+  const double knee = std::max(1e-3, rebound ? w.rebound_knee : w.bump_knee);
+  const double high = std::max(0.0, rebound ? w.rebound_high : w.bump_high);
+  if (std::abs(speed) <= knee)
+    return {c, 0.0};
+  return {high * c, (rebound ? 1.0 : -1.0) * (1.0 - high) * c * knee};
+}
+
+double suspension_force(double length, double speed, const WheelConfig &w) {
+  return spring_damper(length, speed, w.rest, w.maximum, w.spring, damper_force(w, speed));
 }
 
 namespace {
@@ -753,28 +781,39 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     const double gravity = 0;
     const double spring = s.length < w.rest ? w.spring : 0;
     // Solve m (v1 - v0) / dt = suspension(l1, v1) - tyre(l1, v1) g + m gravity
-    // with l1 = l0 + dt v1, the tyre active only while it penetrates.
-    const auto solve = [&](bool tyre, double damping) {
-      double lhs = m / dt + spring * dt + damping;
+    // with l1 = l0 + dt v1, the tyre active only while it penetrates. The
+    // damper is linear in each of its four pieces (#502: bump and rebound,
+    // below and above the knee) and rises overall, so exactly one piece
+    // holds its own root; take it.
+    const double bump_knee = std::max(1e-3, w.bump_knee);
+    const double rebound_knee = std::max(1e-3, w.rebound_knee);
+    const double inf = std::numeric_limits<double>::infinity();
+    const double piece_speed[4] = {-2 * bump_knee, -.5 * bump_knee, .5 * rebound_knee, 2 * rebound_knee};
+    const double low[4] = {-inf, -bump_knee, 0, rebound_knee};
+    const double high[4] = {-bump_knee, 0, rebound_knee, inf};
+    const auto solve = [&](bool tyre) {
+      double lhs = m / dt + spring * dt;
       // The arms' push (#469) acts with the spring between body and wheel.
       double rhs = m * v0 / dt + spring * (w.rest - l0) + m * gravity + s.jacking + s.axle_coupling;
       if (tyre) {
         lhs += g * (tyre_rate * g * dt + kTyreDamping * g);
         rhs -= g * (tyre_rate * (p0 + body_rate * dt) + kTyreDamping * body_rate);
       }
-      return rhs / lhs;
-    };
-    const auto damping_for = [&](double v) {
-      return v >= 0 ? (w.rebound_damping > 0 ? w.rebound_damping : .7 * w.bump_damping)
-                    : w.bump_damping;
+      double best = 0, miss = inf;
+      for (int piece = 0; piece < 4 && miss > 0; ++piece) {
+        const DamperLine line = damper_line(w, piece_speed[piece]);
+        const double v = (rhs - line.offset) / (lhs + line.slope);
+        const double off = std::max({0.0, low[piece] - v, v - high[piece]});
+        if (off < miss) miss = off, best = v;
+      }
+      return best;
     };
     bool tyre = p0 > 0;
-    double v1 = solve(tyre, damping_for(v0));
-    v1 = solve(tyre, damping_for(v1));
+    double v1 = solve(tyre);
     const auto penetration = [&](double v) { return p0 + (body_rate + g * v) * dt; };
     if (tyre != (penetration(v1) > 0)) {
       tyre = !tyre;
-      v1 = solve(tyre, damping_for(v1));
+      v1 = solve(tyre);
     }
     double l1 = l0 + v1 * dt;
     bool bottomed = false;
@@ -798,8 +837,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     if (rim && !s.on_rim && p_rate > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate))
       ++s.rim_strikes;
     s.on_rim = rim;
-    double suspension = suspension_force(l1, v1, w.rest, w.maximum, w.spring, w.bump_damping,
-                                         w.rebound_damping) + s.jacking;
+    double suspension = suspension_force(l1, v1, w) + s.jacking;
     const bool contact = tyre_force > 0;
     if (contact) {
       // Through the bump stop the body takes the whole tyre force; otherwise
@@ -829,8 +867,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   double speed = 0;
   double free_length = w.maximum;
   if (w.unsprung > 0) {
-    const double hold = suspension_force(s.length, s.speed, w.rest, w.maximum,
-                                         w.spring, w.bump_damping, w.rebound_damping);
+    const double hold = suspension_force(s.length, s.speed, w);
     speed = s.speed + (hold - w.unsprung * 9.81 * down.y) / w.unsprung * dt;
     free_length = s.length + speed * dt;
   }
@@ -909,8 +946,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   const double rate = contact && w.unsprung > 0 && s.contact
                           ? (length - s.length) / dt
                           : speed + body.point_velocity(hard).dot(normal);
-  double force = suspension_force(length, rate, w.rest, w.maximum, w.spring,
-                                  w.bump_damping, w.rebound_damping) + s.jacking;
+  double force = suspension_force(length, rate, w) + s.jacking;
   // Bottomed: the ground still pushes the wheel in, and the tyre takes it
   // as a radial spring (#380). Before, the remaining penetration went to the
   // rigid deep-penetration stop, so a kerb taller than the bump travel (7 cm
@@ -2049,8 +2085,10 @@ void VehicleDynamics::step(const Terrain &terrain) {
         s.contact = depth >= 0;
         if (s.contact) s.patch += s.normal * depth;
         const double speed = body.point_velocity(s.patch).dot(s.normal);
-        const double damper = speed >= 0 ?
-            (w.rebound_damping > 0 ? w.rebound_damping : .7 * w.bump_damping) : w.bump_damping;
+        // The damper's secant coefficient at this speed (#502), for the
+        // joint solve's linear damping.
+        const double damper = std::abs(speed) > 1e-6 ? -damper_force(w, speed) / speed
+                                                     : damper_line(w, speed).slope;
         s.hub_rotation = pose.hub_rotation;
         s.steer_axis = pose.steer_axis;
         if (s.contact)
@@ -2083,9 +2121,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
       continue;
     s.normal = hit.normal.normalized();
     s.surface = hit.surface;
-    double force = suspension_force(
-        length, body.point_velocity(hard).dot(s.normal), w.rest, w.maximum,
-        w.spring, w.bump_damping, w.rebound_damping);
+    double force = suspension_force(length, body.point_velocity(hard).dot(s.normal), w);
     force += std::max(0.0, w.minimum - length) * w.spring * 8 + s.jacking;
     s.force = std::clamp(force, 0.0, body.mass * 9.81 * 3);
     body.add_force(s.normal * s.force, hard);
