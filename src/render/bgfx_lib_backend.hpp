@@ -412,6 +412,8 @@ class LibBgfxBackend final : public IRenderBackend {
   // Exhaust flames (#528), from draw_particles.
   void draw_flame_particles(const float* view, uint16_t view_id,
                             const std::vector<uint32_t>& flames);
+  // Exhaust backfire jets (#528, part_flame_jets), from draw_particles.
+  void draw_flame_jets(const float* view, uint16_t view_id);
 
   void draw_previews();
 

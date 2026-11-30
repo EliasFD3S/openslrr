@@ -586,18 +586,28 @@ city at night.
 
 ## Exhaust backfire flames and their light (#528)
 
-- Each backfire throws flame particles from the car's exhaust outlets
+- Each backfire throws jets of fire from the car's exhaust outlets
   (`backfire_pop`, see the
-  [vehicle notes](../vehicles/notes.md#exhaust-backfires-and-flames-528)). Their cloud has
-  `ParticleCloudConfig::flame` set: a host-built cloud, not a cfg.
-  `draw_flame_particles` draws them after the smoke and before the sparks.
-  - Each one is a streak along its screen motion: 1.7 widths plus 15 ms of
-    travel, with its root behind and its tip ahead. It is added to the scene
-    (blend one, one) and is neither lit nor sorted.
-  - `fs_particle.sc` mode 5 shapes it as a teardrop whose edge is torn by 2D
-    fbm noise boiling with the time and the particle's seed. Its core is
-    white-yellow while young; the cloud's colours take it from yellow-white
-    to orange and dark red as it burns out (0.06-0.15 s).
+  [vehicle notes](../vehicles/notes.md#exhaust-backfires-and-flames-528)).
+  - `part_flame_jets` gives each burning jet anchored to its outlet: the root
+    follows the part's drawn matrix while it burns. It shoots out over the
+    first quarter of its life, then shortens by a third.
+  - `draw_flame_jets` (first in `draw_particles`) draws each jet as a ribbon
+    from the outlet to the tip, turned about its axis to face the camera.
+    `fs_particle.sc` mode 6 shapes it: narrow at the pipe, swelling, then torn
+    into licks toward the tip by fbm noise streaming outward. It is blue at the
+    root, white-yellow in the hot core and orange to red at the edges and the
+    tip.
+  - Seen down the pipe the ribbon thins to a line, so a round core (mode 5)
+    fades in as the jet turns end on: the short ball of fire seen from behind.
+  - Embers are flame particles (`ParticleCloudConfig::flame`, a host-built
+    cloud): 3-9 cm bits drawn by `draw_flame_particles` as short streaks
+    (1.5 widths plus 4 ms of travel), orange to dark red.
+  - All of them are added to the scene (blend one, one), neither lit nor
+    sorted. Every boundary in modes 5 and 6 is a wide smooth ramp, and the
+    colour goes through a soft shoulder (1 - exp(-c)). Hard cut-offs and
+    clipping had made the first flames look stair-stepped and pixelated
+    (Elias); they also looked like balls of fire rather than flames.
 - Light: while a flame burns, `part_car_lights` adds one
   `CarLightKind::Flame` per car at the mean of its outlets.
   `update_car_lights` makes it an omnidirectional orange lamp (intensity 6,

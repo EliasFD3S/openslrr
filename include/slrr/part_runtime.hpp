@@ -87,6 +87,14 @@ struct CarLight {
 // Lights of every part with a light child, whether lit or not, when `lit_only`
 // is false (diagnostics and tests); else the lit ones only.
 std::vector<CarLight> part_car_lights(bool lit_only = true);
+// An exhaust backfire's jet of fire (#528), script world space: its root at
+// the outlet, its direction, its length now and half-width (m), its age
+// (0..1 of its life), seed and the pop's strength.
+struct FlameJetView {
+  std::array<float, 3> root{}, direction{};
+  float length = 0, width = 0, age = 0, seed = 0, strength = 0;
+};
+std::vector<FlameJetView> part_flame_jets();
 // Render node or one of its parents, when that node is an installed part.
 Object *part_render_owner(void *key);
 // Part.getTexture and the cfg `texture` (the paint slot; 0 = unpaintable).

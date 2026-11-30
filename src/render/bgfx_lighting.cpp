@@ -494,9 +494,8 @@ void LibBgfxBackend::draw_flame_particles(const float* view, uint16_t view_id,
       dx = 1.f;
       dy = 0.f;
     }
-    // Longer while it is fast: 15 ms of its motion beyond 1.7 widths. Seen
-    // end on, its screen motion is short and it stays a round ball of fire.
-    const float length = width * 1.7f + screen * .015f;
+    // An ember: a short streak, 4 ms of its motion beyond 1.5 widths.
+    const float length = width * 1.5f + screen * .004f;
     float ax[3], ay[3];
     for (int k = 0; k < 3; ++k) {
       ax[k] = (right[k] * dx + up[k] * dy) * length;
@@ -543,9 +542,107 @@ void LibBgfxBackend::draw_flame_particles(const float* view, uint16_t view_id,
   submit_bound(view_id, particle_program_, n * 6);
 }
 
+// Exhaust backfire jets (#528): each a ribbon along its flame from the
+// outlet to the tip, turned about its axis to face the camera, drawn by
+// fs_particle.sc mode 6 (a torn tongue of fire). Seen down the pipe the
+// ribbon thins to a line, so a round core (mode 5) takes over there.
+void LibBgfxBackend::draw_flame_jets(const float* view, uint16_t view_id) {
+  const auto jets = part_flame_jets();
+  if (jets.empty() || !bgfx::isValid(particle_program_)) return;
+  const float right[3] = {view[0], view[4], view[8]};
+  const float up[3] = {view[1], view[5], view[9]};
+  const float fwd[3] = {view[2], view[6], view[10]};
+  float eye[3];
+  for (int k = 0; k < 3; ++k)
+    eye[k] = -(view[12] * right[k] + view[13] * up[k] + view[14] * fwd[k]);
+  const uint32_t quads = static_cast<uint32_t>(jets.size() * 2);
+  if (bgfx::getAvailTransientVertexBuffer(quads * 4, layout_) < quads * 4 ||
+      bgfx::getAvailTransientIndexBuffer(quads * 6) < quads * 6) return;
+  bgfx::TransientVertexBuffer vb;
+  bgfx::TransientIndexBuffer ib;
+  bgfx::allocTransientVertexBuffer(&vb, quads * 4, layout_);
+  bgfx::allocTransientIndexBuffer(&ib, quads * 6);
+  auto* out = reinterpret_cast<MeshVertex*>(vb.data);
+  auto* index = reinterpret_cast<uint16_t*>(ib.data);
+  uint32_t q = 0;
+  const auto quad = [&](const float* centre, const float* ax, const float* ay, float width,
+                        float seed, float age, float mode, uint32_t rgba) {
+    static constexpr float kCorner[4][2] = {{-1.f, -1.f}, {1.f, -1.f}, {-1.f, 1.f}, {1.f, 1.f}};
+    for (int k = 0; k < 4; ++k) {
+      MeshVertex v{};
+      const float u = kCorner[k][0], w = kCorner[k][1];
+      v.x = centre[0] + ax[0] * u + ay[0] * w;
+      v.y = centre[1] + ax[1] * u + ay[1] * w;
+      v.z = centre[2] + ax[2] * u + ay[2] * w;
+      v.u = u;
+      v.v = w;
+      v.u2 = width;
+      v.v2 = seed;
+      v.u3 = age;
+      v.v3 = mode;
+      v.rgba = rgba;
+      out[q * 4 + k] = v;
+    }
+    const uint16_t base = static_cast<uint16_t>(q * 4);
+    const uint16_t tri[6] = {base, uint16_t(base + 1), uint16_t(base + 2),
+                             uint16_t(base + 1), uint16_t(base + 3), uint16_t(base + 2)};
+    std::copy(std::begin(tri), std::end(tri), index + q * 6);
+    ++q;
+  };
+  for (const auto& jet : jets) {
+    // Render space: script Z flipped.
+    const float root[3] = {jet.root[0], jet.root[1], -jet.root[2]};
+    const float d[3] = {jet.direction[0], jet.direction[1], -jet.direction[2]};
+    const float half = std::max(jet.length, .05f) * .5f;
+    const float centre[3] = {root[0] + d[0] * half, root[1] + d[1] * half, root[2] + d[2] * half};
+    float to_eye[3] = {eye[0] - centre[0], eye[1] - centre[1], eye[2] - centre[2]};
+    const float distance = std::sqrt(to_eye[0] * to_eye[0] + to_eye[1] * to_eye[1] +
+                                     to_eye[2] * to_eye[2]);
+    if (!(distance > .3f)) continue;
+    for (auto& c : to_eye) c /= distance;
+    float side[3] = {d[1] * to_eye[2] - d[2] * to_eye[1], d[2] * to_eye[0] - d[0] * to_eye[2],
+                     d[0] * to_eye[1] - d[1] * to_eye[0]};
+    const float side_length = std::sqrt(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+    const float end_on = std::clamp(1.f - side_length, 0.f, 1.f);
+    if (side_length > 1e-3f) {
+      for (auto& c : side) c /= side_length;
+    } else {
+      std::copy(right, right + 3, side);
+    }
+    const uint32_t alpha =
+        static_cast<uint32_t>(std::lround(std::clamp(.75f + .25f * jet.strength, 0.f, 1.f) * 255.f));
+    const float ax[3] = {d[0] * half, d[1] * half, d[2] * half};
+    const float ay[3] = {side[0] * jet.width, side[1] * jet.width, side[2] * jet.width};
+    quad(centre, ax, ay, jet.width, jet.seed, jet.age, 6.f, 0x00ffffffu | alpha << 24);
+    // The core seen down the pipe: a ball as wide as the flame, fading in
+    // as the ribbon turns end on.
+    const float core = jet.width * (1.4f + 1.2f * std::min(jet.length, 1.f));
+    const float cx[3] = {right[0] * core, right[1] * core, right[2] * core};
+    const float cy[3] = {up[0] * core, up[1] * core, up[2] * core};
+    const float core_centre[3] = {root[0] + d[0] * core * .6f, root[1] + d[1] * core * .6f,
+                                  root[2] + d[2] * core * .6f};
+    const uint32_t core_alpha = static_cast<uint32_t>(
+        std::lround(std::clamp(end_on * end_on * 1.6f, 0.f, 1.f) * float(alpha)));
+    quad(core_centre, cx, cy, core, jet.seed, jet.age, 5.f, 0x0020a0ffu | core_alpha << 24);
+  }
+  if (q == 0) return;
+  float identity[16];
+  bx::mtxIdentity(identity);
+  BindingScope binding(*this, view_id);
+  bind_particle_uniforms(view, view_id);
+  enc()->setTransform(identity);
+  enc()->setVertexBuffer(0, &vb, 0, q * 4);
+  enc()->setIndexBuffer(&ib, 0, q * 6);
+  set_texture(0, s_tex_, white_tex_);
+  enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_GREATER |
+                  BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE));
+  submit_bound(view_id, particle_program_, q * 6);
+}
+
 void LibBgfxBackend::draw_particles(const float* view, const float* projection,
                                     uint16_t view_id) {
   (void)projection;
+  draw_flame_jets(view, view_id);
   const auto& list = particles();
   const auto& clouds = particle_clouds();
   if (list.empty() || !bgfx::isValid(particle_program_)) return;

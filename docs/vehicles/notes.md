@@ -3766,8 +3766,11 @@ Change (OpenSLRR, `update_backfires`, `backfire_pop`, `flame_emitters`):
 - A pop:
   - plays one of sound.rpk's backfires: volume 0.35 + 0.55 x strength,
     pitch lower for a big one;
-  - throws 5 + 12 x strength flame particles per outlet, at 4-12 m/s out of
-    the pipe plus the car's velocity;
+  - throws one jet of fire per outlet, and half the time a second, shorter
+    one 30-80 ms later. A jet is 0.3-1.25 m x strength long (a quarter of
+    them are short round puffs of 0.18-0.35 m) and lives 0.07-0.16 s,
+    anchored to the outlet. It also throws 2 + 6 x strength embers at 6-16 m/s
+    plus the car's velocity;
   - flashes the outlets' light for 0.05 + 0.07 x strength s
     ([rendering](../rendering/lighting.md#exhaust-backfire-flames-and-their-light-528)).
 - Outlets (`flame_emitters`), taken from the cfg `render` children of the

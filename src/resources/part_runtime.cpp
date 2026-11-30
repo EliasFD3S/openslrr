@@ -294,6 +294,15 @@ struct Record {
   float backfire_tune = 1, exhaust_heat = 0, throttle_open_age = 9;
   bool lift_seen = false;
   std::vector<std::pair<float, float>> pending_pops;
+  // The jets of fire burning at the outlets (part_flame_jets): each follows
+  // its outlet (part and child pose), with its full length (m), half-width,
+  // age and life (s; a negative age waits), seed and the pop's strength.
+  struct FlameJet {
+    Object *part = nullptr;
+    PartMatrix pose{};
+    float length = 0, width = 0, age = 0, life = 0, seed = 0, strength = 0;
+  };
+  std::vector<FlameJet> flame_jets;
   ParticleSystem flames{};
   float flame_light = 0, flame_light_duration = 0, flame_light_strength = 0;
   std::array<float, 3> flame_light_position{};
@@ -1984,6 +1993,35 @@ bool part_tear_off(Object *part) {
     return false;
   detach_panel(part, *rec, chassis, *vehicle);
   return !rec->state.parent;
+}
+
+namespace {
+bool outlet_pose(Object *part, const PartMatrix &l, const physics::Vec3 &centre,
+                 physics::Vec3 &p, physics::Vec3 &d);
+}  // namespace
+std::vector<FlameJetView> part_flame_jets() {
+  std::vector<FlameJetView> out;
+  for (auto &[key, rec] : records)
+    for (const auto &jet : rec.flame_jets) {
+      if (jet.age < 0 || !(jet.life > 0)) continue;
+      physics::Vec3 p, d;
+      if (!outlet_pose(jet.part, jet.pose, rec.dynamics.body.position, p, d)) continue;
+      const float t = std::clamp(jet.age / jet.life, 0.f, 1.f);
+      // It shoots out in the first quarter of its life, then shortens by a
+      // third as it goes out.
+      const float grow = std::clamp(t / .25f, 0.f, 1.f);
+      const float shrink = 1.f - .35f * std::clamp((t - .5f) / .5f, 0.f, 1.f);
+      FlameJetView view;
+      view.root = {float(p.x), float(p.y), float(p.z)};
+      view.direction = {float(d.x), float(d.y), float(d.z)};
+      view.length = jet.length * (.3f + .7f * grow * (2.f - grow)) * shrink;
+      view.width = jet.width;
+      view.age = t;
+      view.seed = jet.seed;
+      view.strength = jet.strength;
+      out.push_back(view);
+    }
+  return out;
 }
 
 std::vector<CarLight> part_car_lights(bool lit_only) {
@@ -4568,15 +4606,16 @@ uint16_t flame_cloud() {
   ParticleCloudConfig c;
   c.ok = true;
   c.flame = true;
-  // Widths (m): a 10 cm tongue swelling to about 30 cm as it burns out.
-  c.source_size = {K::Line, {.08f, 0, 0, .12f, 0, 0}, 6};
-  c.dest_size = {K::Line, {.22f, 0, 0, .34f, 0, 0}, 6};
-  // Yellow-white to orange, burning out dark red.
-  c.source_color = {K::Line, {1.f, .78f, .38f, 1.f, .62f, .25f}, 6};
-  c.dest_color = {K::Line, {.85f, .22f, .04f, .7f, .12f, .02f}, 6};
+  // Embers (the jets are drawn apart, part_flame_jets): burning bits of 3 to
+  // 5 cm, swelling a little as they burn out.
+  c.source_size = {K::Line, {.03f, 0, 0, .05f, 0, 0}, 6};
+  c.dest_size = {K::Line, {.05f, 0, 0, .09f, 0, 0}, 6};
+  // Orange, burning out dark red.
+  c.source_color = {K::Line, {1.f, .62f, .22f, 1.f, .48f, .14f}, 6};
+  c.dest_color = {K::Line, {.8f, .16f, .03f, .6f, .08f, .02f}, 6};
   c.source_alpha = {K::Point, {1.f, 0, 0}, 1};
   c.dest_alpha = {K::Point, {0.f, 0, 0}, 1};
-  c.lifetime = {K::Line, {.06f, 0, 0, .15f, 0, 0}, 6};
+  c.lifetime = {K::Line, {.08f, 0, 0, .22f, 0, 0}, 6};
   // A little scatter (emit takes 0.4 of it), hot gas rising, slowing fast.
   c.velocity = {K::Sphere, {1.5f, 1.5f, 1.5f}, 3};
   c.gravity = {0, 2.f, 0};
@@ -4588,7 +4627,32 @@ uint16_t flame_cloud() {
 
 struct FlameEmitter {
   physics::Vec3 position, direction;
+  // The part and the child's pose, to follow the outlet while a jet burns.
+  Object *part = nullptr;
+  PartMatrix pose{};
 };
+// An outlet's position and flame direction now, in script world space: the
+// child's z axis, pointing away from the car centre and never above 0.05
+// upward (the stock NOS flame children are tilted about 15 deg, which threw
+// the backfire up; the hot gas rises by itself).
+bool outlet_pose(Object *part, const PartMatrix &l, const physics::Vec3 &centre,
+                 physics::Vec3 &p, physics::Vec3 &d) {
+  float m[16];
+  if (!part || !scene_instances_render_matrix(part, m)) return false;
+  double pw[3], dw[3];
+  for (int i = 0; i < 3; ++i) {
+    pw[i] = m[i] * l[12] + m[4 + i] * l[13] + m[8 + i] * l[14] + m[12 + i];
+    dw[i] = m[i] * l[8] + m[4 + i] * l[9] + m[8 + i] * l[10];
+  }
+  p = {pw[0], pw[1], pw[2]};
+  d = {dw[0], dw[1], dw[2]};
+  if (!p.finite() || !d.finite() || d.length() < 1e-6) return false;
+  d = d.normalized();
+  if ((p - centre).dot(d) < 0) d = d * -1.0;
+  d.y = std::min(d.y, .05);
+  d = d.normalized();
+  return true;
+}
 // The exhaust outlets: the cfg render children of the car's parts with
 // `mask` (512 engine backfires, 1024 ignition cut), else those with the NOS
 // flame (256), in script world space from the parts' drawn matrices. The
@@ -4598,26 +4662,14 @@ std::vector<FlameEmitter> flame_emitters(Record &rec, uint32_t mask) {
   const auto centre = rec.dynamics.body.position;
   for (const auto &item : part_installed_tree(rec.state.object)) {
     const auto *part = record(item.object);
-    float m[16];
-    if (!part || !scene_instances_render_matrix(item.object, m)) continue;
+    if (!part) continue;
     for (const auto &r : part->config->renders) {
       if (!(r.flags & (mask | 256u))) continue;
-      const auto l = part_pose_matrix(r.pose);
-      double pw[3], dw[3];
-      for (int i = 0; i < 3; ++i) {
-        pw[i] = m[i] * l[12] + m[4 + i] * l[13] + m[8 + i] * l[14] + m[12 + i];
-        dw[i] = m[i] * l[8] + m[4 + i] * l[9] + m[8 + i] * l[10];
-      }
-      const physics::Vec3 p{pw[0], pw[1], pw[2]};
-      physics::Vec3 d{dw[0], dw[1], dw[2]};
-      if (!p.finite() || !d.finite() || d.length() < 1e-6) continue;
-      d = d.normalized();
-      if ((p - centre).dot(d) < 0) d = d * -1.0;
-      // Level at most: the stock NOS flame children are tilted about 15 deg,
-      // which threw the backfire up; the hot gas rises by itself.
-      d.y = std::min(d.y, .05);
-      d = d.normalized();
-      ((r.flags & mask) ? own : nitro).push_back({p, d});
+      FlameEmitter e;
+      e.part = item.object;
+      e.pose = part_pose_matrix(r.pose);
+      if (!outlet_pose(e.part, e.pose, centre, e.position, e.direction)) continue;
+      ((r.flags & mask) ? own : nitro).push_back(e);
     }
   }
   return own.empty() ? nitro : own;
@@ -4649,9 +4701,29 @@ void backfire_pop(Record &rec, float strength, uint32_t mask) {
   physics::Vec3 centre{};
   for (const auto &outlet : outlets) {
     centre = centre + outlet.position;
-    const int count = static_cast<int>(5 + 12 * strength);
+    // A jet of fire out of the pipe, of random length: most are tongues of
+    // 0.3 to 1.25 m times the strength, a quarter short round puffs. Half
+    // the time a second, shorter tongue follows 30-80 ms later.
+    const int jets = backfire_unit() < .5f ? 2 : 1;
+    for (int j = 0; j < jets; ++j) {
+      Record::FlameJet jet;
+      jet.part = outlet.part;
+      jet.pose = outlet.pose;
+      jet.strength = strength;
+      jet.seed = backfire_unit();
+      const bool puff = backfire_unit() < .25f;
+      const float reach = puff ? .18f + .17f * backfire_unit()
+                               : (.3f + .95f * backfire_unit()) * std::min(strength, 1.2f);
+      jet.length = j ? reach * (.45f + .3f * backfire_unit()) : reach;
+      jet.width = puff ? .11f + .05f * backfire_unit() : .06f + .05f * std::min(strength, 1.2f);
+      jet.life = .07f + .09f * backfire_unit();
+      jet.age = j ? -(.03f + .05f * backfire_unit()) : 0.f;
+      rec.flame_jets.push_back(jet);
+    }
+    // Embers: a few burning bits thrown out of the pipe.
+    const int count = static_cast<int>(2 + 6 * strength);
     for (int n = 0; n < count; ++n) {
-      const double speed = 4 + 8 * strength * backfire_unit();
+      const double speed = 6 + 10 * strength * backfire_unit();
       const physics::Vec3 v = dyn.body.velocity + outlet.direction * speed;
       const physics::Vec3 at = outlet.position + outlet.direction * (.06 * backfire_unit());
       ParticleSpawn spawn;
@@ -4715,6 +4787,8 @@ void update_backfires(Record &rec, bool active, double dt) {
       ++i;
     }
   }
+  for (auto &jet : rec.flame_jets) jet.age += static_cast<float>(dt);
+  std::erase_if(rec.flame_jets, [](const Record::FlameJet &jet) { return jet.age >= jet.life; });
   rec.flame_light = std::max(0.f, rec.flame_light - static_cast<float>(dt));
   if (rec.flame_light <= 0) rec.flame_light_strength = 0;
 }
