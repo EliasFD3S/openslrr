@@ -199,6 +199,12 @@ struct PartPhysicsState {
   std::array<bool, 4> brake_specified{}, tyre_specified{};
   bool abs_active = false, asr_active = false;
   double reference_speed = 0;
+  // In-game telemetry overlay (#557): live boost (bar), coolant temperature
+  // (deg C, when the coolant model runs) and the body's velocity in its own
+  // frame (x right, y up, z rear; m/s).
+  double boost = 0, coolant = 0;
+  bool cooling_model = false;
+  std::array<double, 3> local_velocity{};
 };
 // Solver statistics over the last second (#380): rate, steps actually run
 // per second and the physics thread's busy fraction (free-running mode).

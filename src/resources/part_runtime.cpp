@@ -10182,6 +10182,16 @@ bool part_physics_state(Object *key, PartPhysicsState &state) {
   state.abs_active = rec->dynamics.abs_active();
   state.asr_active = rec->dynamics.asr_active();
   state.reference_speed = rec->dynamics.reference_speed();
+  state.boost = rec->dynamics.boost();
+  state.cooling_model = rec->dynamics.drive.cooling_model && rec->dynamics.coolant() > -100;
+  state.coolant = state.cooling_model ? rec->dynamics.coolant() : 0;
+  {
+    const auto f = rec->dynamics.body.frame();
+    const auto &v = rec->dynamics.body.velocity;
+    state.local_velocity = {v.x * f[0] + v.y * f[1] + v.z * f[2],
+                            v.x * f[4] + v.y * f[5] + v.z * f[6],
+                            v.x * f[8] + v.y * f[9] + v.z * f[10]};
+  }
   for (size_t i = 0; i < 4; ++i) {
     state.brake_temperature[i] = rec->dynamics.state[i].brake_temperature;
     state.brake_pressure[i] = rec->dynamics.state[i].brake_pressure;
