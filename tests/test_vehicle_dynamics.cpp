@@ -2778,6 +2778,44 @@ SLRR_TEST(the_driveline_shunts_and_settles_on_a_throttle_step) {
   SLRR_REQUIRE(slow_over > .95 && slow_over < over * 1.5);
 }
 
+SLRR_TEST(a_live_axles_roll_centre_moves_load_without_lifting_the_body) {
+  // #524: the test saloon in a steady left turn on soft rear springs with a
+  // 0.36 m rear roll centre (the MC GT's). As independent arms the outer
+  // wheel's larger force jacks the rear up; on a live axle the centre moves
+  // load from the inner wheel to the outer one with the same anti-roll
+  // moment but no net lift, so the body rolls and the rear stays down.
+  double lift[2], roll[2], transfer[2];
+  for (int live = 0; live < 2; ++live) {
+    Car straight, turning;
+    for (Car* car : {&straight, &turning}) {
+      for (size_t i = 2; i < 4; ++i) {
+        auto& w = car->dynamics.wheels[i];
+        w.live_axle = live;
+        w.roll_center_height = .36;
+        w.spring = 18000;
+      }
+      car->run(2, 0, 0, 0);
+      car->dynamics.drive.engaged = false;
+      car->dynamics.body.velocity = car->dynamics.body.orientation.rotate({0, 0, -16});
+      for (auto& s : car->dynamics.state) s.spin = 16 / .31;
+    }
+    straight.run(2.5, 0, 0, 0);
+    turning.run(2.5, 0, 0, .09);
+    const auto rear_height = [](const Car& car) {
+      const auto& body = car.dynamics.body;
+      return (body.position + body.orientation.rotate(Vec3{0, 0, 1.35} - body.center)).y;
+    };
+    lift[live] = (rear_height(turning) - rear_height(straight)) * 1000;
+    roll[live] = std::abs(turning.roll()) * 180 / std::numbers::pi;
+    transfer[live] = std::abs(turning.dynamics.state[3].force - turning.dynamics.state[2].force);
+  }
+  std::printf("LIVEAXLE rear lift in the turn %.1f / %.1f mm, roll %.2f / %.2f deg, rear load gap %.0f / %.0f N%c",
+              lift[0], lift[1], roll[0], roll[1], transfer[0], transfer[1], 10);
+  SLRR_REQUIRE(lift[0] > 5);
+  SLRR_REQUIRE(std::abs(lift[1]) < lift[0] * .4);
+  SLRR_REQUIRE(roll[1] > 1.5);  // it still rolls (3.05 deg; 4.13 jacked up as arms)
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       hot_tyres_gain_pressure_and_soften, the_tread_wears_with_hot_sliding,
@@ -2795,6 +2833,7 @@ int main() {
       a_strut_keeps_its_scripts_static_toe,
       compliance_steer_toes_the_loaded_wheels_by_their_forces,
       a_live_axle_keeps_its_wheels_square_to_the_beam_and_steers_in_roll,
+      a_live_axles_roll_centre_moves_load_without_lifting_the_body,
       a_raised_roll_centre_takes_roll_moment_off_the_springs,
       a_live_axle_beam_shares_its_mass_and_winds_up_under_a_launch,
       a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body,

@@ -1942,6 +1942,10 @@ void VehicleDynamics::update_jacking() {
   const double front_split =
       front_brake + rear_brake > 0 ? std::clamp(front_brake / (front_brake + rear_brake), .3, .9)
                                    : .7;
+  // Roll centre push per wheel, kept to combine a live axle's pair below.
+  std::array<double, 4> rc_inboard{}, rc_slope{};
+  std::array<bool, 4> rc_set{};
+  std::array<int, 4> rc_partner{-1, -1, -1, -1};
   for (size_t i = 0; i < wheels.size(); ++i) {
     auto &s = state[i];
     s.jacking = 0;
@@ -1969,6 +1973,7 @@ void VehicleDynamics::update_jacking() {
             (wheels[j].center.x < 0) != (w.center.x < 0)) {
           across += wheels[j].center.x;
           ++partners;
+          rc_partner[i] = static_cast<int>(j);
         }
       const double half_track = partners ? std::abs(w.center.x - across / partners) / 2
                                           : std::abs(w.center.x - body.center.x);
@@ -1995,9 +2000,28 @@ void VehicleDynamics::update_jacking() {
           const double run = line.dot(inward);
           if (std::abs(run) > .05) slope = line.y / run;
         }
-        s.jacking += inboard * std::clamp(slope, -.6 / half_track, .6 / half_track);
+        rc_inboard[i] = inboard;
+        rc_slope[i] = std::clamp(slope, -.6 / half_track, .6 / half_track);
+        rc_set[i] = true;
       }
     }
+  }
+  // An independent corner's arm pushes on its own (#490): the outer wheel's
+  // larger force lifts the body more than the inner one pulls it down, the
+  // jacking of a high roll centre. A live axle (#524) is one beam located
+  // sideways by its Panhard rod or links: the roll centre moves load from
+  // the inner wheel to the outer one with the same anti-roll moment, but no
+  // net lift. Each of its wheels takes half the pair's push, in opposite
+  // directions, on the pair's mean slope. Applied per wheel, it lifted the
+  // MC GT's rear in a turn (about 1.3 kN at 1 g with its 0.36 m centre)
+  // instead of letting the body roll.
+  for (size_t i = 0; i < wheels.size(); ++i) {
+    if (!rc_set[i]) continue;
+    const int j = rc_partner[i];
+    if (wheels[i].live_axle && j >= 0 && rc_set[j] && wheels[j].live_axle)
+      state[i].jacking += .5 * (rc_slope[i] + rc_slope[j]) * .5 * (rc_inboard[i] - rc_inboard[j]);
+    else
+      state[i].jacking += rc_inboard[i] * rc_slope[i];
   }
 }
 
