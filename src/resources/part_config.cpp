@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -327,6 +328,21 @@ PartConfig parse_part_config(const std::string &source,
       } else if (command == "enginepower" && t.size() > 6) {
         open_wheel = -1;
         out.brake_inertia = number(t, 6);
+      } else if (command == "ext_camera" && t.size() >= 6) {
+        // Vectors are comma-joined tokens: "0,1.8,0".
+        const auto vector = [&](size_t i, std::array<float, 3> &v) {
+          float x = 0, y = 0, z = 0;
+          if (std::sscanf(t[i].c_str(), "%f,%f,%f", &x, &y, &z) != 3) return false;
+          v = {x, y, z};
+          return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+        };
+        PartConfig::ExtCamera camera;
+        camera.fov = number(t, 1);
+        camera.distance = number(t, 5);
+        camera.set = vector(2, camera.move) && vector(3, camera.look) && vector(4, camera.attach) &&
+                     std::isfinite(camera.fov) && std::isfinite(camera.distance) &&
+                     camera.fov > 0 && camera.distance > 0;
+        if (camera.set) out.ext_camera = camera;
       } else if (command == "camera" && t.size() >= 7) {
         open_wheel = -1;
         out.cameras.push_back(pose(t));

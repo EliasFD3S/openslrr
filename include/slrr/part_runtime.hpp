@@ -100,6 +100,8 @@ Object *part_showing_texture(uint32_t texture);
 // hangs on this point; `look` stays on the chassis origin.
 bool part_car_ground(void *key, float *y);
 bool part_camera_pose(void* car, int camera, float* matrix);
+// The car cfg's `ext_camera` (#529); false when the car has none.
+bool part_ext_camera(void* car, PartConfig::ExtCamera* camera);
 // World linear velocity of a car's chassis body, in m/s.
 bool part_car_velocity(void* car, float* velocity);
 // Chassis owning a render node, with its active-world script frame.

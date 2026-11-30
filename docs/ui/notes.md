@@ -454,3 +454,57 @@ Verified on the PR branch (f422ebb), by reading the code; not run in game.
 - `host_input_cancel_pointer_gestures` turns a held world button into a
   `world_release`, which `dispatch_world_pointer` emits as cursor event 2
   in the frame after the boundary, without a matching press in that scene.
+
+## Chase camera reads ext_camera (#529)
+
+Request (Elias): put `ext_camera 100 0,1.1,-0.3 0.0,1.0,-2.0 0,0.0,0.0 5`
+(the Rotaro Mx7 mod's) on every car. The host read no `ext_camera`: the
+chase view was fixed at 7 m, 1.4 m of lift over a point 1.1 m above the car,
+and 42 deg.
+
+What the exe does:
+- The cfg handler 0x443d40 reads `%f %f,%f,%f %f,%f,%f %f,%f,%f %f` into the
+  last `driver`/`controller` entry (0x90 bytes from car +0x1784).
+- It multiplies the fov by `Config.camera_FOV` (0.625) and the distance by
+  `Config.camera_distance` x 0.2 (5 x 0.2 = 1).
+- Without the line, the entry defaults to: move 0,0,0; look
+  0,0,-camera_look_ahead; attach 0,-(go_above+1),-(go_behind+10);
+  distance 1; fov 100.
+- Taking the camera (0x449752 -> 0x48ce30) sends `look <car> <look> 0,0,-1`,
+  `move <car> <move> <distance> <attach>` and `zoom <fov>` (when the fov is
+  past a threshold).
+- So the first vector is the point followed on the car and the second the
+  point looked at; the third is `move`'s attach offset (0 on every car, not a
+  tilt). The last number is the distance (m).
+
+Change (OpenSLRR):
+- `part_config` parses `ext_camera` (`PartConfig::ExtCamera`, the last line
+  wins) and `part_ext_camera` returns it.
+- `driving_camera_pose` uses it for the normal chase view, not the cockpit,
+  TV or script-attached views. The chase view was tuned by eye with the
+  stock line `120 0,1.8,0 0,1,-2 0,0,0 5`, and the host's angles are vertical
+  degrees, not the exe's zoom (stock 75), so a car moves the view by its
+  difference from that line:
+  - angle 42 x fov / 120 (the speed widening is added on top);
+  - default distance 7 x distance / 5;
+  - followed point 1.1 m above the car plus (move - 0,1.8,0): sideways and
+    lengthways along the car, upward in the world;
+  - aim: the followed point plus (look - 0,1,-2).
+- Walls now pull the eye in toward the followed point (it was the aim, the
+  same point before).
+- The 24 patch racer cfgs carry Elias's line. With it the angle is 35 deg, the
+  eye 0.7 m lower and the followed point 0.3 m further forward.
+
+Validation:
+- Build: `slrr_host` Release.
+- CoupeSport on Tsukuba, bench drive at 10 s: with the stock line the view is
+  as before; with the new line the camera sits lower and closer, the car fills
+  more of the frame and its exhausts show above the HUD.
+- Not checked in game by Elias yet.
+
+Limitations:
+- `Config.camera_FOV` and `camera_distance` are not applied (only their
+  defaults are assumed).
+- The attach vector is read but not used.
+- The traffic, fake racer and police cfgs keep the stock line (they are not in
+  the patch).
