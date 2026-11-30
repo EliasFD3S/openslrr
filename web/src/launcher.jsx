@@ -108,7 +108,7 @@ function Banner() {
       <div className="wrap">
         <div className="c-banner">
           <img className="c-mark" src="./art/mark.svg" alt="" width="60" height="51" />
-          <p className="c-eyebrow">Desktop launcher · Windows{NB}x64</p>
+          <p className="c-eyebrow">Desktop launcher · Play on Windows{NB}x64</p>
           <h1 id="launcher-title" className="c-title" translate="no">
             OpenSLRR <span>Launcher</span>
           </h1>
@@ -125,7 +125,7 @@ function Banner() {
           <div>
             <h2 className="c-status">No public download here</h2>
             <p>
-              The launcher repository is private, so this website offers no launcher installer. To run OpenSLRR without
+              This website offers no launcher installer, and the launcher repository is private. To run OpenSLRR without
               the launcher, build the engine from source.
             </p>
           </div>
@@ -160,7 +160,7 @@ function Games() {
               <div className="c-game-id">
                 <span className="c-game-mark" aria-hidden="true">{g.mark}</span>
                 <div>
-                  <h3 translate="no">{g.name}</h3>
+                  <h3 translate="no">{g.id === "rev" ? <>SLRR<span className="c-rev">_rev</span></> : g.name}</h3>
                   <p>{g.engine}</p>
                 </div>
               </div>
@@ -340,8 +340,8 @@ function Credits() {
     <section className="c-credits" aria-label="Artwork and font credits">
       <div className="wrap">
         <p>
-          The launcher mark and the fictional track diagram come from the OpenSLRR Launcher; the track diagram is used
-          under its <a href="./art/track-LICENSE.txt">MIT licence</a>. Fonts: Barlow Condensed and Inter, served from this
+          The launcher mark and the fictional track diagram come from the OpenSLRR Launcher; both are used
+          under the launcher's <a href="./art/track-LICENSE.txt">MIT licence</a>. Fonts: Barlow Condensed and Inter, served from this
           site under the SIL Open Font License (<a href="./fonts/BarlowCondensed-OFL.txt">Barlow Condensed licence</a>,{" "}
           <a href="./fonts/Inter-OFL.txt">Inter licence</a>, <a href="./fonts/README.txt">font sources</a>).
         </p>

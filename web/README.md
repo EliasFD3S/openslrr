@@ -30,7 +30,7 @@ requests:
 - `fonts/`: Barlow Condensed Bold and ExtraBold Italic and Inter Variable,
   subset to Latin and converted to WOFF2 (see `fonts/README.txt`), with their
   SIL Open Font License files.
-- `art/`: the launcher mark and the fictional track diagram with its MIT
-  notice (`track-LICENSE.txt`).
+- `art/`: the launcher mark (`mark.svg`) and the fictional track diagram, both
+  under the launcher's MIT licence (notice in `track-LICENSE.txt`).
 - `shots/`: the four launcher captures (1120×720, sample data, not gameplay)
   as lossless WebP plus 560 px WebP for `srcset`, and a JPEG for `og:image`.

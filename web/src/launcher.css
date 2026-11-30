@@ -44,6 +44,7 @@ html.circuit {
   --c-muted: #aaa7a3;
   --c-faint: #8b8884;
   --c-accent: #ff684e;
+  --circuit-rev-accent: #d2c9e5;
   --c-accent-hi: #ff836e;
   --c-on-accent: #160805;
   --c-warning: #f1c279;
@@ -78,6 +79,7 @@ html.circuit body {
   line-height: 1.6;
   -webkit-tap-highlight-color: rgba(255, 104, 78, 0.2);
 }
+html.circuit main:focus-visible { outline: none; }
 html.circuit :focus-visible { outline: 2px solid var(--c-text); outline-offset: 3px; border-radius: 4px; }
 html.circuit .skip-link {
   background: var(--c-control);
@@ -420,3 +422,5 @@ html.circuit .bottombar p { color: var(--c-faint); }
 @media (prefers-reduced-motion: reduce) {
   .c-btn { transition: none; }
 }
+
+html.circuit .c-rev { color: var(--circuit-rev-accent); }
