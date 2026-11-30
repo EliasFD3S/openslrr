@@ -545,6 +545,9 @@ std::string curb(const std::string& csv) { return kerb_case("curb", csv, 8, 0); 
 std::string curb_fast(const std::string& csv) { return kerb_case("curb_fast", csv, 30, 0); }
 std::string curb_angle(const std::string& csv) { return kerb_case("curb_angle", csv, 20, 20); }
 std::string curb_side(const std::string& csv) { return kerb_case("curb_side", csv, 20, 8); }
+// The kerb met at a slant (#559): 30 and 15 degrees between the heading and the kerb line.
+std::string curb_slant(const std::string& csv) { return kerb_case("curb_slant", csv, 20, 60); }
+std::string curb_graze(const std::string& csv) { return kerb_case("curb_graze", csv, 20, 75); }
 
 // The steady-state tyre curves of the Lab tyre at 3500 N and 20 m/s: peak
 // lateral friction and its slip angle, what is left at 20 degrees, peak
@@ -683,7 +686,7 @@ int main(int argc, char** argv) {
   const Scenario scenarios[] = {{"launch", launch}, {"brake", brake}, {"coast", coast}, {"skidpad", skidpad},
                                 {"step_steer", step_steer}, {"burnout", burnout},
                                 {"curb", curb}, {"curb_fast", curb_fast},
-                                {"curb_angle", curb_angle}, {"curb_side", curb_side},
+                                {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze},
                                 {"tyre_curve", tyre_curve},
                                 {"power_oversteer", power_oversteer}, {"fade", fade},
                                 {"split_mu", split_mu}, {"cruise", cruise}};

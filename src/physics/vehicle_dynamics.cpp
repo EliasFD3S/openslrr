@@ -498,6 +498,9 @@ constexpr double kTyreRate = 250000, kTyreDamping = 1500, kTyreDeflection = .06;
 // bears on the sidewall as a wall, at the carcass' lateral rate.
 constexpr double kSidewallBulge = .02, kWallHeight = .12;
 constexpr double kWallRate = 200000, kWallDamping = 2000;
+// A kerb face within 20 degrees of the wheel's heading bears on the sidewall
+// (#559); cos 20 deg.
+constexpr double kWallParallel = .9397;
 // Hanging engine hardware on the ground (#467): 20 kN/m over the first 3 cm
 // (rubber exhaust hangers, engine mounts), then 1 MN/m (the pipe or the pan
 // itself: the suspension, in series, then lifts the car), damped, sliding at
@@ -738,9 +741,11 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
         Vec3 inward = hub - wall.point;
         inward.y = 0;
         if (normal.dot(inward) < 0) normal = normal * -1.0;
-        // A face met more from ahead than from the side is rolled onto (the
-        // centre line climbs it), not a wall.
-        if (std::abs(normal.dot(across)) < .7071) {
+        // A face the wheel meets at more than 20 degrees is rolled onto (the
+        // tread climbs it, scrubbing), not a wall; only a nearly parallel
+        // face stands against the sidewall (#559: at 45 degrees no pavement
+        // could be climbed at an angle).
+        if (std::abs(normal.dot(across)) < kWallParallel) {
           wall.active = false;
           continue;
         }
@@ -904,8 +909,10 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     // Squashed to the rim while closing fast: a rim strike, which pinches
     // the tyre (#461); the host decides the puncture.
     const bool rim = p1 >= kTyreDeflection;
-    if (rim && !s.on_rim && p_rate > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate))
+    if (rim && !s.on_rim && p_rate > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate)) {
       ++s.rim_strikes;
+      s.rim_strike_speed = p_rate;
+    }
     s.on_rim = rim;
     double suspension = suspension_force(l1, v1, w) + s.jacking;
     const bool contact = tyre_force > 0;
@@ -1030,8 +1037,10 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
       const double closing = -body.point_velocity(hard).dot(normal);
       const double tyre = std::max(0.0, tyre_rate * squash + kTyreDamping * closing);
       const bool rim = squash >= kTyreDeflection - 1e-6;
-      if (rim && !s.on_rim && closing > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate))
+      if (rim && !s.on_rim && closing > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate)) {
         ++s.rim_strikes;
+        s.rim_strike_speed = closing;
+      }
       s.on_rim = rim;
       force = std::max(force, tyre);
     }
