@@ -883,6 +883,14 @@ view angle widens with the smoothed chassis speed (smoothstep from 30 to
 view is activated. In the chase view only, smoothed forward acceleration
 moves the eye up to 1.2 m back while pulling and 0.8 m closer while braking
 (`update_chase_feel` in `gameref.cpp`).
+The chase view reads the followed car's cfg `ext_camera` (#529,
+`PartConfig::ExtCamera`) relative to the stock cars' line
+`120 0,1.8,0 0,1,-2 0,0,0 5`: the angle scales by fov / 120, the distance by
+distance / 5, and the followed point and the aim move by the move and look
+offsets from the stock ones. The speed widening and the acceleration
+pull-back scale with them (20/42 of the angle, 1.2 m back and 0.8 m in per
+7 m). A car with the stock line or none keeps the view
+above ([notes](../ui/notes.md#chase-camera-reads-ext_camera-529)).
 
 SDL3 owns joystick/gamepad discovery and polling on that same host thread;
 Win32 still owns the window, keyboard scan codes and mouse. Devices 0/1 remain

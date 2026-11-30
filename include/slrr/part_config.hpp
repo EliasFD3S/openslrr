@@ -156,6 +156,16 @@ struct PartConfig {
   std::vector<PartPose> wheels;
   float max_steer = .6f, ackermann_length = 0;
   std::vector<PartPose> cameras;
+  // `ext_camera <fov> <move x,y,z> <look x,y,z> <attach x,y,z> <distance>`
+  // (#529): the chase camera of the car's driver. The exe (0x48ce30) sends
+  // it as `look <car> <look> 0,0,-1`, `move <car> <move> <distance>
+  // <attach>` and `zoom <fov>`, the fov scaled by Config.camera_FOV (0.625)
+  // and the distance by Config.camera_distance (1). The last line wins.
+  struct ExtCamera {
+    bool set = false;
+    float fov = 0, distance = 0;
+    std::array<float, 3> move{}, look{}, attach{};
+  } ext_camera;
   float brake_power = 1000.f, handbrake_power = 2000.f;
   float brake_inertia = 50.f;
   std::vector<float> wheel_steering;

@@ -9979,6 +9979,12 @@ bool part_camera_pose(void* car, int camera, float* matrix) {
   std::copy(frame.begin(), frame.end(), matrix);
   return true;
 }
+bool part_ext_camera(void* car, PartConfig::ExtCamera* camera) {
+  const auto* rec = record(as_part(static_cast<Object*>(car)));
+  if (!rec || !rec->config->ext_camera.set) return false;
+  if (camera) *camera = rec->config->ext_camera;
+  return true;
+}
 bool part_car_velocity(void* car, float* velocity) {
   const auto* rec = record(as_part(static_cast<Object*>(car)));
   if (!rec || !velocity) return false;
