@@ -4271,6 +4271,10 @@ Change:
   100 km/h); the stock one is sized from the pack's most powerful engine
   (PS × 0.7355 / (1.6 × 72)), the performance one 1.7 times that. New cars
   carry the stock radiator, the four race versions the performance one.
+- Catalog (Elias: no radiator in the catalog): the parts are filed in a new
+  parts.rpk folder 0xF300 "Radiators" (`build_patch_rpks.py`), which the
+  catalog's ENGINE > RADIATORS page (`Catalog.java`, command 950, past every
+  command range) lists. They had been in parts.rpk 0x8, which no page reads.
 - Physics (`VehicleDynamics`): the coolant model of
   [driving-model](driving-model.md); the drive's `cooling_model`,
   `radiator_cooling` and `heat_capacity` come from `configure_drive`.

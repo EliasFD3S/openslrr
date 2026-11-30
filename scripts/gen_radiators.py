@@ -58,9 +58,9 @@ PACKS = {
     "SuperDuty": ("SuperDuty_data", [0x6, 0x112], 24, None, (0.75, 0.55), 528, None, []),
 }
 # Pack folders (the same in every stock car pack): meshes 0x3, textures 0x4,
-# renders 0x5, click shapes 0x1; parts without an "engine" folder go to
-# parts.rpk's 0x8 (the pack's dependency 4).
-MESH, TEX, RENDER, CLICK, PARTS = 0x3, 0x4, 0x5, 0x1, 0x40008
+# renders 0x5, click shapes 0x1. The radiators go to parts.rpk's 0xF300 (the
+# pack's dependency 4), the catalog's ENGINE > RADIATORS page (#553).
+MESH, TEX, RENDER, CLICK, PARTS = 0x3, 0x4, 0x5, 0x1, 0x4F300
 
 
 def box(verts, tris, lo, hi, tile=None):
@@ -216,7 +216,7 @@ def parts_phase(game, patch):
             src_path = os.path.join(patch, base, "scripts", "src", cls + ".java")
             os.makedirs(os.path.dirname(src_path), exist_ok=True)
             open(src_path, "w", encoding="latin1", newline="\r\n").write(src)
-            rows.append([f"cars\\racers\\{pack}.rpk", engine or PARTS, 8, 0, a,
+            rows.append([f"cars\\racers\\{pack}.rpk", PARTS, 8, 0, a,
                          f"script cars{BS}racers{BS}{data}{BS}scripts{BS}{cls}.class\r\n"
                          f"native part cars{BS}racers{BS}{data}{BS}scripts{BS}{cfg_name}.cfg\r\n"])
         if new_slot:  # the Focer's chassis has no radiator slot

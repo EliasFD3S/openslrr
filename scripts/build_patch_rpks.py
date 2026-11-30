@@ -118,6 +118,10 @@ if os.path.exists(_LE2MWM):
     for _pack, _moves in _cats["alias_resuper"].items():
         ALIAS_RESUPER[os.path.join("parts", "engines", _pack + ".rpk")] = _moves
 
+# The catalog's ENGINE > RADIATORS page (#553) reads parts.rpk 0xF300, where
+# the car packs' radiators are filed (scripts/gen_radiators.py).
+PACKS.setdefault("parts.rpk", []).append((8, 8, 0, "Radiators", "", 0xF300))
+
 # The MWM DestructionTools pack files the Prime "Gold Edition" parts under
 # parts.rpk 0xF23C, the ENGINE KITS page's category (#545). They go to the
 # lights (taillights, parts.rpk 0xF24C) and to the Prime's body

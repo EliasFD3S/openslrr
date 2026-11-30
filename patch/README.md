@@ -991,7 +991,8 @@ menu. Details: [notes](../docs/vehicles/notes.md#fully-adjustable-suspension-on-
 
 ## Radiators (#553)
 
-Copy `cars/racers/*.rpk`, the car classes, `parts/scripts/enginepart/Radiator.class`
-and the cars' new radiator classes and meshes. Every car pack has a stock and a
+Copy `cars/racers/*.rpk`, `parts.rpk`, `sl/Scripts/game/Catalog.class`, the car
+classes, `parts/scripts/enginepart/Radiator.class` and the cars' new radiator
+classes and meshes. The catalog lists them under ENGINE > RADIATORS. Every car pack has a stock and a
 performance radiator; without one the engine overheats. The HUD shows the
 coolant temperature. Details: [notes](../docs/vehicles/notes.md#radiators-and-coolant-temperature-553).
