@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 34" role="img" aria-label="OpenSLRR Launcher mark">
+  <defs>
+    <mask id="open-mark-cutouts" maskUnits="userSpaceOnUse" x="0" y="0" width="40" height="34">
+      <rect width="40" height="34" fill="#fff"/>
+      <path d="M15.6 7H31L24.4 27H9Z M22.39 19H37.39L34.61 24H19.61Z" fill="#000"/>
+    </mask>
+  </defs>
+  <path d="M10.8 0H40L29.2 34H0Z" fill="#ff684e" mask="url(#open-mark-cutouts)"/>
+</svg>
