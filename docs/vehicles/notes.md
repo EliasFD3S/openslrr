@@ -3571,3 +3571,33 @@ unchanged: CoupeSport 9.30 / 36.88 / 75.41 km/h, GT III 22.37 / 74.97 /
 
 Limitations: the loss does not depend on the compound, the temperature or
 the surface; the ABS modulator is unchanged.
+
+## Live axle lifts the body in a turn (#524)
+
+Request (Mark, MC GT, perhaps not only that car; mostly felt on soft
+suspensions): loaded sideways, the rear lifts; the car pitches but does
+not roll.
+
+Cause: `update_jacking` (#490) applied the roll centre's push per wheel, as
+independent arms do: each tyre's cornering force along its line to the
+roll centre, the outer wheel's larger force lifting the body more than the
+inner one pulls it down (the jacking of a high roll centre). A live axle is
+one beam located sideways by a near-level Panhard rod or links: its roll
+centre moves load from the inner wheel to the outer one with the same
+anti-roll moment but no net lift. The MC GT's rear (live axle, roll centre
+0.36 m, half track 0.71 m, a temporary trace) got about 1.3 kN of lift at
+1 g, some 3 cm on its #512 springs; every live-axle car did the same.
+
+Fix (OpenSLRR, `update_jacking`): the per-wheel push and slope are kept;
+on a live axle each wheel of the pair takes half the pair's push in
+opposite directions on the pair's mean slope, so the anti-roll moment is
+unchanged and the net lift zero. Independent corners keep their jacking.
+
+Validation: `vehicle_dynamics` 93/93 with a new test: the test saloon in a
+steady left turn at 16 m/s, 18 kN/m rear springs and a 0.36 m rear roll
+centre: the rear rises 59.3 mm as independent arms, 3.0 mm as a live axle,
+which rolls 3.05 deg. `slrr_host` Release; Tsukuba bench MC GT 87.13 km/h
+at 6 s, unchanged. Not checked in game.
+
+Limitations: the Panhard rod's own angle (a lift or pull as it tilts) is
+not modelled.
