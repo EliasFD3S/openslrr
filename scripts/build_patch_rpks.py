@@ -74,6 +74,14 @@ PACKS = {
         for old_id, source in OLD_ENGINE_SOUNDS
     ],
 }
+# The I6 and V8 blocks' EngineSounds loops (#538, gen_i6_v8_sound_tables.py),
+# under each pack's sound folder (0x5); the blocks find their ids by alias.
+for _pack, _alias, _source in (line.split(None, 2) for line in open(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "es_engine_sounds.txt"))
+        if line.strip() and not line.startswith("#")):
+    PACKS.setdefault(os.path.join("parts", "engines", _pack + ".rpk"), []).append(
+        (0x5, 6, 4, _alias,
+         f"sourcefile {_source.strip()}\r\nvolume 1.000\r\ninstances 2.000\r\nmindist 2.000\r\n"))
 
 
 def append(source, target, resources):

@@ -3928,8 +3928,41 @@ Validation:
 - Build: `slrr_host` Release; the seven blocks compile.
 - Not heard in game yet.
 
+I6 and V8 (Elias: "on attaque les I6 et V8"; his choice: the EngineSounds
+samples). Mark made no sounds for them; his tables there only raised the
+stock volumes past 1 and swapped an exhaust loop.
+- `scripts/gen_i6_v8_sound_tables.py convert` takes the EngineSounds loops of
+  each brand: Baiern and Emer (I6); MC, Prime and Superduty (V8). Each brand
+  has Idle, RevUp, RevDown and Exhaust; Prime adds RevDownLow; Baiern, MC and
+  Superduty add `_Tuned` loops.
+  - The loops are made mono, at their own rate, levelled to an RMS of 0.25,
+    with no other processing.
+  - They go into `patch/parts/engines/<pack>/sounds/es/<brand>/`, listed in
+    `scripts/es_engine_sounds.txt`.
+  - `build_patch_rpks.py` declares them under each pack's sound folder: the
+    patched `Baiern_Emer.rpk` takes 0xE3 on, `MC_Prime_SuperDuty.rpk` 0x10A
+    to 0x11E.
+- `... tables` writes the seven blocks' tables, reading the ids by alias:
+  - which blocks: Baiern Devils 6SFi 3.6 and KraftWerk 2.5, Emer MotorSport
+    GT2 and StreetGT, MC GT, Prime DLH (104er), SuperDuty 5.4;
+  - the five not yet patched compile byte-identical from `sources/`.
+  - Pitch reference: the firing frequency x 20 (I6) or x 15 (V8), at the
+    octave nearest a typical value (idle 850, rev loops 4000 on an I6 and
+    3500 on a V8, exhaust 3000).
+  - Table 0: the idle up to 1.8x its reference, fading out, and RevUp from
+    1.2x the idle reference to the limiter (0.25 to 0.95).
+  - Table 1: the idle, and RevDown (0.2 to 0.6); Prime plays RevDownLow below
+    the middle of the range.
+  - Table 2: the exhaust (0.35 to 0.8), louder with the throttle; the
+    exhaust minimum volume is 0.5.
+  - `_Tuned` loops are variant 2 (prepped engine), the stock ones variant 1.
+- Checked: CoupeSport (Baiern I6) and MC GT (V8) benches run with no
+  missing sound.
+
 Limitations:
 - The references come from a spectral measure and may be an octave off
-  where the comb is ambiguous; Mark's values decide the octave.
-- No dedicated overrun samples: the off-load loops are the on-load ones,
-  quieter.
+  where the comb is ambiguous; Mark's values, or a typical value for the
+  I6/V8, decide the octave.
+- No dedicated overrun samples for the I4s: their off-load loops are the
+  on-load ones, quieter. The I6/V8 have one rev loop each way, pitched over
+  the whole range.

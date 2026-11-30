@@ -17,7 +17,10 @@ supercharger of the game gets its own whistle and blow-off, from
 adds `addItemLoad` (throttle window and stock/prepped variant), `setReverb`
 and `setEcho`. The ignition cut's backfire is always the same sound; a mod can
 override the backfires through `getSfxTable(3)` (the pops) and
-`getSfxTable(4)` (the cut).
+`getSfxTable(4)` (the cut). The I6 (Baiern, Emer) and V8 (MC, Prime,
+SuperDuty) blocks play Elias's EngineSounds loops from
+`parts/engines/<pack>/sounds/es/`, declared in the patched `Baiern_Emer.rpk` and
+`MC_Prime_SuperDuty.rpk`.
 
 ## Chase camera from ext_camera (#529)
 
