@@ -511,3 +511,39 @@ Limitations:
 - The attach vector is read but not used.
 - The traffic, fake racer and police cfgs keep the stock line (they are not in
   the patch).
+
+## Reborn (LE2MWM) catalog with engine-type pages (#545)
+
+Request (Elias): adapt SLRR Reborn's `Catalog.java`, LE2MWM's.
+
+Change:
+- `patch/sl/Scripts/game/src/Catalog.java` is Reborn's, with two changes:
+  - Buying a car uses the stock MWM car lot (the current car goes to the lot,
+    the new one to the garage); Reborn's `GarageCars` fosse is not ported.
+  - Its `CMD_INTERNET` handler (Reborn's `Internet` section, no button calls
+    it) is removed.
+  - Its pages already cover OpenSLRR's catalog changes: SWAY BARS reads
+    `parts:0x021F` (the stock anti-roll bars' parent), and the pulleys are
+    filed under each engine type's MISC page.
+- Its engine pages sort parts by engine type: inline 4 (0xA...), inline 6
+  (0xB...), V6, V8 (0xC...), V10, V12, V16, other. They read categories
+  LE2MWM added to `parts.rpk`. `scripts/le2mwm_categories.py` (stock game,
+  Reborn game) lists them and the Reborn engine packs' filing into
+  `scripts/le2mwm_categories.json`; `build_patch_rpks.py`:
+  - writes a patched `parts.rpk` with the 63 new folders at their LE2MWM
+    ids (Reborn re-declares some stock ids, such as "veesix" on 0x25D and
+    0xF23C; the game resolves those to the stock folders, so they are left
+    out);
+  - files the three engine packs' parts as Reborn does (146, 75 and 80
+    parts; ids unchanged), the #540 turbo parts and the RC-S6R by kind in
+    their pack's engine type; engine kits stay in the "Engine" kit folder
+    the ENGINE KITS page reads.
+
+Validation:
+- Build: `Catalog` compiles in the game scripts; the packs keep every id.
+- Not checked in game yet.
+
+Limitations:
+- No stock V6, V10, V12 or V16 engine: those pages are empty unless a mod
+  fills them.
+- Reborn's GarageCars and Internet sections are not ported.
