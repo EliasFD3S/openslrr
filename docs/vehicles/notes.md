@@ -3767,7 +3767,8 @@ Change (OpenSLRR, `update_backfires`, `backfire_pop`, `flame_emitters`):
   - plays one of sound.rpk's seven backfires (0x30-0x36): volume
     0.35 + 0.55 x strength, pitch lower for a big one. 4-7 come from Elias's
     EngineSounds `Fx` folder: trimmed of their trailing silence, made mono and
-    levelled to the RMS of the first three (5 is a volley of pops);
+    levelled to the RMS of the first three (5 is a volley of pops). #532
+    removed 5-7 and fixed the ignition cut's sound to backfire_4;
   - throws one jet of fire per outlet, and half the time a second, shorter
     one 30-80 ms later. A jet is 0.25-0.9 m x strength long and 0.1-0.2 m
     in half-width (a quarter of them are short round puffs of 0.16-0.3 m and
@@ -3802,3 +3803,86 @@ Limitations:
 - One light per car (the mean of its outlets), unshadowed.
 - Flames do not heat or light the smoke; no anti-lag.
 - Native traffic cars do not backfire.
+
+## Engine sounds from the EngineSounds samples (#532)
+
+Request (Elias): give the I4 engines better sounds, with turbo whistles and
+blow-offs, and enrich SfxTable (reverb, echo). The ignition cut's backfire
+must be one fixed sound, the other backfires random. Java must be able to
+override these sounds.
+
+What was tried, then dropped:
+- Elias's EngineSounds samples (Idle, RevUp, RevDown, Exhaust per brand),
+  driven by a generated helper. Elias found them muffled, then preferred his
+  old install's sounds.
+- An upsampling and exciter pass on them; Elias preferred the plain samples.
+- A host turbo model (a spool proxy, a generic whine and three random
+  blow-offs). A random blow-off is not a game feature; each turbo must have
+  its own, as the modders did.
+
+What stays: Mark's tables. Elias's old install (Street Legal Racing Reborn)
+has the seven stock I4 blocks with SfxTables Mark made with FMOD at the time.
+- Each block computes a `stage` from the turbo on its exhaust header's slot
+  53 (`getStage`, `instanceof`). Per stage it fills table 0 with the "on"
+  loops (onverylow, onlow, onmid, plus the turbo's whistle when
+  `P_turbo_waste` > 0), table 1 with the idle, the high deceleration loop and
+  the turbo's blow-off (from 4000 rpm), and table 2 with nothing but the
+  exhaust's minimum volume.
+- A blow-off file is about 1 s of blow-off followed by about 12 s of
+  silence. As a loop in the off-load table, it plays once per lift.
+
+Change:
+- `scripts/port_old_engine_sounds.py`:
+  - copies the 31 sounds the old blocks name for the engines (old ids
+    0x1000-0x1019: the duhen, Einvagen, Ishima and Focer folders) and for the
+    game's six stock chargers (0x1506-0x1516: BoostMaster, GTK 9psi,
+    SuperTurizmo, Ishima WRZ, M3FCR15W7, MWFCR22W12);
+  - makes them mono (the engine voices are placed in 3D) at their own rate
+    and length, at their old paths under
+    `patch/parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/`;
+  - lists them in `scripts/old_engine_sounds.txt`. `build_patch_rpks.py`
+    declares them as entries 0x14A-0x168 of the patched engines RPK, under
+    its sound folder 0x5;
+  - ports each block: its stock source (the B94S200's #526 patch) gains the
+    old `stage` field, `getStage` and the body of `if (the_car)` in
+    `updatevariables` (the tables per stage), with the ids renumbered.
+  - The mod turbos the old blocks also name (diesel WRA/WRB/WRZ,
+    turbocharger_1-6, twin) are not in the game. Their branches, sounds and
+    the `if` that guarded each sound are left out.
+- Host (`update_engine_audio`), as the original game plays them:
+  - with table 1 filled, table 0 fades in with the throttle (0.05 to 0.25,
+    smoothed over 0.1 s) and table 1 out;
+  - the stock blocks leave table 1 empty, and their table 0 plays at any
+    load;
+  - neighbouring items cross-fade only within their layer (load window and
+    variant).
+- SfxTable (patched class): `addItemLoad` (a throttle window and a stock or
+  prepped variant), `setReverb` and `setEcho`, tables 0-4
+  ([natives](../scripting/natives.md#sfxtable-effects-load-windows-and-backfire-tables-532)).
+  The effects run per voice in `host_sfx` (a delay line, and a small
+  Schroeder reverb with Freeverb tunings) on the mixer thread, in the track's
+  cooked callback; the voice destroys its track before its effects.
+- Backfires (`backfire_sound`):
+  - the ignition cut always plays backfire_4 (sound.rpk 0x33) or SfxTable
+    4's first sound, at one pitch;
+  - the other pops pick at random among SfxTable 3's sounds, else among
+    backfire_1-3;
+  - the three backfires #528 added last (5-7) are removed.
+- Lift detection (lift-off backfire): the throttle below 0.15 within 1.5 s
+  of being past half. The controls smooth a released key over a second or
+  more (Elias's trace: 0.63, 0.36, 0.21, 0.12 at 0.33 s steps); a 0.25 s
+  window missed every lift.
+
+Validation:
+- Build: `slrr_host` Release. The seven blocks compile; the six
+  stock-sourced ones were checked byte-identical before the port, apart from
+  the header bytes 9-11.
+- Focer WRC bench: no missing sound.
+- Not heard in game yet with Mark's tables.
+
+Limitations:
+- Mark's volumes run 1 to 9 (FMOD); the host clamps an item's gain to 1, so
+  they mostly play at full volume.
+- Only the I4 blocks. The I6 and V8 blocks keep the stock tables, and only
+  the stock chargers have their own whistle and blow-off.
+- The effects are the same for every voice of a table.

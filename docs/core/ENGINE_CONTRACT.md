@@ -1034,7 +1034,14 @@ Stock Cinepak FMV PCM plays on the FMV mixer. Its playback position
 drives the picture, with continuous wall-clock fallback if audio ends or
 fails. No third-party audio SDK is needed to build. Optional
 VLC/Windows codec fallbacks keep their library-owned audio outputs.
-Engine loops use the scripts' SfxTables.
+Engine loops use the scripts' SfxTables: tables 0-2 (engine under load,
+off load, exhaust; a filled table 1 makes table 0 fade in with the throttle
+and table 1 out, as the original game plays Mark's tables, #532), each item
+heard within its rpm window and, since #532, within a throttle window and for
+a variant (stock or prepped engine; `SfxTable.addItemLoad`),
+with the table's reverb and echo (`setReverb`, `setEcho`) applied per voice
+(`host_sfx_set_effects`). Tables 3 and 4 override the backfire pops (one of
+their sounds at random) and the ignition cut's bang (their first sound).
 World sounds are placed voices (#390): `host_sfx_play_at`/`host_sfx_set_place`
 give a position (and velocity) in script space, and the world camera set each
 frame by `mainloop_frame` (`host_sfx_set_listener`) is the listener. A placed

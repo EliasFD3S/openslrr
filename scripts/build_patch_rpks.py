@@ -35,6 +35,13 @@ def sound(alias, wav):
 
 
 FOCER = "parts\\engines\\Einvagen_Duhen_Ishima_Focer\\scripts\\"
+# Mark's I4 engine and turbo sounds (#532, scripts/port_old_engine_sounds.py),
+# under the pack's "Einvagen_Duhen_Ishima_Focer" sound folder (0x5) next to
+# the stock engine sounds, in old_engine_sounds.txt order after the RC-S6R
+# (ids 0x14A on; the patched blocks name them).
+OLD_ENGINE_SOUNDS = [line.split(None, 1) for line in open(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "old_engine_sounds.txt"))
+    if line.strip() and not line.startswith("#")]
 PACKS = {
     "sound.rpk": [
         sound("gear_whine_acc", "gear_whine_acc.wav"),  # 0x2c
@@ -44,10 +51,7 @@ PACKS = {
         sound("backfire_1", "backfire_1.wav"),  # 0x30
         sound("backfire_2", "backfire_2.wav"),  # 0x31
         sound("backfire_3", "backfire_3.wav"),  # 0x32
-        sound("backfire_4", "backfire_4.wav"),  # 0x33 (#528)
-        sound("backfire_5", "backfire_5.wav"),  # 0x34, a volley
-        sound("backfire_6", "backfire_6.wav"),  # 0x35
-        sound("backfire_7", "backfire_7.wav"),  # 0x36
+        sound("backfire_4", "backfire_4.wav"),  # 0x33 (#528), the ignition cut's
     ],
     "particles.rpk": [
         # 0x32
@@ -64,6 +68,10 @@ PACKS = {
         (0x2023B, 8, 0, "Shimutshibu_RC_S6R_transmission",
          f"script {FOCER}Shimutshibu_RC_S6R_transmission.class\r\n"
          f"native part {FOCER}Shimutshibu_RC_T5600R1_transmission.cfg\r\n"),
+    ] + [
+        (0x5, 6, 4, f"mark_{old_id}",
+         f"sourcefile {source.strip()}\r\nvolume 1.000\r\ninstances 2.000\r\nmindist 2.000\r\n")
+        for old_id, source in OLD_ENGINE_SOUNDS
     ],
 }
 

@@ -4,6 +4,19 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 **Options** (main menu and in-game menu) opens a full-screen screen built on `java.render.osdx` ([docs/ui/osd-v2.md](../docs/ui/osd-v2.md)): Video, Graphics, Sound, Controls (live axis meters, gamma, dead zones, steering speed sensitivity, force feedback), Devices (connected controllers, battery, rumble test, axis calibration) and Game tabs, an info panel that explains the setting under the pointer, and a notification when a preset is applied. Key redefinition, axes and the control files open the classic pages. The classic pages below are still in `OptionsDialog`. The **Video Options** menu applies the resolution and the Enhanced settings in game. A **Preset** choice (Low, Medium, High, Ultra) sets them all at once; changing one setting afterwards shows Custom. **Advanced** opens a second page: VSync, prop detail, fog, car lights, headlight shadows, street lamps, view distance (500–3,000 m, 3 km by default), the number of street lamps that cast shadows and the tyre smoke density (0–400 % of the default, also in **Graphics → World**). **Advanced Game Options** has the pedestrian density slider again (0.5–1.5; an old saved value below 0.5 returns to 1.5). The scenery shadow map and the vehicle shadow map each use a resolution of 2048 × 2048. **Ctrl+F12 → Renderer** also sets how many reflection faces are computed per frame.
 
+## Engine sounds for the I4s (#532)
+
+Copy `parts`, `sound` and `sound.rpk`: the seven stock I4 blocks (Duhen
+D15V, D18V, D22V, Einvagen 110 GT, PerPro GTA, Ishima IshiBox, Shimutshibu
+RC-B94S200) carry Mark's SfxTables from Elias's old install. Each turbo or
+supercharger of the game gets its own whistle and blow-off, from
+`parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/`, declared in the patched
+`Einvagen_Duhen_Ishima_Focer.rpk`. The patched `parts/scripts/SfxTable.class`
+adds `addItemLoad` (throttle window and stock/prepped variant), `setReverb`
+and `setEcho`. The ignition cut's backfire is always the same sound; a mod can
+override the backfires through `getSfxTable(3)` (the pops) and
+`getSfxTable(4)` (the cut).
+
 ## Chase camera from ext_camera (#529)
 
 Copy `cars`: the 24 racer chassis CFGs carry
@@ -18,7 +31,7 @@ patched `particles.rpk` adds the backfire cloud and its flame texture
 (`particles/textures/particle_clouds/backfire_flames.png`, made from Kenney's
 Particle Pack, CC0, www.kenney.nl) and
 `particles/scripts/particle_clouds/backfire.cfg`. The patched `sound.rpk`
-carries seven backfires (`sound/wav/engine/backfire_1.wav` to `backfire_7.wav`). Cars now
+carries four backfires (`sound/wav/engine/backfire_1.wav` to `backfire_4.wav`). Cars now
 backfire: on every ignition-cut shift, when the throttle is snapped shut at
 high rpm, on the overrun while the exhaust is hot, and on the limiter.
 Tuned engines (turbo, supercharger, high output, nitrous) pop much more.
