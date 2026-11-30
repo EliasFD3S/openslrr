@@ -3869,10 +3869,14 @@ Change:
     (`turbo_whine`, sound.rpk 0x37, the old project's `Turbo_Whine.wav`)
     follows the spool: pitch 0.7 + 0.9 x spool (+ a little rpm), volume
     0.35 x spool^1.5.
-  - Snapping the throttle shut (below 0.12 within 0.25 s of being past 0.5)
-    with the spool above 0.4 plays one of three blow-offs (0x38-0x3a, the
+  - Snapping the throttle shut plays one of three blow-offs (0x38-0x3a, the
     old project's `Blowoff_valve*`, trimmed of their silence) and dumps
-    65 % of the spool.
+    65 % of the spool. The lift is the throttle below 0.15 while its recent
+    peak (held, falling 1 per 0.8 s) is past 0.55, and the spool reached
+    while the throttle was open is past 0.3. The first version judged the
+    throttle within 0.25 s and the spool at that moment. The controls smooth a
+    released key over a few tenths of a second, during which the spool fell,
+    and Elias heard no blow-off. The lift-off backfire uses the same held peak.
   - A supercharger whines with the rpm and the throttle, with no valve.
   - SfxTable 5's first sound replaces the whine, SfxTable 6's sounds the
     blow-offs. The whine loop pauses with the game.
