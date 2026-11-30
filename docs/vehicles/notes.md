@@ -3818,12 +3818,11 @@ SfxTables per tuning stage; none of them used EngineSounds.
 Change:
 - Assets (`scripts/convert_engine_sounds.py`): the 26 I4 loops (Duhen has no
   `_Tuned` RevUp or RevDown) are made mono (their two channels are
-  identical), upsampled to 44.1 kHz where they were 22.05 kHz, brightened and
-  levelled to an RMS of 0.25. The recordings carry under 0.5 % of their energy
-  above 3 kHz, and Elias heard them as muffled ("Game Boy"). An exciter
-  saturates the band above 1.5 kHz and adds its harmonics above 2.5 kHz back
-  at 0.35 of the level, then a high shelf lifts 3 kHz and up by 5 dB: about
-  10 % above 3 kHz. They
+  identical) at their own sample rate and levelled to an RMS of 0.25. The
+  recordings carry under 0.5 % of their energy above 3 kHz, and Elias heard
+  the first version as muffled ("Game Boy"). Upsampling to 44.1 kHz with an
+  exciter and a treble shelf was tried and dropped: Elias preferred the plain
+  samples. The lower-octave pitch references (below) stayed. They
   go into `patch/parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/i4/<brand>/`,
   declared as entries 0x14A-0x163 of the patched
   `Einvagen_Duhen_Ishima_Focer.rpk`, under its sound folder 0x5 next to the
