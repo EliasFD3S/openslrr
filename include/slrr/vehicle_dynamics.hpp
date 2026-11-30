@@ -506,8 +506,10 @@ public:
   // Shifts the box refused because the clutch was closed (#526); the host
   // plays a grind each time it rises.
   unsigned shift_grinds = 0;
-  // The ignition cut is cutting the spark for a flat shift (#526).
+  // The ignition cut is cutting the spark for a flat shift (#526), and the
+  // flat shifts begun so far (the host's backfire bangs and flames).
   bool ignition_cutting = false;
+  unsigned ignition_cuts = 0;
   int gear = 0;
   uint64_t ticks = 0;
   // Runs the whole solver steps owed after adding `seconds`, at most one host

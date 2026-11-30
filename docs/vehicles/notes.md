@@ -3650,7 +3650,7 @@ Host (`configure_drive`, `stock_gearbox`, `update_engine_audio`):
   "vehicles" folder (id 4), next to the stock engine sounds: `gear_whine_acc`
   0x2c, `gear_whine_dec` 0x2d, `gear_grind` 0x2e and `ignition_key` 0x2f
   (#504's key, until then a loose file).
-  - `scripts/build_sound_rpk.py` appends them to the stock `sound.rpk`.
+  - `scripts/build_patch_rpks.py` appends them to the stock `sound.rpk`.
     The stock entries keep their ids, and the header's highest id becomes
     0x2f.
   - `sound_rpk_wav` reads their `sourcefile`. With the stock `sound.rpk`
@@ -3683,9 +3683,42 @@ Validation:
   - CoupeSport (synchro): 75.2 km/h, was 75.3.
 - Not checked in game.
 
+Focer WRC rally box (Elias: a real rally box for the Focer WRC, with a
+backfire on the ignition cut):
+- The WRC shared the road Focers' RC-T5600R1 (RC 200 and RC 300; the
+  block's WRC branch only changed the end ratio to 2.955).
+- It now gets a new part, `Shimutshibu_RC_S6R_transmission`, entry 0x149
+  of the patch's `parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`
+  (`scripts/build_patch_rpks.py`). It is a Transmission (parts.rpk 0x23b)
+  on the RC-T5600R1's CFG, mesh and slots.
+  - The box: sequential, 40 ms up and 60 ms down, with ignition cut,
+    auto-blip and straight-cut gears, set through `DynoData` in its
+    `fillDynoData`, as a mod would.
+  - Ratios 2.92 / 2.13 / 1.72 / 1.41 / 1.19 / 1.03 with a 4.06 final: 78 km/h
+    at the 7500 rpm limit in 1st, 223 km/h in 6th (the old box: 327 km/h).
+  - Differentials (`WheelRef.setDifferential`): front 1.5-way plate LSD
+    (50 Nm, 0.35/0.15), rear plate LSD (80 Nm, 0.5/0.3), and a centre that
+    locks under power (80 Nm, 0.45/0.2) for an active centre. The split
+    is 45 % front.
+- The patched `Shimutshibu_RC_B94S200_block` (WRC branch) and
+  `kit_Focer_WRC_engine` install it. Their stock sources compile
+  byte-identical to the installed classes, apart from the header bytes 9-11.
+  A WRC already bought keeps its RC-T5600R1.
+- With an ignition cut the auto clutch also shifts flat
+  (`begin_shift`); only the pedal driver who presses the clutch shifts
+  without the cut. Each cut counts in `ignition_cuts`, and the host plays
+  one of three backfires (sound.rpk 0x30-0x32). They come from the same
+  pack as the whine, made mono.
+- Validation: `vehicle_dynamics` 99/99 (the flat-shift test also checks
+  the auto clutch with and without the cut). Tsukuba bench, Focer WRC:
+  the car spawns with the RC-S6R; 0-100 km/h in about 5.5 s; 131 km/h at
+  8 s in 4th.
+
 Limitations:
 - The keys are sequential up/down, so an H box cannot skip gears in one
   move; it can be pressed twice.
+- No backfire flames yet (their own issue: new exhaust flags, a particle
+  flame that lights its surroundings); no overrun backfires.
 - The synchro's time does not grow with the speed difference.
 - No dog or synchro wear, missed shifts or false neutrals.
 - The grind is a synthesised placeholder.

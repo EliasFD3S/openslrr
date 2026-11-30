@@ -17,10 +17,19 @@ MANUAL gearbox and the manual clutch, a synchromesh box needs the clutch for
 every shift and grinds without it; a dog box shifts between gears without
 the clutch once the throttle is lifted, and a box with an ignition cut takes
 upshifts flat out. The patched `sound.rpk` is the stock one with four sounds
-added next to the stock engine sounds (`scripts/build_sound_rpk.py`): the
+added next to the stock engine sounds (`scripts/build_patch_rpks.py`): the
 straight-cut gear whine under power and on the overrun
 (`sound/wav/engine/gear_whine_acc.wav`, `gear_whine_dec.wav`), the grind of a
-refused shift (`gear_grind.wav`, synthesised) and the ignition key (#504).
+refused shift (`gear_grind.wav`, synthesised), the ignition key (#504) and
+three backfires (`backfire_1.wav` to `backfire_3.wav`) played on each
+ignition-cut shift.
+
+The Focer WRC gets its own rally gearbox: copy `parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`
+(the stock one with a new part) and, in its `scripts` folder,
+`Shimutshibu_RC_S6R_transmission.class`, `Shimutshibu_RC_B94S200_block.class`
+and `kit_Focer_WRC_engine.class`. The RC-S6R is a sequential straight-cut
+box with ignition cut and auto-blip, short rally ratios and plate LSDs.
+A new WRC comes with it; one already owned keeps the RC-T5600R1.
 
 ## Suspension wheel rates and travel (#512)
 

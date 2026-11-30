@@ -201,7 +201,7 @@ struct Record {
   std::optional<physics::Gearbox> box_override;
   bool box_override_straight = false;
   int whine_voice = 0, whine_dec_voice = 0;
-  unsigned grinds_heard = 0;
+  unsigned grinds_heard = 0, backfires_heard = 0;
   // The corners' parked spring lengths at the scripts' rates (#512,
   // apply_wheel_rates); 0 until the car is parked.
   std::array<float, 4> rate_parked{};
@@ -3963,9 +3963,9 @@ struct DriveRefresh {
   float ai_steer = 0;
 };
 // The OpenSLRR sounds the patch's sound.rpk adds under "vehicles", next to
-// the stock engine sounds (scripts/build_sound_rpk.py, #526).
+// the stock engine sounds (scripts/build_patch_rpks.py, #526).
 constexpr uint32_t kSoundWhineAcc = 0x2c, kSoundWhineDec = 0x2d, kSoundGrind = 0x2e,
-                   kSoundIgnitionKey = 0x2f;
+                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x32
 // The WAV a sound.rpk entry names (empty without the entry, as with the
 // stock sound.rpk, or without its file).
 std::string sound_rpk_wav(uint32_t local) {
@@ -4434,6 +4434,13 @@ void update_engine_audio(Record &rec, bool active) {
     if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f);
   }
   rec.grinds_heard = dyn.shift_grinds;
+  // A flat shift's ignition cut bangs in the exhaust: one of sound.rpk's
+  // three backfires.
+  if (dyn.ignition_cuts != rec.backfires_heard && active) {
+    const auto path = sound_rpk_wav(kSoundBackfire + (rec.nitro_random >> 16) % 3);
+    if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .9f);
+  }
+  rec.backfires_heard = dyn.ignition_cuts;
   double input_rpm = 0;
   if (rec.straight_cut && active && dyn.gear != 0) {
     double spin = 0, weights = 0;

@@ -2906,6 +2906,17 @@ SLRR_TEST(an_ignition_cut_shifts_flat_out) {
   std::printf("GEARBOX flat shift: gear %d, cut for about %.0f ms, then %.2f m/s^2%c", gear,
               cut_time * 1000, (car.speed() - speed) / .3, 10);
   SLRR_REQUIRE(cut_time > .03 && cut_time < .08);
+  // With the auto clutch the box also shifts flat under the cut; a box
+  // without one never cuts the spark.
+  for (bool cut : {true, false}) {
+    Car robot = rolling_in_gear(2, 16, Gearbox::Type::Sequential, false);
+    robot.dynamics.drive.gearbox.ignition_cut = cut;
+    robot.run(.3, 1, 0, 0);
+    robot.dynamics.drive.shift = 1;
+    robot.dynamics.advance(VehicleDynamics::timestep, flat_ground);
+    robot.dynamics.drive.shift = 0;
+    SLRR_REQUIRE(robot.dynamics.gear == 3 && robot.dynamics.ignition_cutting == cut);
+  }
   SLRR_REQUIRE(gear == 3 && car.dynamics.shift_grinds == 0);
   SLRR_REQUIRE(cut_seen && !car.dynamics.ignition_cutting);
   SLRR_REQUIRE(car.speed() > speed + .3);

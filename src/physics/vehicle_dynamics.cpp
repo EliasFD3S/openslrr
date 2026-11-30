@@ -1381,10 +1381,15 @@ void VehicleDynamics::update_gear(double rpm, double shaft,
     const int current = gear == 7 ? -1 : gear;
     upshifting_ = next > current;
     // A downshift into a forward gear is blipped by the auto clutch or a
-    // box with an auto-blip; an upshift with the throttle held and the
-    // clutch closed is a flat shift, under the box's ignition cut.
+    // box with an auto-blip. An upshift with the throttle held is a flat
+    // shift under the box's ignition cut, with the auto clutch too (a
+    // sequential rally box is shifted flat out without the clutch); only
+    // the pedal driver who presses the clutch shifts without the cut.
     blipping_ = !upshifting_ && next > 0 && (drive.auto_clutch || drive.gearbox.auto_blip);
-    cutting_ = upshifting_ && !declutched && drive.gearbox.ignition_cut && drive.throttle >= .2;
+    cutting_ = upshifting_ && next > 1 && drive.gearbox.ignition_cut && drive.throttle >= .2 &&
+               (drive.auto_clutch || drive.clutch >= .5);
+    if (cutting_)
+      ++ignition_cuts;
     gear = next < 0 ? 7 : next;
     shift_time_ = gearbox_shift_time(drive.gearbox, upshifting_);
   };
