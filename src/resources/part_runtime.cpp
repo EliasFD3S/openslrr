@@ -4384,6 +4384,8 @@ HostSfxPlace engine_place(const Record &rec) {
 }
 
 void update_engine_audio(Record &rec, bool active) {
+  // The Options ENGINE volume scales every sound below (#526).
+  const float engine_volume = host_sfx_engine_volume();
   // MWM 452103: one trigger per press, not an injection loop. Holding an
   // empty kit through a refill is not a new press.
   const bool nitro_down = active && rec.nitro_requested &&
@@ -4394,7 +4396,8 @@ void update_engine_audio(Record &rec, bool active) {
       std::replace(path.begin(), path.end(), '\\', '/');
       host_sfx_stop(rec.nitro_voice);
       rec.nitro_voice = host_sfx_play_at(
-          (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), rec.nitro_pitch);
+          (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), rec.nitro_pitch,
+          engine_volume);
     }
   }
   rec.nitro_sound_down = nitro_down;
@@ -4412,11 +4415,11 @@ void update_engine_audio(Record &rec, bool active) {
         path = index->payload_prop(static_cast<uint32_t>(rec.starter_sfx), "sourcefile");      if (!path.empty()) {
         std::replace(path.begin(), path.end(), '\\', '/');
         rec.starter_voice = host_sfx_play_at(
-            (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), pitch, 1.f,
-            true);
+            (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), pitch,
+            engine_volume, true);
       }
     } else {
-      host_sfx_update_loop(rec.starter_voice, pitch, 1.f);
+      host_sfx_update_loop(rec.starter_voice, pitch, engine_volume);
       host_sfx_set_place(rec.starter_voice, engine_place(rec));
     }
   } else if (rec.starter_voice) {
@@ -4431,7 +4434,7 @@ void update_engine_audio(Record &rec, bool active) {
   const auto &dyn = rec.dynamics;
   if (dyn.shift_grinds != rec.grinds_heard && active) {
     const auto path = sound_rpk_wav(kSoundGrind);
-    if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f);
+    if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f * engine_volume);
   }
   rec.grinds_heard = dyn.shift_grinds;
   // A flat shift's ignition cut bangs in the exhaust: one of sound.rpk's
@@ -4440,7 +4443,8 @@ void update_engine_audio(Record &rec, bool active) {
   if (dyn.ignition_cuts != rec.backfires_heard && active) {
     const auto path = sound_rpk_wav(kSoundBackfire + (rec.nitro_random >> 16) % 3);
     if (!path.empty())
-      host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), 1.f, 1.f);
+      host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), 1.f,
+                       engine_volume);
   }
   rec.backfires_heard = dyn.ignition_cuts;
   double input_rpm = 0;
@@ -4456,7 +4460,8 @@ void update_engine_audio(Record &rec, bool active) {
   }
   const float pitch = std::clamp(static_cast<float>(input_rpm / 4400), .2f, 3.f);
   const float load = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
-  const float speed_gain = std::clamp(static_cast<float>(input_rpm / 1500), 0.f, 1.f);
+  const float speed_gain =
+      std::clamp(static_cast<float>(input_rpm / 1500), 0.f, 1.f) * engine_volume;
   const auto whine = [&](int &voice, uint32_t sound, float volume) {
     if (input_rpm > 150) {
       if (!voice) {
@@ -4498,7 +4503,7 @@ void update_engine_audio(Record &rec, bool active) {
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
                             active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
-        gain *= fading;
+        gain *= fading * engine_volume;
       }
       if (gain > .001f) {
         const float pitch = std::clamp(rpm / item.pitch, .58f, 3.f);
@@ -4960,7 +4965,7 @@ void update_traffic_engine_audio() {
         weight = (kSampleRpm[i + 1] - rpm) / (kSampleRpm[i + 1] - kSampleRpm[i]);
       else if (i > 0 && rpm >= kSampleRpm[i - 1] && rpm < kSampleRpm[i])
         weight = (rpm - kSampleRpm[i - 1]) / (kSampleRpm[i] - kSampleRpm[i - 1]);
-      const float gain = level * weight;
+      const float gain = level * weight * host_sfx_engine_volume();
       auto &voice = rec.traffic_voice[i];
       if (gain > .002f) {
         const float pitch = rpm / kSampleRpm[i] * character;

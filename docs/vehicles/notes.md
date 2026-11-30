@@ -3711,6 +3711,12 @@ backfire on the ignition cut):
   gain to 15 m (the engine's: 6 m). They come from the same pack as the
   whine, made mono and compressed (x3 into a tanh limiter, about +7 dB
   RMS) after Elias found them too quiet.
+- The Options ENGINE volume (`Sound.setVolume` channel 2) was stored by
+  the native but applied to nothing. It now goes to
+  `host_sfx_set_engine_volume`, and `update_engine_audio` scales every
+  engine sound by it: the engine and exhaust loops, the starter, the
+  nitrous trigger, the whine, the grind, the backfires, and the traffic
+  engine loops.
 - Validation: `vehicle_dynamics` 99/99 (the flat-shift test also checks
   the auto clutch with and without the cut). Tsukuba bench, Focer WRC:
   the car spawns with the RC-S6R; 0-100 km/h in about 5.5 s; 131 km/h at

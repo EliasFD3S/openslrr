@@ -1,5 +1,6 @@
 #include "slrr/host_sfx.hpp"
 #include "slrr/host_audio.hpp"
+#include <atomic>
 #include <SDL3/SDL.h>
 #include <SDL3_mixer/SDL_mixer.h>
 #include <algorithm>
@@ -348,6 +349,13 @@ bool host_sfx_is_playing(int32_t id) {
 #endif
   return false;
 }
+namespace {
+std::atomic<float> engine_volume{1.f};
+}
+void host_sfx_set_engine_volume(float volume) {
+  engine_volume = std::isfinite(volume) ? std::clamp(volume, 0.f, 1.f) : 1.f;
+}
+float host_sfx_engine_volume() { return engine_volume; }
 void host_sfx_set_volume(float volume) {
 #ifdef _WIN32
   audio.volume = std::isfinite(volume) ? std::clamp(volume, 0.f, 1.f) : 1.f;

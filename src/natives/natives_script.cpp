@@ -414,6 +414,7 @@ void register_script_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
           volumes[c] = v;
           if(c==0)host_sfx_set_volume(v);
           if(c==1)host_music_set_volume(v);
+          if(c==2)host_sfx_set_engine_volume(v);  // #526
           host_game_options_dirty();
           return Value::make_void();
         });
