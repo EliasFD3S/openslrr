@@ -121,7 +121,9 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
   (above the sidewall bulge) leaves the tyre's vertical support and pushes
   the body at the carcass' lateral rate, square to the kerb's edge, as a
   wall against the sidewall; a kerb ahead, or met more from ahead than from
-  the side, is still rolled onto.
+  the side, is still rolled onto. A ground face steeper than 45 degrees (a
+  kerb's bevel) counts as a step for the tyre and the body's low points,
+  never as a plane to ride on (#559).
 - Ground surface (#452, [notes](notes.md#ground-surface-friction-and-rolling-resistance-452)):
   each map collision face carries its SCM material (`GroundSurface`).
   Friction and rolling are averaged over the 13 tread samples. The

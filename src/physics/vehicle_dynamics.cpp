@@ -498,6 +498,17 @@ constexpr double kTyreRate = 250000, kTyreDamping = 1500, kTyreDeflection = .06;
 // bears on the sidewall as a wall, at the carcass' lateral rate.
 constexpr double kSidewallBulge = .02, kWallHeight = .12;
 constexpr double kWallRate = 200000, kWallDamping = 2000;
+// A ground face steeper than 45 degrees, such as a kerb's chamfer, is a step
+// rather than a plane to ride on (#559): the tyre and the body's low points
+// meet it as the edge of a step, pushed up as on a square kerb. Taken as a
+// plane its nearly horizontal normal stood the tyre against it, and stopped
+// a car whose front lip touched it within one step (the MC on Valo City's
+// 12 cm kerbs, 5.6 m/s lost in 1/120 s).
+constexpr double kSteepFace = .7071;  // cos 45 deg
+Vec3 face_normal(Vec3 normal) {
+  normal = normal.normalized();
+  return normal.y < kSteepFace ? Vec3{0, 1, 0} : normal;
+}
 // A kerb face within 20 degrees of the wheel's heading bears on the sidewall
 // (#559); cos 20 deg.
 constexpr double kWallParallel = .9397;
@@ -595,7 +606,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
       f.valid = sample(point, hit);
       if (!f.valid) continue;
       f.ground = {point.x, hit.height, point.z};
-      f.normal = hit.normal.normalized();
+      f.normal = face_normal(hit.normal);
       f.reach = std::sqrt(std::max(0.0, w.radius * w.radius - along * along)) - points[k].drop;
       if (k < kTreadPoints) {
         if (k == 0 || !tread_samples) centre = hit.surface;
@@ -644,7 +655,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
               hi = mid;
               const double along = mid.along * w.radius;
               best.ground = ground;
-              best.normal = hit.normal.normalized();
+              best.normal = face_normal(hit.normal);
               best.reach =
                   std::sqrt(std::max(0.0, w.radius * w.radius - along * along)) - mid.drop;
             } else {
@@ -2416,9 +2427,8 @@ void VehicleDynamics::step(const Terrain &terrain) {
   for (size_t i = 0; i < std::min(body_support_count, body_supports.size()); ++i) {
     const Vec3 point = body_point(body, body_supports[i]);
     GroundHit hit;
-    if (!terrain(point.x, point.z, ceiling, hit)) continue;
-    const Vec3 normal = hit.normal.normalized();
-    if (normal.y <= .05) continue;
+    if (!terrain(point.x, point.z, ceiling, hit) || hit.normal.normalized().y <= .05) continue;
+    const Vec3 normal = face_normal(hit.normal);
     const double depth = (hit.height - point.y) * normal.y;
     if (depth < 0) continue;
     const Vec3 surface = point + normal * depth;
@@ -2429,9 +2439,8 @@ void VehicleDynamics::step(const Terrain &terrain) {
   for (size_t i = 0; i < std::min(scrape_count, scrape_points.size()); ++i) {
     const Vec3 point = body_point(body, scrape_points[i] + Vec3{0, scrape_lift[i], 0});
     GroundHit hit;
-    if (!terrain(point.x, point.z, ceiling, hit)) continue;
-    const Vec3 normal = hit.normal.normalized();
-    if (normal.y <= .05) continue;
+    if (!terrain(point.x, point.z, ceiling, hit) || hit.normal.normalized().y <= .05) continue;
+    const Vec3 normal = face_normal(hit.normal);
     const double depth = (hit.height - point.y) * normal.y;
     if (depth <= 0) continue;
     const Vec3 velocity = body.point_velocity(point);
@@ -2617,6 +2626,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
       double overlap = ground.height - point.y - allowance;
       if (overlap <= 0)
         return false;
+      ground.normal = face_normal(ground.normal);
       if (chassis && iteration == 0) {
         const double speed = -body.point_velocity(point).dot(ground.normal);
         if (speed > ground_impact.speed)
