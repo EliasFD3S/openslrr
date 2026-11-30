@@ -84,26 +84,26 @@ public class Baiern_CoupeSport_GT_III extends Baiern_models
 		// stock 1 stuffs //
 
 		stock_parts_list_RGear_suspensions = new int[4];
-		stock_parts_list_RGear_suspensions[ 0] = parts:0x000000F4r; // "Baiern_GT_FL_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 1] = parts:0x000000F5r; // "Baiern_GT_FR_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 2] = parts:0x000000F6r; // "Baiern_GT_RL_trailing_arm" //
-		stock_parts_list_RGear_suspensions[ 3] = parts:0x000000F7r; // "Baiern_GT_RR_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 0] = parts:0x00000379r; // "Baiern_GT_FL_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 1] = parts:0x0000037Ar; // "Baiern_GT_FR_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 2] = parts:0x0000037Br; // "Baiern_GT_RL_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 3] = parts:0x0000037Cr; // "Baiern_GT_RR_trailing_arm" //
 
 		stock_parts_list_RGear_shocks = new int[4];
-		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x000000ECr; // "shock_absorber_Baiern_GT_front" //
-		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x000000EDr; // "shock_absorber_Baiern_GT_rear" //
+		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x0000037Dr; // "shock_absorber_Baiern_GT_front" //
+		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x0000037Er; // "shock_absorber_Baiern_GT_rear" //
 
 		stock_parts_list_RGear_springs = new int[4];
-		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x000000F2r; // "spring_Baiern_GT_front" //
-		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x000000F3r; // "spring_Baiern_GT_rear" //
+		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x0000037Fr; // "spring_Baiern_GT_front" //
+		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x00000380r; // "spring_Baiern_GT_rear" //
 
 		stock_parts_list_RGear_brakes = new int[4];
 		stock_parts_list_RGear_brakes[ 0] = stock_parts_list_RGear_brakes[ 1] = parts:0x000000DAr; // "brake_Baiern_GT_front" //
 		stock_parts_list_RGear_brakes[ 2] = stock_parts_list_RGear_brakes[ 3] = parts:0x000000DBr; // "brake_Baiern_GT_rear" //
 
 		stock_parts_list_RGear_sways = new int[2];
-		stock_parts_list_RGear_sways[ 0] = parts:0x0000021Dr; // "swaybar_Baiern_GT_front" //
-		stock_parts_list_RGear_sways[ 1] = parts:0x0000021Er; // "swaybar_Baiern_GT_rear" //
+		stock_parts_list_RGear_sways[ 0] = parts:0x00000381r; // "swaybar_Baiern_GT_front" //
+		stock_parts_list_RGear_sways[ 1] = parts:0x00000382r; // "swaybar_Baiern_GT_rear" //
 
 		stock_parts_list_RGear_wheels = new int[4];
 		stock_parts_list_RGear_wheels[ 0] = stock_parts_list_RGear_wheels[ 1] = parts.wheels:0x00000400r; // "rim Baiern_DTM 11.0 19 ET -25 LOD CATALOG GARAGE" //

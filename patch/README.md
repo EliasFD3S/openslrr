@@ -979,3 +979,12 @@ catalog folders and the engine packs file their parts in them, as Reborn's
 do. Buying a car keeps the stock car lot. RUNNING GEAR KITS holds a factory
 running gear kit per stock car (`parts/scripts/rgkits/`). Details:
 [notes](../docs/ui/notes.md#reborn-le2mwm-catalog-with-engine-type-pages-545).
+
+## Adjustable race suspension (#551)
+
+Copy `parts.rpk`, `parts/running_gear/scripts/*/*_adj.class`, the four race
+cars' classes (GT III, Racing SunStrip CDVC, Focer WRC, MotorSport GT II) and
+`parts/scripts/rgkits/`. New race cars come with adjustable struts and arms
+(camber, toe, front caster), shocks (bound damping, slow and fast rebound),
+springs (ride height) and anti-roll bars (stiffness), each tuned in its part's
+menu. Details: [notes](../docs/vehicles/notes.md#fully-adjustable-suspension-on-the-race-versions-551).

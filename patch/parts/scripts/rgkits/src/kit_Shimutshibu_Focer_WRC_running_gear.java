@@ -17,24 +17,24 @@ public class kit_Shimutshibu_Focer_WRC_running_gear extends Set
 
 	public void build( Inventory inv )
 	{
-		inv.insertItem( parts:0x00000215r ); // Focer_WRC_FL_McPherson_strut
-		inv.insertItem( parts:0x00000216r ); // Focer_WRC_FR_McPherson_strut
-		inv.insertItem( parts:0x00000217r ); // Focer_WRC_RL_trailing_arm
-		inv.insertItem( parts:0x00000218r ); // Focer_WRC_RR_trailing_arm
-		inv.insertItem( parts:0x000001D4r ); // shock_absorber_Focer_WRC_front
-		inv.insertItem( parts:0x000001D4r ); // shock_absorber_Focer_WRC_front
-		inv.insertItem( parts:0x000001D5r ); // shock_absorber_Focer_WRC_rear
-		inv.insertItem( parts:0x000001D5r ); // shock_absorber_Focer_WRC_rear
-		inv.insertItem( parts:0x000001EAr ); // spring_Focer_WRC_front
-		inv.insertItem( parts:0x000001EAr ); // spring_Focer_WRC_front
-		inv.insertItem( parts:0x000001EBr ); // spring_Focer_WRC_rear
-		inv.insertItem( parts:0x000001EBr ); // spring_Focer_WRC_rear
+		inv.insertItem( parts:0x0000038Dr ); // Focer_WRC_FL_McPherson_strut
+		inv.insertItem( parts:0x0000038Er ); // Focer_WRC_FR_McPherson_strut
+		inv.insertItem( parts:0x0000038Fr ); // Focer_WRC_RL_trailing_arm
+		inv.insertItem( parts:0x00000390r ); // Focer_WRC_RR_trailing_arm
+		inv.insertItem( parts:0x00000391r ); // shock_absorber_Focer_WRC_front
+		inv.insertItem( parts:0x00000391r ); // shock_absorber_Focer_WRC_front
+		inv.insertItem( parts:0x00000392r ); // shock_absorber_Focer_WRC_rear
+		inv.insertItem( parts:0x00000392r ); // shock_absorber_Focer_WRC_rear
+		inv.insertItem( parts:0x00000393r ); // spring_Focer_WRC_front
+		inv.insertItem( parts:0x00000393r ); // spring_Focer_WRC_front
+		inv.insertItem( parts:0x00000394r ); // spring_Focer_WRC_rear
+		inv.insertItem( parts:0x00000394r ); // spring_Focer_WRC_rear
 		inv.insertItem( parts:0x0000017Ar ); // brake_Focer_WRC_front
 		inv.insertItem( parts:0x0000017Ar ); // brake_Focer_WRC_front
 		inv.insertItem( parts:0x0000017Br ); // brake_Focer_WRC_rear
 		inv.insertItem( parts:0x0000017Br ); // brake_Focer_WRC_rear
-		inv.insertItem( parts:0x000001A7r ); // swaybar_Focer_WRC_front
-		inv.insertItem( parts:0x000001A9r ); // swaybar_Focer_WRC_rear
+		inv.insertItem( parts:0x00000395r ); // swaybar_Focer_WRC_front
+		inv.insertItem( parts:0x00000396r ); // swaybar_Focer_WRC_rear
 		inv.insertItem( parts.wheels:0x00000380r ); // rim_Star_II_9_5_17_ET__30_LOD_CATALOG_GARAGE
 		inv.insertItem( parts.wheels:0x00000380r ); // rim_Star_II_9_5_17_ET__30_LOD_CATALOG_GARAGE
 		inv.insertItem( parts.wheels:0x00000380r ); // rim_Star_II_9_5_17_ET__30_LOD_CATALOG_GARAGE

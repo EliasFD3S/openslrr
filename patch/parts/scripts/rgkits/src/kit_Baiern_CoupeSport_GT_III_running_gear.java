@@ -17,24 +17,24 @@ public class kit_Baiern_CoupeSport_GT_III_running_gear extends Set
 
 	public void build( Inventory inv )
 	{
-		inv.insertItem( parts:0x000000F4r ); // Baiern_GT_FL_McPherson_strut
-		inv.insertItem( parts:0x000000F5r ); // Baiern_GT_FR_McPherson_strut
-		inv.insertItem( parts:0x000000F6r ); // Baiern_GT_RL_trailing_arm
-		inv.insertItem( parts:0x000000F7r ); // Baiern_GT_RR_trailing_arm
-		inv.insertItem( parts:0x000000ECr ); // shock_absorber_Baiern_GT_front
-		inv.insertItem( parts:0x000000ECr ); // shock_absorber_Baiern_GT_front
-		inv.insertItem( parts:0x000000EDr ); // shock_absorber_Baiern_GT_rear
-		inv.insertItem( parts:0x000000EDr ); // shock_absorber_Baiern_GT_rear
-		inv.insertItem( parts:0x000000F2r ); // spring_Baiern_GT_front
-		inv.insertItem( parts:0x000000F2r ); // spring_Baiern_GT_front
-		inv.insertItem( parts:0x000000F3r ); // spring_Baiern_GT_rear
-		inv.insertItem( parts:0x000000F3r ); // spring_Baiern_GT_rear
+		inv.insertItem( parts:0x00000379r ); // Baiern_GT_FL_McPherson_strut
+		inv.insertItem( parts:0x0000037Ar ); // Baiern_GT_FR_McPherson_strut
+		inv.insertItem( parts:0x0000037Br ); // Baiern_GT_RL_trailing_arm
+		inv.insertItem( parts:0x0000037Cr ); // Baiern_GT_RR_trailing_arm
+		inv.insertItem( parts:0x0000037Dr ); // shock_absorber_Baiern_GT_front
+		inv.insertItem( parts:0x0000037Dr ); // shock_absorber_Baiern_GT_front
+		inv.insertItem( parts:0x0000037Er ); // shock_absorber_Baiern_GT_rear
+		inv.insertItem( parts:0x0000037Er ); // shock_absorber_Baiern_GT_rear
+		inv.insertItem( parts:0x0000037Fr ); // spring_Baiern_GT_front
+		inv.insertItem( parts:0x0000037Fr ); // spring_Baiern_GT_front
+		inv.insertItem( parts:0x00000380r ); // spring_Baiern_GT_rear
+		inv.insertItem( parts:0x00000380r ); // spring_Baiern_GT_rear
 		inv.insertItem( parts:0x000000DAr ); // brake_Baiern_GT_front
 		inv.insertItem( parts:0x000000DAr ); // brake_Baiern_GT_front
 		inv.insertItem( parts:0x000000DBr ); // brake_Baiern_GT_rear
 		inv.insertItem( parts:0x000000DBr ); // brake_Baiern_GT_rear
-		inv.insertItem( parts:0x0000021Dr ); // swaybar_Baiern_GT_front
-		inv.insertItem( parts:0x0000021Er ); // swaybar_Baiern_GT_rear
+		inv.insertItem( parts:0x00000381r ); // swaybar_Baiern_GT_front
+		inv.insertItem( parts:0x00000382r ); // swaybar_Baiern_GT_rear
 		inv.insertItem( parts.wheels:0x00000400r ); // rim_Baiern_DTM_11_0_19_ET__25_LOD_CATALOG_GARAGE
 		inv.insertItem( parts.wheels:0x00000400r ); // rim_Baiern_DTM_11_0_19_ET__25_LOD_CATALOG_GARAGE
 		inv.insertItem( parts.wheels:0x00000402r ); // rim_Baiern_DTM_13_0_19_ET__40_LOD_CATALOG_GARAGE

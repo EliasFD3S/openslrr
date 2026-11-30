@@ -4193,3 +4193,41 @@ Limitations:
   plane, not the ground right under each panel.
 - The slipstream snapshot is taken once per physics batch.
 - The `vehicle_dynamics` suite's aero cases were not run here.
+
+## Fully adjustable suspension on the race versions (#551)
+
+Request (Elias): the race versions get fully adjustable suspension: camber,
+caster and toe, slow and fast rebound, damping, ride height, and adjustable
+anti-roll bars.
+
+Change (`scripts/gen_race_suspension.py`):
+- For the Baiern CoupeSport GT III, Duhen Racing SunStrip 2.0 CDVC, Shimutshibu
+  Focer WRC and Emer MotorSport Nonus GT II, each running gear part gets an
+  adjustable subclass `<class>_adj` (same CFG and catalog category, in the
+  patched parts.rpk 0x379 on): 40 parts, each with its own tuning menu.
+  - Struts and trailing arms: camber (-5 to +1 deg) and toe (-0.5 to +0.5
+    deg) through the stock `Suspension` fields; the front struts also
+    caster (-2 to +3 deg on the factory value), the top mount moved fore and
+    aft as camber plates do (the strut's `setHub` again with its top point
+    and direction shifted by `Math.tan` of the offset).
+  - Shock absorbers: bound damping (0.5 to 2 times factory), slow rebound
+    (the stock rebound factor, ±60 %) and fast rebound (30 to 100 % of the
+    slow slope past the valve's knee, `WheelRef.setDampingCurve`).
+  - Springs: ride height, -40 to +20 mm on the spring's rest length, kept
+    within its travel.
+  - Anti-roll bars: stiffness from 0 (disconnected) to twice the factory bar
+    (the host reads `force` on every batch).
+- Saving: only the new subclasses write their settings, in a versioned block
+  after their parent's, so cars saved with the stock parts load as before.
+- The four cars' factory parts lists and their running gear kits (#545)
+  name the adjustable parts; an owned race car keeps its stock parts.
+
+Validation:
+- Build: the 40 parts, the four cars and the kits compile.
+- Bench: a spawned GT III builds with its ten adjustable parts, no error.
+- Not tuned in game yet.
+
+Limitations:
+- Camber and toe are static offsets on the factory geometry; the camber
+  gain and bump steer curves stay the factory ones.
+- Caster only on the front struts; the rear trailing arms have none.

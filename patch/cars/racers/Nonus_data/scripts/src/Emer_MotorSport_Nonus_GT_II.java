@@ -80,26 +80,26 @@ public class Emer_MotorSport_Nonus_GT_II extends Emer_models
 		// stock 1 stuffs //
 
 		stock_parts_list_RGear_suspensions = new int[4];
-		stock_parts_list_RGear_suspensions[ 0] = parts:0x000001F0r; // "Nonus_GT2_FL_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 1] = parts:0x000001F1r; // "Nonus_GT2_FR_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 2] = parts:0x000001F2r; // "Nonus_GT2_RL_trailing_arm" //
-		stock_parts_list_RGear_suspensions[ 3] = parts:0x000001F3r; // "Nonus_GT2_RR_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 0] = parts:0x00000397r; // "Nonus_GT2_FL_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 1] = parts:0x00000398r; // "Nonus_GT2_FR_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 2] = parts:0x00000399r; // "Nonus_GT2_RL_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 3] = parts:0x0000039Ar; // "Nonus_GT2_RR_trailing_arm" //
 
 		stock_parts_list_RGear_shocks = new int[4];
-		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x000001ADr; // "shock_absorber_Nonus_GT2_front" //
-		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x000001AEr; // "shock_absorber_Nonus_GT2_rear" //
+		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x0000039Br; // "shock_absorber_Nonus_GT2_front" //
+		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x0000039Cr; // "shock_absorber_Nonus_GT2_rear" //
 
 		stock_parts_list_RGear_springs = new int[4];
-		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x000001D8r; // "spring_Nonus_GT2_front" //
-		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x000001D9r; // "spring_Nonus_GT2_rear" //
+		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x0000039Dr; // "spring_Nonus_GT2_front" //
+		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x0000039Er; // "spring_Nonus_GT2_rear" //
 
 		stock_parts_list_RGear_brakes = new int[4];
 		stock_parts_list_RGear_brakes[ 0] = stock_parts_list_RGear_brakes[ 1] = parts:0x00000155r; // "brake_Nonus_GT2_front" //
 		stock_parts_list_RGear_brakes[ 2] = stock_parts_list_RGear_brakes[ 3] = parts:0x00000156r; // "brake_Nonus_GT2_rear" //
 
 		stock_parts_list_RGear_sways = new int[2];
-		stock_parts_list_RGear_sways[ 0] = parts:0x0000018Dr; // "swaybar_Nonus_GT2_front" //
-		stock_parts_list_RGear_sways[ 1] = parts:0x0000018Er; // "swaybar_Nonus_GT2_rear" //
+		stock_parts_list_RGear_sways[ 0] = parts:0x0000039Fr; // "swaybar_Nonus_GT2_front" //
+		stock_parts_list_RGear_sways[ 1] = parts:0x000003A0r; // "swaybar_Nonus_GT2_rear" //
 
 		stock_parts_list_RGear_wheels = new int[4];
 		stock_parts_list_RGear_wheels[ 0] = stock_parts_list_RGear_wheels[ 1] = parts.wheels:0x00000400r; // "rim Baiern_DTM 11.0 19 ET -25 LOD CATALOG GARAGE" //

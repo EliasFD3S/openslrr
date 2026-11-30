@@ -1,0 +1,84 @@
+package java.game.parts.running_gear.sways;
+
+import java.game.parts.rgearpart.*;
+import java.render.osd.*;
+import java.game.*;
+
+// OpenSLRR #551 (scripts/gen_race_suspension.py): the adjustable version of
+// swaybar_SunStrip_20_rear: stiffness from 0 (disconnected) to twice the factory bar.
+public class swaybar_SunStrip_20_rear_adj extends swaybar_SunStrip_20_rear
+{
+	float	factory_force;
+	float	old_force;
+
+	public swaybar_SunStrip_20_rear_adj( int id )
+	{
+		super( id );
+		factory_force = force;
+		name = name_prefix + " adjustable anti-roll bar";
+		value = value * 1.5;
+	}
+
+	public void calcStuffs()
+	{
+		super.calcStuffs();
+		name = name_prefix + " adjustable anti-roll bar";
+	}
+
+	public void save( File saveGame )
+	{
+		super.save( saveGame );
+		saveGame.write( 1 );
+		saveGame.write( force );
+	}
+
+	public void load( File saveGame )
+	{
+		super.load( saveGame );
+		int save_ver = saveGame.readInt();
+		if (save_ver >= 1)
+			force = saveGame.readFloat();
+	}
+
+	public void buildTuningMenu( Menu m )
+	{
+		old_force = force;
+		m.addItem( "Stiffness", 1, force, 0.0, factory_force * 2.0, 41, null ).changeVLabelText( Float.toString(force, "   %1.0f N/m"));
+		m.addItem( "Reset to factory defaults", 0 );
+	}
+
+	public int isTuneable()
+	{
+		return 1;
+	}
+
+	public void endTuningSession( int cancelled )
+	{
+		if( cancelled )
+		{
+			force = old_force;
+		}
+		else
+		{
+			GameLogic.spendTime(5*60);
+			getCar_LocalVersion();
+			if (the_car)
+				the_car.forceUpdate();
+		}
+	}
+
+	public void handleMessage( Event m )
+	{
+		if( m.cmd == 0 )
+		{
+			force = factory_force;
+			m.gadget.osd.findGadget( this, 1 ).setValue( force );
+		}
+		else
+		if( m.cmd == 1 )
+		{
+			force = ((Slider)m.gadget).value;
+			((Slider)m.gadget).changeVLabelText( Float.toString(force, "   %1.0f N/m"));
+		}
+	}
+}
