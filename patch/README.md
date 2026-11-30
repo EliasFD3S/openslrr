@@ -11,6 +11,21 @@ Copy `cars`: the 24 racer chassis CFGs carry
 chase camera. The game now reads each car's `ext_camera` (field of view,
 followed point, aim point, distance) relative to the stock line, so a mod car
 can set its own.
+## Exhaust backfires and flames (#528)
+
+Copy `particles.rpk` (it replaces the stock one) and `particles`: the
+patched `particles.rpk` adds the backfire cloud and its flame texture
+(`particles/textures/particle_clouds/backfire_flames.png`, made from Kenney's
+Particle Pack, CC0, www.kenney.nl) and
+`particles/scripts/particle_clouds/backfire.cfg`. The patched `sound.rpk`
+carries seven backfires (`sound/wav/engine/backfire_1.wav` to `backfire_7.wav`). Cars now
+backfire: on every ignition-cut shift, when the throttle is snapped shut at
+high rpm, on the overrun while the exhaust is hot, and on the limiter.
+Tuned engines (turbo, supercharger, high output, nitrous) pop much more.
+Each bang throws a flame that lights its surroundings, from the exhausts
+that carry the NOS flame. A mod part can place its own emitters with
+`render` children flagged `512` (engine backfires) or `1024` (ignition cut);
+those children draw nothing.
 
 ## Race gearboxes and shifting (#526)
 

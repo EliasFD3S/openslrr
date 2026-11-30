@@ -56,6 +56,9 @@ uint16_t surface_particle_cloud(const RpkIndex &rpk, uint32_t full_id) {
     std::string name = cfg;
     for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     config.emissive = name.find("spark") != std::string::npos;
+    // The patch's backfire cloud (#528): flame embers, and its texture is
+    // the jets' flame atlas.
+    config.flame = name.find("backfire") != std::string::npos;
   }
   jobs_printf("[effects] cloud %08x %s: %s rate %.0f type %d texture %s\n", id, cfg.c_str(),
               config.ok ? "ok" : "missing", config.rate, config.type,
@@ -68,6 +71,14 @@ uint16_t surface_particle_cloud(const RpkIndex &rpk, uint32_t full_id) {
 uint16_t surface_spark_cloud(const RpkIndex &rpk) {
   const RpkPack *pack = rpk.pack_by_name("particles.rpk");
   return pack ? surface_particle_cloud(rpk, RpkIndex::make_full_id(pack->pack_id, kCloudSparks))
+              : uint16_t(0xffff);
+}
+
+uint16_t surface_backfire_cloud(const RpkIndex &rpk) {
+  // particles.rpk 0x33, added by the patch (scripts/build_patch_rpks.py).
+  constexpr uint32_t kCloudBackfire = 0x33;
+  const RpkPack *pack = rpk.pack_by_name("particles.rpk");
+  return pack ? surface_particle_cloud(rpk, RpkIndex::make_full_id(pack->pack_id, kCloudBackfire))
               : uint16_t(0xffff);
 }
 

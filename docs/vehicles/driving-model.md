@@ -680,6 +680,10 @@ particles:2 (asphalt smoke) and particles:0xA (the asphalt mark).
     emissive streaks, added over the scene.
   - A wheel in the map's water (`water.hpp`, from `GroundRef.setWater`)
     throws water.cfg spray.
+  - Exhaust backfires (#528) throw flame particles from the exhaust outlets
+    and flash an orange light
+    ([notes](notes.md#exhaust-backfires-and-flames-528),
+    [rendering](../rendering/lighting.md#exhaust-backfire-flames-and-their-light-528)).
 - **Rendering.** `draw_particles` runs after the marks in the world view.
   Particles are sorted back to front, and each one is a camera-facing
   impostor of a sphere of smoke (`fs_particle.sc`).

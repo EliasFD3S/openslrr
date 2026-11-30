@@ -54,6 +54,9 @@ struct ParticleCloudConfig {
   // Sparks (#454): drawn glowing and added to the scene, stretched along
   // their motion, never lit or shaded. Set for a cfg named spark*.
   bool emissive = false;
+  // Exhaust flames (#528): drawn as tongues of fire along their motion,
+  // added to the scene (fs_particle.sc mode 5), never lit or shaded.
+  bool flame = false;
   float bounce_friction = 0.f, bounce_resilience = .35f;
   std::string texture;  // resolved by the caller (RPK `texture`)
 };
