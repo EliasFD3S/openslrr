@@ -34,9 +34,10 @@ public class MC_GTB extends MC_models
 	{
 		// stock 1 stuffs //
 
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.MC_Prime_SuperDuty:0x00000001r; // "6.5L V8" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.mc:0x0000013Ar; // "radiator" (OpenSLRR #553) //
 
 		stock_parts_list_FL = new int[2];
 		stock_parts_list_FL[ 0] = cars.racers.mc:0x000000A8r; // "L headlights" //

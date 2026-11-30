@@ -93,7 +93,7 @@ for _pack, _alias, _source in (line.split(None, 2) for line in open(
 # ("parts.rpk") instead of an engine pack.
 # The adjustable race suspension parts (#551, gen_race_suspension.py) likewise.
 for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt", "running_gear_kits_rpk.txt",
-              "race_suspension_rpk.txt"):
+              "race_suspension_rpk.txt", "radiators_rpk.txt"):
     _list = os.path.join(os.path.dirname(os.path.abspath(__file__)), _list)
     if not os.path.exists(_list):
         continue

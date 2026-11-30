@@ -37,9 +37,10 @@ public class Prime_DLH_500 extends Prime_models
 
 		if (desc.power > 0.0)
 		{
-			stock_parts_list_E  = new int[2];
+			stock_parts_list_E  = new int[3];
 			stock_parts_list_E[ 0] = parts.engines.MC_Prime_SuperDuty:0x0000003Fr; // "7.0L V8" //
 			stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.prime:0x00000145r; // "radiator" (OpenSLRR #553) //
 		}
 
 		stock_parts_list_FL = new int[1];
