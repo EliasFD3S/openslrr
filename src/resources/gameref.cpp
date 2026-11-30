@@ -884,7 +884,9 @@ static void update_chase_feel(GameRefState& cam, void* car, const float* frame, 
   const float accel = forward >= 0.f ? (cam.chase_speed - prev) / dt : 0.f;
   cam.chase_accel += (std::clamp(accel, -15.f, 15.f) - cam.chase_accel) * -std::expm1(-dt * 2.5f);
   const float t = std::clamp((cam.chase_speed * 3.6f - 30.f) / 220.f, 0.f, 1.f);
-  const float goal = base_fov + 20.f * t * t * (3.f - 2.f * t);
+  // Up to 20/42 wider (+20 deg on the stock 42), in proportion to the car's
+  // own angle (#529): a tighter ext_camera widens less.
+  const float goal = base_fov * (1.f + 20.f / kChaseFov * t * t * (3.f - 2.f * t));
   cam.chase_fov = fresh ? goal : cam.chase_fov + (goal - cam.chase_fov) * -std::expm1(-dt * 2.f);
 }
 
@@ -942,7 +944,9 @@ static bool driving_camera_pose(GameRefState& cam, float* eye, float* at,
                  cam.script_dist_min, cam.script_dist_max);
   // Speed feel: the eye drops back while the car pulls and closes in while
   // it brakes. Only the drawn radius moves; the rope tow keeps `distance`.
-  const double reach = distance + std::clamp(cam.chase_accel * .12, -.8, 1.2);
+  // In proportion to the distance (#529): 1.2 m back and 0.8 m in at 7 m.
+  const double reach =
+      distance + std::clamp(cam.chase_accel * .12, -.8, 1.2) * distance / 7.;
   // Native follow camera (update 0x438b60; its angle gain stays 0): the body
   // feels only the dist spring along the eye-car line and perpendicular
   // damping, so time never undoes a look and a parked car keeps it. Driving

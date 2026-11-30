@@ -485,7 +485,10 @@ Change (OpenSLRR):
   stock line `120 0,1.8,0 0,1,-2 0,0,0 5`, and the host's angles are vertical
   degrees, not the exe's zoom (stock 75), so a car moves the view by its
   difference from that line:
-  - angle 42 x fov / 120 (the speed widening is added on top);
+  - angle 42 x fov / 120. The speed widening (up to +20 deg on 42) and the
+    acceleration pull-back (up to 1.2 m back and 0.8 m in at 7 m) are
+    proportional to the car's angle and distance, so they follow its
+    ext_camera (Elias: the dynamic FOV did not follow it);
   - default distance 7 x distance / 5;
   - followed point 1.1 m above the car plus (move - 0,1.8,0): sideways and
     lengthways along the car, upward in the world;
