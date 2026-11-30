@@ -4080,3 +4080,33 @@ Limitations:
   charge, with no intercooler as asked. Its boost was not raised.
 - The `port_flow` suite's new intercooler test was not run (it needs a stock
   `data/game`); a standalone build of `dyno_model.cpp` checked the same cases.
+
+## Engine kits for the stock engines (#542)
+
+Request (Elias): engine kits for about every engine. The catalog's ENGINE
+KITS page held only the Focer WRC kit and two Ishima head/intake kits.
+
+Change:
+- `scripts/gen_engine_kits.py` reads one spawn log per stock car
+  (`SLRR_DYNO_LOG=1 slrr_host --spawn-car ...`): after the spawned car's
+  chassis (the one whose next part is an engine part; the dealer creates
+  every chassis first), the engine-pack parts the host created, mapped to
+  their pack by the `[rpk] openLib` indexes, and the dyno run logged nearest
+  that chassis for the power.
+- One `Set` per stock car model, `kit_<car>_engine` in its block's pack,
+  named "<power> HP <car> engine kit"; `build()` inserts every part as the
+  factory fits it (block to transmission, charger, intercooler and pulleys
+  included). 23 kits: every stock racer and the two Haulers; the Focer WRC
+  keeps its stock kit.
+- RPK: `build_patch_rpks.py` appends them after the #540 parts (their ids
+  stay) under the "Engine" kit category (parts.rpk 0xF23C): Focer pack
+  0x1BD-0x1C8, Baiern_Emer 0x118-0x11C, MC_Prime_SuperDuty 0x11F-0x124.
+
+Validation:
+- Build: the three engine packs compile (60, 22, 29 classes).
+- Not checked in game: buying a kit and assembling the engine.
+
+Limitations:
+- The kits copy what a new stock car gets, with #540's factory intercoolers;
+  their power is the stock car's dyno, not a value of the kit.
+- The spawn logs are not in the repository; regenerating needs them again.
