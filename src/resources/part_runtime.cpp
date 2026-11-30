@@ -390,18 +390,10 @@ struct Record {
   physics::Vec3 render_from_position;
   physics::Quaternion render_from_orientation;
   PartMatrix render_parent{};
-  // SfxTables (#532: 0-2 engine, idle and exhaust loops; 3 the backfire
-  // pops, 4 the ignition cut's bang, 5 the turbo or supercharger whine and 6
-  // the blow-off valve, each overriding the defaults).
-  std::array<Object *, 7> sfx{};
-  // Forced induction sounds (#532): 0 none, 1 turbo, 2 supercharger
-  // (configure_drive); the turbo's spool (0..1, a lagged boost proxy), its
-  // whine loop, the time since the throttle was last past half, the spool
-  // reached while it was, and whether this lift was judged for a blow-off.
-  int charger_kind = 0;
-  float spool = 0, charger_open_age = 9, spool_open = 0;
-  int charger_voice = 0;
-  bool bov_seen = false;
+  // SfxTables (#532): 0 the engine under load, 1 off load (when it has
+  // items; the stock blocks leave it empty), 2 the exhaust; 3 the backfire
+  // pops and 4 the ignition cut's bang, both overriding the defaults.
+  std::array<Object *, 5> sfx{};
   // The smoothed throttle the engine loops' load windows follow (#532).
   float sound_load = 0;
   // Host engine loop of a native (script-less) car: one voice per diesel
@@ -1113,8 +1105,6 @@ void release_side(Record &rec) {
   rec.whine_voice = 0;
   host_sfx_stop(rec.whine_dec_voice);
   rec.whine_dec_voice = 0;
-  host_sfx_stop(rec.charger_voice);
-  rec.charger_voice = 0;
   for (auto &voice : rec.traffic_voice) {
     host_sfx_stop(voice);
     voice = 0;
@@ -4058,10 +4048,8 @@ struct DriveRefresh {
 // The OpenSLRR sounds the patch's sound.rpk adds under "vehicles", next to
 // the stock engine sounds (scripts/build_patch_rpks.py, #526).
 constexpr uint32_t kSoundWhineAcc = 0x2c, kSoundWhineDec = 0x2d, kSoundGrind = 0x2e,
-                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x36
-constexpr uint32_t kSoundBackfires = 7;
-// Forced induction (#532): the whine loop and three blow-offs (0x38-0x3a).
-constexpr uint32_t kSoundChargerWhine = 0x37, kSoundBlowOff = 0x38, kSoundBlowOffs = 3;
+                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x33
+constexpr uint32_t kSoundBackfires = 4;
 // The WAV a sound.rpk entry names (empty without the entry, as with the
 // stock sound.rpk, or without its file).
 std::string sound_rpk_wav(uint32_t local) {
@@ -4272,8 +4260,6 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       const double litres = comp(dyno, "Displacement") * 1000.0;
       float tune = 1;
       if (comp(dyno, "P_turbo_max") > 0) tune += comp(dyno, "charger_type") >= 1 ? .7f : 2.f;
-      rec.charger_kind =
-          comp(dyno, "P_turbo_max") > 0 ? (comp(dyno, "charger_type") >= 1 ? 2 : 1) : 0;
       if (litres > .3)
         tune += static_cast<float>(std::clamp((power / 1000 / litres - 55) / 35, 0.0, 2.0));
       if (nitro_capacity(chassis) > 0) tune += .5f;
@@ -4496,71 +4482,6 @@ HostSfxPlace engine_place(const Record &rec) {
   return car_place(rec.dynamics.body.position, rec.dynamics.body.velocity, 6.f, 400.f);
 }
 
-std::mt19937 &backfire_random();
-float backfire_unit();
-// Forced induction sounds (#532). A turbo spools with the throttle above
-// 30 % of the limiter, in about 0.6 s, and falls in 0.25 s: its whine follows
-// the spool in pitch and volume, and snapping the throttle shut with it
-// spooled opens the blow-off valve (one of three sounds), which dumps most
-// of the spool. A supercharger is belt-driven: its whine follows the rpm and
-// the throttle, with no valve. SfxTable 5's first sound replaces the whine,
-// SfxTable 6's sounds the blow-offs.
-void update_charger_audio(Record &rec, bool active, float rpm, float engine_volume) {
-  constexpr float dt = 1.f / 60.f;
-  const float limit = static_cast<float>(std::max(1000.0, rec.dynamics.drive.limit));
-  const float throttle =
-      active ? static_cast<float>(std::clamp(rec.dynamics.drive.throttle, 0.0, 1.0)) : 0.f;
-  const float band = std::clamp((rpm - .3f * limit) / (.5f * limit), 0.f, 1.f);
-  const float target = rec.charger_kind == 1 && active ? throttle * band : 0.f;
-  rec.spool += (target - rec.spool) * (1.f - std::exp(-dt / (target > rec.spool ? .6f : .25f)));
-  const auto override_path = [&](size_t table, bool random) -> std::string {
-    if (const auto it = sfx_items.find(rec.sfx[table]); it != sfx_items.end() && !it->second.empty())
-      return it->second[random ? backfire_random()() % it->second.size() : 0].path;
-    return {};
-  };
-  // The blow-off valve. The controls smooth the throttle: a released key took
-  // over a second to fall from 1 to 0 in Elias's trace, and the spool fell
-  // meanwhile. The lift is the throttle below 0.15 within 1.5 s of being past
-  // half, judged on the spool reached while it was.
-  rec.charger_open_age = throttle > .5f ? 0.f : rec.charger_open_age + dt;
-  if (throttle > .5f) rec.spool_open = rec.spool;
-  if (rec.charger_kind == 1 && throttle < .15f && rec.charger_open_age < 1.5f &&
-      rec.spool_open > .3f && !rec.bov_seen) {
-    rec.bov_seen = true;
-    auto path = override_path(6, true);
-    if (path.empty()) path = sound_rpk_wav(kSoundBlowOff + backfire_random()() % kSoundBlowOffs);
-    if (!path.empty())
-      host_sfx_play_at(path, car_place(rec.dynamics.body.position, rec.dynamics.body.velocity, 8.f, 300.f),
-                       .95f + .1f * backfire_unit(), (.5f + .5f * rec.spool_open) * engine_volume);
-    rec.spool *= .35f;
-    rec.spool_open = 0;
-  }
-  if (throttle > .3f) rec.bov_seen = false;
-  // The whine.
-  float pitch = 1, volume = 0;
-  if (rec.charger_kind == 1) {
-    pitch = .7f + .9f * rec.spool + .15f * rpm / limit;
-    volume = .35f * std::pow(rec.spool, 1.5f);
-  } else if (rec.charger_kind == 2 && active) {
-    pitch = .5f + 1.2f * rpm / limit;
-    volume = .25f * (.3f + .7f * throttle) * std::clamp(rpm / limit, 0.f, 1.f);
-  }
-  volume *= engine_volume;
-  if (volume > .002f) {
-    if (!rec.charger_voice) {
-      auto path = override_path(5, false);
-      if (path.empty()) path = sound_rpk_wav(kSoundChargerWhine);
-      if (!path.empty()) rec.charger_voice = host_sfx_play_at(path, engine_place(rec), pitch, volume, true);
-    } else {
-      host_sfx_update_loop(rec.charger_voice, pitch, volume);
-      host_sfx_set_place(rec.charger_voice, engine_place(rec));
-    }
-  } else if (rec.charger_voice) {
-    host_sfx_stop(rec.charger_voice);
-    rec.charger_voice = 0;
-  }
-}
-
 void update_engine_audio(Record &rec, bool active) {
   // The Options ENGINE volume scales every sound below (#526).
   const float engine_volume = host_sfx_engine_volume();
@@ -4647,7 +4568,6 @@ void update_engine_audio(Record &rec, bool active) {
   };
   whine(rec.whine_voice, kSoundWhineAcc, .45f * load * speed_gain);
   whine(rec.whine_dec_voice, kSoundWhineDec, .3f * (1 - load) * speed_gain);
-  update_charger_audio(rec, active, rpm, engine_volume);
   // Switched off (#504), the engine is heard spinning down, quieter without
   // combustion, instead of the loops stopping at once.
   const bool spinning = !active && !rec.dynamics.starter_turning && rec.dynamics.drive.torque &&
@@ -4664,8 +4584,17 @@ void update_engine_audio(Record &rec, bool active) {
   // A prepped engine (#532): the backfire criterion (turbo, supercharger or
   // a high output per litre).
   const bool prepped = rec.backfire_tune >= 2.f;
-  // Tables 0-2: the engine, idle and exhaust loops (table 1, empty on the
-  // stock blocks, is played since #532).
+  // Tables 0-2 (#532): the engine under load, off load and the exhaust. As
+  // in the original game, table 0 holds the "on" loops and table 1 the
+  // idle, deceleration and blow-off ones (Mark's FMOD tables): with table 1
+  // filled, table 0 fades in with the throttle and table 1 out. The stock
+  // blocks leave table 1 empty, and their table 0 plays at any load.
+  const auto filled = [&](size_t i) {
+    const auto it = sfx_items.find(rec.sfx[i]);
+    return it != sfx_items.end() && !it->second.empty();
+  };
+  const float on_load = std::clamp((rec.sound_load - .05f) / .2f, 0.f, 1.f);
+  const bool split = filled(1);
   for (size_t i : {0u, 1u, 2u}) {
     const auto table = sfx_items.find(rec.sfx[i]);
     if (table == sfx_items.end()) continue;
@@ -4697,6 +4626,8 @@ void update_engine_audio(Record &rec, bool active) {
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
                             active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
+        if (split && i == 0) gain *= on_load;
+        if (split && i == 1) gain *= active ? 1.f - on_load : 1.f;
         gain *= fading * engine_volume;
       }
       if (gain > .001f) {
@@ -9126,7 +9057,7 @@ void part_pause_engine_audio(bool paused) {
     // stopped, it would start again while the game is paused.
     for (const int32_t voice : {rec.traffic_voice[0], rec.traffic_voice[1], rec.traffic_voice[2],
                                 rec.radio_voice, rec.slide_voice, rec.whine_voice,
-                                rec.whine_dec_voice, rec.charger_voice})
+                                rec.whine_dec_voice})
       if (voice) host_sfx_pause_loop(voice, paused);
 }
 
@@ -11070,7 +11001,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
           [&jvm](Object *s, const std::vector<Value> &a) {
             auto *p = record(s);
             const int id = number(a, 0);
-            if (!p || id < 0 || id > 6)
+            if (!p || id < 0 || id > 4)
               return Value::make_obj(nullptr);
             if (!p->sfx[static_cast<size_t>(id)]) {
               auto *tab = jvm.new_object("java.game.parts.SfxTable");

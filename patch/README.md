@@ -6,18 +6,16 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 ## Engine sounds for the I4s (#532)
 
-Copy `parts`: the patched `parts/scripts/SfxTable.class` adds `addItemLoad`
-(throttle window and stock/prepped variant), `setReverb` and `setEcho`; the
-seven stock I4 blocks (Duhen D15V, D18V, D22V, Einvagen 110 GT, PerPro GTA,
-Ishima IshiBox, Shimutshibu RC-B94S200) and `EngineSound_I4.class` give them
-their brand's idle, rev up, rev down and exhaust loops (and the tuned ones on a
-prepped engine), from `parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/i4`,
-declared in the patched `Einvagen_Duhen_Ishima_Focer.rpk`. The ignition cut's
-backfire is now always the same sound. Turbo engines whine as
-they spool and blow off when the throttle is snapped shut; superchargers whine
-with the rpm. A mod can override the backfires through `getSfxTable(3)` (the
-pops) and `getSfxTable(4)` (the cut), the whine through `getSfxTable(5)` and
-the blow-off through `getSfxTable(6)`.
+Copy `parts`, `sound` and `sound.rpk`: the seven stock I4 blocks (Duhen
+D15V, D18V, D22V, Einvagen 110 GT, PerPro GTA, Ishima IshiBox, Shimutshibu
+RC-B94S200) carry Mark's SfxTables from Elias's old install. Each turbo or
+supercharger of the game gets its own whistle and blow-off, from
+`parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/`, declared in the patched
+`Einvagen_Duhen_Ishima_Focer.rpk`. The patched `parts/scripts/SfxTable.class`
+adds `addItemLoad` (throttle window and stock/prepped variant), `setReverb`
+and `setEcho`. The ignition cut's backfire is always the same sound; a mod can
+override the backfires through `getSfxTable(3)` (the pops) and
+`getSfxTable(4)` (the cut).
 
 ## Chase camera from ext_camera (#529)
 
@@ -33,7 +31,7 @@ patched `particles.rpk` adds the backfire cloud and its flame texture
 (`particles/textures/particle_clouds/backfire_flames.png`, made from Kenney's
 Particle Pack, CC0, www.kenney.nl) and
 `particles/scripts/particle_clouds/backfire.cfg`. The patched `sound.rpk`
-carries seven backfires (`sound/wav/engine/backfire_1.wav` to `backfire_7.wav`). Cars now
+carries four backfires (`sound/wav/engine/backfire_1.wav` to `backfire_4.wav`). Cars now
 backfire: on every ignition-cut shift, when the throttle is snapped shut at
 high rpm, on the overrun while the exhaust is hot, and on the limiter.
 Tuned engines (turbo, supercharger, high output, nitrous) pop much more.

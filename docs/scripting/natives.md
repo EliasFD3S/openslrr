@@ -606,12 +606,13 @@ the stock `getItems`, `clear` and `addItem`:
 - `setEcho(delay, feedback, mix)`: an echo, its delay (s, at most 0.5),
   feedback (0 to 0.9) and wet share (0 off).
 
-`Chassis.getSfxTable(id)` now takes 0 to 6. Tables 0-2 are played (table 1,
-empty on the stock blocks, is new). Table 3 overrides the backfire pops: the
-host picks one of its sounds at random. Table 4 overrides the ignition cut's
-bang: its first sound. Table 5 overrides the turbo or supercharger whine (its
-first sound) and table 6 the blow-off valve (one of its sounds at random). With them empty, the host uses `sound.rpk`: backfire_4
-on the cut, the six others at random for the pops
+`Chassis.getSfxTable(id)` now takes 0 to 4. Tables 0-2 are played as in the
+original game: with table 1 filled, table 0 (the "on" loops) fades in with
+the throttle and table 1 (idle, deceleration, blow-off) out; with it empty
+(the stock blocks), table 0 plays at any load. Table 3 overrides the
+backfire pops (the host picks one of its sounds at random), table 4 the
+ignition cut's bang (its first sound). With them empty, the host uses `sound.rpk`: backfire_4
+on the cut, backfire_1-3 at random for the pops
 ([notes](../vehicles/notes.md#engine-sounds-from-the-enginesounds-samples-532)).
 
 ### Math functions (#463)
