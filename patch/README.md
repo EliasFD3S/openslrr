@@ -1018,7 +1018,10 @@ coolant temperature. Details: [notes](../docs/vehicles/notes.md#radiators-and-co
 Copy `maps/Addon_Maps/Flat_Test.rpk` and the `maps/Addon_Maps/Flat_Test`
 folder into the game: the track selector then offers **Flat Test**, a 2 km
 square of flat dry asphalt with a 10 m grid and nothing on it, for handling
-tests. `scripts/gen_flat_map.py` regenerates it.
+tests. `scripts/gen_flat_map.py` regenerates it. Ahead of the start: cone
+slaloms, a lane change and a crash zone; behind it a 40 m skidpad; east,
+grass, gravel, sand and snow squares; west, kerbs (8, 12 bevelled, 15 and
+20 cm), speed bumps, a washboard, a jump and a hill (#566).
 
 ## Gamepad steering assist (#564)
 
