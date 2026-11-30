@@ -91,7 +91,9 @@ for _pack, _alias, _source in (line.split(None, 2) for line in open(
 # The engine kits (#542, gen_engine_kits.py) come in the same format, after.
 # The running gear kits (#545, gen_running_gear_kits.py) name their RPK
 # ("parts.rpk") instead of an engine pack.
-for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt", "running_gear_kits_rpk.txt"):
+# The adjustable race suspension parts (#551, gen_race_suspension.py) likewise.
+for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt", "running_gear_kits_rpk.txt",
+              "race_suspension_rpk.txt"):
     _list = os.path.join(os.path.dirname(os.path.abspath(__file__)), _list)
     if not os.path.exists(_list):
         continue

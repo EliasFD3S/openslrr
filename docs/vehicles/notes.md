@@ -4193,3 +4193,62 @@ Limitations:
   plane, not the ground right under each panel.
 - The slipstream snapshot is taken once per physics batch.
 - The `vehicle_dynamics` suite's aero cases were not run here.
+
+## Fully adjustable suspension on the race versions (#551)
+
+Request (Elias): the race versions get fully adjustable suspension: camber,
+caster and toe, slow and fast rebound, damping, ride height, and adjustable
+anti-roll bars.
+
+Change (`scripts/gen_race_suspension.py`):
+- For the Baiern CoupeSport GT III, Duhen Racing SunStrip 2.0 CDVC, Shimutshibu
+  Focer WRC and Emer MotorSport Nonus GT II, each running gear part gets an
+  adjustable subclass `<class>_adj` (same CFG and catalog category, in the
+  patched parts.rpk 0x379 on): 40 parts, each with its own tuning menu.
+  - Struts and trailing arms: camber (-5 to +1 deg) and toe (-0.5 to +0.5
+    deg); the front struts also caster (-2 to +3 deg on the factory value).
+    The trailing arms take camber and toe through the stock `Suspension`
+    fields (`setYpr`). A strut's hub is fitted along the strut, which
+    overrides `setYpr`'s camber (Elias saw no change in the garage), so its
+    camber and caster move the top mount alone as camber plates do, inboard
+    and rearward (the strut's `setHub` again with its top point shifted by
+    `Math.tan` of the offsets, 0.84 of the strut height for camber); its
+    `setYpr` keeps the factory camber. Moving the strut's direction in the
+    hub frame too had cancelled most of it (1.3 deg for 4 asked).
+  - Shock absorbers: bound damping (0.5 to 2 times factory), slow rebound
+    (the stock rebound factor, ±60 %) and fast rebound (30 to 100 % of the
+    slow slope past the valve's knee, `WheelRef.setDampingCurve`).
+  - Springs: ride height, -60 to +30 mm, the spring perch of a coilover:
+    the rest, shortest and longest lengths move together (bounded by the
+    spring's own travel, the GT III's could drop only 25 mm).
+  - Anti-roll bars: stiffness from 0 (disconnected) to twice the factory bar
+    (the host reads `force` on every batch).
+- Garage (Elias: no change shown, even for the springs): a parked car's
+  physics does not step, so its wheels kept the pose of its last parking.
+  `Chassis.forceUpdate` (which `endTuningSession` calls) now parks a parked
+  car again where it is (`park_chassis`, no shift): the tuned geometry and
+  spring length show at once.
+- Reset to factory defaults: the menu's Reset item is a button, and the OSD
+  calls its handler's `osdCommand(0)`, not `handleMessage`, so the reset never
+  ran (the stock shocks' handleMessage reset has the same gap). Each part's
+  `resetDefaults()` runs from both and sets the sliders (knob and value
+  label) through the menu's Osd.
+- Saving: only the new subclasses write their settings, in a versioned block
+  after their parent's, so cars saved with the stock parts load as before.
+- The four cars' factory parts lists and their running gear kits (#545)
+  name the adjustable parts; an owned race car keeps its stock parts.
+
+Validation:
+- Build: the 40 parts, the four cars and the kits compile.
+- Bench: a spawned GT III builds with its ten adjustable parts, no error.
+- `SLRR_WHEEL_LOG=1` (each corner's static camber and toe from the fit): a
+  Focer WRC whose front left strut asks 4 deg more negative camber gets
+  4.0 deg (the right side unchanged), and its rear left arm 4 deg.
+- Not tuned in game yet.
+
+Limitations:
+- Camber and toe are static offsets on the factory geometry; the camber
+  gain and bump steer curves stay the factory ones.
+- Caster only on the front struts; the rear trailing arms have none.
+- Moving a strut's top mount adds about 0.07 deg of toe per degree of
+  camber (the fit's shortest rotation); the toe setting compensates.

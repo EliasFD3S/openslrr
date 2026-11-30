@@ -17,24 +17,24 @@ public class kit_Duhen_Racing_SunStrip_2_0_CDVC_running_gear extends Set
 
 	public void build( Inventory inv )
 	{
-		inv.insertItem( parts:0x0000316Ar ); // SunStrip_20_FL_McPherson_strut
-		inv.insertItem( parts:0x0000316Br ); // SunStrip_20_FR_McPherson_strut
-		inv.insertItem( parts:0x0000316Cr ); // SunStrip_20_RL_trailing_arm
-		inv.insertItem( parts:0x0000316Dr ); // SunStrip_20_RR_trailing_arm
-		inv.insertItem( parts:0x0000006Br ); // shock_absorber_SunStrip_20_front
-		inv.insertItem( parts:0x0000006Br ); // shock_absorber_SunStrip_20_front
-		inv.insertItem( parts:0x0000006Cr ); // shock_absorber_SunStrip_20_rear
-		inv.insertItem( parts:0x0000006Cr ); // shock_absorber_SunStrip_20_rear
-		inv.insertItem( parts:0x00000015r ); // spring_SunStrip_20_front
-		inv.insertItem( parts:0x00000015r ); // spring_SunStrip_20_front
-		inv.insertItem( parts:0x0000005Dr ); // spring_SunStrip_20_rear
-		inv.insertItem( parts:0x0000005Dr ); // spring_SunStrip_20_rear
+		inv.insertItem( parts:0x00000383r ); // SunStrip_20_FL_McPherson_strut
+		inv.insertItem( parts:0x00000384r ); // SunStrip_20_FR_McPherson_strut
+		inv.insertItem( parts:0x00000385r ); // SunStrip_20_RL_trailing_arm
+		inv.insertItem( parts:0x00000386r ); // SunStrip_20_RR_trailing_arm
+		inv.insertItem( parts:0x00000387r ); // shock_absorber_SunStrip_20_front
+		inv.insertItem( parts:0x00000387r ); // shock_absorber_SunStrip_20_front
+		inv.insertItem( parts:0x00000388r ); // shock_absorber_SunStrip_20_rear
+		inv.insertItem( parts:0x00000388r ); // shock_absorber_SunStrip_20_rear
+		inv.insertItem( parts:0x00000389r ); // spring_SunStrip_20_front
+		inv.insertItem( parts:0x00000389r ); // spring_SunStrip_20_front
+		inv.insertItem( parts:0x0000038Ar ); // spring_SunStrip_20_rear
+		inv.insertItem( parts:0x0000038Ar ); // spring_SunStrip_20_rear
 		inv.insertItem( parts:0x0000016Dr ); // brake_SunStrip_20_front
 		inv.insertItem( parts:0x0000016Dr ); // brake_SunStrip_20_front
 		inv.insertItem( parts:0x0000016Er ); // brake_SunStrip_20_rear
 		inv.insertItem( parts:0x0000016Er ); // brake_SunStrip_20_rear
-		inv.insertItem( parts:0x00000182r ); // swaybar_SunStrip_20_front
-		inv.insertItem( parts:0x00000184r ); // swaybar_SunStrip_20_rear
+		inv.insertItem( parts:0x0000038Br ); // swaybar_SunStrip_20_front
+		inv.insertItem( parts:0x0000038Cr ); // swaybar_SunStrip_20_rear
 		inv.insertItem( parts.wheels:0x000003B0r ); // rim_Blossom_9_5_19_ET_0_LOD_CATALOG_GARAGE
 		inv.insertItem( parts.wheels:0x000003B0r ); // rim_Blossom_9_5_19_ET_0_LOD_CATALOG_GARAGE
 		inv.insertItem( parts.wheels:0x000003B0r ); // rim_Blossom_9_5_19_ET_0_LOD_CATALOG_GARAGE
