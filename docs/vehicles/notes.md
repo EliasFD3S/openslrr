@@ -3768,8 +3768,8 @@ Change (OpenSLRR, `update_backfires`, `backfire_pop`, `flame_emitters`):
     pitch lower for a big one;
   - throws one jet of fire per outlet, and half the time a second, shorter
     one 30-80 ms later. A jet is 0.25-0.9 m x strength long and 0.1-0.2 m
-    in half-width (a quarter of them are short round puffs of 0.16-0.3 m, half
-    as wide), lives 0.07-0.16 s and stays anchored to the outlet. It also throws 2 + 6 x strength embers at 6-16 m/s
+    in half-width (a quarter of them are short round puffs of 0.16-0.3 m and
+    0.16-0.23 m in half-width), lives 0.07-0.16 s and stays anchored to the outlet. It also throws 2 + 6 x strength embers at 6-16 m/s
     plus the car's velocity;
   - flashes the outlets' light for 0.05 + 0.07 x strength s
     ([rendering](../rendering/lighting.md#exhaust-backfire-flames-and-their-light-528)).
