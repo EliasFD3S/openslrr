@@ -1,7 +1,8 @@
 package java.game;
 
 // OpenSLRR #545: the SLRR Reborn (LE2MWM) catalog, with the stock MWM car lot
-// instead of Reborn's GarageCars, and without its unused Internet page.
+// instead of Reborn's GarageCars, without its unused Internet page, and the
+// original part page layout and name colour.
 
 import java.io.*;
 import java.util.*;
@@ -3228,8 +3229,8 @@ public class CatalogInventory extends VisualInventory
 
 		//0..1 viewport coordinatarendszerben!
 		float	itemWidth=0.20, itemHeight=0.15; //taile des objets 
-		float	hSpacing = ((width-itemWidth*partsPerLine)/partsPerLine);//espace entre deux pieces
-		float	vSpacing = (height-itemHeight*2.8)/(linesPerPage-1.5); //espace entre les deux lignes
+		float	hSpacing = (width-itemWidth*partsPerLine)/partsPerLine;
+		float	vSpacing = (height-itemHeight*linesPerPage)/(linesPerPage-1);	// OpenSLRR #545: the original layout
 		
 		//backObject = new RenderRef( misc.catalog:0x00000020r );
 		panels=new InventoryPanel[partsPerLine*linesPerPage];
@@ -3240,7 +3241,7 @@ public class CatalogInventory extends VisualInventory
 		osd.iLevel = Osd.IL_NONE;
 
 		int	index;
-		float cheight=0.39;//hauteur
+		float cheight=top;
 		for( int i=0; i<linesPerPage; i++ )
 		{
 			float cwidth=left;
@@ -3252,10 +3253,9 @@ public class CatalogInventory extends VisualInventory
 				index = i*partsPerLine+j; 
 				panels[index]=new CatalogInventoryPanel( this, index, cwidth, cheight, itemWidth, itemHeight, player );
 				names[index]=osd.createTextBox( null, Frontend.smallFont, Text.ALIGN_CENTER, (cwidth)*2-1, ((cheight+itemHeight)*2)-1, itemWidth*2 );
-				names[index].changeColor( 0xFF751A00 );				
 				//kicsit patch, sajnos a fontnak nics olyan propertyje, hogy multicolor-e!
 				if( Frontend.smallFont.id() == Text.RID_CONSOLE10 || Frontend.smallFont.id() == Text.RID_CONSOLE5 )
-					names[index].changeColor( 0xFF00000 );
+					names[index].changeColor( 0xFF000000 );
 
 				cwidth+=itemWidth+hSpacing;
 			}

@@ -522,6 +522,9 @@ Change:
     the new one to the garage); Reborn's `GarageCars` fosse is not ported.
   - Its `CMD_INTERNET` handler (Reborn's `Internet` section, no button calls
     it) is removed.
+  - The part pages keep the original layout and black names (Elias): Reborn
+    had moved the parts (a fixed 0.39 top, other row spacing) and coloured
+    the names 0xFF751A00.
   - Its pages already cover OpenSLRR's catalog changes: SWAY BARS reads
     `parts:0x021F` (the stock anti-roll bars' parent), and the pulleys are
     filed under each engine type's MISC page.
