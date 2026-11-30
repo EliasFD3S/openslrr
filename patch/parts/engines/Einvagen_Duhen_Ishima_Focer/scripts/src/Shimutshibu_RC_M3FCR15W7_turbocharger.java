@@ -39,7 +39,7 @@ public class Shimutshibu_RC_M3FCR15W7_turbocharger extends TurboCharger
 
 		getCar_LocalVersion();
 
-		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000199r, "Factory_I4_hidden_intercooler", desc ); // OpenSLRR #540: factory intercooler
+		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x000001B2r, "Factory_I4_hidden_intercooler", desc ); // OpenSLRR #540: factory intercooler
 		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000055r, "turbocharger_exhaust_pipe", desc );
 		
 		

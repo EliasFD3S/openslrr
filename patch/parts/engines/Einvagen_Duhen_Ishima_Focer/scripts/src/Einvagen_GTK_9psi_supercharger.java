@@ -15,7 +15,7 @@ public class Einvagen_GTK_9psi_supercharger extends SuperCharger
 	{
 		super( id );
 		name = "Einvagen 110 GTK supercharger";
-		description = "This supercharger is built into the Einvagen 110 GTK models. \n It's designed to work from 1500 to 7000 RPM. The compressor drive ratio is 2.0 on a stock 110 GTK engine, and produces 0.80 bar (11.6 psi) of boost limited by an integrated wastegate.";
+		description = "This supercharger is built into the Einvagen 110 GTK models. \n It's designed to work from 1500 to 7000 RPM. The compressor drive ratio is 2.0 on a stock 110 GTK engine, and produces 1.0 bar (14.5 psi) of boost limited by an integrated wastegate, cooled by a side-mount charge cooler.";
 
 		value = tHUF2USD(420);
 		brand_new_prestige_value = 49.80;
@@ -25,11 +25,11 @@ public class Einvagen_GTK_9psi_supercharger extends SuperCharger
 
 		calculateOptandRange (1500.0, 7000.0);
 		default_rpm_turbo_mul = 1.0;
-		P_turbo_max	= 0.8;
+		P_turbo_max	= 1.0;
 		adiabatic_efficiency = 0.65;
-		built_in_intercooler = 0.6;	// OpenSLRR #540: the G60's side-mount charge cooler
+		built_in_intercooler = 0.7;	// OpenSLRR #540: the G60's side-mount charge cooler
 		belt_slot_ID = 16;
-		P_turbo_waste	= 0.8;
+		P_turbo_waste	= 1.0;
 	}
 
 	public void updatevariables()

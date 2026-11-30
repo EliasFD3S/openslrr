@@ -19,6 +19,8 @@ public class SL_Tuners_I6_TT_air_filter extends AirFilter
 		description = "The air filter of the inline-6 twin-turbo kit.";
 
 		value = tHUF2USD(86);
+		stock_max_air_consumption = 0.3;
+		dusted_efficiency = 0.25;
 		setMaxWear(kmToMaxWear(500000.0));
 		check4warnings();
 	}

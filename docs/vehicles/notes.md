@@ -3973,3 +3973,107 @@ Limitations:
 - No dedicated overrun samples for the I4s: their off-load loops are the
   on-load ones, quieter. The I6/V8 have one rev loop each way, pitched over
   the whole range.
+
+## Turbos and intercoolers for the stock I4 and I6 (#540)
+
+Request (Elias): the stock I4 and I6 engines have no turbo or no
+intercooler; mods add them but must be picked and merged by hand. Add the
+missing parts, rework the turbos and add the intercooler logic. The V8s keep
+their old-style superchargers with no intercooler; their driver pulley was
+missing from the catalog.
+
+Cause:
+- DynoData had no intercooler: `prepare()` heated a turbo's charge by
+  T × sqrt(PR), about a 0.6-efficient compressor with no cooling, and the
+  knock state used the intake temperature so stock turbos would not knock.
+  `AirCooler` parts (the Enula WRZ intercooler) did nothing.
+- The turbo law was a tent peaking at the middle of the working band, so the
+  wastegate held only a few hundred rpm (the WRZ reached 1.0 bar only around
+  5,200 rpm). #411 raised stock wastegates to make up for both.
+- The catalog's belts page asked for `parts:0x00BE` only; the pulleys'
+  category (`parts:0x023D`) was never listed.
+
+Change:
+- Host (`src/physics/dyno_model.cpp`):
+  - `turbo_pressure()`: the working band is a compressor map: boost builds
+    from `from`, full a quarter of the band later, falls to half at `to`
+    (compressor choke), then to a fifth; the wastegate caps it.
+  - `charge_temperature()`: adiabatic compressor heating with
+    `charger_efficiency` (0.7 when a turbo gives none), less
+    `charger_intercooled` × that heat (0 without an intercooler, the host's
+    default for a missing field too). Density follows PR × T_in / T_charge,
+    for turbos and superchargers.
+  - Knock uses the charge temperature.
+  - `SLRR_DYNO_LOG=1` prints each dyno run (`src/resources/part_runtime.cpp`).
+- Java (`patch/parts/scripts`):
+  - `DynoData.charger_intercooled` (reset, cloned; the better bank wins).
+  - `AirCooler.efficiency` (0.7 by default) sets it from `fillDynoData`.
+  - `TurboCharger.compressor_efficiency` (0.7) sets `charger_efficiency`.
+  - `SuperCharger.built_in_intercooler` (0): the GTK's scroll blower sets
+    0.7 (the G60's side-mount cooler) and now gives 1.0 bar (0.8 before) to
+    keep its power. The V8 Roots blowers keep none.
+  - `AirCooler`, `TurboCharger` and the two stock turbo sources patched here
+    rebuild their stock classes byte for byte before the edit.
+- Parts, `scripts/merge_turbo_parts.py` (assets → build_patch_rpks → parts):
+  - Meshes and textures copied into `parts/engines/<pack>/meshes/t540` and
+    `textures/t540`, declared in the patched pack RPKs (meshes 0x1,
+    textures 0x2, renders 0x3, click shapes 0x4; parts under the
+    turbochargers, headers, intake and manifold categories). The modded
+    Focer pack reuses some ids across types; resources are looked up by id
+    and type.
+  - I4 (Einvagen_Duhen_Ishima_Focer.rpk, 0x1A6-0x1BC), renamed to fictional
+    brands: six single turbos (SL Tuners T22 and F2, Ishima WR RH5,
+    Einvagen PerPro K39 and K43, Duhen Racing TD4), the SL Tuners twin-turbo
+    set and header, a turbo intake manifold, six intercoolers (factory
+    top-mount 0.65 and hidden 0.60, SL Tuners front-mount FWD/RWD 0.80,
+    twin-turbo FWD/RWD 0.85) and eight air filters for the turbo's inlet
+    (slot 59, which the stock turbos leave open; free flowing like the stock
+    filters).
+  - I6 (Baiern_Emer.rpk, 0x10E-0x117): the SL Tuners inline-6 twin-turbo
+    kit (header on the four I6 heads, turbos, downpipe, intake pipe, filter,
+    charge pipe) and four intercoolers (0.62 to 0.86).
+  - The stock turbo pipes accept the new turbos; the Duhen SolarWind turbo
+    header fits the Einvagen heads (their own headers have no turbo slot).
+  - Turbo data reworked from the mods' (the MP kit's 40-bar compressor and
+    copies of one curve): each turbo has its own band, compressor
+    efficiency (0.70 to 0.76) and adjustable wastegate.
+- Stock turbo cars whose real model has an intercooler get one when built
+  (the turbo's `addStockParts` fits it instead of the charge pipe): Enula
+  WRZ and SuperTurizmo (factory top-mount), Focer RC 300 (hidden), Focer
+  WRC and Duhen Racing SunStrip CDVC (front-mount). With the intercooler
+  their wastegates go back down (#411 had raised them): WRZ 0.8 bar, RC
+  M3FCR15W7 0.65, RC MWFCR22W12 0.8, BoostMaster 0.3.
+- Catalog: the belts page is "BELTS & PULLEYS" and lists `parts:0x023D`.
+
+Validation:
+Measured with `SLRR_DYNO_LOG=1` on spawned stock cars (`--spawn-car`), on
+the #411 targets:
+
+| Car | Before (#411/#415/#417) | After | Target |
+| --- | --- | --- | --- |
+| Ishima Enula WRZ | 195 PS / 265 Nm | 217 / 319 | 218 / 290 |
+| Ishima Enula WR SuperTurizmo | 230 / 292 | 279 / 420 | 280 / 363 |
+| Shimutshibu Focer RC 300 | 283 / 327 | 283 / 353 | 280 / 373 |
+| Shimutshibu Focer WRC | 298 / 420 | 306 / 453 | ~300 / 500 |
+| Duhen Racing SunStrip 2.0 CDVC | 260 / 241 | 260 / 246 | ~260 / 260 |
+| Einvagen 110 GTK | 154 / 248 | 151 / 246 | 160 / 225 |
+| Hauler's SuperDuty 500 (no charger) | 479 / 645 | 477 / 645 | ~500 |
+| Hauler's SuperDuty Extra 750 | 593 / 830 | 528 / 680 | ~650 |
+
+- Build: `slrr_host` Release; both packs' scripts, `parts/scripts` and
+  `Catalog` compile. A standalone build of `dyno_model.cpp` checked the
+  synthetic cases (an intercooler adds torque and lowers knock; the WRZ
+  turbo holds 1.0 bar from 4,000 to 6,500 rpm).
+- Not checked in game: the new parts' looks, fitting and catalog pages.
+
+Limitations:
+- The mod meshes keep their authors' positions; the I6 header was made for
+  the Devils and GT2 heads and is also allowed on the KraftWerk and StreetGT
+  heads without a visual check.
+- Owned cars keep their charge pipe and their saved wastegate setting.
+- The compressor map is the same shape for every turbo; there is no spool
+  lag beyond what the dyno curve gives.
+- The Extra 750 loses 11% (528 PS): its Roots blower's heat now reaches the
+  charge, with no intercooler as asked. Its boost was not raised.
+- The `port_flow` suite's new intercooler test was not run (it needs a stock
+  `data/game`); a standalone build of `dyno_model.cpp` checked the same cases.

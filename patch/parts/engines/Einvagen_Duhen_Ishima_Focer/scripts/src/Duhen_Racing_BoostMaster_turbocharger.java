@@ -37,7 +37,7 @@ public class Duhen_Racing_BoostMaster_turbocharger extends TurboCharger
 
 		getCar_LocalVersion();
 
-		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000196r, "SL_Tuners_FMIC_FWD_intercooler", desc ); // OpenSLRR #540: factory intercooler
+		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x000001AFr, "SL_Tuners_FMIC_FWD_intercooler", desc ); // OpenSLRR #540: factory intercooler
 		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000055r, "turbocharger_exhaust_pipe", desc );
 		
 		

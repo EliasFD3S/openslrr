@@ -38,7 +38,7 @@ public class Ishima_WR_SuperTurizmo_turbocharger extends TurboCharger
 
 		getCar_LocalVersion();
 
-		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000198r, "Factory_I4_intercooler", desc ); // OpenSLRR #540: factory intercooler
+		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x000001B1r, "Factory_I4_intercooler", desc ); // OpenSLRR #540: factory intercooler
 		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000055r, "turbocharger_exhaust_pipe", desc );
 		
 		

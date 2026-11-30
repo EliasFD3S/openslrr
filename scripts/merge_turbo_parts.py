@@ -108,6 +108,31 @@ I4_PARTS = [
            0.85, 170, "A large intercooler for the twin-turbo set, front-drive cars. Effectiveness 85%."),
     cooler("SL_Tuners_TT_RWD_intercooler", "t540_tt_ic_rwd", 0xC254, "SL Tuners twin-turbo intercooler (RWD)",
            0.85, 171, "A large intercooler for the twin-turbo set, rear-drive cars. Effectiveness 85%."),
+    # Air filters on the turbo's inlet (slot 59), which the stock turbos leave open.
+    simple("filter", "Factory_I4_turbo_air_filter", "t540_af_stock", 0x559,
+           "Factory-style turbo air filter", 20, "A paper filter in a box on the turbo's inlet.",
+           file="air_filter_stock", tt=False),
+    simple("filter", "SL_Tuners_turbo_hidden_air_filter", "t540_af_1", 0x159,
+           "SL Tuners hidden sport air filter", 30, "A cotton sport filter hidden behind the bumper.",
+           file="air_filter_1", tt=False),
+    simple("filter", "SL_Tuners_turbo_hidden_big_air_filter", "t540_af_2", 0x259,
+           "SL Tuners hidden big air filter", 40, "A big cotton filter hidden behind the bumper.",
+           file="air_filter_2", tt=False),
+    simple("filter", "SL_Tuners_turbo_mini_air_filter", "t540_af_3", 0x359,
+           "SL Tuners mini sport air filter", 35, "A small open cone filter on the turbo's inlet.",
+           file="air_filter_3", tt=False),
+    simple("filter", "SL_Tuners_turbo_big_air_filter", "t540_af_4", 0x459,
+           "SL Tuners big air filter", 40, "A big open cone filter on the turbo's inlet.",
+           file="air_filter_4", tt=False),
+    simple("filter", "SL_Tuners_TT_hidden_air_filters", "t540_af_tt_1", 0xF59,
+           "SL Tuners twin-turbo hidden air filters", 130, "Two cotton filters hidden behind the bumper, for the twin-turbo set.",
+           file="air_filter_tt_1", tt=True),
+    simple("filter", "SL_Tuners_TT_glass_air_filters", "t540_af_tt_2", 0xE59,
+           "SL Tuners twin-turbo glass-box air filters", 230, "Two filters in a glass airbox, for the twin-turbo set.",
+           file="air_filter_tt_2", tt=True),
+    simple("filter", "SL_Tuners_TT_top_air_filters", "t540_af_tt_3", 0xD59,
+           "SL Tuners twin-turbo top air filters", 60, "Two open cone filters on top, for the twin-turbo set.",
+           file="air_filter_tt_3", tt=True),
 ]
 
 I6_PARTS = [
@@ -475,6 +500,9 @@ def java_source(pack, mod_pack, part):
 }}
 """
     base = "AirFilter" if part["kind"] == "filter" else "EnginePart"
+    flow = ""
+    if part["kind"] == "filter":  # free flowing at I4/I6 turbo flows, as the stock filters
+        flow = "\n\t\tstock_max_air_consumption = 0.3;\n\t\tdusted_efficiency = 0.25;"
     dyno = ""
     if part.get("needs"):
         slot, what = part["needs"]
@@ -490,7 +518,7 @@ def java_source(pack, mod_pack, part):
 		name = "{name}";
 		description = "{desc}";
 
-		value = tHUF2USD({part['price']});
+		value = tHUF2USD({part['price']});{flow}
 		setMaxWear(kmToMaxWear(500000.0));
 		check4warnings();
 	}}
@@ -531,6 +559,10 @@ def parts(game, patch):
                 extra = [(h, 53) for h in I4_TURBO_HEADERS]
             if pack == FOCER and p["kind"] == "cooler":
                 extra = [(t, 57) for t in I4_TURBOS + new_turbos]
+            if pack == FOCER and p["kind"] == "filter":
+                singles = [ids[q["alias"]] for q in plist
+                           if q["kind"] == "turbo" and q["alias"] != "t540_TT_turbo"]
+                extra = [(ids["t540_TT_turbo"], 59)] if p["tt"] else [(t, 59) for t in I4_TURBOS + singles]
             if pack == FOCER and p["alias"] in ("t540_TT_header", "t540_turbo_manifold"):
                 extra = [(h, 49 if p["kind"] == "header" else 27) for h in I4_HEADS]
             if pack == BAIERN and p["kind"] == "header":
@@ -576,9 +608,12 @@ def stock_turbo_intercooler(patch, cls, part_id, label):
     text = open(base, encoding="latin1", newline="").read()
     old = re.search(r"addPart\( parts\.engines\.Einvagen_Duhen_Ishima_Focer:0x00000054r, "
                     r"\"turbocharger_air_out_pipe\", desc \);", text)
+    old = old or re.search(r"addPart\( parts\.engines\.Einvagen_Duhen_Ishima_Focer:0x[0-9A-F]{8}r, "
+                           r"\"\w+\", desc \); // OpenSLRR #540: factory intercooler", text)
     if old:
         text = text.replace(old.group(0),
-                            f"addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x{part_id:08X}r, "
+                            "addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:"
+                            f"0x{part_id:08X}r, "
                             f"\"{label}\", desc ); // OpenSLRR #540: factory intercooler")
     elif f"0x{part_id:08X}r" not in text:
         raise SystemExit(f"{cls}: no charge pipe to replace")
