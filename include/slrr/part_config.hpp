@@ -136,6 +136,13 @@ struct PartConfig {
   int category = 0;
   float mass = 0;
   std::vector<PartBody> bodies;
+  // The main body (#555): the first `body`, or the body before a `bone` line
+  // (EXE handlers 0x46BB80 and 0x46C280, [part+0xFF0]). -1 without bodies.
+  int main_body = -1;
+  // Cached turn of the slots this part's children mount on (#555,
+  // part_runtime.cpp:mount_matrix): its main body's rotation about its centre.
+  mutable bool mount_turn_ready = false;
+  mutable PartMatrix mount_turn{};
   // At most 16, the EXE's per-part capacity.
   std::vector<PartWing> wings;
   std::vector<PartWheelSpring> wheel_springs;

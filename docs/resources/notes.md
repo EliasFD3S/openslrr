@@ -272,3 +272,43 @@ mixer owner. Looping replays the same track from its first sample. Files it reje
 (another codec, or a first frame it cannot decode) still go to LibVLC, then
 AVIFile/DirectShow. The video_safety suite checks the decoder and a generated
 Cinepak AVI with PCM audio.
+
+## A tilted main body turns the parts mounted on it (#555)
+
+Problem (Elias): on the MC GT, GT-B and GTLE, the front splitter showed as a
+plate sticking out under the front bumper, most visibly in the catalog. In
+the original game it is a steep valance tucked under the bumper.
+
+Cause: the splitter hangs on slot 31 of `F grill frame B`, whose first `body`
+line is pitched -0.262 rad. After loading a part the executable re-expresses
+all its slots against its main body (0x0046E400; the main body is the first
+`body` line, or the body before a `bone` line, handlers 0x0046BB80 and
+0x0046C280), but places the children in the part frame (`install` →
+0x00474600 → 0x00472E80, parent pose × parent slot × inverse of the child
+slot). A child therefore turns by the main body's rotation about the part
+centre (the body position plus its shape's centre, which the routine
+subtracts). The part's own placement does not change. The host ignored body
+frames.
+
+Checked in a copy of the original game, with only frame B's first body
+changed:
+- pitch 0: the splitter hangs like the old host render;
+- pitch +0.262: it sticks out flatter in front;
+- yaw 0.785: the right indicator swings forward of the bumper corner (the
+  rotation is applied once, not twice);
+- position +0.2 m in y: no change (only the rotation counts).
+
+Fix: `mount_matrix` (`src/resources/part_runtime.cpp`) is the slot frame
+turned by the main body's rotation about its centre (cached in
+`PartConfig::mount_turn`); every place that puts a child on a parent's slot
+uses it. A first version turned about the part origin: Elias found the
+splitter and indicators too low. `PartConfig::main_body` follows the executable's
+rule, `bone` included.
+
+Scope: of all game CFGs, only the MC's grill frame B has a tilted main body
+and slots for other parts (the MC/Prime hoods, the mirrors and the Focer
+taillights tilt their main body but carry nothing). Its splitter and both
+indicators move; nothing else does.
+
+Validation: build; garage captures of the MC GT-B match the original game's
+valance under the bumper.

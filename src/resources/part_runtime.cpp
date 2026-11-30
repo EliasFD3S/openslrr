@@ -641,12 +641,13 @@ PartMatrix world_matrix(Object *obj) {
     w = part_matrix_multiply(w, *it);
   return w;
 }
+bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &matrix);
 bool slot_world(Object *parent, const PartSlot &slot, float out[3]) {
   auto *p = record(parent);
   if (!p)
     return false;
   PartMatrix local;
-  if (!part_slot_matrix(*p->config, slot, local))
+  if (!mount_matrix(*p->config, slot, local))
     return false;
   const PartMatrix world = part_matrix_multiply(world_matrix(parent), local);
   out[0] = world[12];
@@ -1277,7 +1278,7 @@ bool linked_frame(Object *part, int base, PartMatrix &out,
       continue;
     }
     PartMatrix frame;
-    if (!part_slot_matrix(*rec->config, posed_slot(*rec, *slot), frame))
+    if (!mount_matrix(*rec->config, posed_slot(*rec, *slot), frame))
       return false;
     const int type = slot->type;
     if (rec->dynamic_frames && corner_gear(type)) {
@@ -1552,7 +1553,7 @@ void place_child(Object *parent, int slot_id, bool refresh_links = true) {
   if (!mount || !mate)
     return;
   PartMatrix parent_frame, child_frame;
-  if (!part_slot_matrix(*p->config, posed_slot(*p, *mount), parent_frame) ||
+  if (!mount_matrix(*p->config, posed_slot(*p, *mount), parent_frame) ||
       !part_slot_matrix(*c->config, posed_slot(*c, *mate), child_frame))
     return;
   auto transform = part_matrix_multiply(parent_frame,
@@ -1707,6 +1708,37 @@ physics::MassProperties body_mass_properties(const PartBody &body) {
   if (shape.empty())
     shape = physics::point_mass(body.mass, {});
   return physics::transformed(shape, part_pose_matrix(body.pose));
+}
+// A slot as a parent mounts a child on it (#555). After loading a part the
+// executable re-expresses its slots against its main body, the body's
+// position plus the centre of its shape and its rotation (0x0046E400), but
+// places children in the part frame (0x00472E80): a child turns by the main
+// body's rotation about that centre. The part's own mount is unaffected.
+// Checked in the original game on the MC's grill frame B (resources/notes.md).
+bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &matrix) {
+  if (!part_slot_matrix(config, slot, matrix))
+    return false;
+  if (config.main_body < 0 || static_cast<size_t>(config.main_body) >= config.bodies.size())
+    return true;
+  const PartBody &body = config.bodies[static_cast<size_t>(config.main_body)];
+  const auto &r = body.pose.rotation;
+  if (r[0] == 0.f && r[1] == 0.f && r[2] == 0.f)
+    return true;
+  if (!config.mount_turn_ready) {
+    const physics::Vec3 centre = body_mass_properties(body).center;
+    PartPose spin;
+    spin.rotation = r;
+    PartPose to, back;
+    to.position = {static_cast<float>(centre.x), static_cast<float>(centre.y),
+                   static_cast<float>(centre.z)};
+    back.position = {-to.position[0], -to.position[1], -to.position[2]};
+    config.mount_turn = part_matrix_multiply(
+        part_pose_matrix(to),
+        part_matrix_multiply(part_pose_matrix(spin), part_pose_matrix(back)));
+    config.mount_turn_ready = true;
+  }
+  matrix = part_matrix_multiply(config.mount_turn, matrix);
+  return true;
 }
 // A part's own mass distribution in its frame, from its bodies only. Cached
 // per configuration; the entry keeps the configuration alive so its address
@@ -2266,7 +2298,7 @@ bool part_install(Object *child, Object *root, int own, int target,
   }
   auto *p = record(selected.parent);
   PartMatrix parent_frame, child_frame;
-  if (!part_slot_matrix(*p->config, *selected.mount, parent_frame) ||
+  if (!mount_matrix(*p->config, *selected.mount, parent_frame) ||
       !part_slot_matrix(*c->config, *selected.mate, child_frame)) {
     std::fprintf(
         stderr,
@@ -3077,7 +3109,7 @@ double corner_hardware_reach(Record &rec, size_t corner) {
       if (own.id == hub->state.own_slot)
         mate = &own;
     PartMatrix mount_frame, mate_frame;
-    if (!mate || !part_slot_matrix(*rec.config, posed_slot(rec, slot), mount_frame) ||
+    if (!mate || !mount_matrix(*rec.config, posed_slot(rec, slot), mount_frame) ||
         !part_slot_matrix(*hub->config, posed_slot(*hub, *mate), mate_frame))
       continue;
     // The same rest transform place_child applies before the hub motion.
@@ -5953,7 +5985,7 @@ bool flap_geometry_for(Object *part, Record &rec, physics::FlapGeometry *out) {
     PartMatrix parent_frame, child_frame;
     const auto bounds = panel_contact(rec, {});
     if (mate && bounds.distance < 1e4 &&
-        part_slot_matrix(*owner->config, *mount, parent_frame) &&
+        mount_matrix(*owner->config, *mount, parent_frame) &&
         part_slot_matrix(*rec.config, posed_slot(rec, *mate), child_frame)) {
       const auto closed = part_matrix_multiply(parent_frame,
                                                part_matrix_inverse_rigid(child_frame));
@@ -8148,7 +8180,7 @@ void pose_steering_wheels() {
     auto* wheel = record(child->second);
     if (!node || !wheel) continue;
     PartMatrix mount_frame;
-    if (!part_slot_matrix(*rec.config, *mount, mount_frame)) continue;
+    if (!mount_matrix(*rec.config, *mount, mount_frame)) continue;
     PartMatrix own = eye_matrix();
     for (const auto& slot : wheel->config->slots)
       if (slot.id == wheel->state.own_slot) {
@@ -9890,7 +9922,7 @@ PartMatrix hud_installed_frame(const Record& parent, int slot_id, Object* part) 
     return slot;
   };
   PartMatrix a, b;
-  if (!part_slot_matrix(*parent.config, scripted(parent, *mount), a) ||
+  if (!mount_matrix(*parent.config, scripted(parent, *mount), a) ||
       !part_slot_matrix(*child->config, scripted(*child, *mate), b)) return node_local(part);
   return part_matrix_multiply(a, part_matrix_inverse_rigid(b));
 }

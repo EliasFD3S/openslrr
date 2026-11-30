@@ -470,6 +470,12 @@ PartConfig parse_part_config(const std::string &source,
         }
         out.bodies.push_back(body);
         out.mass += body.mass;
+        if (out.main_body < 0)
+          out.main_body = static_cast<int>(out.bodies.size()) - 1;
+      } else if (command == "bone") {
+        // The body before a `bone` line becomes the main body (#555).
+        if (!out.bodies.empty())
+          out.main_body = static_cast<int>(out.bodies.size()) - 1;
       } else if (command == "wing") {
         // EXE sscanf "%d %f..." (0x4443C0): the values after the first one
         // that fails keep their defaults, so a malformed line never
