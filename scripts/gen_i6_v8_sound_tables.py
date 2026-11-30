@@ -197,6 +197,12 @@ def tables(sources, patch):
         text = open(base, encoding="latin1", newline="").read()
         nl = "\r\n" if "\r\n" in text else "\n"
         s, e = the_car_body(text)
+        # Keep the body's other settings (the Devils block sets the starter
+        # torque there; without it the car will not start).
+        kept = [line.strip() for line in text[s:e].splitlines()
+                if re.match(r"\s*the_car\.\w+\s*=(?!=)", line)]
+        if kept:
+            lines[1:1] = kept + [""]
         body = nl + nl.join(("\t\t\t" + line) if line else "" for line in lines) + nl + "\t\t"
         os.makedirs(os.path.dirname(target), exist_ok=True)
         open(target, "w", encoding="latin1", newline="").write(text[:s] + body + text[e:])
