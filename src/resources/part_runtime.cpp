@@ -4435,10 +4435,12 @@ void update_engine_audio(Record &rec, bool active) {
   }
   rec.grinds_heard = dyn.shift_grinds;
   // A flat shift's ignition cut bangs in the exhaust: one of sound.rpk's
-  // three backfires.
+  // three backfires, at full volume and heard further than the engine (a
+  // bang carries: full gain to 15 m).
   if (dyn.ignition_cuts != rec.backfires_heard && active) {
     const auto path = sound_rpk_wav(kSoundBackfire + (rec.nitro_random >> 16) % 3);
-    if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .9f);
+    if (!path.empty())
+      host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), 1.f, 1.f);
   }
   rec.backfires_heard = dyn.ignition_cuts;
   double input_rpm = 0;

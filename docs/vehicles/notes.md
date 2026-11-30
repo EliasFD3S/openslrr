@@ -3707,8 +3707,10 @@ backfire on the ignition cut):
 - With an ignition cut the auto clutch also shifts flat
   (`begin_shift`); only the pedal driver who presses the clutch shifts
   without the cut. Each cut counts in `ignition_cuts`, and the host plays
-  one of three backfires (sound.rpk 0x30-0x32). They come from the same
-  pack as the whine, made mono.
+  one of three backfires (sound.rpk 0x30-0x32), at full volume and full
+  gain to 15 m (the engine's: 6 m). They come from the same pack as the
+  whine, made mono and compressed (x3 into a tanh limiter, about +7 dB
+  RMS) after Elias found them too quiet.
 - Validation: `vehicle_dynamics` 99/99 (the flat-shift test also checks
   the auto clutch with and without the cut). Tsukuba bench, Focer WRC:
   the car spawns with the RC-S6R; 0-100 km/h in about 5.5 s; 131 km/h at
