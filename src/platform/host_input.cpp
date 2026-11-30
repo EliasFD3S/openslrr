@@ -1,6 +1,7 @@
 #include "host_input_capture.hpp"
 #include "host_input_mapping.hpp"
 #include "host_input_devices.hpp"
+#include "slrr/camera_director.hpp"
 #include "slrr/host_input.hpp"
 #include "slrr/host_game_options.hpp"
 
@@ -442,6 +443,12 @@ void host_input_update_controller(Object* controller, float dt) {
       std::any_of(controller->input->bindings.begin(), controller->input->bindings.end(),
                   [](const InputBinding& b) { return b.device == kPad && b.physical == 23; });
   in.drive_reverse = keys[0x13] || (!pad_y_mapped && pad[23] > .5f);
+  if (camera_director_free_camera()) {
+    // The free camera (#561) uses the driving keys: the car coasts.
+    in.drive_throttle = in.drive_brake = in.drive_steer = in.drive_nitro = 0.f;
+    in.drive_clutch = in.drive_shift = 0.f;
+    in.drive_horn = in.drive_reverse = false;
+  }
   if (in.bench_throttle >= 0.f) {
     in.drive_throttle = in.bench_throttle;
     in.drive_brake = 0.f;
@@ -493,13 +500,20 @@ void host_input_check_hotkeys(Jvm& jvm, Object* controller, Object* focus) {
   // Record every transition before invoking Java. A callback can display a
   // modal dialog and pump another input frame before it returns.
   std::vector<uint64_t> changed;
+  // The driving camera keys (#561) belong to the host while a car is driven.
+  // They act only while the screen whose hotkeys they are has the focus (no
+  // dialog over the drive).
+  bool camera_keys_live = false;
   for (auto& hk : hotkeys) {
     const bool down = hotkey_down(hk, controller);
+    const bool camera_key = camera_director_claims_hotkey(hk.axis, (hk.flags & 1) != 0);
+    const bool focused = !capturing && (!hk.owner || hk.owner == focus);
+    camera_keys_live |= camera_key && focused;
     if (hk.down == down) continue;
     hk.down = down;
-    if (!capturing && (!hk.owner || hk.owner == focus) &&
-        (hk.events & (down ? 1 : 2))) changed.push_back(hk.id);
+    if (focused && !camera_key && (hk.events & (down ? 1 : 2))) changed.push_back(hk.id);
   }
+  camera_director_input(controller, camera_keys_live);
   for (auto id : changed) {
     const auto it = std::find_if(hotkeys.begin(), hotkeys.end(),
                                 [id](const Hotkey& hk) { return hk.id == id; });

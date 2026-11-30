@@ -1,4 +1,5 @@
 #include "slrr/race_runtime.hpp"
+#include "slrr/camera_director.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/script_events.hpp"
@@ -1030,6 +1031,8 @@ static bool world_camera_pose(float eye[3], float at[3], float* fov, float* znea
   if (up) { up[0] = 0; up[1] = 1; up[2] = 0; }
   if (dt > 0.f && cam->aov_goal > 0.f)
     cam->half_aov += (cam->aov_goal - cam->half_aov) * -std::expm1(-dt * cam->aov_rate);
+  // The driven car's view (#561): chase, hood, interior... from camera.cfg.
+  if (camera_director_pose(*cam, eye, at, up, fov, znear, zfar, dt)) return true;
   if (driving_camera_pose(*cam, eye, at, up, dt)) {
     const bool cockpit = cam->camera_attached && !cam->follow_variant;
     const bool chase = !cockpit && !cam->camera_free;
@@ -1180,6 +1183,7 @@ void gameref_advance_world_camera(float dt, float time_warp) {
 }
 
 bool gameref_world_camera_can_drag() {
+  if (camera_director_posing()) return true;
   const auto* cam = fullscreen_script_camera();
   return cam && (cam->camera_free || (cam->follow_vehicle && cam->cockpit_index < 0) ||
                  (cam->aim_move && cam->aim_look && cam->move_dist > .25f));
@@ -1199,6 +1203,11 @@ void gameref_orbit_world_camera(float yaw_delta, float pitch_delta, float key_ya
   }
   ax += key_yaw;
   ay += key_pitch;
+  // The driving camera director (#561) takes the drag and the zoom.
+  if (camera_director_orbit(in.mouse_dx, in.mouse_dy, zoom_axis, dt)) {
+    in.mouse_dx = in.mouse_dy = 0.f;
+    return;
+  }
   GameRefState* cam = fullscreen_script_camera();
   if (cam && (cam->camera_free || (cam->follow_vehicle && cam->cockpit_index < 0))) {
     cam->orbit_yaw = std::remainder(cam->orbit_yaw + in.mouse_dx * .003f, 6.2831853f);
@@ -1220,8 +1229,15 @@ void gameref_orbit_world_camera(float yaw_delta, float pitch_delta, float key_ya
   if (dt < 0.f) dt = 0.f;
   if (dt > 0.1f) dt = 0.1f;
   if (cam->cam_distance < 0.05f) {
+    // A follow camera starts at its car's ext_camera distance (#561: a fixed
+    // 7 m here hid the car's own distance from the chase view).
+    float follow = 7.f;
+    PartConfig::ExtCamera ext;
+    if (const auto* car = cam->follow_vehicle ? gameref_find_live(cam->follow_vehicle) : nullptr;
+        car && part_ext_camera(car->key, &ext) && ext.distance > 0.f)
+      follow = 7.f * ext.distance / kStockExtDistance;
     cam->cam_distance = cam->move_dist > 0.05f ? cam->move_dist :
-                         cam->follow_vehicle ? 7.f : 3.5f;
+                         cam->follow_vehicle ? follow : 3.5f;
   }
   // Native camera: distance *= 1 + axis10 * 100 * dt, then the dist clamp.
   // A wheel detent arrives as ±1; the script maps that to a short pulse,

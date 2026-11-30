@@ -116,6 +116,15 @@ bool part_car_ground(void *key, float *y);
 bool part_camera_pose(void* car, int camera, float* matrix);
 // The car cfg's `ext_camera` (#529); false when the car has none.
 bool part_ext_camera(void* car, PartConfig::ExtCamera* camera);
+// What the driving camera (#561) places its views on: the bounding box of
+// the drawn chassis and body panels in the chassis frame (x right, y up,
+// -z ahead) and the cfg `camera` poses. False when `car` is not a car.
+struct PartCameraShape {
+  bool has_box = false;
+  float box_min[3] = {}, box_max[3] = {};
+  std::vector<PartPose> cameras;
+};
+bool part_car_camera_shape(void* car, PartCameraShape* shape);
 // World linear velocity of a car's chassis body, in m/s.
 bool part_car_velocity(void* car, float* velocity);
 // Chassis owning a render node, with its active-world script frame.

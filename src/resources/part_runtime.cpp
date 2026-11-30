@@ -1,6 +1,7 @@
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/gc_roots.hpp"
+#include "slrr/camera_director.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/pedestrian_lines.hpp"
 #include "slrr/dyno_model.hpp"
@@ -8362,13 +8363,17 @@ void pose_driver() {
   // The first cockpit camera sits where the head is, and it leans back
   // with acceleration: from inside the car, the head would fill the view.
   // Shrink it to its joint while this car's camera 0 draws the world.
+  // The driving camera director (#561) says which of its views are the
+  // driver's eyes; otherwise the script's cockpit camera 0 is.
+  bool hide_head = camera_director_hides_head(chassis);
   if (const auto cockpit = chassis->fields.find("_hostCockpitCamera");
-      cockpit != chassis->fields.end() && cockpit->second.v.o) {
+      !camera_director_posing() && cockpit != chassis->fields.end() && cockpit->second.v.o) {
     const GameRefState* camera = gameref_get(cockpit->second.v.o);
-    if (camera && camera->cockpit_index == 0 && camera == fullscreen_script_camera()) {
-      const int head = bone("Bip01 Head");
-      if (head >= 0) character_scale_bone(seat.render, type, *index, head, 1e-3f);
-    }
+    hide_head = camera && camera->cockpit_index == 0 && camera == fullscreen_script_camera();
+  }
+  if (hide_head) {
+    const int head = bone("Bip01 Head");
+    if (head >= 0) character_scale_bone(seat.render, type, *index, head, 1e-3f);
   }
   if (!rec->config->cameras.empty()) {
     const auto& camera = rec->config->cameras[0].position;
@@ -10331,6 +10336,51 @@ bool part_ext_camera(void* car, PartConfig::ExtCamera* camera) {
   const auto* rec = record(as_part(static_cast<Object*>(car)));
   if (!rec || !rec->config->ext_camera.set) return false;
   if (camera) *camera = rec->config->ext_camera;
+  return true;
+}
+bool part_car_camera_shape(void* car, PartCameraShape* shape) {
+  const auto* rec = record(as_part(static_cast<Object*>(car)));
+  if (!rec || !shape) return false;
+  shape->cameras = rec->config->cameras;
+  // The drawn chassis and its body panels (category 2) in the chassis frame,
+  // closed and at rest like the damage gauge reads them.
+  float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+  const auto add = [&](const PartMatrix& frame, Object* render) {
+    const auto* node = gameref_get(render);
+    if (!node || node->empty || node->light_flags || !node->type_id) return;
+    const auto mesh = scene_instances_geometry(static_cast<uint32_t>(node->type_id));
+    if (!mesh || !mesh->info.ok) return;
+    const auto m = part_matrix_multiply(frame, node_local(render));
+    const float s = mesh->position_scale;
+    const auto &a = mesh->info.bbox_min, &b = mesh->info.bbox_max;
+    for (int corner = 0; corner < 8; ++corner) {
+      const float p[3] = {(corner & 1 ? b[0] : a[0]) * s, (corner & 2 ? b[1] : a[1]) * s,
+                          (corner & 4 ? b[2] : a[2]) * s};
+      for (int i = 0; i < 3; ++i) {
+        const float v = m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i];
+        lo[i] = std::min(lo[i], v);
+        hi[i] = std::max(hi[i], v);
+      }
+    }
+  };
+  for (Object* render : rec->renders) add(eye_matrix(), render);
+  const auto visit = [&](auto&& visit, const Record& parent, const PartMatrix& frame,
+                         int depth) -> void {
+    if (depth > 16) return;
+    for (const auto& [slot, child] : parent.children) {
+      const auto* sub = record(child);
+      if (!sub || sub->config->category != 2) continue;
+      const auto local = part_matrix_multiply(frame, hud_installed_frame(parent, slot, child));
+      for (Object* render : sub->renders) add(local, render);
+      visit(visit, *sub, local, depth + 1);
+    }
+  };
+  visit(visit, *rec, eye_matrix(), 0);
+  shape->has_box = hi[0] > lo[0] && hi[1] > lo[1] && hi[2] > lo[2];
+  for (int i = 0; i < 3; ++i) {
+    shape->box_min[i] = shape->has_box ? lo[i] : 0.f;
+    shape->box_max[i] = shape->has_box ? hi[i] : 0.f;
+  }
   return true;
 }
 bool part_car_velocity(void* car, float* velocity) {
