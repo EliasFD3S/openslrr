@@ -9,8 +9,10 @@ Usage:
 
 `parts` writes, per car pack:
 - two meshes (cars/racers/<Car>_data/meshes/opsl_radiator[_perf].scx), SCX v4
-  built on the stock MC radiator's material ("cooler", its texture copied in
-  as textures/opsl_radiator.dds): a finned core, two end tanks and two hoses;
+  built on the stock MC radiator's material ("cooler"), in centimetres like
+  every car mesh, with a generated texture atlas (textures/opsl_radiator.dds:
+  the fins, black plastic or aluminium tanks, rubber or silicone hoses): a
+  finned core, two end tanks and two hoses;
   the performance one is an aluminium core twice as thick, wider and taller;
 - the parts' CFG (on the chassis' radiator slot, added to the Focer, which
   has none) and Java classes (`<Pack>_opsl_radiator`, `..._perf_radiator`,
@@ -29,7 +31,6 @@ import json
 import math
 import os
 import re
-import shutil
 import struct
 import sys
 
@@ -37,7 +38,48 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LIST = os.path.join(HERE, "radiators_rpk.txt")
 BS = "\\"
 TEMPLATE = os.path.join("cars", "racers", "MC_data", "meshes", "radiator.scx")
-TEXTURE = os.path.join("cars", "racers", "MC_data", "textures", "MC_cooler.dds")
+# The texture atlas (256 px): the finned core on u 0..0.75; at u 0.875 four
+# plain swatches down v: black plastic and polished aluminium tanks, black
+# rubber and blue silicone hoses. (The MC's own cooler texture is plain grey
+# noise; its fins are modelled.)
+CORE_U = 0.75
+PLASTIC, ALUMINIUM, RUBBER, SILICONE = (0.875, 0.125), (0.875, 0.375), (0.875, 0.625), (0.875, 0.875)
+
+
+def texture_pixels(size=256):
+    """RGBA rows of the atlas."""
+    core = int(size * CORE_U)
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            if x < core:
+                tube = x % 4 == 0  # the flat tubes, the fins between them
+                fin = y % 3 == 0
+                c = (150, 152, 156) if tube else (58, 60, 64) if fin else (96, 98, 102)
+            else:
+                c = [(22, 22, 24), (196, 200, 206), (30, 30, 32), (30, 80, 170)][min(3, y * 4 // size)]
+            row.append((*c, 255))
+        rows.append(row)
+    return rows
+
+
+def write_dds(path, rows):
+    """An uncompressed 32-bit DDS with its mip chain."""
+    size = len(rows)
+    levels = [rows]
+    while len(levels[-1]) > 1:
+        r = levels[-1]
+        n = len(r) // 2
+        levels.append([[tuple(sum(r[2 * y + j][2 * x + i][k] for i in (0, 1) for j in (0, 1)) // 4
+                              for k in range(4)) for x in range(n)] for y in range(n)])
+    header = struct.pack("<4sIIIIIII44x", b"DDS ", 124, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000,
+                         size, size, size * 4, 0, len(levels))
+    header += struct.pack("<IIIIIIII", 32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
+    header += struct.pack("<IIIII", 0x1000 | 0x8 | 0x400000, 0, 0, 0, 0)
+    data = b"".join(bytes(v for (r, g, b, a) in row for v in (b, g, r, a)) for level in levels for row in level)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "wb").write(header + data)
 
 # pack: (data folder, model chassis ids, radiator slot, slot position for a
 # chassis without one, core width/height (m), most powerful stock car (PS),
@@ -63,8 +105,9 @@ PACKS = {
 MESH, TEX, RENDER, CLICK, PARTS = 0x3, 0x4, 0x5, 0x1, 0x4F300
 
 
-def box(verts, tris, lo, hi, tile=None):
-    """A box; `tile` (metres) maps the cooler texture on its front and back."""
+def box(verts, tris, lo, hi, core=False, swatch=PLASTIC):
+    """A box; a `core` carries the atlas' fins on its front and back (the
+    stock meshes keep their UVs in 0..1), the rest one plain swatch."""
     (x0, y0, z0), (x1, y1, z1) = lo, hi
     faces = [  # normal, four corners (counter-clockwise seen from outside)
         ((0, 0, -1), [(x0, y0, z0), (x0, y1, z0), (x1, y1, z0), (x1, y0, z0)]),
@@ -77,15 +120,15 @@ def box(verts, tris, lo, hi, tile=None):
     for normal, corners in faces:
         base = len(verts)
         for (x, y, z) in corners:
-            if tile and normal[2] != 0:
-                u, v = x / tile, y / tile
+            if core and normal[2] != 0:
+                u, v = CORE_U * (x - x0) / (x1 - x0), (y1 - y) / (y1 - y0)
             else:
-                u, v = 0.02, 0.02  # a plain corner of the texture
+                u, v = swatch
             verts.append((x, y, z, *normal, u, v))
         tris += [base, base + 1, base + 2, base, base + 2, base + 3]
 
 
-def hose(verts, tris, start, length, radius, segments=10):
+def hose(verts, tris, start, length, radius, segments=10, swatch=RUBBER):
     """A hose along +z (rearward) from `start`."""
     x, y, z = start
     base = len(verts)
@@ -93,27 +136,30 @@ def hose(verts, tris, start, length, radius, segments=10):
         a = 2 * math.pi * k / segments
         nx, ny = math.cos(a), math.sin(a)
         for dz in (0.0, length):
-            verts.append((x + radius * nx, y + radius * ny, z + dz, nx, ny, 0.0, 0.02, 0.02))
+            verts.append((x + radius * nx, y + radius * ny, z + dz, nx, ny, 0.0, *swatch))
     for k in range(segments):
         a, b = base + 2 * k, base + 2 * k + 2
         tris += [a, b, a + 1, a + 1, b, b + 1]
 
 
-def radiator_mesh(width, height, thickness):
+def radiator_mesh(width, height, thickness, perf=False):
     verts, tris = [], []
     w, h, t = width / 2, height / 2, thickness / 2
-    box(verts, tris, (-w, -h, -t), (w, h, t), tile=0.12)  # the finned core
+    box(verts, tris, (-w, -h, -t), (w, h, t), core=True)  # the finned core
     tank = 0.045
-    box(verts, tris, (-w - tank, -h - 0.015, -t - 0.01), (-w, h + 0.015, t + 0.01))
-    box(verts, tris, (w, -h - 0.015, -t - 0.01), (w + tank, h + 0.015, t + 0.01))
-    hose(verts, tris, (-w - tank / 2, h - 0.05, t + 0.01), 0.09, 0.018)
-    hose(verts, tris, (w + tank / 2, -h + 0.05, t + 0.01), 0.09, 0.018)
+    tanks, hoses = (ALUMINIUM, SILICONE) if perf else (PLASTIC, RUBBER)
+    box(verts, tris, (-w - tank, -h - 0.015, -t - 0.01), (-w, h + 0.015, t + 0.01), swatch=tanks)
+    box(verts, tris, (w, -h - 0.015, -t - 0.01), (w + tank, h + 0.015, t + 0.01), swatch=tanks)
+    hose(verts, tris, (-w - tank / 2, h - 0.05, t + 0.01), 0.09, 0.018, swatch=hoses)
+    hose(verts, tris, (w + tank / 2, -h + 0.05, t + 0.01), 0.09, 0.018, swatch=hoses)
     return verts, tris
 
 
 def write_scx(path, template, verts, tris):
     """SCX v4: the template's material and its chunk 1, then our vertices
-    (position, normal, uv: flags 0x241) and triangles."""
+    (position, normal, uv: flags 0x241) and triangles. Car meshes are in
+    centimetres (the MC radiator is 97 cm wide): the metres are scaled."""
+    verts = [(x * 100, y * 100, z * 100, *rest) for (x, y, z, *rest) in verts]
     b = open(template, "rb").read()
     n = struct.unpack_from("<I", b, 8)[0]
     chunks = {}
@@ -177,7 +223,7 @@ def parts_phase(game, patch):
         base = os.path.join("cars", "racers", data)
         tex_rel = f"cars{BS}racers{BS}{data}{BS}textures{BS}opsl_radiator.dds"
         os.makedirs(os.path.join(patch, base, "textures"), exist_ok=True)
-        shutil.copyfile(os.path.join(game, TEXTURE), os.path.join(patch, base, "textures", "opsl_radiator.dds"))
+        write_dds(os.path.join(patch, base, "textures", "opsl_radiator.dds"), texture_pixels())
         rows.append([f"cars\\racers\\{pack}.rpk", TEX, 7, 4, "opsl_radiator_tex", f"sourcefile {tex_rel}\r\n"])
         car_name = {"Duhen": "Duhen SunStrip", "Focer": "Shimutshibu Focer", "Nonus": "Emer Nonus",
                     "Enula": "Ishima Enula", "SuperDuty": "Hauler's SuperDuty", "Prime": "Prime",
@@ -186,7 +232,7 @@ def parts_phase(game, patch):
             perf = kind == "perf"
             w, h = (width * 1.06, height * 1.10) if perf else (width, height)
             mesh_name = "opsl_radiator_perf" if perf else "opsl_radiator"
-            verts, tris = radiator_mesh(w, h, 0.064 if perf else 0.032)
+            verts, tris = radiator_mesh(w, h, 0.064 if perf else 0.032, perf)
             mesh_rel = f"cars{BS}racers{BS}{data}{BS}meshes{BS}{mesh_name}.scx"
             write_scx(os.path.join(patch, base, "meshes", mesh_name + ".scx"), template, verts, tris)
             a = f"opsl_{kind}_rad"
