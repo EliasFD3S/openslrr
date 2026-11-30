@@ -2083,6 +2083,12 @@ void VehicleDynamics::step_drive() {
       // hysteresis as it rolls (not the soft ground's drag, which works the
       // ground).
       sliding_power = std::abs(force.longitudinal * s.slip_speed) + std::abs(force.lateral * lateral);
+      // On loose ground (grass, gravel, sand: a surface with rolling drag) the
+      // slip shears the soil under a tread that barely slides on it, so the
+      // rubber takes a small share of that work (#559: five minutes of
+      // wheelspin on a lawn took a sport tyre's tread to 400 deg C and wore
+      // it through).
+      sliding_power /= 1 + 100 * std::max(0.0, double(s.surface.rolling));
       rolling_power = s.force * (rolling_resistance > 0 ? rolling_resistance : .01) *
                       std::abs(road);
       body.add_force(forward * force.longitudinal + side * force.lateral,

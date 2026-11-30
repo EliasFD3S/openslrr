@@ -173,6 +173,15 @@ const Terrain kerb = [](double x, double z, double, GroundHit& hit) {
   return true;
 };
 
+// A lawn (#559): the stock grass guess of ground_surface_for_name.
+bool on_grass = false;
+const Terrain grass = [](double, double, double, GroundHit& hit) {
+  hit = {};
+  hit.surface.friction = .65f;
+  hit.surface.rolling = .08f;
+  return true;
+};
+
 // One solver step with the given inputs.
 struct Inputs {
   double throttle = 0, brake = 0, steer = 0, front_brake_only = 0;
@@ -205,7 +214,7 @@ class Run {
     if (in.front_brake_only > 0)
       for (int i = 2; i < 4; ++i) drive.wheels[i].brake = 0;
     const Vec3 v0 = d.body.velocity;
-    d.advance(VehicleDynamics::timestep, kerb_height > 0 ? kerb : flat);
+    d.advance(VehicleDynamics::timestep, kerb_height > 0 ? kerb : on_grass ? grass : flat);
     t += VehicleDynamics::timestep;
     const Vec3 accel = (d.body.velocity - v0) / VehicleDynamics::timestep;
     const Vec3 right = d.body.orientation.rotate({1, 0, 0});
@@ -645,6 +654,36 @@ std::string burnout(const std::string& csv) {
   return out;
 }
 
+// Five minutes of hooning on a lawn (#559): six seconds of full throttle
+// weaving, three of hard braking, repeated. Reports the hottest carcass, each
+// tyre's sliding work against a 150 MJ sport tyre and the deepest flat spot:
+// the three ways update_punctures blows a tyre.
+std::string grass_hoon(const std::string& csv) {
+  Run run("grass_hoon");
+  on_grass = true;
+  double carcass = 0, tread = 0;
+  while (run.t < 300) {
+    const double phase = std::fmod(run.t, 9);
+    Inputs in{phase < 6 ? 1. : 0., phase < 6 ? 0. : 1., .25 * std::sin(run.t * 1.3)};
+    run.step(in);
+    for (const auto& s : run.car.dynamics.state) {
+      carcass = std::max(carcass, s.tyre_temperature.carcass);
+      tread = std::max(tread, s.tyre_temperature.surface);
+    }
+  }
+  on_grass = false;
+  run.write_csv(csv, VehicleDynamics::frequency);
+  const auto& st = run.car.dynamics.state;
+  double spot = 0;
+  for (const auto& s : st) spot = std::max(spot, s.flat_spot);
+  char out[300];
+  std::snprintf(out, sizeof out,
+                "carcass max %.0f C, tread max %.0f C, wear %.0f/%.0f/%.0f/%.0f %% of 150 MJ, flat spot %.1f mm",
+                carcass, tread, st[0].wear_work / 1.5e6, st[1].wear_work / 1.5e6,
+                st[2].wear_work / 1.5e6, st[3].wear_work / 1.5e6, spot * 1000);
+  return out;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -689,7 +728,7 @@ int main(int argc, char** argv) {
                                 {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze},
                                 {"tyre_curve", tyre_curve},
                                 {"power_oversteer", power_oversteer}, {"fade", fade},
-                                {"split_mu", split_mu}, {"cruise", cruise}};
+                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}};
   for (const auto& s : scenarios) {
     if (only != "all" && only != s.name) continue;
     for (unsigned hz : rates) {

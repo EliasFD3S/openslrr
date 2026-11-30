@@ -128,7 +128,8 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
   friction (× `Config.ground_friction`) multiplies `TireParameters::friction`
   (force law and sticking limits, metal and parked contacts too); the
   rolling coefficient adds to the tyre's in the wheel's rolling torque, not
-  to the tread heat. SCM `friction` is used as is, `rollres` × 0.05
+  to the tread heat, and divides the sliding power the tread heat, wear and
+  flat spots take by 1 + 100 × itself (#559: loose ground shears instead). SCM `friction` is used as is, `rollres` × 0.05
   (`kRollresCoefficient`), not the original's speed-proportional drag. A
   body contact takes min(0.6, ground friction), and `collcoeff` (the
   original's shape bounce) scales its restitution, capped at 0.5. The
