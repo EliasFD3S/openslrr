@@ -4033,7 +4033,8 @@ struct DriveRefresh {
 // The OpenSLRR sounds the patch's sound.rpk adds under "vehicles", next to
 // the stock engine sounds (scripts/build_patch_rpks.py, #526).
 constexpr uint32_t kSoundWhineAcc = 0x2c, kSoundWhineDec = 0x2d, kSoundGrind = 0x2e,
-                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x32
+                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x36
+constexpr uint32_t kSoundBackfires = 7;
 // The WAV a sound.rpk entry names (empty without the entry, as with the
 // stock sound.rpk, or without its file).
 std::string sound_rpk_wav(uint32_t local) {
@@ -4670,7 +4671,7 @@ float backfire_unit() {
 // ignition cut) at the outlets of `mask`.
 void backfire_pop(Record &rec, float strength, uint32_t mask) {
   const auto &dyn = rec.dynamics;
-  const auto path = sound_rpk_wav(kSoundBackfire + backfire_random()() % 3);
+  const auto path = sound_rpk_wav(kSoundBackfire + backfire_random()() % kSoundBackfires);
   if (!path.empty()) {
     const float volume = std::clamp(.35f + .55f * strength, 0.f, 1.f) * host_sfx_engine_volume();
     const float pitch = std::clamp(1.18f - .2f * strength + .12f * (backfire_unit() - .5f), .8f, 1.3f);

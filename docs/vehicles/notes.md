@@ -3764,8 +3764,10 @@ Change (OpenSLRR, `update_backfires`, `backfire_pop`, `flame_emitters`):
   - +0.5 for a nitrous kit;
   - at most 5. The Focer WRC (turbo, 380 hp from 2.0 l) is at 5.
 - A pop:
-  - plays one of sound.rpk's backfires: volume 0.35 + 0.55 x strength,
-    pitch lower for a big one;
+  - plays one of sound.rpk's seven backfires (0x30-0x36): volume
+    0.35 + 0.55 x strength, pitch lower for a big one. 4-7 come from Elias's
+    EngineSounds `Fx` folder: trimmed of their trailing silence, made mono and
+    levelled to the RMS of the first three (5 is a volley of pops);
   - throws one jet of fire per outlet, and half the time a second, shorter
     one 30-80 ms later. A jet is 0.25-0.9 m x strength long and 0.1-0.2 m
     in half-width (a quarter of them are short round puffs of 0.16-0.3 m and
