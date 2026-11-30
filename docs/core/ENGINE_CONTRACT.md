@@ -894,12 +894,21 @@ a script orbit camera around its target (relative azimuth 0 is behind it);
 its rate runs on game time unless `simulate 1` keeps the camera on real time.
 `zoom aov rate` eases the view angle toward aov at rate per second (a negative
 rate snaps).
-The driving chase and interior views (not a script-attached camera or the
-free camera) are an openslrr addition over the native fixed 42 degrees: their
-view angle widens with the smoothed chassis speed (smoothstep from 30 to
-250 km/h, up to 62 degrees) and starts from the current speed's angle when the
-view is activated. In the chase view only, smoothed forward acceleration
-moves the eye up to 1.2 m back while pulling and 0.8 m closer while braking
+While the player drives, the host camera director (#561,
+[ui/camera.md](../ui/camera.md)) poses the driving camera. It does so when
+the scene camera is the driven car's follow camera or cockpit camera and no
+script is staging it (held, aimed, attached, or a chase variant). Its views
+come from `system/camera.cfg`, so a mod changes views without host code. It
+owns SWITCH CAMERA (axis 12), LOOK BACK (axis 13), F1 to F5 and F9: the
+script hotkeys on those keys do not run while a car is driven. Options 34
+and 35 are CAMERA FOV and DYNAMIC FOV; the speed widening is at most
+`dynamic_max` (8 degrees). Its chase view is the stock follow camera below
+(the same ext_camera mapping, no slide, lag or lean effects); its shake
+fires only on bumps and knocks.
+Without the director (no driven car, or a staged camera), the stock follow
+path applies. Its chase and interior views widen with the smoothed chassis
+speed (smoothstep from 30 to 250 km/h, up to 62 degrees), and its chase eye
+moves up to 1.2 m back while pulling and 0.8 m closer while braking
 (`update_chase_feel` in `gameref.cpp`).
 The chase view reads the followed car's cfg `ext_camera` (#529,
 `PartConfig::ExtCamera`) relative to the stock cars' line

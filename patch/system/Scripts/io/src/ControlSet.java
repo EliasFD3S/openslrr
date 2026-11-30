@@ -168,6 +168,8 @@ public class ControlSet
 						}
 					}
 
+					cameraKeys();
+
 					n=ctrlFile.readInt();
 					vasp = new Vector(n);
 					for( i = 0; i < n; i++ )
@@ -342,6 +344,29 @@ public class ControlSet
 		return 0;
 	}
 
+	// OpenSLRR (#561): a control file from before the camera rework keeps the
+	// stock F1/F2 view pair (slots 35, 36) and the hidden F5 look back (37).
+	// F1..F5 now belong to the host while driving: slot 35 becomes SWITCH
+	// CAMERA on V, the other two are cleared. Other keys stay as they were.
+	public void cameraKeys()
+	{
+		if( vaxisID[35] == Input.AXIS_LOOK_PREVNEXT && deviceID[35] == KEYBOARD && axisID[35] == Input.RCDIK_F1 )
+		{
+			axisID[35] = Input.RCDIK_V;
+			to_max[35] = 1.0;
+		}
+		if( vaxisID[36] == Input.AXIS_LOOK_PREVNEXT && deviceID[36] == KEYBOARD && axisID[36] == Input.RCDIK_F2 )
+		{
+			deviceID[36] = -1;
+			axisID[36] = -1;
+		}
+		if( vaxisID[37] == Input.AXIS_LOOK_REAR && deviceID[37] == KEYBOARD && axisID[37] == Input.RCDIK_F5 )
+		{
+			deviceID[37] = -1;
+			axisID[37] = -1;
+		}
+	}
+
 	// Moves each car binding that sits in another class's slot (a file from
 	// before #405, or the classic Options screen) to a free slot of its own
 	// class. A binding with no free slot, or on an unplugged device, stays.
@@ -482,9 +507,10 @@ public class ControlSet
 		define (33, 0, Input.AXIS_CURSOR_X, MOUSE, 0, -1.0, 1.0, -1.0, 1.0, 0.0 );
 		define (34, 0, Input.AXIS_CURSOR_Y, MOUSE, 1, -1.0, 1.0, -1.0, 1.0, 0.0 );
 
-		define (35, 1, Input.AXIS_LOOK_PREVNEXT, KEYBOARD, Input.RCDIK_F1, 0.0, 1.0, 0.0, 1.0, 0.0 );
-		define (36, 1, Input.AXIS_LOOK_PREVNEXT, KEYBOARD, Input.RCDIK_F2, 0.0, 1.0, 0.0, -1.0, 0.0 );
-		define (37, 1, Input.AXIS_LOOK_REAR, KEYBOARD, Input.RCDIK_F5, 0.0, 1.0, 0.0, 1.0, 0.0 );
+		// OpenSLRR (#561): SWITCH CAMERA. The host owns F1..F5 while driving.
+		define (35, 1, Input.AXIS_LOOK_PREVNEXT, KEYBOARD, Input.RCDIK_V, 0.0, 1.0, 0.0, 1.0, 0.0 );
+		define (36, 1, Input.AXIS_LOOK_PREVNEXT, -1, -1, 0.0, 1.0, 0.0, -1.0, 0.0 );
+		define (37, 1, Input.AXIS_LOOK_REAR, -1, -1, 0.0, 1.0, 0.0, 1.0, 0.0 );
 
 		//menu control group
 		define (38, 2, Input.AXIS_SELECT, KEYBOARD, Input.RCDIK_ENTER, 0.0, 1.0, 0.0, 1.0, 0.0 );

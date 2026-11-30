@@ -512,6 +512,110 @@ Limitations:
 - The traffic, fake racer and police cfgs keep the stock line (they are not in
   the patch).
 
+## Driving camera director and camera.cfg (#561)
+
+Request (Elias): rebuild the driving camera on `ext_camera`. Ihor's camera
+PRs (#476, #493, #492, #500) had behaviour worth keeping but a script
+backend. The new camera should have:
+- one SWITCH CAMERA key with blended changes (chase, hood, interior, plus a
+  new front bumper view);
+- LOOK BACK;
+- F1 for wheel, between the seats and top;
+- F2 for a free camera;
+- a global `camera.cfg` (one set of views for every car, no per-car lines)
+  that changes every view, seat position included, without host code;
+- options for the FOV and the dynamic FOV, with a clamped widening (it went
+  to +20 deg).
+
+Design: the views are computed host-side, at draw time, on the drawn car
+pose. Ihor's providers ran in the script VM: they cost about 8 natives and 6
+allocations per frame and read a one-frame-old car pose (2.2-2.6 px judder on
+NEAR). From his work the director keeps:
+- frame-rate-independent `1 - exp(-dt k)` smoothing;
+- the bumper and hood eye placement from the bounding box.
+
+His slide, lag, lean and speed-shake effects were tried and removed (see
+the tester feedback below).
+
+Not kept:
+- the provider and mod-key APIs;
+- the patched `Track`: Track is a MWM class without a byte-exact source.
+
+The host withholds the camera hotkeys in `host_input_check_hotkeys` instead
+of patching Track.
+
+Tester feedback (Elias):
+- First try: the shake was uncontrolled. It moved the eye by up to 0.15 m at
+  9 to 18 Hz, and raw velocity steps set off its jolt.
+- Second try: the UG2-style follow effects were too much for SLRR, where
+  cars are rarely at 300 km/h, and gave headaches. Those effects were the
+  yaw toward the slide, the heading lag, the lean, the aim ahead and a
+  permanent speed shake. A chase built straight from the ext_camera points
+  no longer matched the view he knew.
+
+Now:
+- the chase is the stock follow camera from before #561, with the #529
+  ext_camera mapping;
+- the speed widening keeps the `dynamic_max` clamp (8 deg);
+- the shake fires only on bumps and knocks (a vertical velocity change past
+  25 m/s^2, or braking and cornering past 4 g). It turns the aim and dies
+  out at 8/s.
+- Orbit (Elias): the mouse look should resist like a spring. The drag
+  weakens toward the limit (`resist`); a held button lets a share of the
+  spring draw it back (`hold`); after a release, a damped spring brings it
+  home (`spring`, `return`). Before, it was an exponential ease. Elias
+  then asked for no return delay (`return 0`) and a heavier drag: 0.0018
+  rad per pixel instead of 0.003 (`mouse`), resist 0.7.
+- Shaking at speed: the chase eye rode with the car only on the camera
+  step. The physics thread can publish the car between that step and the
+  draw, and the eye then lagged it by a tick. It now rides on every query,
+  as the stock follow camera does. The mouse was also applied on each of
+  the ~8 pose queries per frame; it is now applied once.
+- Third try: Elias set every shake value to 0. The shipped camera.cfg and
+  the code defaults have no shake; `shake_bump` and the views' `shake`
+  turn it back on.
+
+Fixed on the way: `gameref_orbit_world_camera` seeded every follow camera at
+7 m, so `ext_camera`'s distance never reached the chase view (#529). It now
+starts at 7 x distance / 5.
+
+C is the clutch's default key, so SWITCH CAMERA defaults to V.
+
+Validation:
+- Build: `slrr_host` Release builds without warnings.
+- `tests/test_camera_config.cpp` (standalone `cl`; this build has
+  BUILD_TESTING off): passes.
+- Java: on `build/opts454-root`, ControlSet, OptionsDialog and OsdxOptions
+  first rebuilt the shipped classes byte for byte (header aside), then
+  compiled with the change.
+- Bench drive (CoupeSport, ValoCity, `--bench-shots`, a temporary hook
+  pressing a camera key every 10 s):
+  - chase, hood, bumper, wheel, between the seats, top and top look-back
+    render as intended;
+  - interior showed the inside of the driver's neck with `znear 0.03`, and
+    renders the dashboard with 0.2, the stock cockpit's value.
+- Same drive with free-running physics (`--bench-realtime`), camera pose
+  logged at every query, director against the stock follow path: the same
+  eye jerk (both under 1 mm per frame at 45 km/h).
+- In game (Elias): chase follow, shake removal and the orbit spring were
+  tuned over four rounds, then approved for merge.
+
+Limitations:
+- The free camera, the F1 views and the blend between views were not
+  reported on in game; the bench car crashed into a house within 10 s and
+  stood still for most bench views.
+- The shaking Elias reported at speed was not reproduced on the bench
+  (straight line, 45 km/h). Its likely cause (the eye riding with the car
+  only on the camera step) is fixed, but not confirmed by a measurement.
+- The wheel anchor is a box estimate (left side, rear wheel), not the wheel
+  hub.
+- The free camera has fixed keys. It leaves the car coasting; it does not
+  pause the game.
+- A script camera that is not on the driven car (the stock TV view) leaves
+  the stock F1 to F9 keys to the script, so F3 still returns to the follow
+  camera. A staged chase on the car is posed by the host only after a camera
+  key is pressed.
+
 ## Reborn (LE2MWM) catalog with engine-type pages (#545)
 
 Request (Elias): adapt SLRR Reborn's `Catalog.java`, LE2MWM's.

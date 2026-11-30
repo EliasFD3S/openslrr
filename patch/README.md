@@ -22,6 +22,22 @@ SuperDuty) blocks play Elias's EngineSounds loops from
 `parts/engines/<pack>/sounds/es/`, declared in the patched `Baiern_Emer.rpk` and
 `MC_Prime_SuperDuty.rpk`.
 
+## Driving camera rework (#561)
+
+Copy `system/camera.cfg` and the patched `system/Scripts/io/ControlSet.class`,
+`sl/Scripts/game/OptionsDialog.class` and `sl/Scripts/game/OsdxOptions.class`.
+The host poses every driving view from `camera.cfg`:
+- SWITCH CAMERA (V) cycles chase, hood, bumper and interior;
+- LOOK BACK (B) shows the rear view;
+- F1 cycles wheel, between the seats and top;
+- F2 toggles the free camera.
+
+The old F1 to F5 and F9 view keys are gone. ControlSet puts SWITCH CAMERA on
+slot 35 and migrates old control files (F1 becomes V; F2 and the hidden F5
+are cleared). Options > GAME adds CAMERA FOV and DYNAMIC FOV, and Controls
+lists SWITCH CAMERA. Without `camera.cfg` the host uses its built-in copy.
+See [docs/ui/camera.md](../docs/ui/camera.md).
+
 ## Chase camera from ext_camera (#529)
 
 Copy `cars`: the 24 racer chassis CFGs carry

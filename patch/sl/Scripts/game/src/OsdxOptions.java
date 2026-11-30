@@ -629,12 +629,12 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		if( kind == 1 )
 		{
 			keyColumnTitles( "KEY", null );
-			int[] id = new int[7];
-			id[0] = 11; id[1] = 12; id[2] = 13; id[3] = 14; id[4] = 75; id[5] = 76; id[6] = 77;
-			String[] n = new String[7];
+			int[] id = new int[8];
+			id[0] = 11; id[1] = 12; id[2] = 13; id[3] = 14; id[4] = 75; id[5] = 35; id[6] = 76; id[7] = 77;
+			String[] n = new String[8];
 			n[0] = "NEXT RADIO STATION"; n[1] = "PREV RADIO STATION"; n[2] = "VOLUME UP"; n[3] = "VOLUME DOWN";
-			n[4] = "CRUISE CONTROL"; n[5] = "LOOK BACK"; n[6] = "VIEW MAP";
-			for( int i=0; i<7; i++ )
+			n[4] = "CRUISE CONTROL"; n[5] = "SWITCH CAMERA"; n[6] = "LOOK BACK"; n[7] = "VIEW MAP";
+			for( int i=0; i<8; i++ )
 			{
 				float y = TOP + 0.10 + i*0.064;
 				keyLabel( n[i], y );
@@ -1287,6 +1287,9 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		sw.printValue( "%.0f", 100.0 );
 		sw = m.addItem( "HEAD / ACCEL.", OptionsDialog.CMD_HMF_3, Config.head_move_acc, 0.0, 2.0, 0, "How acceleration moves the driver's head (percent)." );
 		sw.printValue( "%.0f", 100.0 );
+		sw = m.addItem( "CAMERA FOV", OptionsDialog.CMD_CAMERA_FOV, option(34), 30.0, 90.0, 12, "Vertical view angle of the driving camera, in degrees. Each view of system/camera.cfg scales it." );
+		sw.printValue( "%.0f" );
+		m.addToggle( "DYNAMIC FOV", OptionsDialog.CMD_DYNAMIC_FOV, option(35), "The view widens a little with speed (at most the dynamic_max degrees of system/camera.cfg)." );
 	}
 
 	// ---------------------------------------------------------------- behaviour

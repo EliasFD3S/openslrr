@@ -1,3 +1,4 @@
+#include "slrr/camera_director.hpp"
 #include "slrr/boot.hpp"
 #include "slrr/drive_path.hpp"
 #include "slrr/frame_profiler.hpp"
@@ -227,6 +228,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   natives_fix_random_seed(opt.random_seed);
 
   host_sfx_set_game_root(opt.game_root);
+  camera_director_set_root(opt.game_root);
   host_music_set_root(opt.game_root);
   host_cursor_set_search_roots(opt.game_root);
   slrr_font_set_game_root(opt.game_root);
