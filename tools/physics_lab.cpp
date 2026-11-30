@@ -166,10 +166,19 @@ const Terrain flat = [](double, double, double, GroundHit& hit) {
 // A kerb: the ground steps up by kerb_height past a line kerb_z ahead of
 // the start (the car drives towards -z), turned by kerb_angle (radians) about
 // the vertical. kerb_height 0 is the flat plane.
-double kerb_height = 0, kerb_z = -12, kerb_angle = 0;
+// kerb_chamfer (m) bevels the edge over that run, as Valo City's kerbs: a
+// 67 degree face for 5 cm on a 12 cm kerb.
+double kerb_height = 0, kerb_z = -12, kerb_angle = 0, kerb_chamfer = 0;
 const Terrain kerb = [](double x, double z, double, GroundHit& hit) {
   hit = {};
-  if (z * std::cos(kerb_angle) + x * std::sin(kerb_angle) < kerb_z) hit.height = kerb_height;
+  const double along = z * std::cos(kerb_angle) + x * std::sin(kerb_angle);
+  if (along < kerb_z - kerb_chamfer) {
+    hit.height = kerb_height;
+  } else if (along < kerb_z) {
+    const double slope = kerb_height / kerb_chamfer;  // rise per metre towards -along
+    hit.height = (kerb_z - along) * slope;
+    hit.normal = Vec3{slope * std::sin(kerb_angle), 1, slope * std::cos(kerb_angle)}.normalized();
+  }
   return true;
 };
 
@@ -505,7 +514,7 @@ std::string kerb_case(const char* name, const std::string& csv, double kph, doub
         d.body_supports[d.body_support_count++] = {x, clearance[k] - d.body.position.y + d.body.center.y, zs[k]};
   }
   // The kerb line 6 m ahead of the front wheels.
-  kerb_height = .15;
+  kerb_height = kerb_chamfer > 0 ? .12 : .15;
   kerb_angle = degrees * 3.141592653589793 / 180;
   kerb_z = (d.body.position.z - 1.3 - 6) * std::cos(kerb_angle) +
            d.body.position.x * std::sin(kerb_angle);
@@ -557,6 +566,52 @@ std::string curb_side(const std::string& csv) { return kerb_case("curb_side", cs
 // The kerb met at a slant (#559): 30 and 15 degrees between the heading and the kerb line.
 std::string curb_slant(const std::string& csv) { return kerb_case("curb_slant", csv, 20, 60); }
 std::string curb_graze(const std::string& csv) { return kerb_case("curb_graze", csv, 20, 75); }
+
+// Creeping up a kerb from rest (#559): the front wheels 30 cm from a square
+// kerb, the throttle eased up to `throttle` over two seconds, for twelve
+// seconds. Reports whether each axle got onto it, the front wheels' highest
+// rise and the rear wheelspin. CREEP_HEIGHT (cm) overrides the 15 cm kerb.
+std::string creep_case(const char* name, const std::string& csv, double height, double throttle) {
+  Run run(name);
+  while (run.t < 3) run.step({0, 1, 0});
+  auto& d = run.car.dynamics;
+  if (const char* h = std::getenv("CREEP_HEIGHT")) height = std::atof(h) / 100;
+  kerb_height = height;
+  kerb_angle = 0;
+  kerb_z = d.body.position.z - 1.3 - .3 - d.wheels[0].radius;
+  const double t0 = run.t, y0 = d.body.position.y;
+  double rise = 0, spin = 0, front_at = -1, rear_at = -1;
+  while (run.t < t0 + 12) {
+    run.step({throttle * std::min(1.0, (run.t - t0) / 2), 0, 0});
+    rise = std::max(rise, d.body.position.y - y0);
+    const auto& s = run.samples.back();
+    spin = std::max(spin, (s.spin[2] + s.spin[3]) * .5 - s.speed);
+    if (front_at < 0 && d.body.position.z - 1.3 < kerb_z - .3) front_at = run.t - t0;
+    if (rear_at < 0 && d.body.position.z + 1.35 < kerb_z - .3) rear_at = run.t - t0;
+  }
+  run.write_csv(csv, VehicleDynamics::frequency);
+  kerb_height = 0;
+  char out[200];
+  std::snprintf(out, sizeof out, "%.0f cm kerb, throttle %.0f %%: front %s %.1f s, rear %s %.1f s, body rise %.0f mm, rear spin %.1f m/s",
+                height * 100, throttle * 100, front_at >= 0 ? "on at" : "STUCK", front_at,
+                rear_at >= 0 ? "on at" : "STUCK", rear_at, rise * 1000, spin);
+  return out;
+}
+// A chamfered 12 cm kerb (#559), as Valo City's: the 5 cm bevel is steeper
+// than 45 degrees, and a lowered coupe's lips (12 cm) reach it before the
+// tyres. Before #559 the tyre and the lip took the bevel for a plane and
+// the car stopped dead against it.
+std::string curb_chamfer(const std::string& csv) {
+  kerb_chamfer = .05;
+  const bool lowered = sport_suspension;
+  sport_suspension = true;
+  std::string out = kerb_case("curb_chamfer", csv, 20, 0);
+  sport_suspension = lowered;
+  kerb_chamfer = 0;
+  return out;
+}
+std::string curb_creep(const std::string& csv) { return creep_case("curb_creep", csv, .15, .3); }
+std::string curb_creep_full(const std::string& csv) { return creep_case("curb_creep_full", csv, .15, 1); }
 
 // The steady-state tyre curves of the Lab tyre at 3500 N and 20 m/s: peak
 // lateral friction and its slip angle, what is left at 20 degrees, peak
@@ -725,7 +780,7 @@ int main(int argc, char** argv) {
   const Scenario scenarios[] = {{"launch", launch}, {"brake", brake}, {"coast", coast}, {"skidpad", skidpad},
                                 {"step_steer", step_steer}, {"burnout", burnout},
                                 {"curb", curb}, {"curb_fast", curb_fast},
-                                {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze},
+                                {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze}, {"curb_chamfer", curb_chamfer}, {"curb_creep", curb_creep}, {"curb_creep_full", curb_creep_full},
                                 {"tyre_curve", tyre_curve},
                                 {"power_oversteer", power_oversteer}, {"fade", fade},
                                 {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}};

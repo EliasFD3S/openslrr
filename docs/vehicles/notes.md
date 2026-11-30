@@ -4380,4 +4380,37 @@ Roads (rolling 0) are unchanged.
 
 Validation (physics_lab, 120 Hz, `--respec`): `grass_hoon` now peaks at a
 74 deg C tread and 38 deg C carcass with no measurable wear; every other
-scenario prints the same figures. Not yet tested in game.
+scenario prints the same figures. In game (Elias): fine.
+
+### Chamfered kerbs stopped the car dead
+
+Problem (Elias, MC): a Valo City pavement could not be climbed.
+
+Cause: those kerbs are 12 cm high with a 5 cm bevel at about 67 degrees.
+Every ground contact took the face it sampled as a plane: the tyre's
+footprint samples, the body's low points (`body_supports`), the scrape points
+and the deep-penetration stop. On the bevel the plane's normal is nearly
+horizontal (0.92 across, 0.38 up). The MC's front lip, 12 cm up, reached
+the bevel before the tyres, and its stiff body support pushed it straight
+back: in a bench drive at 25 % throttle (`SLRR_TMP_THROTTLE` hook, not
+committed) the car lost 5.6 m/s in one 1/120 s step and stayed against the
+kerb. The tyres on the bevel met the same near-horizontal normal. The
+physics_lab kerbs were square steps (only flat faces), so they never showed
+it.
+
+Fix: `face_normal` takes a face steeper than 45 degrees (`kSteepFace`) as a
+step: its height is kept and its normal is up. The tyre then meets the
+step's edge and is pushed from the edge to the hub (`contact_normal_at`),
+as on a square kerb. The lip is lifted and scrapes over the kerb. A ground
+whose own normal is within 3 degrees of horizontal is still skipped by the
+body points, as before.
+
+Validation:
+- physics_lab `curb_chamfer` (12 cm kerb, 5 cm bevel, lips 12 cm up,
+  20 km/h): before, it climbed with a 14.8 g bump, 11 g of deceleration and
+  0.66 s airborne; now 1.85 g and 1.3 g, never airborne. Every other
+  scenario prints the same figures. The new `curb_creep` / `curb_creep_full`
+  (15 cm square kerb from rest at 30 % / full throttle) climb.
+- Bench drive (MC, Valo City start, 25 % throttle): it used to stop dead on
+  the first pavement at 20 km/h; now it rolls over it at 20 km/h.
+- Not yet tested in game by Elias.
