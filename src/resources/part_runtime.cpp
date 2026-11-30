@@ -4685,8 +4685,9 @@ void backfire_pop(Record &rec, float strength, uint32_t mask) {
   for (const auto &outlet : outlets) {
     centre = centre + outlet.position;
     // A jet of fire out of the pipe, of random length: most are tongues of
-    // 0.3 to 1.25 m times the strength, a quarter short round puffs. Half
-    // the time a second, shorter tongue follows 30-80 ms later.
+    // 0.25 to 0.9 m times the strength, a quarter short round puffs. Half
+    // the time a second, shorter tongue follows 30-80 ms later. Elias found
+    // the first ones too thin and too long.
     const int jets = backfire_unit() < .5f ? 2 : 1;
     for (int j = 0; j < jets; ++j) {
       Record::FlameJet jet;
@@ -4695,10 +4696,10 @@ void backfire_pop(Record &rec, float strength, uint32_t mask) {
       jet.strength = strength;
       jet.seed = backfire_unit();
       const bool puff = backfire_unit() < .25f;
-      const float reach = puff ? .18f + .17f * backfire_unit()
-                               : (.3f + .95f * backfire_unit()) * std::min(strength, 1.2f);
+      const float reach = puff ? .16f + .14f * backfire_unit()
+                               : (.25f + .65f * backfire_unit()) * std::min(strength, 1.2f);
       jet.length = j ? reach * (.45f + .3f * backfire_unit()) : reach;
-      jet.width = puff ? .11f + .05f * backfire_unit() : .06f + .05f * std::min(strength, 1.2f);
+      jet.width = puff ? .16f + .07f * backfire_unit() : .1f + .08f * std::min(strength, 1.2f);
       jet.life = .07f + .09f * backfire_unit();
       jet.age = j ? -(.03f + .05f * backfire_unit()) : 0.f;
       rec.flame_jets.push_back(jet);
