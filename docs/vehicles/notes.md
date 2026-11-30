@@ -4330,3 +4330,54 @@ Limitations:
   about 42 game minutes. The game clock (`game_seconds`) follows the sun
   time and adds a day when it jumps back by more than an hour. It catches up
   each frame in the world and just before a car is released to drive.
+## Gentler pinch flats and slanted kerbs (#559)
+
+Problem (Elias): almost any knock punctured a tyre, and a pavement could not
+be climbed at an angle.
+
+Causes:
+- The solver counts a rim strike when the tyre is squashed to the rim while
+  closing faster than 2.5 m/s, and the host punctured the tyre on every
+  strike: a 15 cm kerb at about 20 km/h already did it.
+- A kerb taller than 12 cm beside the hub became a wall against the
+  sidewall (#467) whenever its face was more than 45 degrees from the wheel's
+  heading, so the wheel could not roll onto a pavement met at a slant.
+
+Fix:
+- The solver keeps the last strike's closing speed
+  (`WheelState::rim_strike_speed`); `update_punctures` pinches the tyre with
+  a chance rising from 0 at 4.5 m/s to certain at 9 m/s (a 15 cm kerb at
+  about 20 and 40 km/h) and logs each strike with its chance.
+- The wall needs the face within 20 degrees of the heading
+  (`kWallParallel`, cos 20 deg); a face met at a larger angle is rolled onto,
+  scrubbing.
+- `physics_lab` gains `curb_slant` and `curb_graze`: the 15 cm kerb at 30
+  and 15 degrees between heading and kerb line (the older `curb_angle` and
+  `curb_side` angles are from square, 70 and 82 degrees from the line).
+
+Validation (physics_lab, 20 km/h, 120 Hz): at 30 degrees the car climbs with
+0.82 g of peak deceleration instead of 1.60 g (it struck the wall); at 15
+degrees it scrubs along without climbing, as before; the square and near
+square cases are unchanged. In game (Elias): kerbs and knocks fine.
+
+### Grass wore tyres through
+
+Problem (Elias, Focer): five minutes of driving on grass blew three tyres.
+
+Cause: the tread heat and wear take the patch's sliding power, |Fx slip| +
+|Fy lateral|, whatever the ground. Wheelspin on a lawn slides fast at a low
+force for minutes, so the skin reached 400 deg C and `tyre_wear_weight`
+(e^((T - 100)/59)) wore a sport tyre through: `physics_lab grass_hoon --respec`
+(six seconds of full throttle weaving, three of braking, for five minutes on
+friction 0.65, rolling 0.08) used 130 % of a 150 MJ sport tyre on the driven
+wheels, so `update_punctures` blew them out (wear at 0).
+
+Fix: on loose ground the slip shears the soil and the rubber barely slides,
+so the solver divides the sliding power by 1 + 100 x the surface's rolling
+coefficient before the heat, the wear and the flat spots take it: a ninth
+on grass (0.08), a quarter on gravel (0.03), a sixteenth on sand (0.15).
+Roads (rolling 0) are unchanged.
+
+Validation (physics_lab, 120 Hz, `--respec`): `grass_hoon` now peaks at a
+74 deg C tread and 38 deg C carcass with no measurable wear; every other
+scenario prints the same figures. Not yet tested in game.

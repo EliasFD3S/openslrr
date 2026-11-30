@@ -1903,7 +1903,18 @@ void update_punctures(Record &rec, double dt) {
     rec.flat_distance[i] = 0;
     const bool blowout = p->state.wear <= 0 || s.tyre_temperature.carcass > 160 ||
                          s.flat_spot >= physics::kFlatSpotCords;
-    if (!blowout && !struck) continue;
+    // A rim strike pinches the tyre only sometimes (#559): no chance below
+    // 4.5 m/s of closing (a 15 cm kerb at about 20 km/h), certain from 9 m/s
+    // (about 40 km/h); before, every strike above 2.5 m/s punctured it.
+    bool pinched = false;
+    if (struck) {
+      const double chance = std::clamp((s.rim_strike_speed - 4.5) / 4.5, 0.0, 1.0);
+      static std::minstd_rand pinch_dice(5559);
+      pinched = std::uniform_real_distribution<double>(0, 1)(pinch_dice) < chance;
+      std::fprintf(stderr, "[tyre] corner %zu rim strike at %.1f m/s, pinch chance %.0f%%%s\n", i,
+                   s.rim_strike_speed, chance * 100, pinched ? ": pinched" : "");
+    }
+    if (!blowout && !pinched) continue;
     p->state.tear = .05f;
     rec.puncture[i] = blowout ? 2 : 1;
     std::fprintf(stderr, "[tyre] corner %zu %s\n", i,

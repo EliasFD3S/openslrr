@@ -288,6 +288,9 @@ struct WheelState {
   double deflation = 0, tyre_rate = 0;
   int rim_strikes = 0;
   bool on_rim = false;
+  // Closing speed of the last rim strike (m/s, #559): the host's puncture
+  // chance rises with it.
+  double rim_strike_speed = 0;
   // Flat spot (#461): a locked wheel sliding on one place of its tread
   // grinds it flat there. Its depth (m) and the wheel rotation at which it
   // touches the ground; while locked, the spot being ground (it replaces
