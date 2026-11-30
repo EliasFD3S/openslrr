@@ -70,7 +70,9 @@ bool part_tear_off(Object *part);
 // part reports nothing) and lit by part_lamp_lit with that group.
 // Positions and directions are render space (script Z flipped), the space
 // of the scenery lamps; the light resource values are as authored.
-enum class CarLightKind : int32_t { Headlight = 0, Brake = 1, Nitro = 2 };
+// Flame (#528): an exhaust backfire's light, omnidirectional (zero
+// direction), its `power` the flame's flicker 0..1.
+enum class CarLightKind : int32_t { Headlight = 0, Brake = 1, Nitro = 2, Flame = 3 };
 struct CarLight {
   Object *part = nullptr;  // owning part, the light's stable identity
   Object *car = nullptr;   // chassis it is installed on
@@ -85,6 +87,17 @@ struct CarLight {
 // Lights of every part with a light child, whether lit or not, when `lit_only`
 // is false (diagnostics and tests); else the lit ones only.
 std::vector<CarLight> part_car_lights(bool lit_only = true);
+// An exhaust backfire's jet of fire (#528), script world space: its root at
+// the outlet, its direction, its length now and half-width (m), its age
+// (0..1 of its life), seed and the pop's strength.
+struct FlameJetView {
+  std::array<float, 3> root{}, direction{};
+  float length = 0, width = 0, age = 0, seed = 0, strength = 0;
+};
+std::vector<FlameJetView> part_flame_jets();
+// The jets' flame atlas (#528): the texture of particles.rpk's backfire
+// cloud, as a disk path; empty with the stock particles.rpk.
+std::string part_flame_texture();
 // Render node or one of its parents, when that node is an installed part.
 Object *part_render_owner(void *key);
 // Part.getTexture and the cfg `texture` (the paint slot; 0 = unpaintable).

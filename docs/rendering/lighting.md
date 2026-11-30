@@ -584,6 +584,50 @@ city at night.
   cone instead), lens flares, reverse and indicator lights, native traffic
   cars without part records, not validated in game yet.
 
+## Exhaust backfire flames and their light (#528)
+
+- Each backfire throws jets of fire from the car's exhaust outlets
+  (`backfire_pop`, see the
+  [vehicle notes](../vehicles/notes.md#exhaust-backfires-and-flames-528)).
+  - `part_flame_jets` gives each burning jet anchored to its outlet: the root
+    follows the part's drawn matrix while it burns. It shoots out over the
+    first quarter of its life, then shortens by a third.
+  - Everything comes from the patch's `particles.rpk` (Elias: all in the
+    RPKs, no direct reads). Entry 0x32 `backfire_flames` is a texture: a
+    1024 x 512 grey atlas built by `scripts/build_flame_atlas.py` from
+    Kenney's Particle Pack (CC0). Its row 0 holds `muzzle_01`-`04`, row 1
+    `muzzle_05`, `fire_01`, `fire_02` and `flame_05`, in 256 px tiles. Entry
+    0x33 `backfire` is a cloud naming `particles/scripts/particle_clouds/backfire.cfg`
+    and that texture. `surface_backfire_cloud` loads it (a cloud named
+    backfire is a flame cloud), and `part_flame_texture` gives its texture.
+    Without the patched rpk there are no flames (the bang still plays).
+  - `draw_flame_jets` (first in `draw_particles`) draws each jet as a ribbon
+    from the outlet to the tip, turned about its axis to face the camera.
+    `fs_particle.sc` mode 6 samples two of the five muzzle tiles, base at
+    0.88 of the tile height, crossfading over the jet's life. A little noise
+    streaming outward bends it. It is coloured by the mask's brightness: red
+    at the edges, orange, a white-yellow core, and blue at the root.
+  - Seen down the pipe the ribbon thins to a line, so a round core fades in
+    as the jet turns end on (mode 7: a fire tile, turning): the short ball
+    of fire seen from behind.
+  - Embers are the cloud's particles (3-9 cm, from the cfg), drawn by
+    `draw_flame_particles` as short streaks (1.5 widths plus 4 ms of
+    travel), orange to dark red, procedural (mode 5).
+  - All of them are added to the scene (blend one, one), neither lit nor
+    sorted. Every boundary in modes 5 and 6 is a wide smooth ramp, and the
+    colour goes through a soft shoulder (1 - exp(-c)). Hard cut-offs and
+    clipping had made the first flames look stair-stepped and pixelated
+    (Elias); they also looked like balls of fire rather than flames.
+- Light: while a flame burns, `part_car_lights` adds one
+  `CarLightKind::Flame` per car at the mean of its outlets.
+  `update_car_lights` makes it an omnidirectional orange lamp (intensity 6,
+  range 7 m, quadratic 0.45). Its `power` is the pop's strength fading
+  over the flame's life. It shares the car-light budget, has no shadow, and
+  lights at any hour.
+- Checked on the Focer WRC (Tsukuba, 22:00, a temporary loop of pops): the
+  flame reads as an irregular tongue of fire, and the rear bumper and the
+  road take its orange light.
+
 ## Headlight beam shape: trees lit like day at night
 
 - Symptom (Elias, forest road at 04:55): trees and bushes up to 40–50 m

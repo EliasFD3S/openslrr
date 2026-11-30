@@ -201,6 +201,7 @@ struct Record {
   std::optional<physics::Gearbox> box_override;
   bool box_override_straight = false;
   int whine_voice = 0, whine_dec_voice = 0;
+  // backfires_heard: the ignition cuts already banged (#528).
   unsigned grinds_heard = 0, backfires_heard = 0;
   // The corners' parked spring lengths at the scripts' rates (#512,
   // apply_wheel_rates); 0 until the car is parked.
@@ -285,6 +286,26 @@ struct Record {
   std::array<uint16_t, 4> tyre_cloud{0xffff, 0xffff, 0xffff, 0xffff};
   // Sparks from a rim on the road or a hit, and water spray (#454).
   ParticleSystem sparks{}, splash{};
+  // Exhaust backfires (#528): how prone the engine is (1 stock, up to 5
+  // tuned; configure_drive), the exhaust's heat (0..1), the time since the
+  // throttle was last open, whether this lift was judged, pops still to fire
+  // (delay s, strength), their flames and the flash of light they cast (s
+  // left, its length, strength, script world position).
+  float backfire_tune = 1, exhaust_heat = 0, throttle_open_age = 9;
+  bool lift_seen = false;
+  std::vector<std::pair<float, float>> pending_pops;
+  // The jets of fire burning at the outlets (part_flame_jets): each follows
+  // its outlet (part and child pose), with its full length (m), half-width,
+  // age and life (s; a negative age waits), seed and the pop's strength.
+  struct FlameJet {
+    Object *part = nullptr;
+    PartMatrix pose{};
+    float length = 0, width = 0, age = 0, life = 0, seed = 0, strength = 0;
+  };
+  std::vector<FlameJet> flame_jets;
+  ParticleSystem flames{};
+  float flame_light = 0, flame_light_duration = 0, flame_light_strength = 0;
+  std::array<float, 3> flame_light_position{};
   std::chrono::steady_clock::time_point last_impact_sound{};
   // MWM keeps a native aggregate, initially empty; `reload` fills it.
   // Canister.actual is script save data, not the engine's consumption owner.
@@ -1974,9 +1995,56 @@ bool part_tear_off(Object *part) {
   return !rec->state.parent;
 }
 
+namespace {
+bool outlet_pose(Object *part, const PartMatrix &l, const physics::Vec3 &centre,
+                 physics::Vec3 &p, physics::Vec3 &d);
+}  // namespace
+std::string part_flame_texture() {
+  const uint16_t cloud = index ? surface_backfire_cloud(*index) : uint16_t(0xffff);
+  return cloud != 0xffff ? particle_clouds()[cloud].texture : std::string{};
+}
+std::vector<FlameJetView> part_flame_jets() {
+  std::vector<FlameJetView> out;
+  for (auto &[key, rec] : records)
+    for (const auto &jet : rec.flame_jets) {
+      if (jet.age < 0 || !(jet.life > 0)) continue;
+      physics::Vec3 p, d;
+      if (!outlet_pose(jet.part, jet.pose, rec.dynamics.body.position, p, d)) continue;
+      const float t = std::clamp(jet.age / jet.life, 0.f, 1.f);
+      // It shoots out in the first quarter of its life, then shortens by a
+      // third as it goes out.
+      const float grow = std::clamp(t / .25f, 0.f, 1.f);
+      const float shrink = 1.f - .35f * std::clamp((t - .5f) / .5f, 0.f, 1.f);
+      FlameJetView view;
+      view.root = {float(p.x), float(p.y), float(p.z)};
+      view.direction = {float(d.x), float(d.y), float(d.z)};
+      view.length = jet.length * (.3f + .7f * grow * (2.f - grow)) * shrink;
+      view.width = jet.width;
+      view.age = t;
+      view.seed = jet.seed;
+      view.strength = jet.strength;
+      out.push_back(view);
+    }
+  return out;
+}
+
 std::vector<CarLight> part_car_lights(bool lit_only) {
   std::vector<CarLight> out;
   for (auto &[part, rec] : records) {
+    // A backfire's flash (#528): one omnidirectional light per car at its
+    // outlets, fading over the flame's life.
+    if (rec.flame_light > 0 && rec.flame_light_duration > 0) {
+      CarLight light;
+      light.part = light.car = part;
+      light.kind = CarLightKind::Flame;
+      light.position = {rec.flame_light_position[0], rec.flame_light_position[1],
+                        -rec.flame_light_position[2]};
+      light.direction = {0, 0, 0};
+      light.diffuse = {1.f, .55f, .2f};
+      light.power = std::clamp(rec.flame_light_strength, 0.f, 1.25f) *
+                    std::clamp(rec.flame_light / rec.flame_light_duration, 0.f, 1.f);
+      out.push_back(light);
+    }
     if (rec.lamps.empty())
       continue;
     Object *chassis = car(part);
@@ -3965,7 +4033,8 @@ struct DriveRefresh {
 // The OpenSLRR sounds the patch's sound.rpk adds under "vehicles", next to
 // the stock engine sounds (scripts/build_patch_rpks.py, #526).
 constexpr uint32_t kSoundWhineAcc = 0x2c, kSoundWhineDec = 0x2d, kSoundGrind = 0x2e,
-                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x32
+                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x36
+constexpr uint32_t kSoundBackfires = 7;
 // The WAV a sound.rpk entry names (empty without the entry, as with the
 // stock sound.rpk, or without its file).
 std::string sound_rpk_wav(uint32_t local) {
@@ -4166,6 +4235,21 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
                                               : std::max(50.0, 1.6 * peak * rec.clutch_grip);
     drive.driveline_stiffness = stiffness > 0 ? stiffness : 10000.0;
     drive.driveline_damping = damping > 0 ? std::clamp(damping, .02f, 2.f) : .2;
+    // Backfire proneness (#528): 1 for a stock engine; a turbo adds 2 (its
+    // exhaust runs rich and hot), a supercharger 0.7, a specific output past
+    // 55 kW per litre up to 2 more (at 125), a nitrous kit 0.5; at most 5.
+    {
+      double power = 0;
+      for (double r = drive.idle; r <= drive.limit; r += 250)
+        power = std::max(power, drive.torque(r) * r * (2 * std::numbers::pi / 60));
+      const double litres = comp(dyno, "Displacement") * 1000.0;
+      float tune = 1;
+      if (comp(dyno, "P_turbo_max") > 0) tune += comp(dyno, "charger_type") >= 1 ? .7f : 2.f;
+      if (litres > .3)
+        tune += static_cast<float>(std::clamp((power / 1000 / litres - 55) / 35, 0.0, 2.0));
+      if (nitro_capacity(chassis) > 0) tune += .5f;
+      rec.backfire_tune = std::min(tune, 5.f);
+    }
     // The gearbox (#526): DynoData.gearbox_type (1 synchromesh, 2 dog H,
     // 3 sequential) with its shift times, ignition cut, auto-blip and
     // straight-cut gears when a part sets it; otherwise the stock box's
@@ -4437,16 +4521,7 @@ void update_engine_audio(Record &rec, bool active) {
     if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f * engine_volume);
   }
   rec.grinds_heard = dyn.shift_grinds;
-  // A flat shift's ignition cut bangs in the exhaust: one of sound.rpk's
-  // three backfires, at full volume and heard further than the engine (a
-  // bang carries: full gain to 15 m).
-  if (dyn.ignition_cuts != rec.backfires_heard && active) {
-    const auto path = sound_rpk_wav(kSoundBackfire + (rec.nitro_random >> 16) % 3);
-    if (!path.empty())
-      host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), 1.f,
-                       engine_volume);
-  }
-  rec.backfires_heard = dyn.ignition_cuts;
+  // The ignition cut's bang is a backfire (update_backfires, #528).
   double input_rpm = 0;
   if (rec.straight_cut && active && dyn.gear != 0) {
     double spin = 0, weights = 0;
@@ -4519,6 +4594,188 @@ void update_engine_audio(Record &rec, bool active) {
       }
     }
   }
+}
+
+// Exhaust backfires (#528). Unburnt fuel reaching the hot exhaust burns
+// there with a bang: on each ignition-cut shift, when the throttle is
+// snapped shut at high rpm, now and then on the overrun while the exhaust is
+// hot, and on the rev limiter. Every engine can pop; a tuned one (turbo,
+// high specific output, nitrous: backfire_tune) pops far more. Each pop
+// plays one of sound.rpk's backfires, throws a flame from the exhaust
+// outlets and flashes their light (part_car_lights).
+uint16_t flame_cloud() {
+  // The patch's particles.rpk backfire cloud (#528): its cfg gives the
+  // embers, its texture the jets' flame atlas.
+  return index ? surface_backfire_cloud(*index) : uint16_t(0xffff);
+}
+
+struct FlameEmitter {
+  physics::Vec3 position, direction;
+  // The part and the child's pose, to follow the outlet while a jet burns.
+  Object *part = nullptr;
+  PartMatrix pose{};
+};
+// An outlet's position and flame direction now, in script world space: the
+// child's z axis, pointing away from the car centre and never above 0.05
+// upward (the stock NOS flame children are tilted about 15 deg, which threw
+// the backfire up; the hot gas rises by itself).
+bool outlet_pose(Object *part, const PartMatrix &l, const physics::Vec3 &centre,
+                 physics::Vec3 &p, physics::Vec3 &d) {
+  float m[16];
+  if (!part || !scene_instances_render_matrix(part, m)) return false;
+  double pw[3], dw[3];
+  for (int i = 0; i < 3; ++i) {
+    pw[i] = m[i] * l[12] + m[4 + i] * l[13] + m[8 + i] * l[14] + m[12 + i];
+    dw[i] = m[i] * l[8] + m[4 + i] * l[9] + m[8 + i] * l[10];
+  }
+  p = {pw[0], pw[1], pw[2]};
+  d = {dw[0], dw[1], dw[2]};
+  if (!p.finite() || !d.finite() || d.length() < 1e-6) return false;
+  d = d.normalized();
+  if ((p - centre).dot(d) < 0) d = d * -1.0;
+  d.y = std::min(d.y, .05);
+  d = d.normalized();
+  return true;
+}
+// The exhaust outlets: the cfg render children of the car's parts with
+// `mask` (512 engine backfires, 1024 ignition cut), else those with the NOS
+// flame (256), in script world space from the parts' drawn matrices. The
+// flame leaves along the child's z axis, pointing away from the car.
+std::vector<FlameEmitter> flame_emitters(Record &rec, uint32_t mask) {
+  std::vector<FlameEmitter> own, nitro;
+  const auto centre = rec.dynamics.body.position;
+  for (const auto &item : part_installed_tree(rec.state.object)) {
+    const auto *part = record(item.object);
+    if (!part) continue;
+    for (const auto &r : part->config->renders) {
+      if (!(r.flags & (mask | 256u))) continue;
+      FlameEmitter e;
+      e.part = item.object;
+      e.pose = part_pose_matrix(r.pose);
+      if (!outlet_pose(e.part, e.pose, centre, e.position, e.direction)) continue;
+      ((r.flags & mask) ? own : nitro).push_back(e);
+    }
+  }
+  return own.empty() ? nitro : own;
+}
+
+std::mt19937 &backfire_random() {
+  static std::mt19937 rng(0x528u);
+  return rng;
+}
+float backfire_unit() {
+  return std::uniform_real_distribution<float>(0.f, 1.f)(backfire_random());
+}
+
+// One bang of `strength` (about 0.3 a crackle, 1 a hard lift-off, 1.25 an
+// ignition cut) at the outlets of `mask`.
+void backfire_pop(Record &rec, float strength, uint32_t mask) {
+  const auto &dyn = rec.dynamics;
+  const auto path = sound_rpk_wav(kSoundBackfire + backfire_random()() % kSoundBackfires);
+  if (!path.empty()) {
+    const float volume = std::clamp(.35f + .55f * strength, 0.f, 1.f) * host_sfx_engine_volume();
+    const float pitch = std::clamp(1.18f - .2f * strength + .12f * (backfire_unit() - .5f), .8f, 1.3f);
+    host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), pitch,
+                     volume);
+  }
+  const auto outlets = flame_emitters(rec, mask);
+  const uint16_t cloud = flame_cloud();
+  if (outlets.empty() || cloud == 0xffff) return;
+  if (!rec.flames.ready()) rec.flames.init(cloud);
+  physics::Vec3 centre{};
+  for (const auto &outlet : outlets) {
+    centre = centre + outlet.position;
+    // A jet of fire out of the pipe, of random length: most are tongues of
+    // 0.25 to 0.9 m times the strength, a quarter short round puffs. Half
+    // the time a second, shorter tongue follows 30-80 ms later. Elias found
+    // the first ones too thin and too long.
+    const int jets = backfire_unit() < .5f ? 2 : 1;
+    for (int j = 0; j < jets; ++j) {
+      Record::FlameJet jet;
+      jet.part = outlet.part;
+      jet.pose = outlet.pose;
+      jet.strength = strength;
+      jet.seed = backfire_unit();
+      const bool puff = backfire_unit() < .25f;
+      const float reach = puff ? .16f + .14f * backfire_unit()
+                               : (.25f + .65f * backfire_unit()) * std::min(strength, 1.2f);
+      jet.length = j ? reach * (.45f + .3f * backfire_unit()) : reach;
+      jet.width = puff ? .16f + .07f * backfire_unit() : .1f + .08f * std::min(strength, 1.2f);
+      jet.life = .07f + .09f * backfire_unit();
+      jet.age = j ? -(.03f + .05f * backfire_unit()) : 0.f;
+      rec.flame_jets.push_back(jet);
+    }
+    // Embers: a few burning bits thrown out of the pipe.
+    const int count = static_cast<int>(2 + 6 * strength);
+    for (int n = 0; n < count; ++n) {
+      const double speed = 6 + 10 * strength * backfire_unit();
+      const physics::Vec3 v = dyn.body.velocity + outlet.direction * speed;
+      const physics::Vec3 at = outlet.position + outlet.direction * (.06 * backfire_unit());
+      ParticleSpawn spawn;
+      spawn.position = {float(at.x), float(at.y), float(at.z)};
+      spawn.velocity = {float(v.x), float(v.y), float(v.z)};
+      spawn.ground_normal = {0, 0, 0};  // flames do not settle on the road
+      rec.flames.emit(spawn);
+    }
+  }
+  centre = centre * (1.0 / outlets.size());
+  rec.flame_light_duration = rec.flame_light = .05f + .07f * strength;
+  rec.flame_light_strength = std::max(rec.flame_light_strength * (rec.flame_light > 0), strength);
+  rec.flame_light_position = {float(centre.x), float(centre.y), float(centre.z)};
+}
+
+void update_backfires(Record &rec, bool active, double dt) {
+  auto &dyn = rec.dynamics;
+  const double rpm = dyn.engine_omega * 9.54929658551372;
+  const double limit = std::max(1000.0, dyn.drive.limit);
+  const float throttle = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
+  const float tune = rec.backfire_tune;
+  // The exhaust heats under load in a second and cools in a few.
+  const float load =
+      active ? throttle * static_cast<float>(std::clamp(rpm / limit, 0.0, 1.0)) : 0.f;
+  rec.exhaust_heat += (load - rec.exhaust_heat) *
+                      static_cast<float>(-std::expm1(-dt / (load > rec.exhaust_heat ? .8 : 2.5)));
+  // Every ignition-cut shift bangs.
+  if (dyn.ignition_cuts != rec.backfires_heard && active) backfire_pop(rec, 1.25f, 1024u);
+  rec.backfires_heard = dyn.ignition_cuts;
+  if (active && dyn.engine_running) {
+    rec.throttle_open_age = throttle > .5f ? 0.f : rec.throttle_open_age + static_cast<float>(dt);
+    const bool high = rpm > .55 * limit;
+    // Snapped shut at high rpm: 7 % of the lifts on a stock engine, about
+    // a third on a tuned one, sometimes a short volley.
+    if (throttle < .12f && rec.throttle_open_age < .25f && high && !rec.lift_seen) {
+      rec.lift_seen = true;
+      if (backfire_unit() < std::clamp(.07f * tune, 0.f, .65f)) {
+        backfire_pop(rec, .7f + .3f * backfire_unit(), 512u);
+        const int extra = backfire_unit() < .1f * tune ? 1 + static_cast<int>(backfire_unit() * 2) : 0;
+        for (int i = 0; i < extra; ++i)
+          rec.pending_pops.push_back({.06f + .2f * backfire_unit(), .35f + .4f * backfire_unit()});
+      }
+    }
+    if (throttle > .3f) rec.lift_seen = false;
+    // Crackle on the overrun while the exhaust is hot, and on the limiter.
+    double hazard = 0;
+    if (throttle < .05f && rpm > .45 * limit && rec.exhaust_heat > .25f)
+      hazard += .15 * tune * rec.exhaust_heat;
+    if (throttle > .5f && dyn.engine_limit_fraction() < .95) hazard += .4 * tune;
+    if (backfire_unit() < hazard * dt) backfire_pop(rec, .3f + .4f * backfire_unit(), 512u);
+  } else {
+    rec.lift_seen = false;
+  }
+  for (size_t i = 0; i < rec.pending_pops.size();) {
+    auto &[delay, strength] = rec.pending_pops[i];
+    delay -= static_cast<float>(dt);
+    if (delay <= 0) {
+      if (active) backfire_pop(rec, strength, 512u);
+      rec.pending_pops.erase(rec.pending_pops.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  for (auto &jet : rec.flame_jets) jet.age += static_cast<float>(dt);
+  std::erase_if(rec.flame_jets, [](const Record::FlameJet &jet) { return jet.age >= jet.life; });
+  rec.flame_light = std::max(0.f, rec.flame_light - static_cast<float>(dt));
+  if (rec.flame_light <= 0) rec.flame_light_strength = 0;
 }
 
 // Tyre slide and collision sounds, after SLRR_rev 4ca11c2 vehicle-audio.ts.
@@ -9076,6 +9333,8 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
     for (auto &[key, rec] : records) {
       if (rec.config->native_kind == "car") {
         update_engine_audio(rec, rec.engine_running);
+        if (!rec.native_vehicle && rec.physics_released && !rec.state.parent)
+          update_backfires(rec, rec.engine_running, frame_seconds);
         // Native traffic: marks and smoke (#454) within 60 m of the camera, a
         // dozen cars at most (it rarely slides), and a slide loop as above.
         const bool tyres = !rec.native_vehicle && rec.physics_released && !rec.state.parent;

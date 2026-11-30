@@ -4,6 +4,22 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 **Options** (main menu and in-game menu) opens a full-screen screen built on `java.render.osdx` ([docs/ui/osd-v2.md](../docs/ui/osd-v2.md)): Video, Graphics, Sound, Controls (live axis meters, gamma, dead zones, steering speed sensitivity, force feedback), Devices (connected controllers, battery, rumble test, axis calibration) and Game tabs, an info panel that explains the setting under the pointer, and a notification when a preset is applied. Key redefinition, axes and the control files open the classic pages. The classic pages below are still in `OptionsDialog`. The **Video Options** menu applies the resolution and the Enhanced settings in game. A **Preset** choice (Low, Medium, High, Ultra) sets them all at once; changing one setting afterwards shows Custom. **Advanced** opens a second page: VSync, prop detail, fog, car lights, headlight shadows, street lamps, view distance (500–3,000 m, 3 km by default), the number of street lamps that cast shadows and the tyre smoke density (0–400 % of the default, also in **Graphics → World**). **Advanced Game Options** has the pedestrian density slider again (0.5–1.5; an old saved value below 0.5 returns to 1.5). The scenery shadow map and the vehicle shadow map each use a resolution of 2048 × 2048. **Ctrl+F12 → Renderer** also sets how many reflection faces are computed per frame.
 
+## Exhaust backfires and flames (#528)
+
+Copy `particles.rpk` (it replaces the stock one) and `particles`: the
+patched `particles.rpk` adds the backfire cloud and its flame texture
+(`particles/textures/particle_clouds/backfire_flames.png`, made from Kenney's
+Particle Pack, CC0, www.kenney.nl) and
+`particles/scripts/particle_clouds/backfire.cfg`. The patched `sound.rpk`
+carries seven backfires (`sound/wav/engine/backfire_1.wav` to `backfire_7.wav`). Cars now
+backfire: on every ignition-cut shift, when the throttle is snapped shut at
+high rpm, on the overrun while the exhaust is hot, and on the limiter.
+Tuned engines (turbo, supercharger, high output, nitrous) pop much more.
+Each bang throws a flame that lights its surroundings, from the exhausts
+that carry the NOS flame. A mod part can place its own emitters with
+`render` children flagged `512` (engine backfires) or `1024` (ignition cut);
+those children draw nothing.
+
 ## Race gearboxes and shifting (#526)
 
 Copy `parts`, `sound` and `sound.rpk` (it replaces the stock one): the patched `DynoData.class` adds the fields a
