@@ -13,7 +13,8 @@ Usage:
   every car mesh, with a generated texture atlas (textures/opsl_radiator.dds:
   the fins, black plastic or aluminium tanks, rubber or silicone hoses): a
   finned core, two end tanks and two hoses;
-  the performance one is an aluminium core twice as thick, wider and taller;
+  the performance one is an aluminium core twice as thick; both sized and
+  placed from the car's front bay (hood underside, bumper, body floor);
 - the parts' CFG (on the chassis' radiator slot, added to the Focer, which
   has none) and Java classes (`<Pack>_opsl_radiator`, `..._perf_radiator`,
   extending Radiator with their `cooling`, kW/K at 100 km/h of airflow);
@@ -216,11 +217,144 @@ public class {cls} extends Radiator
 """
 
 
+def scx_points(path):
+    """Vertex positions of an SCX v4 mesh, in metres."""
+    b = open(path, "rb").read()
+    out = []
+    for i in range(struct.unpack_from("<I", b, 8)[0]):
+        t, o = struct.unpack_from("<II", b, 12 + 8 * i)
+        if t != 4:
+            continue
+        size, count = struct.unpack_from("<II", b, o + 4)
+        if count:
+            stride = (size - 16) // count
+            out += [tuple(c / 100 for c in struct.unpack_from("<3f", b, o + 16 + stride * k))
+                    for k in range(count)]
+    return out
+
+
+def cfg_slots(text):
+    out = {}
+    for m in re.finditer(r"^slot\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\d+)", text, re.M):
+        out.setdefault(int(m.group(4)), tuple(float(m.group(k)) for k in (1, 2, 3)))
+    return out
+
+
+def rpk_sources(path):
+    """Resource id -> the file its payload's `sourcefile` names."""
+    b = open(path, "rb").read()
+    dep_a, dep_b = struct.unpack_from("<II", b, 8)
+    th = 16 + 64 * (dep_a + dep_b)
+    _, count, _, _ = struct.unpack_from("<IIII", b, th)
+    off, out = th + 16, {}
+    for _ in range(count):
+        sup, tid, ty, fl, _, o, sz, al = struct.unpack_from("<IIBBfIIB", b, off)
+        m = re.search(rb"sourcefile\s+(\S+)", b[o:o + sz])
+        if m:
+            out[tid & 0xFFFF] = m.group(1).decode("latin1").replace(BS, os.sep)
+        off += 23 + al + (48 if fl & 1 else 0)
+    return out
+
+
+def bay(game, patch, pack, data, slot):
+    """The room in front of the engine around the radiator slot, over every
+    model's chassis and every hood, bumper and headlight variant (chassis
+    metres): the hood's underside above it, the bumper's lowest edge below,
+    the bumper's rearmost point ahead and the headlights' inner edge."""
+    sources = rpk_sources(os.path.join(game, "cars", "racers", pack + ".rpk"))
+    scripts = os.path.join(game, "cars", "racers", data, "scripts")
+    mains = [os.path.join(patch, "cars", "racers", data, "scripts", f)
+             for f in sorted(os.listdir(os.path.join(patch, "cars", "racers", data, "scripts")))
+             if f.startswith("_main_") and f.endswith(".cfg")]
+    mains = mains or [os.path.join(scripts, f) for f in sorted(os.listdir(scripts))
+                      if f.startswith("_main_") and f.endswith(".cfg")]
+
+    def placed(chassis, pattern):
+        for cfg in sorted(os.listdir(scripts)):
+            if not re.fullmatch(pattern, cfg):
+                continue
+            text = open(os.path.join(scripts, cfg), encoding="latin1").read()
+            own = cfg_slots(text)
+            m = re.search(r"^mesh\s+0x([0-9A-Fa-f]+)", text, re.M)
+            if not own or not m or int(m.group(1), 16) not in sources:
+                continue
+            sid = next(iter(own))
+            if sid not in chassis:
+                continue
+            off = [chassis[sid][k] - own[sid][k] for k in range(3)]
+            yield [(x + off[0], y + off[1], z + off[2])
+                   for x, y, z in scx_points(os.path.join(game, sources[int(m.group(1), 16)]))]
+
+    tops, bottoms, backs, inner, floors, at = [], [], [], [], [], None
+    for main in mains:
+        main_text = open(main, encoding="latin1").read()
+        chassis = cfg_slots(main_text)
+        _, ry, rz = at = chassis[slot]
+        m = re.search(r"^mesh\s+0x([0-9A-Fa-f]+)", main_text, re.M)
+        if m and int(m.group(1), 16) in sources:
+            floor = [y for x, y, z in scx_points(os.path.join(game, sources[int(m.group(1), 16)]))
+                     if abs(x) < 0.3 and rz - 0.1 <= z <= rz + 0.2]
+            if floor:
+                floors.append(min(floor))
+        for pts in placed(chassis, r"hood(_\d+)?\.cfg"):
+            near = [y for x, y, z in pts if abs(x) < 0.3 and rz - 0.08 <= z <= rz + 0.15]
+            if near:
+                tops.append(min(near))
+        for pts in placed(chassis, r"F_bumper(_\d+)?\.cfg"):
+            centre = [(y, z) for x, y, z in pts if abs(x) < 0.3]
+            if centre:
+                bottoms.append(min(y for y, z in centre))
+                backs.append(max(z for y, z in centre))
+        for pts in placed(chassis, r"L_headlights(_\d+)?\.cfg"):
+            inner.append(-max(x for x, y, z in pts))
+    _, ry, rz = at
+    # The bottom: the bumper's lower edge, at most 10 cm under the body
+    # shell's front floor (the GT III's hung under the car with its bumper
+    # off), and down to 20 cm under the slot even past a high bumper edge
+    # (the MC's own radiator reaches 0.37 m under its bumper's 0.26).
+    bottom = min(max(bottoms) + 0.03, ry - 0.20) if bottoms else ry - 0.25
+    if floors:
+        bottom = max(bottom, min(floors) - 0.10)
+    return (ry, rz, min(tops) - 0.03 if tops else ry + 0.10, bottom,
+            max(backs) if backs else None, min(inner) if inner else 1.0)
+
+
+def fit(game, patch, pack, data, slot, width, height):
+    """Core width and height and the mesh offset from the slot: the radiator
+    as tall as the bay lets it (up to the pack's size), its top under the
+    hood, its face behind the bumper (#553: the slot alone put it through
+    the grille on the GT III, above the bumper on the Nonus)."""
+    ry, rz, top, bottom, back, inner = bay(game, patch, pack, data, slot)
+    outer = min(height + 0.03, top - bottom)
+    core_w = min(width, 2 * inner + 0.10 - 0.09)
+    dy = top - outer / 2 - ry
+    print(f"{pack}: bay {bottom:.3f}..{top:.3f}, core {core_w:.2f} x {outer - 0.03:.2f} m, "
+          f"centre {ry + dy:.3f} (slot {ry:.3f})")
+    return core_w, outer - 0.03, dy, rz, back
+
+
 def parts_phase(game, patch):
     rows = []
     template = os.path.join(game, TEMPLATE)
     for pack, (data, models, slot, new_slot, (width, height), ps, engine, race) in PACKS.items():
         base = os.path.join("cars", "racers", data)
+        if new_slot:  # the Focer's chassis has no radiator slot
+            x, y, z = new_slot
+            for cfg in sorted(os.listdir(os.path.join(patch, base, "scripts"))):
+                if not cfg.startswith("_main_") or not cfg.endswith(".cfg"):
+                    continue
+                p = os.path.join(patch, base, "scripts", cfg)
+                text = open(p, encoding="latin1", newline="").read()
+                nl = "\r\n" if "\r\n" in text else "\n"
+                text = re.sub(r"[^\n]*\(OpenSLRR #553\)[^\n]*\n", "", text)
+                if "; radiator" in text:
+                    continue
+                line = f"slot\t\t{x:.3f} {y:.3f} {z:.3f}\t0.000 0.000 0.000\t{slot}\t; radiator (OpenSLRR #553)"
+                # Before the bumper's slot: a slot's attach/compatible lines
+                # follow it, and the bumper lost its own when this came after.
+                text = re.sub(r"(slot[^\n]*; F_bumper[^\n]*\n)", lambda m: line + nl + m.group(1), text, count=1)
+                open(p, "w", encoding="latin1", newline="").write(text)
+        core_w, core_h, dy, rz, back = fit(game, patch, pack, data, slot, width, height)
         tex_rel = f"cars{BS}racers{BS}{data}{BS}textures{BS}opsl_radiator.dds"
         os.makedirs(os.path.join(patch, base, "textures"), exist_ok=True)
         write_dds(os.path.join(patch, base, "textures", "opsl_radiator.dds"), texture_pixels())
@@ -230,9 +364,12 @@ def parts_phase(game, patch):
                     "MC": "MC", "Baiern": "Baiern CoupeSport", "Einvagen": "Einvagen"}[pack]
         for kind in ("stock", "perf"):
             perf = kind == "perf"
-            w, h = (width * 1.06, height * 1.10) if perf else (width, height)
+            thickness = 0.064 if perf else 0.032
             mesh_name = "opsl_radiator_perf" if perf else "opsl_radiator"
-            verts, tris = radiator_mesh(w, h, 0.064 if perf else 0.032, perf)
+            verts, tris = radiator_mesh(core_w, core_h, thickness, perf)
+            # Face 1 cm behind the bumper's rearmost point.
+            dz = max(0.0, back + 0.01 - (rz - thickness / 2 - 0.01)) if back is not None else 0.0
+            verts = [(x, y + dy, z + dz, *rest) for (x, y, z, *rest) in verts]
             mesh_rel = f"cars{BS}racers{BS}{data}{BS}meshes{BS}{mesh_name}.scx"
             write_scx(os.path.join(patch, base, "meshes", mesh_name + ".scx"), template, verts, tris)
             a = f"opsl_{kind}_rad"
@@ -265,19 +402,6 @@ def parts_phase(game, patch):
             rows.append([f"cars\\racers\\{pack}.rpk", PARTS, 8, 0, a,
                          f"script cars{BS}racers{BS}{data}{BS}scripts{BS}{cls}.class\r\n"
                          f"native part cars{BS}racers{BS}{data}{BS}scripts{BS}{cfg_name}.cfg\r\n"])
-        if new_slot:  # the Focer's chassis has no radiator slot
-            x, y, z = new_slot
-            for cfg in sorted(os.listdir(os.path.join(patch, base, "scripts"))):
-                if not cfg.startswith("_main_") or not cfg.endswith(".cfg"):
-                    continue
-                p = os.path.join(patch, base, "scripts", cfg)
-                text = open(p, encoding="latin1", newline="").read()
-                if "; radiator" in text:
-                    continue
-                nl = "\r\n" if "\r\n" in text else "\n"
-                line = f"slot\t\t{x:.3f} {y:.3f} {z:.3f}\t0.000 0.000 0.000\t{slot}\t; radiator (OpenSLRR #553)"
-                text = re.sub(r"(slot[^\n]*; F_bumper[^\n]*\n)", lambda m: m.group(1) + line + nl, text, count=1)
-                open(p, "w", encoding="latin1", newline="").write(text)
     with open(LIST, "w", newline="\n") as f:
         f.write("# OpenSLRR #553 (gen_radiators.py): pack, super, typeof, flags, alias, text\n")
         for r in rows:
