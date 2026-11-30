@@ -48,6 +48,7 @@
 #include <memory>
 #include <random>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -191,6 +192,16 @@ struct Record {
   bool ignition = false, ignition_down = false, engine_auto = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
+  // The gearbox (#526): the stock box's type (stock_gearbox), the box's
+  // straight-cut gears (their whine), the whine loop and the grinds already
+  // heard.
+  const struct StockGearbox *stock_box = nullptr;
+  bool straight_cut = false;
+  // The `gearbox` command's box, replacing the part's while set.
+  std::optional<physics::Gearbox> box_override;
+  bool box_override_straight = false;
+  int whine_voice = 0, whine_dec_voice = 0;
+  unsigned grinds_heard = 0, backfires_heard = 0;
   // The corners' parked spring lengths at the scripts' rates (#512,
   // apply_wheel_rates); 0 until the car is parked.
   std::array<float, 4> rate_parked{};
@@ -1055,6 +1066,10 @@ void release_side(Record &rec) {
   rec.nitro_voice = 0;
   host_sfx_stop(rec.starter_voice);
   rec.starter_voice = 0;
+  host_sfx_stop(rec.whine_voice);
+  rec.whine_voice = 0;
+  host_sfx_stop(rec.whine_dec_voice);
+  rec.whine_dec_voice = 0;
   for (auto &voice : rec.traffic_voice) {
     host_sfx_stop(voice);
     voice = 0;
@@ -2393,6 +2408,34 @@ bool part_command(Object *part, const std::string &command) {
     rec->starter_command = index == 2 || index == 3 ? 3.0 : 0.0;
     return true;
   }
+  if (verb == "gearbox") {
+    // Gearbox (#526): "synchro", "dog" or "sequential", then any of "cut"
+    // (ignition cut), "blip" (auto-blip) and "straight" (straight-cut
+    // whine); "part" gives the car back its part's box.
+    auto* rec = record(as_part(part));
+    std::string type;
+    if (!rec || !(input >> type)) return false;
+    if (type == "part") {
+      rec->box_override.reset();
+      return true;
+    }
+    using T = physics::Gearbox::Type;
+    physics::Gearbox box;
+    if (type == "synchro") box.type = T::Synchro;
+    else if (type == "dog") box.type = T::Dog;
+    else if (type == "sequential") box.type = T::Sequential;
+    else return false;
+    bool straight = false;
+    for (std::string flag; input >> flag;) {
+      if (flag == "cut") box.ignition_cut = true;
+      else if (flag == "blip") box.auto_blip = true;
+      else if (flag == "straight") straight = true;
+      else return false;
+    }
+    rec->box_override = box;
+    rec->box_override_straight = straight;
+    return true;
+  }
   if (verb == "damage_multiplier") {
     auto* rec = record(as_part(part));
     float value;
@@ -3042,10 +3085,35 @@ const StockDiff *stock_diff(const std::string &class_name) {
   return nullptr;
 }
 
+// Stock gearboxes (#526). Every stock box is a synchromesh box but the race
+// ones: the RaceMan6's straight-cut gears (its description) make a dog H
+// box, the Emer GT2 a sequential with ignition cut and auto-blip (a GT
+// car's), the Faktun Group Tran6 (the Enula WR SuperTurizmo's) a rally
+// sequential with ignition cut. Typical figures, not data from the game.
+struct StockGearbox {
+  const char *transmission;
+  physics::Gearbox gearbox;
+  bool straight_cut = false;
+};
+const StockGearbox *stock_gearbox(const std::string &class_name) {
+  using T = physics::Gearbox::Type;
+  static const StockGearbox table[] = {
+      {"Baiern_Devils_RaceMan6_transmission", {T::Dog, 0, 0, false, false}, true},
+      {"Emer_MotorSport_GT2_transmission", {T::Sequential, 0, 0, true, true}, true},
+      {"Faktun_Group_Tran6_transmission", {T::Sequential, 0, 0, true, false}, true},
+  };
+  const auto dot = class_name.rfind('.');
+  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  for (const auto &entry : table)
+    if (name == entry.transmission) return &entry;
+  return nullptr;
+}
+
 void dynamics_wheels(Record &rec) {
   // The stock transmission and centre extension (#506), for their
   // differentials; parts only change while the car is parked.
   rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+  rec.stock_box = nullptr;
   rec.clutch_grip = 1;
   if (runtime && rec.state.object) {
     float clutch = 1, flywheel = 1;
@@ -3064,9 +3132,12 @@ void dynamics_wheels(Record &rec) {
     rec.clutch_grip = std::clamp(clutch * flywheel, .2f, 5.f);
   }
   if (runtime && rec.state.object)
-    for (const auto &installed : part_installed_tree(rec.state.object))
+    for (const auto &installed : part_installed_tree(rec.state.object)) {
       if (const auto *spec = stock_diff(installed.object->class_name))
         (spec->has_center ? rec.stock_center_diff : rec.stock_axle_diff) = spec;
+      if (const auto *box = stock_gearbox(installed.object->class_name))
+        rec.stock_box = box;
+    }
   for (size_t i = 0; i < 4; ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     const auto &live = rec.wheels[i];
@@ -3891,14 +3962,29 @@ struct DriveRefresh {
   bool autonomous = false, controls = false;
   float ai_steer = 0;
 };
-// The ignition key turned (#504): sound/wav/engine/ignition_key.wav,
-// shipped with the patch; a mod can replace the file.
+// The OpenSLRR sounds the patch's sound.rpk adds under "vehicles", next to
+// the stock engine sounds (scripts/build_patch_rpks.py, #526).
+constexpr uint32_t kSoundWhineAcc = 0x2c, kSoundWhineDec = 0x2d, kSoundGrind = 0x2e,
+                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x32
+// The WAV a sound.rpk entry names (empty without the entry, as with the
+// stock sound.rpk, or without its file).
+std::string sound_rpk_wav(uint32_t local) {
+  static std::unordered_map<uint32_t, std::string> cache;
+  auto [it, fresh] = cache.try_emplace(local);
+  if (fresh && index) {
+    auto path =
+        index->payload_prop(RpkIndex::make_full_id(index->open_lib("sound.rpk"), local), "sourcefile");
+    std::replace(path.begin(), path.end(), '\\', '/');
+    const auto full = std::filesystem::path(index->game_root()) / path;
+    std::error_code error;
+    if (!path.empty() && std::filesystem::exists(full, error)) it->second = full.string();
+  }
+  return it->second;
+}
+// The ignition key turned (#504): sound.rpk's ignition_key.
 void play_ignition_key() {
-  if (!index) return;
-  const auto path = std::filesystem::path(index->game_root()) / "sound" / "wav" / "engine" /
-                    "ignition_key.wav";
-  std::error_code error;
-  if (std::filesystem::exists(path, error)) host_sfx_play_file(path.string());
+  const auto path = sound_rpk_wav(kSoundIgnitionKey);
+  if (!path.empty()) host_sfx_play_file(path);
 }
 
 DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
@@ -4080,6 +4166,28 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
                                               : std::max(50.0, 1.6 * peak * rec.clutch_grip);
     drive.driveline_stiffness = stiffness > 0 ? stiffness : 10000.0;
     drive.driveline_damping = damping > 0 ? std::clamp(damping, .02f, 2.f) : .2;
+    // The gearbox (#526): DynoData.gearbox_type (1 synchromesh, 2 dog H,
+    // 3 sequential) with its shift times, ignition cut, auto-blip and
+    // straight-cut gears when a part sets it; otherwise the stock box's
+    // (stock_gearbox), a synchromesh box for every other.
+    const float type = comp(dyno, "gearbox_type");
+    if (type >= 1 && type < 4) {
+      using T = physics::Gearbox::Type;
+      auto &box = drive.gearbox;
+      box.type = type >= 3 ? T::Sequential : type >= 2 ? T::Dog : T::Synchro;
+      box.upshift_time = std::max(0.f, comp(dyno, "upshift_time"));
+      box.downshift_time = std::max(0.f, comp(dyno, "downshift_time"));
+      box.ignition_cut = comp(dyno, "ignition_cut") > 0;
+      box.auto_blip = comp(dyno, "auto_blip") > 0;
+      rec.straight_cut = comp(dyno, "straight_cut") > 0;
+    } else {
+      drive.gearbox = rec.stock_box ? rec.stock_box->gearbox : physics::Gearbox{};
+      rec.straight_cut = rec.stock_box && rec.stock_box->straight_cut;
+    }
+    if (rec.box_override) {
+      drive.gearbox = *rec.box_override;
+      rec.straight_cut = rec.box_override_straight;
+    }
     rec.nitro_input = std::isfinite(in.drive_nitro) ? std::clamp(in.drive_nitro, 0.f, 1.f) : 0.f;
     rec.nitro_requested = controlled && controls && rec.nitro_input > .1f && rec.physics_released;
   } else {
@@ -4276,6 +4384,8 @@ HostSfxPlace engine_place(const Record &rec) {
 }
 
 void update_engine_audio(Record &rec, bool active) {
+  // The Options ENGINE volume scales every sound below (#526).
+  const float engine_volume = host_sfx_engine_volume();
   // MWM 452103: one trigger per press, not an injection loop. Holding an
   // empty kit through a refill is not a new press.
   const bool nitro_down = active && rec.nitro_requested &&
@@ -4286,7 +4396,8 @@ void update_engine_audio(Record &rec, bool active) {
       std::replace(path.begin(), path.end(), '\\', '/');
       host_sfx_stop(rec.nitro_voice);
       rec.nitro_voice = host_sfx_play_at(
-          (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), rec.nitro_pitch);
+          (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), rec.nitro_pitch,
+          engine_volume);
     }
   }
   rec.nitro_sound_down = nitro_down;
@@ -4304,17 +4415,69 @@ void update_engine_audio(Record &rec, bool active) {
         path = index->payload_prop(static_cast<uint32_t>(rec.starter_sfx), "sourcefile");      if (!path.empty()) {
         std::replace(path.begin(), path.end(), '\\', '/');
         rec.starter_voice = host_sfx_play_at(
-            (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), pitch, 1.f,
-            true);
+            (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), pitch,
+            engine_volume, true);
       }
     } else {
-      host_sfx_update_loop(rec.starter_voice, pitch, 1.f);
+      host_sfx_update_loop(rec.starter_voice, pitch, engine_volume);
       host_sfx_set_place(rec.starter_voice, engine_place(rec));
     }
   } else if (rec.starter_voice) {
     host_sfx_stop(rec.starter_voice);
     rec.starter_voice = 0;
   }
+  // The gearbox (#526): a grind for each shift the box refused (sound.rpk's
+  // gear_grind), and straight-cut gears whine while a gear is in: the
+  // gear_whine_acc loop under power, gear_whine_dec on the overrun, mixed by
+  // the throttle and pitched on the input shaft's speed (their mesh tones,
+  // about 1.3 kHz, at 4400 rpm).
+  const auto &dyn = rec.dynamics;
+  if (dyn.shift_grinds != rec.grinds_heard && active) {
+    const auto path = sound_rpk_wav(kSoundGrind);
+    if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f * engine_volume);
+  }
+  rec.grinds_heard = dyn.shift_grinds;
+  // A flat shift's ignition cut bangs in the exhaust: one of sound.rpk's
+  // three backfires, at full volume and heard further than the engine (a
+  // bang carries: full gain to 15 m).
+  if (dyn.ignition_cuts != rec.backfires_heard && active) {
+    const auto path = sound_rpk_wav(kSoundBackfire + (rec.nitro_random >> 16) % 3);
+    if (!path.empty())
+      host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), 1.f,
+                       engine_volume);
+  }
+  rec.backfires_heard = dyn.ignition_cuts;
+  double input_rpm = 0;
+  if (rec.straight_cut && active && dyn.gear != 0) {
+    double spin = 0, weights = 0;
+    for (size_t i = 0; i < 4; ++i)
+      if (dyn.wheels[i].enabled && dyn.drive.wheels[i].weight > 0) {
+        spin += dyn.drive.wheels[i].weight * dyn.state[i].spin;
+        weights += dyn.drive.wheels[i].weight;
+      }
+    if (weights > 0)
+      input_rpm = std::abs(spin / weights * dyn.drive.ratios[dyn.gear]) * 9.54929658551372;
+  }
+  const float pitch = std::clamp(static_cast<float>(input_rpm / 4400), .2f, 3.f);
+  const float load = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
+  const float speed_gain =
+      std::clamp(static_cast<float>(input_rpm / 1500), 0.f, 1.f) * engine_volume;
+  const auto whine = [&](int &voice, uint32_t sound, float volume) {
+    if (input_rpm > 150) {
+      if (!voice) {
+        const auto path = sound_rpk_wav(sound);
+        if (!path.empty()) voice = host_sfx_play_at(path, engine_place(rec), pitch, volume, true);
+      } else {
+        host_sfx_update_loop(voice, pitch, volume);
+        host_sfx_set_place(voice, engine_place(rec));
+      }
+    } else if (voice) {
+      host_sfx_stop(voice);
+      voice = 0;
+    }
+  };
+  whine(rec.whine_voice, kSoundWhineAcc, .45f * load * speed_gain);
+  whine(rec.whine_dec_voice, kSoundWhineDec, .3f * (1 - load) * speed_gain);
   // Switched off (#504), the engine is heard spinning down, quieter without
   // combustion, instead of the loops stopping at once.
   const bool spinning = !active && !rec.dynamics.starter_turning && rec.dynamics.drive.torque &&
@@ -4340,7 +4503,7 @@ void update_engine_audio(Record &rec, bool active) {
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
                             active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
-        gain *= fading;
+        gain *= fading * engine_volume;
       }
       if (gain > .001f) {
         const float pitch = std::clamp(rpm / item.pitch, .58f, 3.f);
@@ -4802,7 +4965,7 @@ void update_traffic_engine_audio() {
         weight = (kSampleRpm[i + 1] - rpm) / (kSampleRpm[i + 1] - kSampleRpm[i]);
       else if (i > 0 && rpm >= kSampleRpm[i - 1] && rpm < kSampleRpm[i])
         weight = (rpm - kSampleRpm[i - 1]) / (kSampleRpm[i] - kSampleRpm[i - 1]);
-      const float gain = level * weight;
+      const float gain = level * weight * host_sfx_engine_volume();
       auto &voice = rec.traffic_voice[i];
       if (gain > .002f) {
         const float pitch = rpm / kSampleRpm[i] * character;
@@ -8560,8 +8723,11 @@ void part_pause_engine_audio(bool paused) {
     for (const auto& item : items)
       if (item.voice) host_sfx_pause_loop(item.voice, paused);
   for (const auto &[part, rec] : records)
+    // The gear whine (#526) is a loop the engine audio keeps updating:
+    // stopped, it would start again while the game is paused.
     for (const int32_t voice : {rec.traffic_voice[0], rec.traffic_voice[1], rec.traffic_voice[2],
-                                rec.radio_voice, rec.slide_voice})
+                                rec.radio_voice, rec.slide_voice, rec.whine_voice,
+                                rec.whine_dec_voice})
       if (voice) host_sfx_pause_loop(voice, paused);
 }
 

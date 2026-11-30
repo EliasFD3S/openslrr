@@ -2816,6 +2816,181 @@ SLRR_TEST(a_live_axles_roll_centre_moves_load_without_lifting_the_body) {
   SLRR_REQUIRE(roll[1] > 1.5);  // it still rolls (3.05 deg; 4.13 jacked up as arms)
 }
 
+// #526: the test saloon rolling in `gear` at `speed` m/s with the engine
+// tied to the road, for the gearbox tests.
+Car rolling_in_gear(int gear, double speed, Gearbox::Type type, bool pedal) {
+  Car car;
+  auto& drive = car.dynamics.drive;
+  drive.clutch_capacity = 600;
+  drive.driveline_stiffness = 10000;
+  drive.automatic_shift = false;
+  drive.auto_clutch = !pedal;
+  drive.gearbox.type = type;
+  car.dynamics.gear = gear;
+  car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -speed});
+  for (auto& wheel : car.dynamics.state) wheel.spin = speed / .31;
+  car.dynamics.engine_omega = speed / .31 * drive.ratios[gear];
+  car.run(.3, .3, 0, 0);
+  return car;
+}
+// One press of a shift control for one host tick.
+void press_shift(Car& car, int direction, double throttle) {
+  car.dynamics.drive.shift = direction;
+  car.run(1. / 60, throttle, 0, 0);
+  car.dynamics.drive.shift = 0;
+}
+
+SLRR_TEST(a_synchro_box_refuses_a_shift_without_the_clutch) {
+  // With the clutch pedal (#526): a shift with the clutch closed grinds and
+  // the box stays in gear; with the pedal down it goes through.
+  Car car = rolling_in_gear(2, 11.1, Gearbox::Type::Synchro, true);
+  press_shift(car, 1, .3);
+  car.run(.3, .3, 0, 0);
+  const int closed = car.dynamics.gear;
+  const unsigned grinds = car.dynamics.shift_grinds;
+  car.dynamics.drive.clutch = 0;
+  car.run(.1, 0, 0, 0);
+  press_shift(car, 1, 0);
+  car.run(.3, 0, 0, 0);
+  std::printf("GEARBOX synchro: clutch closed gear %d (%u grinds), pressed gear %d%c", closed,
+              grinds, car.dynamics.gear, 10);
+  SLRR_REQUIRE(closed == 2 && grinds == 1);
+  SLRR_REQUIRE(car.dynamics.gear == 3 && car.dynamics.shift_grinds == 1);
+}
+
+SLRR_TEST(a_dog_box_shifts_without_the_clutch_once_the_dogs_unload) {
+  // #526: flat out with the clutch closed, a dog box's upshift waits until
+  // the throttle lifts, then goes through without a grind. Out of neutral it
+  // still needs the clutch.
+  Car car = rolling_in_gear(2, 11.1, Gearbox::Type::Dog, true);
+  press_shift(car, 1, 1);
+  car.run(.15, 1, 0, 0);
+  const int loaded = car.dynamics.gear;
+  car.run(.1, 0, 0, 0);
+  const int lifted = car.dynamics.gear;
+  std::printf("GEARBOX dog: loaded gear %d, lifted gear %d, grinds %u%c", loaded, lifted,
+              car.dynamics.shift_grinds, 10);
+  SLRR_REQUIRE(loaded == 2 && lifted == 3 && car.dynamics.shift_grinds == 0);
+  // A press held past 0.4 s with the throttle down is dropped.
+  Car held = rolling_in_gear(2, 11.1, Gearbox::Type::Dog, true);
+  press_shift(held, 1, 1);
+  held.run(.5, 1, 0, 0);
+  held.run(.2, 0, 0, 0);
+  SLRR_REQUIRE(held.dynamics.gear == 2);
+  Car neutral = rolling_in_gear(2, 11.1, Gearbox::Type::Dog, true);
+  neutral.dynamics.gear = 0;
+  press_shift(neutral, 1, 0);
+  neutral.run(.2, 0, 0, 0);
+  SLRR_REQUIRE(neutral.dynamics.gear == 0 && neutral.dynamics.shift_grinds == 1);
+}
+
+SLRR_TEST(an_ignition_cut_shifts_flat_out) {
+  // #526: a sequential box with an ignition cut takes an upshift flat out
+  // and the clutch closed: the spark is cut for the 50 ms shift, then the
+  // engine pulls again in the next gear.
+  Car car = rolling_in_gear(2, 16, Gearbox::Type::Sequential, true);
+  car.dynamics.drive.gearbox.ignition_cut = true;
+  car.run(.3, 1, 0, 0);
+  press_shift(car, 1, 1);
+  const int gear = car.dynamics.gear;
+  // The press's own tick ran the first 17 ms of the cut; sample by step.
+  bool cut_seen = car.dynamics.ignition_cutting;
+  double cut_time = cut_seen ? 1. / 60 : 0;
+  for (int i = 0; i < 300; ++i) {
+    car.dynamics.advance(VehicleDynamics::timestep, flat_ground);
+    if (car.dynamics.ignition_cutting) cut_time += VehicleDynamics::timestep;
+    cut_seen = cut_seen || car.dynamics.ignition_cutting;
+  }
+  const double speed = car.speed();
+  car.run(.3, 1, 0, 0);
+  std::printf("GEARBOX flat shift: gear %d, cut for about %.0f ms, then %.2f m/s^2%c", gear,
+              cut_time * 1000, (car.speed() - speed) / .3, 10);
+  SLRR_REQUIRE(cut_time > .03 && cut_time < .08);
+  // With the auto clutch the box also shifts flat under the cut; a box
+  // without one never cuts the spark.
+  for (bool cut : {true, false}) {
+    Car robot = rolling_in_gear(2, 16, Gearbox::Type::Sequential, false);
+    robot.dynamics.drive.gearbox.ignition_cut = cut;
+    robot.run(.3, 1, 0, 0);
+    robot.dynamics.drive.shift = 1;
+    robot.dynamics.advance(VehicleDynamics::timestep, flat_ground);
+    robot.dynamics.drive.shift = 0;
+    SLRR_REQUIRE(robot.dynamics.gear == 3 && robot.dynamics.ignition_cutting == cut);
+  }
+  SLRR_REQUIRE(gear == 3 && car.dynamics.shift_grinds == 0);
+  SLRR_REQUIRE(cut_seen && !car.dynamics.ignition_cutting);
+  SLRR_REQUIRE(car.speed() > speed + .3);
+}
+
+SLRR_TEST(a_clutchless_downshift_without_a_blip_jolts_the_driven_wheels) {
+  // #526: off the throttle in 3rd at 60 km/h, a dog box drops to 2nd with
+  // the clutch closed. Without a blip the engine, 1700 rpm below the new
+  // gear's speed, is yanked up through the clutch and the rear tyres are
+  // dragged back; with the box's auto-blip it already turns at that speed.
+  const auto downshift = [](bool blip, double& slip, double& flare) {
+    Car car = rolling_in_gear(3, 16.7, Gearbox::Type::Dog, true);
+    car.dynamics.drive.gearbox.auto_blip = blip;
+    car.run(.2, 0, 0, 0);
+    press_shift(car, -1, 0);
+    car.run(.1, 0, 0, 0);
+    slip = 0;
+    for (int i = 0; i < 30; ++i) {
+      car.run(1. / 60, 0, 0, 0);
+      const double road = car.speed() / .31;
+      const double rear = (car.dynamics.state[2].spin + car.dynamics.state[3].spin) / 2;
+      slip = std::max(slip, (road - rear) / road);
+    }
+    flare = car.dynamics.gear;
+  };
+  double plain_slip, blip_slip, plain_gear, blip_gear;
+  downshift(false, plain_slip, plain_gear);
+  downshift(true, blip_slip, blip_gear);
+  std::printf("GEARBOX downshift rear slip: no blip %.3f, auto-blip %.3f%c", plain_slip, blip_slip,
+              10);
+  SLRR_REQUIRE(plain_gear == 2 && blip_gear == 2);
+  SLRR_REQUIRE(plain_slip > blip_slip * 2 && plain_slip > .03);
+}
+
+SLRR_TEST(the_auto_clutch_shifts_like_a_robot) {
+  // #526: a manual shift with the auto clutch, flat out at 6000 rpm in 2nd.
+  // The throttle is cut and the engine brought down to 3rd's speed over the
+  // shift; it used to flare to the limiter on the open throttle.
+  Car car = rolling_in_gear(2, 6000 / 9.549 / 7.9 * .31, Gearbox::Type::Synchro, false);
+  car.run(.2, 1, 0, 0);
+  const double before = car.dynamics.engine_omega * 9.549;
+  press_shift(car, 1, 1);
+  double peak = 0;
+  for (int i = 0; i < 8; ++i) {
+    car.run(1. / 60, 1, 0, 0);
+    peak = std::max(peak, car.dynamics.engine_omega * 9.549);
+  }
+  const double road = (car.dynamics.state[2].spin + car.dynamics.state[3].spin) / 2 * 5.6 * 9.549;
+  std::printf("GEARBOX robot shift: %.0f rpm before, peak %.0f, after %.0f (3rd's road %.0f)%c",
+              before, peak, car.dynamics.engine_omega * 9.549, road, 10);
+  SLRR_REQUIRE(car.dynamics.gear == 3);
+  SLRR_REQUIRE(peak < before + 150);
+  SLRR_REQUIRE(std::abs(car.dynamics.engine_omega * 9.549 - road) < 400);
+}
+
+SLRR_TEST(a_sequential_box_loses_less_time_than_a_synchro) {
+  // #526: the automatic box through the gears from 30 km/h, flat out for
+  // 6 s: the sequential's shorter drive cuts reach a higher speed.
+  const auto run = [](Gearbox::Type type) {
+    Car car;
+    car.dynamics.drive.gearbox.type = type;
+    car.dynamics.gear = 1;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -8.3});
+    for (auto& wheel : car.dynamics.state) wheel.spin = 8.3 / .31;
+    car.dynamics.engine_omega = 8.3 / .31 * 12.9;
+    car.run(6, 1, 0, 0);
+    return car.speed() * 3.6;
+  };
+  const double synchro = run(Gearbox::Type::Synchro), sequential = run(Gearbox::Type::Sequential);
+  std::printf("GEARBOX 6 s flat out from 30 km/h: synchro %.1f km/h, sequential %.1f km/h%c",
+              synchro, sequential, 10);
+  SLRR_REQUIRE(sequential > synchro);
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       hot_tyres_gain_pressure_and_soften, the_tread_wears_with_hot_sliding,
@@ -2834,6 +3009,12 @@ int main() {
       compliance_steer_toes_the_loaded_wheels_by_their_forces,
       a_live_axle_keeps_its_wheels_square_to_the_beam_and_steers_in_roll,
       a_live_axles_roll_centre_moves_load_without_lifting_the_body,
+      a_synchro_box_refuses_a_shift_without_the_clutch,
+      a_dog_box_shifts_without_the_clutch_once_the_dogs_unload,
+      an_ignition_cut_shifts_flat_out,
+      a_clutchless_downshift_without_a_blip_jolts_the_driven_wheels,
+      the_auto_clutch_shifts_like_a_robot,
+      a_sequential_box_loses_less_time_than_a_synchro,
       a_raised_roll_centre_takes_roll_moment_off_the_springs,
       a_live_axle_beam_shares_its_mass_and_winds_up_under_a_launch,
       a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body,

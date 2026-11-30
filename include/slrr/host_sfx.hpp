@@ -22,6 +22,10 @@ void host_sfx_update_loop(int32_t instance, float pitch, float volume);
 void host_sfx_set_loop_pan(int32_t instance, float pan);
 bool host_sfx_is_playing(int32_t instance);
 void host_sfx_set_volume(float volume);
+// The Options ENGINE volume (Sound channel 2, #526), 0..1: the callers scale
+// every engine sound by it (engine loops, starter, nitrous, gearbox, backfires).
+void host_sfx_set_engine_volume(float volume);
+float host_sfx_engine_volume();
 
 // Spatial audio (#390). The listener is the world camera; a placed voice is
 // panned by its direction in listener space, attenuated by its distance

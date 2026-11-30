@@ -3090,7 +3090,8 @@ Fix (OpenSLRR):
 - Key sound: each IGNITION press, and an `engine` command that changes the
   ignition, plays `sound/wav/engine/ignition_key.wav` (1.23 s, mono 16-bit
   44.1 kHz, supplied by Elias; a first synthesized click was replaced),
-  shipped in `patch/sound`. The stock sounds have no key sound.
+  shipped in `patch/sound`. The stock sounds have no key sound. Since #526
+  it is the patch `sound.rpk`'s `ignition_key` entry (0x2f).
 - Engine sound when switched off: `update_engine_audio` stopped the engine
   and exhaust loops the moment the engine stopped running. They now go on
   while the engine spins down (above 100 rpm, not while the starter turns),
@@ -3601,3 +3602,136 @@ at 6 s, unchanged. Not checked in game.
 
 Limitations: the Panhard rod's own angle (a lift or pull as it tilts) is
 not modelled.
+
+## Race gearboxes and realistic shifting (#526)
+
+Request (Elias, drivetrain stage part C): race gearboxes (straight cut,
+sequential, ignition cut); no shift without the clutch; more realistic
+shifts.
+
+Before: every box cut the drive for 0.12 s on an upshift and 0.22 s on a
+downshift and changed gear whatever the clutch did, even with the manual
+clutch pedal. A press made during a shift was dropped. Only the automatic
+box cut the throttle and matched the engine over a shift; a manual shift
+with the auto clutch let the engine flare on the open throttle.
+
+Change (OpenSLRR, `update_gear`, `step_drive`, `gearbox_shift_time`):
+- `DriveInput::gearbox`: synchromesh, dog H or sequential, its shift times
+  (0.12/0.22 s, 0.08/0.11 and 0.05/0.07 by default), ignition cut and
+  auto-blip.
+- Presses queue (up to 3, for 0.4 s), so two quick presses go down two
+  gears.
+- With the auto clutch, every shift is a robot's: the throttle is cut and
+  the engine settles at the new gear's road speed in a third of the shift
+  (at most 70 ms).
+- With the clutch pedal: a synchro box shifts, and engages reverse, only
+  with the pedal down (`clutch` < 0.5); otherwise it grinds
+  (`shift_grinds`) and stays in gear. A dog or sequential box also changes
+  between forward gears (or out to neutral) with the clutch closed once the
+  throttle is below 0.2, or flat out on an upshift with an ignition cut,
+  which cuts the spark for the shift (`ignition_cutting`). A press made
+  under load waits for the lift. Engaging a gear from neutral or reverse
+  still needs the clutch.
+- A downshift is blipped by the auto clutch or a box with an auto-blip.
+  Without it, the clutch yanks the engine up to the new gear's speed and
+  drags the driven tyres.
+
+Host (`configure_drive`, `stock_gearbox`, `update_engine_audio`):
+- The box comes from the patched `DynoData` (`gearbox_type` and the rest)
+  or from a table by transmission class:
+  - the RaceMan6 is a straight-cut dog H box (its description names
+    straight-cut gears);
+  - the Emer GT2 is a sequential box with ignition cut and auto-blip;
+  - the Faktun Group Tran6 is a rally sequential box with ignition cut;
+  - every other box is a synchromesh box.
+  These are typical choices, not game data.
+- The `gearbox` chassis command overrides the box.
+- The sounds are entries of the patch's `sound.rpk`. They sit under its
+  "vehicles" folder (id 4), next to the stock engine sounds: `gear_whine_acc`
+  0x2c, `gear_whine_dec` 0x2d, `gear_grind` 0x2e and `ignition_key` 0x2f
+  (#504's key, until then a loose file).
+  - `scripts/build_patch_rpks.py` appends them to the stock `sound.rpk`.
+    The stock entries keep their ids, and the header's highest id becomes
+    0x2f.
+  - `sound_rpk_wav` reads their `sourcefile`. With the stock `sound.rpk`
+    they are silent.
+- A refused shift plays `gear_grind` (synthesised).
+- Straight-cut gears play two loops supplied by Elias, both mono 16-bit
+  48 kHz:
+  - `gear_whine_acc` under power (2.18 s, a mesh tone near 1.3 kHz);
+  - `gear_whine_dec` on the overrun (4.35 s).
+  The throttle mixes them, and both are pitched on the input shaft's speed
+  (1.0 at 4400 rpm).
+
+Validation:
+- `vehicle_dynamics`: 99/99, with six new tests:
+  - synchro: closed clutch, the box stays in 2nd with 1 grind; pedal down,
+    it shifts to 3rd;
+  - dog box: flat out it stays in 2nd, then reaches 3rd on the lift with no
+    grind; a press held past 0.4 s is dropped; engaging from neutral
+    grinds;
+  - flat shift: the sequential box with ignition cut reaches 3rd with about
+    51 ms of cut, then accelerates at 2.4 m/s^2;
+  - clutchless downshift from 3rd to 2nd at 60 km/h: peak rear slip 0.302
+    without a blip, 0.004 with the auto-blip;
+  - robot shift at 6500 rpm: the rpm peaks at 5311 and ends 4612 (3rd's
+    road speed 4489);
+  - 6 s flat out from 30 km/h: synchro 103.8 km/h, sequential 105.2 km/h.
+- Build: `slrr_host` Release.
+- Tsukuba bench at 6 s:
+  - GT III (now dog H): 135.5 km/h, was 134.3; 0-100 km/h still 4.0 s;
+  - CoupeSport (synchro): 75.2 km/h, was 75.3.
+- Not checked in game.
+
+Focer WRC rally box (Elias: a real rally box for the Focer WRC, with a
+backfire on the ignition cut):
+- The WRC shared the road Focers' RC-T5600R1 (RC 200 and RC 300; the
+  block's WRC branch only changed the end ratio to 2.955).
+- It now gets a new part, `Shimutshibu_RC_S6R_transmission`, entry 0x149
+  of the patch's `parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`
+  (`scripts/build_patch_rpks.py`). It is a Transmission (parts.rpk 0x23b)
+  on the RC-T5600R1's CFG, mesh and slots.
+  - The box: sequential, 40 ms up and 60 ms down, with ignition cut,
+    auto-blip and straight-cut gears, set through `DynoData` in its
+    `fillDynoData`, as a mod would.
+  - Ratios 2.92 / 2.13 / 1.72 / 1.41 / 1.19 / 1.03 with a 4.06 final: 78 km/h
+    at the 7500 rpm limit in 1st, 223 km/h in 6th (the old box: 327 km/h).
+  - Differentials (`WheelRef.setDifferential`): front 1.5-way plate LSD
+    (50 Nm, 0.35/0.15), rear plate LSD (80 Nm, 0.5/0.3), and a centre that
+    locks under power (80 Nm, 0.45/0.2) for an active centre. The split
+    is 45 % front.
+- The patched `Shimutshibu_RC_B94S200_block` (WRC branch) and
+  `kit_Focer_WRC_engine` install it. Their stock sources compile
+  byte-identical to the installed classes, apart from the header bytes 9-11.
+  A WRC already bought keeps its RC-T5600R1.
+- With an ignition cut the auto clutch also shifts flat
+  (`begin_shift`); only the pedal driver who presses the clutch shifts
+  without the cut. Each cut counts in `ignition_cuts`, and the host plays
+  one of three backfires (sound.rpk 0x30-0x32), at full volume and full
+  gain to 15 m (the engine's: 6 m). They come from the same pack as the
+  whine, made mono and compressed (x3 into a tanh limiter, about +7 dB
+  RMS) after Elias found them too quiet.
+- The Options ENGINE volume (`Sound.setVolume` channel 2) was stored by
+  the native but applied to nothing. It now goes to
+  `host_sfx_set_engine_volume`, and `update_engine_audio` scales every
+  engine sound by it: the engine and exhaust loops, the starter, the
+  nitrous trigger, the whine, the grind, the backfires, and the traffic
+  engine loops.
+- Pause (Elias: the whine looped in the pause menu): the whine loops were
+  stopped on pause like the one-shots, and `update_engine_audio`, which
+  keeps running while paused, started them again. They are now paused
+  like the engine loops (`part_pause_engine_audio`).
+- Validation: `vehicle_dynamics` 99/99 (the flat-shift test also checks
+  the auto clutch with and without the cut). Tsukuba bench, Focer WRC:
+  the car spawns with the RC-S6R; 0-100 km/h in about 5.5 s; 131 km/h at
+  8 s in 4th.
+
+Limitations:
+- The keys are sequential up/down, so an H box cannot skip gears in one
+  move; it can be pressed twice.
+- No backfire flames yet (their own issue: new exhaust flags, a particle
+  flame that lights its surroundings); no overrun backfires.
+- The synchro's time does not grow with the speed difference.
+- No dog or synchro wear, missed shifts or false neutrals.
+- The grind is a synthesised placeholder.
+- The automatic box keeps its shift points.

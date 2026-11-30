@@ -4,6 +4,33 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 **Options** (main menu and in-game menu) opens a full-screen screen built on `java.render.osdx` ([docs/ui/osd-v2.md](../docs/ui/osd-v2.md)): Video, Graphics, Sound, Controls (live axis meters, gamma, dead zones, steering speed sensitivity, force feedback), Devices (connected controllers, battery, rumble test, axis calibration) and Game tabs, an info panel that explains the setting under the pointer, and a notification when a preset is applied. Key redefinition, axes and the control files open the classic pages. The classic pages below are still in `OptionsDialog`. The **Video Options** menu applies the resolution and the Enhanced settings in game. A **Preset** choice (Low, Medium, High, Ultra) sets them all at once; changing one setting afterwards shows Custom. **Advanced** opens a second page: VSync, prop detail, fog, car lights, headlight shadows, street lamps, view distance (500–3,000 m, 3 km by default), the number of street lamps that cast shadows and the tyre smoke density (0–400 % of the default, also in **Graphics → World**). **Advanced Game Options** has the pedestrian density slider again (0.5–1.5; an old saved value below 0.5 returns to 1.5). The scenery shadow map and the vehicle shadow map each use a resolution of 2048 × 2048. **Ctrl+F12 → Renderer** also sets how many reflection faces are computed per frame.
 
+## Race gearboxes and shifting (#526)
+
+Copy `parts`, `sound` and `sound.rpk` (it replaces the stock one): the patched `DynoData.class` adds the fields a
+transmission or engine part's `fillDynoData` may set for its gearbox:
+`gearbox_type` (1 synchromesh, 2 dog H, 3 sequential), `upshift_time` and
+`downshift_time` (s), and `ignition_cut`, `auto_blip`, `straight_cut` (on
+above 0). Left at 0 the stock boxes are synchromesh boxes, except the
+RaceMan6 (straight-cut dog H), the Emer GT2 (sequential with ignition cut and
+auto-blip) and the Faktun Group Tran6 (sequential with ignition cut). With the
+MANUAL gearbox and the manual clutch, a synchromesh box needs the clutch for
+every shift and grinds without it; a dog box shifts between gears without
+the clutch once the throttle is lifted, and a box with an ignition cut takes
+upshifts flat out. The patched `sound.rpk` is the stock one with four sounds
+added next to the stock engine sounds (`scripts/build_patch_rpks.py`): the
+straight-cut gear whine under power and on the overrun
+(`sound/wav/engine/gear_whine_acc.wav`, `gear_whine_dec.wav`), the grind of a
+refused shift (`gear_grind.wav`, synthesised), the ignition key (#504) and
+three backfires (`backfire_1.wav` to `backfire_3.wav`) played on each
+ignition-cut shift.
+
+The Focer WRC gets its own rally gearbox: copy `parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`
+(the stock one with a new part) and, in its `scripts` folder,
+`Shimutshibu_RC_S6R_transmission.class`, `Shimutshibu_RC_B94S200_block.class`
+and `kit_Focer_WRC_engine.class`. The RC-S6R is a sequential straight-cut
+box with ignition cut and auto-blip, short rally ratios and plate LSDs.
+A new WRC comes with it; one already owned keeps the RC-T5600R1.
+
 ## Suspension wheel rates and travel (#512)
 
 Copy `parts`: the patched `WheelRef.class` declares `setMotionRatio(ratio)`.
@@ -48,7 +75,7 @@ CONTROLS. A saved control file keeps working and gets the default keys. The
 player's car now starts with the ignition off: turn the ignition on, then hold
 the starter until the engine catches (about a second). Opponents, traffic and
 scripted drivers start by themselves as before. `sound/wav/engine/ignition_key.wav`
-is the key turning; a mod can replace the file. The starter plays the stock
+is the key turning, named by the patched `sound.rpk` (#526); a mod can replace the file. The starter plays the stock
 `engine/ignition.wav` the chassis already names (`SFX_ignition`).
 
 ## Scripts use the Math functions (#465)
