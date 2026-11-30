@@ -1710,11 +1710,25 @@ physics::MassProperties body_mass_properties(const PartBody &body) {
   return physics::transformed(shape, part_pose_matrix(body.pose));
 }
 // A slot as a parent mounts a child on it (#555). After loading a part the
-// executable re-expresses its slots against its main body, the body's
-// position plus the centre of its shape and its rotation (0x0046E400), but
-// places children in the part frame (0x00472E80): a child turns by the main
-// body's rotation about that centre. The part's own mount is unaffected.
-// Checked in the original game on the MC's grill frame B (resources/notes.md).
+// executable re-expresses its slots against its main body (0x0046E400) and
+// places children with them (0x00472E80). Measured in the original game with
+// pose dumps on the MC's grill frame B at body pitches 0, -0.262 and -0.524
+// (resources/notes.md): its children turn by twice the main body's rotation,
+// in the body's sense, about one fixed point (within 6 mm). That point is not
+// a slot, body or centre of the part; the measured one is kept per CFG in
+// mount_pivot, and the part origin stands in elsewhere. Only that frame has a
+// tilted main body and children in the game.
+PartPose mount_pivot(const std::string &cfg) {
+  std::string key = cfg;
+  std::replace(key.begin(), key.end(), '\\', '/');
+  std::transform(key.begin(), key.end(), key.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  PartPose pivot;
+  if (key.size() >= 47 &&
+      key.compare(key.size() - 47, 47, "cars/racers/mc_data/scripts/f_grill_frame_b.cfg") == 0)
+    pivot.position = {0.f, .086f, -.026f};
+  return pivot;
+}
 bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &matrix) {
   if (!part_slot_matrix(config, slot, matrix))
     return false;
@@ -1725,16 +1739,15 @@ bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &ma
   if (r[0] == 0.f && r[1] == 0.f && r[2] == 0.f)
     return true;
   if (!config.mount_turn_ready) {
-    const physics::Vec3 centre = body_mass_properties(body).center;
     PartPose spin;
     spin.rotation = r;
-    PartPose to, back;
-    to.position = {static_cast<float>(centre.x), static_cast<float>(centre.y),
-                   static_cast<float>(centre.z)};
+    const PartPose to = mount_pivot(config.source);
+    PartPose back;
     back.position = {-to.position[0], -to.position[1], -to.position[2]};
+    const PartMatrix turn = part_pose_matrix(spin);
     config.mount_turn = part_matrix_multiply(
         part_pose_matrix(to),
-        part_matrix_multiply(part_pose_matrix(spin), part_pose_matrix(back)));
+        part_matrix_multiply(part_matrix_multiply(turn, turn), part_pose_matrix(back)));
     config.mount_turn_ready = true;
   }
   matrix = part_matrix_multiply(config.mount_turn, matrix);

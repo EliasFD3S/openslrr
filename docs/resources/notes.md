@@ -277,38 +277,41 @@ Cinepak AVI with PCM audio.
 
 Problem (Elias): on the MC GT, GT-B and GTLE, the front splitter showed as a
 plate sticking out under the front bumper, most visibly in the catalog. In
-the original game it is a steep valance tucked under the bumper.
+the original game it is a valance tucked under the bumper.
 
-Cause: the splitter hangs on slot 31 of `F grill frame B`, whose first `body`
-line is pitched -0.262 rad. After loading a part the executable re-expresses
-all its slots against its main body (0x0046E400; the main body is the first
-`body` line, or the body before a `bone` line, handlers 0x0046BB80 and
-0x0046C280), but places the children in the part frame (`install` →
-0x00474600 → 0x00472E80, parent pose × parent slot × inverse of the child
-slot). A child therefore turns by the main body's rotation about the part
-centre (the body position plus its shape's centre, which the routine
-subtracts). The part's own placement does not change. The host ignored body
-frames.
+Cause: the splitter and both front indicators hang on `F grill frame B`,
+whose first `body` line is pitched -0.262 rad. After loading a part the
+executable re-expresses its slots against its main body (0x0046E400; the
+main body is the first `body` line, or the body before a `bone` line,
+handlers 0x0046BB80 and 0x0046C280) and places children with them
+(`install` -> 0x00474600 -> 0x00472E80). The host ignored body frames.
 
-Checked in a copy of the original game, with only frame B's first body
-changed:
-- pitch 0: the splitter hangs like the old host render;
-- pitch +0.262: it sticks out flatter in front;
-- yaw 0.785: the right indicator swings forward of the bumper corner (the
-  rotation is applied once, not twice);
-- position +0.2 m in y: no change (only the rotation counts).
+Measurements in a copy of the original 2.2.1 game:
+- Captures with only that body changed (pitch 0, +-0.262, yaw 0.785,
+  position +0.2 m, pitch -1.571) showed that only the body's rotation
+  matters and that it turns the children, not the frame.
+- Pose dumps: the three part classes got an `isStreetLegal` override (the
+  garage calls it on the part under the cursor) that writes `getPos` and
+  `getOri` of the part and the chassis to a file; the executable compiles the
+  `.java` itself. At body pitches 0, -0.262 and -0.524, both children's
+  orientation changes by exactly twice the pitch, and their positions fit a
+  rotation by twice the pitch about one fixed point, (0, 0.086, -0.026) in
+  the frame's coordinates, within 6 mm. No slot, body or centre of the part
+  is at that point (the mount slot, its half, the origin, the body centre
+  all miss by 27 to 102 mm).
 
-Fix: `mount_matrix` (`src/resources/part_runtime.cpp`) is the slot frame
-turned by the main body's rotation about its centre (cached in
-`PartConfig::mount_turn`); every place that puts a child on a parent's slot
-uses it. A first version turned about the part origin: Elias found the
-splitter and indicators too low. `PartConfig::main_body` follows the executable's
-rule, `bone` included.
+Fix: `mount_matrix` (`src/resources/part_runtime.cpp`) turns a parent's slot
+by twice its main body's rotation about `mount_pivot`, the measured point per
+CFG (the part origin for any other CFG), cached in `PartConfig::mount_turn`.
+Every place that puts a child on a parent's slot uses it. Two earlier
+versions (once about the origin, once about the body centre) left the
+splitter too low and the indicators sunken.
 
 Scope: of all game CFGs, only the MC's grill frame B has a tilted main body
 and slots for other parts (the MC/Prime hoods, the mirrors and the Focer
-taillights tilt their main body but carry nothing). Its splitter and both
-indicators move; nothing else does.
+taillights tilt their main body but carry nothing).
 
-Validation: build; garage captures of the MC GT-B match the original game's
-valance under the bumper.
+Limitations: the pivot is measured, not derived; a modded part with a tilted
+main body and children would turn about its origin. The frame's own
+position in the original game also shifts by about 4 cm with the body's
+pitch; the host keeps it in place.
