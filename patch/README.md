@@ -6,7 +6,7 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 ## Race gearboxes and shifting (#526)
 
-Copy `parts` and `sound`: the patched `DynoData.class` adds the fields a
+Copy `parts`, `sound` and `sound.rpk` (it replaces the stock one): the patched `DynoData.class` adds the fields a
 transmission or engine part's `fillDynoData` may set for its gearbox:
 `gearbox_type` (1 synchromesh, 2 dog H, 3 sequential), `upshift_time` and
 `downshift_time` (s), and `ignition_cut`, `auto_blip`, `straight_cut` (on
@@ -16,8 +16,11 @@ auto-blip) and the Faktun Group Tran6 (sequential with ignition cut). With the
 MANUAL gearbox and the manual clutch, a synchromesh box needs the clutch for
 every shift and grinds without it; a dog box shifts between gears without
 the clutch once the throttle is lifted, and a box with an ignition cut takes
-upshifts flat out. `sound/wav/engine/gear_grind.wav` and `gear_whine.wav`
-(straight-cut gears) are synthesised; a mod can replace them.
+upshifts flat out. The patched `sound.rpk` is the stock one with four sounds
+added next to the stock engine sounds (`scripts/build_sound_rpk.py`): the
+straight-cut gear whine under power and on the overrun
+(`sound/wav/engine/gear_whine_acc.wav`, `gear_whine_dec.wav`), the grind of a
+refused shift (`gear_grind.wav`, synthesised) and the ignition key (#504).
 
 ## Suspension wheel rates and travel (#512)
 
@@ -63,7 +66,7 @@ CONTROLS. A saved control file keeps working and gets the default keys. The
 player's car now starts with the ignition off: turn the ignition on, then hold
 the starter until the engine catches (about a second). Opponents, traffic and
 scripted drivers start by themselves as before. `sound/wav/engine/ignition_key.wav`
-is the key turning; a mod can replace the file. The starter plays the stock
+is the key turning, named by the patched `sound.rpk` (#526); a mod can replace the file. The starter plays the stock
 `engine/ignition.wav` the chassis already names (`SFX_ignition`).
 
 ## Scripts use the Math functions (#465)

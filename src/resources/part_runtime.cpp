@@ -200,7 +200,7 @@ struct Record {
   // The `gearbox` command's box, replacing the part's while set.
   std::optional<physics::Gearbox> box_override;
   bool box_override_straight = false;
-  int whine_voice = 0;
+  int whine_voice = 0, whine_dec_voice = 0;
   unsigned grinds_heard = 0;
   // The corners' parked spring lengths at the scripts' rates (#512,
   // apply_wheel_rates); 0 until the car is parked.
@@ -1068,6 +1068,8 @@ void release_side(Record &rec) {
   rec.starter_voice = 0;
   host_sfx_stop(rec.whine_voice);
   rec.whine_voice = 0;
+  host_sfx_stop(rec.whine_dec_voice);
+  rec.whine_dec_voice = 0;
   for (auto &voice : rec.traffic_voice) {
     host_sfx_stop(voice);
     voice = 0;
@@ -3960,17 +3962,28 @@ struct DriveRefresh {
   bool autonomous = false, controls = false;
   float ai_steer = 0;
 };
-// The ignition key turned (#504): sound/wav/engine/ignition_key.wav,
-// shipped with the patch; a mod can replace the file.
-// A sound of the patch's sound/wav/engine (#504, #526), empty when missing.
-std::string engine_wav(const char *name) {
-  if (!index) return {};
-  const auto path = std::filesystem::path(index->game_root()) / "sound" / "wav" / "engine" / name;
-  std::error_code error;
-  return std::filesystem::exists(path, error) ? path.string() : std::string{};
+// The OpenSLRR sounds the patch's sound.rpk adds under "vehicles", next to
+// the stock engine sounds (scripts/build_sound_rpk.py, #526).
+constexpr uint32_t kSoundWhineAcc = 0x2c, kSoundWhineDec = 0x2d, kSoundGrind = 0x2e,
+                   kSoundIgnitionKey = 0x2f;
+// The WAV a sound.rpk entry names (empty without the entry, as with the
+// stock sound.rpk, or without its file).
+std::string sound_rpk_wav(uint32_t local) {
+  static std::unordered_map<uint32_t, std::string> cache;
+  auto [it, fresh] = cache.try_emplace(local);
+  if (fresh && index) {
+    auto path =
+        index->payload_prop(RpkIndex::make_full_id(index->open_lib("sound.rpk"), local), "sourcefile");
+    std::replace(path.begin(), path.end(), '\\', '/');
+    const auto full = std::filesystem::path(index->game_root()) / path;
+    std::error_code error;
+    if (!path.empty() && std::filesystem::exists(full, error)) it->second = full.string();
+  }
+  return it->second;
 }
+// The ignition key turned (#504): sound.rpk's ignition_key.
 void play_ignition_key() {
-  const auto path = engine_wav("ignition_key.wav");
+  const auto path = sound_rpk_wav(kSoundIgnitionKey);
   if (!path.empty()) host_sfx_play_file(path);
 }
 
@@ -4410,13 +4423,14 @@ void update_engine_audio(Record &rec, bool active) {
     host_sfx_stop(rec.starter_voice);
     rec.starter_voice = 0;
   }
-  // The gearbox (#526): a grind for each shift the box refused
-  // (sound/wav/engine/gear_grind.wav), and straight-cut gears whine
-  // (gear_whine.wav, the mesh at 3000 rpm of the input shaft) while a gear
-  // is in, louder under load.
+  // The gearbox (#526): a grind for each shift the box refused (sound.rpk's
+  // gear_grind), and straight-cut gears whine while a gear is in: the
+  // gear_whine_acc loop under power, gear_whine_dec on the overrun, mixed by
+  // the throttle and pitched on the input shaft's speed (their mesh tones,
+  // about 1.3 kHz, at 4400 rpm).
   const auto &dyn = rec.dynamics;
   if (dyn.shift_grinds != rec.grinds_heard && active) {
-    const auto path = engine_wav("gear_grind.wav");
+    const auto path = sound_rpk_wav(kSoundGrind);
     if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f);
   }
   rec.grinds_heard = dyn.shift_grinds;
@@ -4431,23 +4445,25 @@ void update_engine_audio(Record &rec, bool active) {
     if (weights > 0)
       input_rpm = std::abs(spin / weights * dyn.drive.ratios[dyn.gear]) * 9.54929658551372;
   }
-  if (input_rpm > 150) {
-    const float pitch = std::clamp(static_cast<float>(input_rpm / 3000), .2f, 3.f);
-    const float load = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
-    const float volume =
-        (.12f + .3f * load) * std::clamp(static_cast<float>(input_rpm / 1500), 0.f, 1.f);
-    if (!rec.whine_voice) {
-      const auto path = engine_wav("gear_whine.wav");
-      if (!path.empty())
-        rec.whine_voice = host_sfx_play_at(path, engine_place(rec), pitch, volume, true);
-    } else {
-      host_sfx_update_loop(rec.whine_voice, pitch, volume);
-      host_sfx_set_place(rec.whine_voice, engine_place(rec));
+  const float pitch = std::clamp(static_cast<float>(input_rpm / 4400), .2f, 3.f);
+  const float load = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
+  const float speed_gain = std::clamp(static_cast<float>(input_rpm / 1500), 0.f, 1.f);
+  const auto whine = [&](int &voice, uint32_t sound, float volume) {
+    if (input_rpm > 150) {
+      if (!voice) {
+        const auto path = sound_rpk_wav(sound);
+        if (!path.empty()) voice = host_sfx_play_at(path, engine_place(rec), pitch, volume, true);
+      } else {
+        host_sfx_update_loop(voice, pitch, volume);
+        host_sfx_set_place(voice, engine_place(rec));
+      }
+    } else if (voice) {
+      host_sfx_stop(voice);
+      voice = 0;
     }
-  } else if (rec.whine_voice) {
-    host_sfx_stop(rec.whine_voice);
-    rec.whine_voice = 0;
-  }
+  };
+  whine(rec.whine_voice, kSoundWhineAcc, .45f * load * speed_gain);
+  whine(rec.whine_dec_voice, kSoundWhineDec, .3f * (1 - load) * speed_gain);
   // Switched off (#504), the engine is heard spinning down, quieter without
   // combustion, instead of the loops stopping at once.
   const bool spinning = !active && !rec.dynamics.starter_turning && rec.dynamics.drive.torque &&
@@ -8688,6 +8704,8 @@ void part_pause_engine_audio(bool paused) {
       rec.starter_voice = 0;
       host_sfx_stop(rec.whine_voice);
       rec.whine_voice = 0;
+      host_sfx_stop(rec.whine_dec_voice);
+      rec.whine_dec_voice = 0;
     }
   // These voice IDs belong to the engine/exhaust loops, including any
   // currently stopped chassis whose audio was last updated by the solver.

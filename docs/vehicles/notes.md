@@ -3090,7 +3090,8 @@ Fix (OpenSLRR):
 - Key sound: each IGNITION press, and an `engine` command that changes the
   ignition, plays `sound/wav/engine/ignition_key.wav` (1.23 s, mono 16-bit
   44.1 kHz, supplied by Elias; a first synthesized click was replaced),
-  shipped in `patch/sound`. The stock sounds have no key sound.
+  shipped in `patch/sound`. The stock sounds have no key sound. Since #526
+  it is the patch `sound.rpk`'s `ignition_key` entry (0x2f).
 - Engine sound when switched off: `update_engine_audio` stopped the engine
   and exhaust loops the moment the engine stopped running. They now go on
   while the engine spins down (above 100 rpm, not while the starter turns),
@@ -3645,10 +3646,22 @@ Host (`configure_drive`, `stock_gearbox`, `update_engine_audio`):
   - every other box is a synchromesh box.
   These are typical choices, not game data.
 - The `gearbox` chassis command overrides the box.
-- A refused shift plays `sound/wav/engine/gear_grind.wav`.
-- Straight-cut gears play the `gear_whine.wav` loop, pitched on the input
-  shaft's speed (the mesh tone at 3000 rpm) and louder with the throttle.
-  Both sounds are synthesised (`patch/`).
+- The sounds are entries of the patch's `sound.rpk`. They sit under its
+  "vehicles" folder (id 4), next to the stock engine sounds: `gear_whine_acc`
+  0x2c, `gear_whine_dec` 0x2d, `gear_grind` 0x2e and `ignition_key` 0x2f
+  (#504's key, until then a loose file).
+  - `scripts/build_sound_rpk.py` appends them to the stock `sound.rpk`.
+    The stock entries keep their ids, and the header's highest id becomes
+    0x2f.
+  - `sound_rpk_wav` reads their `sourcefile`. With the stock `sound.rpk`
+    they are silent.
+- A refused shift plays `gear_grind` (synthesised).
+- Straight-cut gears play two loops supplied by Elias, both mono 16-bit
+  48 kHz:
+  - `gear_whine_acc` under power (2.18 s, a mesh tone near 1.3 kHz);
+  - `gear_whine_dec` on the overrun (4.35 s).
+  The throttle mixes them, and both are pitched on the input shaft's speed
+  (1.0 at 4400 rpm).
 
 Validation:
 - `vehicle_dynamics`: 99/99, with six new tests:
@@ -3675,5 +3688,5 @@ Limitations:
   move; it can be pressed twice.
 - The synchro's time does not grow with the speed difference.
 - No dog or synchro wear, missed shifts or false neutrals.
-- The whine and the grind are synthesised placeholders.
+- The grind is a synthesised placeholder.
 - The automatic box keeps its shift points.
