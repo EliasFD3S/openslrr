@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 560" fill="none">
+  <defs>
+    <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse">
+      <path d="M34 0H0v34" stroke="#c1d2ff" stroke-opacity=".13"/>
+      <circle cx="0" cy="0" r="1.5" fill="#c1d2ff" fill-opacity=".32"/>
+    </pattern>
+    <radialGradient id="fade"><stop stop-color="#fff"/><stop offset=".89" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <mask id="grid-fade"><ellipse cx="510" cy="270" rx="406" ry="265" fill="url(#fade)"/></mask>
+    <linearGradient id="road" x1="220" y1="153" x2="790" y2="440" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7189cd"/><stop offset=".53" stop-color="#a8baf0"/><stop offset=".8" stop-color="#eb957c"/><stop offset="1" stop-color="#fc674a"/>
+    </linearGradient>
+    <path id="loop" d="M167 441c-27-25-18-51 6-76l98-91c15-14 29-15 44-7l40 22c14 8 24 4 38-9l258-234c35-31 92-28 123 5 29 30 30 84-2 117L632 308c-17 17-15 29 3 39l67 38c32 19 38 48 14 73-21 22-44 24-71 12l-151-67c-24-10-36-8-54 7l-93 78c-25 21-53 26-88 12z"/>
+  </defs>
+  <path d="M70 0h810v560H70z" fill="url(#grid)" mask="url(#grid-fade)"/>
+  <g stroke="#899ed0" stroke-opacity=".24">
+    <path d="m117 460 152 68 69 2 134-117m-2-108 237-215m-504 226-68 63-21 49 6 45 77 42m140-183 50-3m284-302 25-11 46 3 44 20 24 33 10 43-8 50-158 163m-7 144 59 32 50-3 34-31 8-44-17-41-105-58" stroke-dasharray="2 6"/>
+    <path d="M225 230h95l28-28h52m30-100h100l22-22h49m-70 415h66l20 20h120m-416-37h-67l-18-18h-53m564-215h60l22-22h56"/>
+    <path d="M802 294v32h32m-11-315h-32v32M100 139V107h32m31 391v32h32"/>
+  </g>
+  <use href="#loop" stroke="#9bb7ff" stroke-opacity=".09" stroke-width="30"/>
+  <use href="#loop" stroke="url(#road)" stroke-width="19" opacity=".72"/>
+  <use href="#loop" stroke="#1c2740" stroke-width="15"/>
+  <use href="#loop" stroke="url(#road)" stroke-width="1.5" stroke-dasharray="6 7" opacity=".55"/>
+  <path d="m403 271 248-225c35-31 92-28 123 5 29 30 30 84-2 117l-52 52" stroke="url(#road)" stroke-width="3"/>
+  <path d="m728 209-8 12 12-4" stroke="#ff917d" stroke-width="2"/>
+  <g stroke="#9eb5e7" stroke-width="1.5">
+    <circle cx="651" cy="46" r="6" fill="#28364e"/><circle cx="347" cy="288" r="6" fill="#28364e"/>
+    <circle cx="716" cy="458" r="6" fill="#3b303f"/><circle cx="440" cy="410" r="6" fill="#28364e"/>
+  </g>
+  <path d="m535 143 10 11m-15-7 10 11m-15-7 10 11m-15-7 10 11" stroke="#e5edff" stroke-width="2"/>
+  <g fill="#aebfe9" opacity=".68" font-family="monospace" font-size="11" letter-spacing="2">
+    <text x="229" y="218">SECTOR / 01</text><text x="430" y="90">START / FINISH</text><text x="653" y="238">02</text><text x="532" y="482">SECTOR / 03</text>
+  </g>
+  <g stroke="#f17e66" stroke-opacity=".63">
+    <path d="M771 499h45m-39 7h45m-39 7h45"/><path d="M139 278h52m-46 7h52m-46 7h52" opacity=".6"/>
+  </g>
+</svg>
