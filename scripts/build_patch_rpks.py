@@ -9,6 +9,8 @@ Usage: python scripts/build_patch_rpks.py <stock game root> <patch root>
 - parts/engines/Einvagen_Duhen_Ishima_Focer.rpk: the Focer WRC's RC-S6R
   rally transmission, a Transmission part (parts.rpk 0x23b) on the
   RC-T5600R1's mesh and slots.
+- parts.rpk (#545): the LE2MWM catalog categories (le2mwm_categories.json);
+  DestructionTools.rpk (#545): the Prime Gold Edition parts out of ENGINE KITS.
 - particles.rpk (#528): the backfire flame atlas (a texture, typeof 7, under
   the "particle" texture folder 0x7) and the backfire cloud (typeof 14,
   under the "particle" folder 0x100) naming its cfg and that texture.
@@ -87,18 +89,43 @@ for _pack, _alias, _source in (line.split(None, 2) for line in open(
 # assets): textures, meshes, renders and click shapes, then the parts, each a
 # JSON list (pack, super id, typeof, flags, alias, text naming earlier aliases).
 # The engine kits (#542, gen_engine_kits.py) come in the same format, after.
-for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt"):
+# The running gear kits (#545, gen_running_gear_kits.py) name their RPK
+# ("parts.rpk") instead of an engine pack.
+for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt", "running_gear_kits_rpk.txt"):
     _list = os.path.join(os.path.dirname(os.path.abspath(__file__)), _list)
     if not os.path.exists(_list):
         continue
     for _line in open(_list):
         if _line.strip() and not _line.startswith("#"):
             _pack, _super, _typeof, _flags, _alias, _text = json.loads(_line)
-            PACKS.setdefault(os.path.join("parts", "engines", _pack + ".rpk"), []).append(
-                (_super, _typeof, _flags, _alias, _text))
+            _rpk = _pack if _pack.endswith(".rpk") else os.path.join("parts", "engines", _pack + ".rpk")
+            PACKS.setdefault(_rpk, []).append((_super, _typeof, _flags, _alias, _text))
+
+# The LE2MWM catalog categories (#545, le2mwm_categories.py): folders added to
+# parts.rpk at their LE2MWM ids (a resource's sixth field fixes its id), and
+# the engine packs' parts filed in them as the Reborn packs do.
+RESUPER, ALIAS_RESUPER = {}, {}
+_LE2MWM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "le2mwm_categories.json")
+if os.path.exists(_LE2MWM):
+    _cats = json.load(open(_LE2MWM))
+    PACKS.setdefault("parts.rpk", []).extend(
+        (_super, 8, 0, _name, "", _id) for _super, _id, _name in _cats["categories"])
+    for _pack, _moves in _cats["resuper"].items():
+        RESUPER[os.path.join("parts", "engines", _pack + ".rpk")] = {
+            int(_id): _super for _id, _super in _moves.items()}
+    for _pack, _moves in _cats["alias_resuper"].items():
+        ALIAS_RESUPER[os.path.join("parts", "engines", _pack + ".rpk")] = _moves
+
+# The MWM DestructionTools pack files the Prime "Gold Edition" parts under
+# parts.rpk 0xF23C, the ENGINE KITS page's category (#545). They go to the
+# lights (taillights, parts.rpk 0xF24C) and to the Prime's body
+# ">Replacement" folder (hood, mask, grill; its dependency 5 is prime.rpk).
+PACKS.setdefault("DestructionTools.rpk", [])
+RESUPER["DestructionTools.rpk"] = {0x43: 0x4F24C, 0x47: 0x4F24C, 0x72: 0x50131, 0x76: 0x50131,
+                                   0x80: 0x50131}
 
 
-def append(source, target, resources):
+def append(source, target, resources, resuper=None, alias_resuper=None):
     data = open(source, "rb").read()
     if data[:4] != b"RPAK" or struct.unpack_from("<I", data, 4)[0] != 0x200:
         raise SystemExit(f"{source}: not an RPAK 0x200 file")
@@ -115,6 +142,8 @@ def append(source, target, resources):
             "<IIBBfIIB", data, offset)
         extra = 48 if flags & 1 else 0
         tail = data[offset + 23:offset + 23 + alias_len + extra]
+        if resuper and typeof == 8 and (type_id & 0xFFFF) in resuper:
+            super_id = resuper[type_id & 0xFFFF]
         entries.append([super_id, type_id, typeof, flags, value, payload, size, tail])
         offset += 23 + alias_len + extra
     if offset != payload_start:
@@ -129,15 +158,24 @@ def append(source, target, resources):
     used = top_id
     added = []
     ids = {}
-    for super_id, typeof, flags, alias, text in resources:
-        if len(alias) > 31 or alias.encode() in names:
-            raise SystemExit(f"{source}: bad or duplicate alias {alias}")
-        used += 1
-        while used in taken:
+    for super_id, typeof, flags, alias, text, *fixed in resources:
+        if fixed:  # a catalog folder at its LE2MWM id (its name may repeat)
+            if len(alias) > 31 or fixed[0] in taken:
+                raise SystemExit(f"{source}: bad alias or taken id {alias} 0x{fixed[0]:x}")
+            rid = fixed[0]
+            taken.add(rid)
+        else:
+            if len(alias) > 31 or alias.encode() in names:
+                raise SystemExit(f"{source}: bad or duplicate alias {alias}")
             used += 1
-        ids[alias] = used
+            while used in taken:
+                used += 1
+            rid = used
+            ids[alias] = used
+        if alias_resuper and alias in alias_resuper:
+            super_id = alias_resuper[alias]
         text = text.format(**ids).encode()
-        added.append([super_id, used, typeof, flags, 1.0, payload_start + len(payloads),
+        added.append([super_id, rid, typeof, flags, 1.0, payload_start + len(payloads),
                       len(text), alias.encode() + b"\0"])
         payloads += text
 
@@ -159,7 +197,8 @@ def append(source, target, resources):
 
 def main(game, patch):
     for pack, resources in PACKS.items():
-        append(os.path.join(game, pack), os.path.join(patch, pack), resources)
+        append(os.path.join(game, pack), os.path.join(patch, pack), resources,
+               RESUPER.get(pack), ALIAS_RESUPER.get(pack))
 
 
 if __name__ == "__main__":
