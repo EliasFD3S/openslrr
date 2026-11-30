@@ -5,14 +5,19 @@ out = sys.argv[1]
 BASE = 0x14A
 # (brand, [(name, reference rpm)]) in build_patch_rpks.py's order.
 BRANDS = [
-    ("DUHEN", [("idle", 820), ("revup", 3885), ("revdown", 2865), ("exhaust", 1500),
-               ("exhaust_tuned", 4515)]),
-    ("EINVAGEN", [("idle", 750), ("revup", 5460), ("revdown", 5445), ("exhaust", 6015),
-                  ("revup_tuned", 2715), ("revdown_tuned", 2025), ("exhaust_tuned", 3480)]),
-    ("ISHIMA", [("idle", 750), ("revup", 3975), ("revdown", 3975), ("exhaust", 2025),
-                ("revup_tuned", 6015), ("revdown_tuned", 6030), ("exhaust_tuned", 5415)]),
-    ("SHIMUTSHIBU", [("idle", 1140), ("revup", 3705), ("revdown", 3705), ("exhaust", 1635),
-                     ("revup_tuned", 4890), ("revdown_tuned", 4890), ("exhaust_tuned", 2910)]),
+    # Reference rpm: each loop's firing frequency x 30 (an I4 fires twice a
+    # turn). The measure is ambiguous by an octave on these loops; the lower
+    # octave is taken where the spectrum peaks there, and for the loops that
+    # measured above 5000 rpm, so a loop is pitched up rather than down
+    # (Elias heard the first, higher picks as muffled). Tune by ear here.
+    ("DUHEN", [("idle", 820), ("revup", 1938), ("revdown", 2859), ("exhaust", 3000),
+               ("exhaust_tuned", 4513)]),
+    ("EINVAGEN", [("idle", 736), ("revup", 2730), ("revdown", 2724), ("exhaust", 3008),
+                  ("revup_tuned", 2716), ("revdown_tuned", 2029), ("exhaust_tuned", 3492)]),
+    ("ISHIMA", [("idle", 750), ("revup", 3981), ("revdown", 3981), ("exhaust", 2029),
+                ("revup_tuned", 3008), ("revdown_tuned", 3014), ("exhaust_tuned", 2705)]),
+    ("SHIMUTSHIBU", [("idle", 1148), ("revup", 3714), ("revdown", 3714), ("exhaust", 3278),
+                     ("revup_tuned", 4901), ("revdown_tuned", 3274), ("exhaust_tuned", 4360)]),
 ]
 
 ids = {}

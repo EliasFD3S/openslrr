@@ -3817,7 +3817,13 @@ SfxTables per tuning stage; none of them used EngineSounds.
 
 Change:
 - Assets (`scripts/convert_engine_sounds.py`): the 26 I4 loops (Duhen has no
-  `_Tuned` RevUp or RevDown) are made mono and levelled to an RMS of 0.25. They
+  `_Tuned` RevUp or RevDown) are made mono (their two channels are
+  identical), upsampled to 44.1 kHz where they were 22.05 kHz, brightened and
+  levelled to an RMS of 0.25. The recordings carry under 0.5 % of their energy
+  above 3 kHz, and Elias heard them as muffled ("Game Boy"). An exciter
+  saturates the band above 1.5 kHz and adds its harmonics above 2.5 kHz back
+  at 0.35 of the level, then a high shelf lifts 3 kHz and up by 5 dB: about
+  10 % above 3 kHz. They
   go into `patch/parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/i4/<brand>/`,
   declared as entries 0x14A-0x163 of the patched
   `Einvagen_Duhen_Ishima_Focer.rpk`, under its sound folder 0x5 next to the
@@ -3830,9 +3836,12 @@ Change:
   - table 2: the exhaust, with a little reverb (mix 0.12, size 0.35) and an
     exhaust minimum volume of 0.6.
   The `_Tuned` loops play on a prepped engine (variant 2), the stock ones
-  otherwise. Each loop's pitch reference is the rpm it was recorded at,
-  measured from its firing frequency (an I4 fires twice per turn; the idles
-  were brought into 600-1200 rpm).
+  otherwise. Each loop's pitch reference is the rpm it was recorded at, from
+  its firing frequency (an I4 fires twice per turn). The measure is
+  ambiguous by an octave on these loops; the lower octave is taken where the
+  spectrum peaks there, and for loops that measured above 5000 rpm, so a
+  loop is pitched up rather than down. The first, higher picks played them
+  an octave low and darker.
 - The seven stock I4 blocks call `EngineSound_I4.set` in `updatevariables`
   instead of their stock SfxTable lines:
   - Duhen D15V, D18V and D22V;
