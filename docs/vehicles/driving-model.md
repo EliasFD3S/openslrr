@@ -441,7 +441,23 @@ the naturally aspirated curve toward the boosted one by the share of the
 static boost held. Superchargers stay instant. The HUD's boost gauge, the
 turbo whistle (a table 0 layer) and the blow-off (a table 1 layer, at the
 share of boost dumped on a lift, fading in 0.5 s) follow the live boost.
-`SLRR_BOOST_LOG=1` prints rpm, throttle and boost four times a second. `minComp`/`maxComp` no longer follow the
+`SLRR_BOOST_LOG=1` prints rpm, throttle and boost four times a second.
+
+Coolant (#553): the engine's coolant starts at the ambient 20 C and takes
+0.9 of the combustion power plus 5 kW while the engine runs. The radiator
+(the best installed `Radiator`, its `cooling` in kW/K at 100 km/h times its
+wear and tear) removes `cooling` × airflow × thermostat × (T - 20): airflow is
+the road speed over 100 km/h up to 1.8, at least 0.35 from the fan above
+95 C; the thermostat opens from 82 to 92 C. The block alone sheds 30 W/K. The
+heat capacity is 35 kJ/K plus 15 per litre. Above 108 C the torque falls 3 %
+a degree (down to half); past 125 C the engine stalls and will not restart
+until it is back under 105 C. Without a radiator the engine overheats in a
+few minutes of driving. A cold engine (below 70 C) idles up to 250 rpm
+higher, cranks up to 2.5 s and pops up to 2.5 times as often. The HUD shows
+the temperature above the temperatures panel. `SLRR_COOLANT_LOG=1` prints it
+once a second.
+
+`minComp`/`maxComp` no longer follow the
 mixture; they only refuse engines that cannot run on the fuel. See
 [patch](../../patch/README.md#fuel-heat-blends-and-knock-203-407).
 

@@ -54,6 +54,7 @@ public class Catalog extends GameType implements GameState
 	final static int CMD_MAIN1_11 =18;
 	final static int CMD_MAIN1_12 =19;
 	final static int CMD_MAIN1_13 =20;
+	final static int CMD_MAIN1_14 =950;	// radiators (#553), past every range
 	//I4
 	final static int CMD_MAIN1_1_1  =21;
 	final static int CMD_MAIN1_1_2  =22;
@@ -694,7 +695,7 @@ public class Catalog extends GameType implements GameState
 		m.addSeparator();
 		m.addItem( "N2O CANISTERS", CMD_MAIN1_9 );
 		m.addItem( "BATTERIES", CMD_MAIN1_10 );
-		m.addSeparator();
+		m.addItem( "RADIATORS", CMD_MAIN1_14 );
 		m.addSeparator();
 		m.addSeparator();
 		m.addSeparator();
@@ -2073,11 +2074,11 @@ public class Catalog extends GameType implements GameState
 			}
 		}
 		else // Parts collector buttons:
-		if( cmd >= CMD_MAIN1_1 && cmd < CMD_MAIN6_1 ) // all parts pages buttons
+		if( (cmd >= CMD_MAIN1_1 && cmd < CMD_MAIN6_1) || cmd == CMD_MAIN1_14 ) // all parts pages buttons
 		{
 			collectObjectsBegin();
 
-			if( cmd >= CMD_MAIN1_9 && cmd < CMD_MAIN1_1_1 ) // all engine part page
+			if( (cmd >= CMD_MAIN1_9 && cmd < CMD_MAIN1_1_1) || cmd == CMD_MAIN1_14 ) // all engine part page
 			{
 				changeGroup( parts1Group );
 
@@ -2113,6 +2114,13 @@ public class Catalog extends GameType implements GameState
 				{
 					pageNumberPrefix="E-XIII/";
 					collectObjects( new GameRef(parts:0xF23Cr) ); // Engine Kits
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_14 )
+				{
+					pageNumberPrefix="E-XIV/";
+					collectObjects( new GameRef(parts:0xF300r) ); // Radiators (#553)
 					filter = NO_FILTER;
 				}
 			}

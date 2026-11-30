@@ -33,9 +33,10 @@ public class Baiern_CoupeSport_GT_III extends Baiern_models
 	{
 		// stock 1 stuffs //
 
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.Baiern_Emer:0x00000052r; // "3.6L I6" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.baiern:0x000001A0r; // "performance radiator" (OpenSLRR #553) //
 
 		stock_parts_list_FL = new int[2];
 		stock_parts_list_FL[ 0] = cars.racers.baiern:0x00000165r; // "L headlights 2" //

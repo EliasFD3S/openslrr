@@ -3,6 +3,7 @@
 #include "slrr/light_resource.hpp"
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -244,6 +245,8 @@ struct VehicleHudState {
   double rpm = 0, speed = 0, mileage = 0;
   float unit_scale = 1.f;
   float nitro = 0, turbo = 0;
+  // Engine coolant temperature in deg C (#553); NaN without the coolant model.
+  float coolant = std::numeric_limits<float>::quiet_NaN();
   int gear = 0;
   bool handbrake = false;
   // ABS / ASR intervening this step (#446): the stock lamps light then.

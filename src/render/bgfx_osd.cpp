@@ -741,61 +741,84 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
   // next to the tyre, the rotor's below it after a small brake mark (red
   // while the fluid boils). Blue is cold, green the working window, yellow
   // to red past it.
+  using Rgb = std::array<float, 3>;
+  const auto heat = [](float factor, bool cold) -> Rgb {
+    const Rgb blue{.25f, .55f, 1.f}, green{.3f, .9f, .35f}, yellow{1.f, .85f, .2f},
+        red{1.f, .22f, .18f};
+    const auto mix = [](const Rgb &a, const Rgb &b, float t) {
+      t = std::clamp(t, 0.f, 1.f);
+      return Rgb{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t};
+    };
+    if (cold) return mix(blue, green, (factor - .85f) / .15f);
+    const float t = (1.f - factor) / .3f;
+    return t < .5f ? mix(green, yellow, t * 2) : mix(yellow, red, t * 2 - 1);
+  };
+  const Rgb grey{.45f, .45f, .48f};
+  const auto box = [&](float x, float y, float half_w, float half_h, const Rgb &c, float a) {
+    OsdWidget w;
+    w.x = x;
+    w.y = y;
+    w.half_w = half_w * pixel_aspect;  // half sizes in screen-height units
+    w.half_h = half_h;
+    w.background = true;
+    draw_osd_quad(w, c[0] * a, c[1] * a, c[2] * a, a);
+  };
+  const auto argb = [](const Rgb &c) {
+    const auto byte = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 255)); };
+    return 0xff000000u | byte(c[0]) << 16 | byte(c[1]) << 8 | byte(c[2]);
+  };
+  const auto font_resource = scene_instances_geometry(cars_resource(0x58));
+  const ScxGeometry *font = font_resource.get();
+  const float text_y = .00018f * stock_scale, text_x = text_y * pixel_aspect;
+  // Width of a readout, and the readout itself from its left edge.
+  const auto measure = [&](const char *text) {
+    float width = 0;
+    for (const char *c = text; *c; ++c) {
+      const size_t start = size_t(static_cast<unsigned char>(*c)) * 4;
+      if (!font || (start + 4) * 3 > font->positions.size()) continue;
+      width += (font->positions[start * 3 + 3] - font->positions[start * 3] + 20.f) * text_x;
+    }
+    return width;
+  };
+  const auto write = [&](const char *text, float x, float y, uint32_t color) {
+    if (!font || !font->info.ok) return;
+    for (const char *c = text; *c; ++c) {
+      const size_t start = size_t(static_cast<unsigned char>(*c)) * 4;
+      if ((start + 4) * 3 > font->positions.size()) continue;
+      const float *p = font->positions.data() + start * 3;
+      const float w = p[3] - p[0], h = p[7] - p[1];
+      if (w <= 0 || h <= 0 || w > 2000 || h > 2000) continue;
+      draw(*font, start, 4, quad, 6, x, y, text_x, text_y, 0, p[0], p[1], color);
+      x += (w + 20.f) * text_x;
+    }
+  };
+  // Engine coolant (#553): a thermometer mark and a bar from 40 to 130 C
+  // above the temperatures panel's place, blue while cold, green from 75,
+  // yellow to red past 100, with the reading in the stock LCD font.
+  if (std::isfinite(hud.coolant)) {
+    const float s = stock_scale;
+    const float cx = .8f, cy = stock_y(0) - .8f * s;
+    const float t = hud.coolant;
+    const Rgb c = t < 75.f ? heat(.85f + .15f * std::clamp((t - 40.f) / 35.f, 0.f, 1.f), true)
+                           : heat(1.f - .3f * std::clamp((t - 100.f) / 25.f, 0.f, 1.f), false);
+    box(cx, cy, .2f * s, .045f * s, {0, 0, 0}, .55f);
+    // A thermometer mark (the LCD font has digits only): stem and bulb.
+    const float mark_x = cx - .16f * s * pixel_aspect;
+    box(mark_x, cy - .006f * s, .004f * s, .02f * s, c, .95f);
+    box(mark_x, cy + .02f * s, .009f * s, .009f * s, c, .95f);
+    const float bar_w = .075f * s, bar_x = cx - .025f * s * pixel_aspect;
+    box(bar_x, cy, bar_w, .014f * s, grey, .5f);
+    const float fill = std::clamp((t - 40.f) / 90.f, 0.f, 1.f);
+    if (fill > 0)
+      box(bar_x - bar_w * pixel_aspect * (1 - fill), cy, bar_w * fill, .014f * s, c, .95f);
+    char reading[8];
+    std::snprintf(reading, sizeof reading, "%.0f", std::clamp(t, -99.f, 999.f));
+    write(reading, cx + .07f * s * pixel_aspect, cy - .03f * s, argb(c));
+  }
   if (hud.temperatures && std::any_of(hud.corners.begin(), hud.corners.end(),
                                       [](const VehicleHudState::Corner &c) {
                                         return c.brake || c.tyre;
                                       })) {
-    using Rgb = std::array<float, 3>;
-    const auto heat = [](float factor, bool cold) -> Rgb {
-      const Rgb blue{.25f, .55f, 1.f}, green{.3f, .9f, .35f}, yellow{1.f, .85f, .2f},
-          red{1.f, .22f, .18f};
-      const auto mix = [](const Rgb &a, const Rgb &b, float t) {
-        t = std::clamp(t, 0.f, 1.f);
-        return Rgb{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t};
-      };
-      if (cold) return mix(blue, green, (factor - .85f) / .15f);
-      const float t = (1.f - factor) / .3f;
-      return t < .5f ? mix(green, yellow, t * 2) : mix(yellow, red, t * 2 - 1);
-    };
-    const Rgb grey{.45f, .45f, .48f};
-    const auto box = [&](float x, float y, float half_w, float half_h, const Rgb &c, float a) {
-      OsdWidget w;
-      w.x = x;
-      w.y = y;
-      w.half_w = half_w * pixel_aspect;  // half sizes in screen-height units
-      w.half_h = half_h;
-      w.background = true;
-      draw_osd_quad(w, c[0] * a, c[1] * a, c[2] * a, a);
-    };
-    const auto argb = [](const Rgb &c) {
-      const auto byte = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.f, 1.f) * 255)); };
-      return 0xff000000u | byte(c[0]) << 16 | byte(c[1]) << 8 | byte(c[2]);
-    };
-    const auto font_resource = scene_instances_geometry(cars_resource(0x58));
-    const ScxGeometry *font = font_resource.get();
-    const float text_y = .00018f * stock_scale, text_x = text_y * pixel_aspect;
-    // Width of a readout, and the readout itself from its left edge.
-    const auto measure = [&](const char *text) {
-      float width = 0;
-      for (const char *c = text; *c; ++c) {
-        const size_t start = size_t(static_cast<unsigned char>(*c)) * 4;
-        if (!font || (start + 4) * 3 > font->positions.size()) continue;
-        width += (font->positions[start * 3 + 3] - font->positions[start * 3] + 20.f) * text_x;
-      }
-      return width;
-    };
-    const auto write = [&](const char *text, float x, float y, uint32_t color) {
-      if (!font || !font->info.ok) return;
-      for (const char *c = text; *c; ++c) {
-        const size_t start = size_t(static_cast<unsigned char>(*c)) * 4;
-        if ((start + 4) * 3 > font->positions.size()) continue;
-        const float *p = font->positions.data() + start * 3;
-        const float w = p[3] - p[0], h = p[7] - p[1];
-        if (w <= 0 || h <= 0 || w > 2000 || h > 2000) continue;
-        draw(*font, start, 4, quad, 6, x, y, text_x, text_y, 0, p[0], p[1], color);
-        x += (w + 20.f) * text_x;
-      }
-    };
     // Above the damage gauge, right of the car.
     const float s = stock_scale;
     const float cx = .8f, cy = stock_y(0) - .56f * s;

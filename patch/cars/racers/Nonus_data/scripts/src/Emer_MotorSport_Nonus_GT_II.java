@@ -34,9 +34,10 @@ public class Emer_MotorSport_Nonus_GT_II extends Emer_models
 	{
 		// stock 1 stuffs //
 
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.Baiern_Emer:0x0000007Fr; // "MotorSport GT2 3.2L I6" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.nonus:0x0000013Fr; // "performance radiator" (OpenSLRR #553) //
 
 		stock_parts_list_FL = new int[2];
 		stock_parts_list_FL[ 0] = cars.racers.nonus:0x000000A1r; // "L headlights" //

@@ -34,9 +34,10 @@ public class Ishima_Enula_WR_SuperTurizmo extends Ishima_models
 	{
 		// stock 1 stuffs //
 
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.Einvagen_Duhen_Ishima_Focer:0x000000DFr; // "IshiBox 2.4L I4" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.enula:0x00000197r; // "radiator" (OpenSLRR #553) //
 
 		stock_parts_list_FL = new int[2];
 		stock_parts_list_FL[ 0] = cars.racers.enula:0x0000011Dr; // "L headlights" //

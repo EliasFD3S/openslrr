@@ -4119,6 +4119,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.torque_na = {};
   drive.boost_target = {};
   drive.turbo_spool_rpm = 0;
+  drive.cooling_model = false;
+  drive.radiator_cooling = 0;
   drive.nitro = 0;
   rec.nitro_requested = false;
   clamp_nitro(chassis, rec);
@@ -4249,7 +4251,10 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       }
   }
   drive.clutch = autonomous ? (ai.start ? 1.f : 0.f) : controls ? 1.f - std::clamp(in.drive_clutch, 0.f, 1.f) : 0.f;
-  drive.idle = std::max(400.f, comp(chassis, "engine_rpm_idle"));
+  // A cold engine (#553) idles 250 rpm higher until its coolant is at 70 C.
+  const double coolant = rec.dynamics.coolant();
+  const double cold = coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 1.0;
+  drive.idle = std::max(400.f, comp(chassis, "engine_rpm_idle")) + 250 * cold;
   drive.limit = std::max(drive.idle + 100.0, double(comp(chassis, "RPM_limit")));
   // Crank + flywheel + clutch, kg m^2. Chassis.engine_inertia sums the parts
   // (0.09 per kg, 5.6-7.6 on stock engines). 0.02 x that gives 0.11-0.15,
@@ -4268,6 +4273,20 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       drive.torque_na = std::move(turbo.na_torque);
       drive.boost_target = std::move(turbo.boost);
       drive.turbo_spool_rpm = turbo.spool_rpm;
+      // Coolant (#553): the installed radiator's cooling (none: the engine
+      // overheats), by its condition; the engine's heat capacity from its
+      // displacement (35 kJ/K and 15 per litre: block, head and coolant).
+      drive.cooling_model = true;
+      for (const auto &[slot, child] : rec.children)
+        if (runtime && runtime->tree_instance_of(child, "java.game.parts.enginepart.Radiator")) {
+          const auto *radiator = record(child);
+          const double health = radiator ? std::clamp(radiator->state.wear, 0.f, 1.f) *
+                                               std::clamp(radiator->state.tear, 0.f, 1.f)
+                                         : 1.0;
+          drive.radiator_cooling = std::max(drive.radiator_cooling,
+                                            double(comp(child, "cooling")) * health);
+        }
+      drive.heat_capacity = 35 + 15 * std::max(.5, comp(dyno, "Displacement") * 1000.0);
       rec.boost_peak = 0;
       if (drive.boost_target)
         for (double r = drive.idle; r <= drive.limit; r += 250)
@@ -4364,7 +4383,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   // catches after a second of cranking, a typical warm start; the old
   // drivers keep the instant start.
   drive.crank_rpm = engine_auto ? 0 : 250;
-  drive.crank_time = engine_auto ? 0 : 1;
+  // Cold (#553), it cranks up to 2.5 s before it catches.
+  drive.crank_time = engine_auto ? 0 : 1 + 1.5 * cold;
   drive.cranking = rec.starter_command > 0 || (!engine_auto && controls && in.drive_starter);
   rec.starter_command = rec.dynamics.engine_running
                             ? 0
@@ -4656,6 +4676,14 @@ void update_engine_audio(Record &rec, bool active) {
                    load.torque.dot(right), rec.dynamics.aero.panels.size(), under);
     }
   }
+  // SLRR_COOLANT_LOG=1 (#553): coolant, radiator, speed and rpm, once a second.
+  static const bool coolant_log = std::getenv("SLRR_COOLANT_LOG") != nullptr;
+  static int coolant_frame = 0;
+  if (coolant_log && rec.dynamics.drive.cooling_model && ++coolant_frame % 60 == 0)
+    std::fprintf(stderr, "[coolant] %.1f C radiator %.2f kW/K capacity %.0f kJ/K %.0f rpm throttle %.2f%s\n",
+                 rec.dynamics.coolant(), rec.dynamics.drive.radiator_cooling,
+                 rec.dynamics.drive.heat_capacity, rpm, rec.dynamics.drive.throttle,
+                 rec.dynamics.overheated() ? " OVERHEATED" : "");
   // Turbo sounds follow the live boost (#547): the whistle its share of the
   // peak boost; the blow-off, on a lift, the share it dumps, fading in 0.5 s.
   const bool turbo = rec.dynamics.drive.boost_target && rec.boost_peak > .05f;
@@ -4896,7 +4924,10 @@ void update_backfires(Record &rec, bool active, double dt) {
   const double rpm = dyn.engine_omega * 9.54929658551372;
   const double limit = std::max(1000.0, dyn.drive.limit);
   const float throttle = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
-  const float tune = rec.backfire_tune;
+  // A cold engine runs rich (#553): up to 2.5 times the pops until 70 C.
+  const double coolant = dyn.coolant();
+  const float tune = rec.backfire_tune *
+                     (1.f + 1.5f * static_cast<float>(coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 0.0));
   // The exhaust heats under load in a second and cools in a few.
   const float load =
       active ? throttle * static_cast<float>(std::clamp(rpm / limit, 0.0, 1.0)) : 0.f;
@@ -9973,6 +10004,8 @@ bool part_vehicle_hud(VehicleHudState &state) {
                   static_cast<float>(rec->dynamics.drive.throttle);
   }
   state.gear = rec->physics_released ? rec->dynamics.gear : 0;
+  if (rec->dynamics.drive.cooling_model && rec->dynamics.coolant() > -100)
+    state.coolant = static_cast<float>(rec->dynamics.coolant());
   // The lamp lights past 5 % of the travel, not on an axis resting near zero.
   state.handbrake = rec->dynamics.drive.handbrake > kHandbrakeFull * .05;
   state.abs = rec->dynamics.abs_active();

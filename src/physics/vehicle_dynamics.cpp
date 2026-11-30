@@ -1623,8 +1623,12 @@ void VehicleDynamics::step_drive() {
     crank_timer_ += dt_;
   else if (!starting)
     crank_timer_ = 0;
+  // An engine an overheat stalled (#553) will not fire until its coolant is
+  // back under 105 C.
+  if (drive.cooling_model && coolant_ < -100) coolant_ = drive.ambient;
+  if (overheated_ && coolant_ < 105) overheated_ = false;
   const bool catching = starting && drive.ignition && drive.crank_time > 0 &&
-                        crank_timer_ >= drive.crank_time;
+                        crank_timer_ >= drive.crank_time && !overheated_;
   service_brake_ = std::lerp(service_brake_, drive.brake,
                              -std::expm1(-dt_ / .08));
   const double friction = engine_friction_torque(rpm);
@@ -1731,13 +1735,38 @@ void VehicleDynamics::step_drive() {
   if ((engine_running || catching) && rpm < drive.limit && !spark_cut) {
     const double limiter = engine_limit_fraction();
     // Dyno banks are net torque: recover indicated torque before scaling.
-    double torque = (full_torque + friction) * gas * limiter;
+    // Overheating (#553): past 108 C the engine loses 3 % per degree (the
+    // ECU retards the spark, the charge is hot), down to half.
+    const double heat_loss =
+        drive.cooling_model && coolant_ > 108 ? std::max(.5, 1 - .03 * (coolant_ - 108)) : 1.0;
+    double torque = (full_torque + friction) * gas * limiter * heat_loss;
     // MWM 454A15: blend the limited dry output toward the wet bank; the
     // nitrous input is independent of the accelerator (unlike visual flames).
     if (drive.nitro > 0 && drive.nitro_torque)
       torque = std::lerp(torque, drive.nitro_torque(rpm) + friction,
                          std::clamp(drive.nitro, 0.0, 1.0) * limiter);
     combustion_torque = (torque + idle_torque * limiter) * (catching ? 1.0 : combustion);
+  }
+  // Coolant (#553). In: about the brake power at load (a petrol engine's
+  // coolant takes about as much as its crank) plus 5 kW running, so an
+  // idling engine warms up in about 12 minutes. Out: the radiator, by its
+  // cooling times the airflow (the road speed over 100 km/h, or the
+  // electric fan's 0.35 above 95 C) times the thermostat's
+  // opening (82 to 92 C), and the block's own 30 W/K. Past 125 C the engine
+  // stalls.
+  if (drive.cooling_model && coolant_ > -100) {
+    const bool burning = engine_running || catching;
+    const double heat = burning ? .9 * std::max(0.0, combustion_torque * engine_omega) + 5000 : 0;
+    double airflow = std::min(1.8, kph / 100);
+    if (burning && coolant_ > 95) airflow = std::max(airflow, .35);
+    const double thermostat = std::clamp((coolant_ - 82) / 10, 0.0, 1.0);
+    const double over = coolant_ - drive.ambient;
+    const double out = drive.radiator_cooling * 1000 * airflow * thermostat * over + 30 * over;
+    coolant_ += (heat - out) * dt_ / (std::max(10.0, drive.heat_capacity) * 1000);
+    if (engine_running && coolant_ > 125) {
+      engine_running = false;
+      overheated_ = true;
+    }
   }
   previous_rpm_ = rpm;
   // The dyno supplies net WOT torque. Recover its indicated contribution
@@ -1907,7 +1936,7 @@ void VehicleDynamics::step_drive() {
   const double next_rpm = engine_omega * rpm_per_rad;
   if (engine_running && next_rpm < std::max(250.0, drive.idle * .35))
     engine_running = false;
-  else if (drive.ignition && !engine_running &&
+  else if (drive.ignition && !engine_running && !overheated_ &&
            next_rpm >= std::max(500.0, drive.idle * .65) &&
            (starting || (!drive.auto_clutch && gas > 0))) {
     engine_running = true;

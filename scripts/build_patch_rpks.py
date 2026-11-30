@@ -93,7 +93,7 @@ for _pack, _alias, _source in (line.split(None, 2) for line in open(
 # ("parts.rpk") instead of an engine pack.
 # The adjustable race suspension parts (#551, gen_race_suspension.py) likewise.
 for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt", "running_gear_kits_rpk.txt",
-              "race_suspension_rpk.txt"):
+              "race_suspension_rpk.txt", "radiators_rpk.txt"):
     _list = os.path.join(os.path.dirname(os.path.abspath(__file__)), _list)
     if not os.path.exists(_list):
         continue
@@ -117,6 +117,10 @@ if os.path.exists(_LE2MWM):
             int(_id): _super for _id, _super in _moves.items()}
     for _pack, _moves in _cats["alias_resuper"].items():
         ALIAS_RESUPER[os.path.join("parts", "engines", _pack + ".rpk")] = _moves
+
+# The catalog's ENGINE > RADIATORS page (#553) reads parts.rpk 0xF300, where
+# the car packs' radiators are filed (scripts/gen_radiators.py).
+PACKS.setdefault("parts.rpk", []).append((8, 8, 0, "Radiators", "", 0xF300))
 
 # The MWM DestructionTools pack files the Prime "Gold Edition" parts under
 # parts.rpk 0xF23C, the ENGINE KITS page's category (#545). They go to the
