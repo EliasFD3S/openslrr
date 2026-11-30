@@ -52,6 +52,17 @@ public class spring_Baiern_GT_rear_adj extends spring_Baiern_GT_rear
 		m.addItem( "Reset to factory defaults", 0 );
 	}
 
+	// Reset (#551): the slider and its value label (setValue leaves the label).
+	public void resetSlider( Event m, int cmd, float v, String label )
+	{
+		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		if (g)
+		{
+			g.setValue( v );
+			((Slider)g).changeVLabelText( label );
+		}
+	}
+
 	public int isTuneable()
 	{
 		return 1;
@@ -77,7 +88,7 @@ public class spring_Baiern_GT_rear_adj extends spring_Baiern_GT_rear
 		if( m.cmd == 0 )
 		{
 			height = 0.0;
-			m.gadget.osd.findGadget( this, 1 ).setValue( height );
+			resetSlider( m, 1, height, Float.toString(height, "   %1.0f mm") );
 		}
 		else
 		if( m.cmd == 1 )

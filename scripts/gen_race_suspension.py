@@ -82,6 +82,17 @@ def imports(text):
 
 
 TUNING = """
+	// Reset (#551): the slider and its value label (setValue leaves the label).
+	public void resetSlider( Event m, int cmd, float v, String label )
+	{{
+		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		if (g)
+		{{
+			g.setValue( v );
+			((Slider)g).changeVLabelText( label );
+		}}
+	}}
+
 	public int isTuneable()
 	{{
 		return 1;
@@ -139,7 +150,7 @@ def strut_source(pkg, cls, base, text, front):
 		}
 """ if caster_code else ""
     tuning = TUNING.format(restore="\t\t\tcamber = old_camber;\n\t\t\ttoe = old_toe;\n\t\t\tcaster = old_caster;")
-    caster_reset = "\t\t\tm.gadget.osd.findGadget( this, 3 ).setValue( caster );" if caster_code else ""
+    caster_reset = "			resetSlider( m, 3, caster, Float.toString(caster, \"   %1.2f deg\") );" if caster_code else ""
     what = ", and caster (the top mount moved fore and aft)" if caster_code else ""
     if caster_code:
         # A strut's camber comes from its top mount alone: setYpr keeps the
@@ -213,8 +224,8 @@ public class {cls} extends {base}
 			camber = factory_camber;
 			toe = factory_toe;
 			caster = 0.0;
-			m.gadget.osd.findGadget( this, 1 ).setValue( camber );
-			m.gadget.osd.findGadget( this, 2 ).setValue( toe );
+			resetSlider( m, 1, camber, Float.toString(camber, "   %1.1f deg") );
+			resetSlider( m, 2, toe, Float.toString(toe, "   %1.2f deg") );
 {caster_reset}
 		}}
 		else
@@ -284,6 +295,17 @@ public class {cls} extends {base}
 			fast_rebound = saveGame.readFloat();
 	}}
 
+	// Reset (#551): the slider and its value label (setValue leaves the label).
+	public void resetSlider( Event m, int cmd, float v, String label )
+	{{
+		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		if (g)
+		{{
+			g.setValue( v );
+			((Slider)g).changeVLabelText( label );
+		}}
+	}}
+
 	public int isTuneable()
 	{{
 		return 1;
@@ -312,8 +334,10 @@ public class {cls} extends {base}
 		if( m.cmd == 0 )
 		{{
 			fast_rebound = 0.55;
-			m.gadget.osd.findGadget( this, 3 ).setValue( fast_rebound );
+			resetSlider( m, 3, fast_rebound, Float.toString(fast_rebound*100.0, "   %1.0f%%") );
 			super.handleMessage( m );
+			resetSlider( m, 1, damping, Float.toString(damping, "   %1.0f N/m/s") );
+			resetSlider( m, 2, rebound_factor, Float.toString(rebound_factor*100.0, "   %1.0f%%") );
 		}}
 		else
 		if( m.cmd == 1 )
@@ -394,7 +418,7 @@ public class {cls} extends {base}
 		if( m.cmd == 0 )
 		{{
 			height = 0.0;
-			m.gadget.osd.findGadget( this, 1 ).setValue( height );
+			resetSlider( m, 1, height, Float.toString(height, "   %1.0f mm") );
 		}}
 		else
 		if( m.cmd == 1 )
@@ -462,7 +486,7 @@ public class {cls} extends {base}
 		if( m.cmd == 0 )
 		{{
 			force = factory_force;
-			m.gadget.osd.findGadget( this, 1 ).setValue( force );
+			resetSlider( m, 1, force, Float.toString(force, "   %1.0f N/m") );
 		}}
 		else
 		if( m.cmd == 1 )

@@ -4222,6 +4222,13 @@ Change (`scripts/gen_race_suspension.py`):
     within its travel.
   - Anti-roll bars: stiffness from 0 (disconnected) to twice the factory bar
     (the host reads `force` on every batch).
+- Garage (Elias: no change shown, even for the springs): a parked car's
+  physics does not step, so its wheels kept the pose of its last parking.
+  `Chassis.forceUpdate` (which `endTuningSession` calls) now parks a parked
+  car again where it is (`park_chassis`, no shift): the tuned geometry and
+  spring length show at once.
+- Reset to factory defaults: `Slider.setValue` moves the knob but leaves the
+  value label, so the reset looked ignored; `resetSlider` sets both.
 - Saving: only the new subclasses write their settings, in a versioned block
   after their parent's, so cars saved with the stock parts load as before.
 - The four cars' factory parts lists and their running gear kits (#545)

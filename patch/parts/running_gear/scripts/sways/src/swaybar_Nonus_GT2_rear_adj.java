@@ -47,6 +47,17 @@ public class swaybar_Nonus_GT2_rear_adj extends swaybar_Nonus_GT2_rear
 		m.addItem( "Reset to factory defaults", 0 );
 	}
 
+	// Reset (#551): the slider and its value label (setValue leaves the label).
+	public void resetSlider( Event m, int cmd, float v, String label )
+	{
+		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		if (g)
+		{
+			g.setValue( v );
+			((Slider)g).changeVLabelText( label );
+		}
+	}
+
 	public int isTuneable()
 	{
 		return 1;
@@ -72,7 +83,7 @@ public class swaybar_Nonus_GT2_rear_adj extends swaybar_Nonus_GT2_rear
 		if( m.cmd == 0 )
 		{
 			force = factory_force;
-			m.gadget.osd.findGadget( this, 1 ).setValue( force );
+			resetSlider( m, 1, force, Float.toString(force, "   %1.0f N/m") );
 		}
 		else
 		if( m.cmd == 1 )

@@ -11046,9 +11046,14 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
   chassis("forceUpdate", "()V", [](Object *s, const std::vector<Value> &) {
     Object *chassis_obj = canonical(s);
     refresh_chassis(chassis_obj);
-    if (auto *p = record(chassis_obj))
+    if (auto *p = record(chassis_obj)) {
       for (int i = 0; i < wheel_count(chassis_obj); ++i)
         seed_wheel(*p, i);
+      // A parked car (the garage, #551): its physics does not step, so its
+      // wheels keep the pose of its last parking. Park it again where it is,
+      // so a tuned geometry, ride height or spring shows at once.
+      if (p->physics_suspended && !p->physics_released) park_chassis(chassis_obj, false);
+    }
     return Value::make_void();
   });
   chassis("getWheels", "()I", [](Object *s, const std::vector<Value> &) {

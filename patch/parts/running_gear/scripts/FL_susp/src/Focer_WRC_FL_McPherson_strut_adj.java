@@ -80,6 +80,17 @@ public class Focer_WRC_FL_McPherson_strut_adj extends Focer_WRC_FL_McPherson_str
 		m.addItem( "Reset to factory defaults", 0 );
 	}
 
+	// Reset (#551): the slider and its value label (setValue leaves the label).
+	public void resetSlider( Event m, int cmd, float v, String label )
+	{
+		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		if (g)
+		{
+			g.setValue( v );
+			((Slider)g).changeVLabelText( label );
+		}
+	}
+
 	public int isTuneable()
 	{
 		return 1;
@@ -109,9 +120,9 @@ public class Focer_WRC_FL_McPherson_strut_adj extends Focer_WRC_FL_McPherson_str
 			camber = factory_camber;
 			toe = factory_toe;
 			caster = 0.0;
-			m.gadget.osd.findGadget( this, 1 ).setValue( camber );
-			m.gadget.osd.findGadget( this, 2 ).setValue( toe );
-			m.gadget.osd.findGadget( this, 3 ).setValue( caster );
+			resetSlider( m, 1, camber, Float.toString(camber, "   %1.1f deg") );
+			resetSlider( m, 2, toe, Float.toString(toe, "   %1.2f deg") );
+			resetSlider( m, 3, caster, Float.toString(caster, "   %1.2f deg") );
 		}
 		else
 		if( m.cmd == 1 )
