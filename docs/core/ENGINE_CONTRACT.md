@@ -739,7 +739,7 @@ every force is `½ ρ C A v²` from the air velocity relative to the car
 coefficients, not values recovered from the original game.
 `VehicleDynamics::apply_aero` adds, each substep:
 
-- **Body drag, side force and lift.** The rigid body's bounds (W × H × L)
+- **Body drag, side force and lift** (a body without panels). The rigid body's bounds (W × H × L)
   give a frontal area `0.85 W H`, a side area `0.85 L H` and a plan area
   `0.85 W L`. Each component of the air velocity in the car's axes drags on
   its own area: Cd 0.32 on the frontal area for the flow along the car, and a
@@ -751,6 +751,24 @@ coefficients, not values recovered from the original game.
   end. Lift uses CL 0.25 on the frontal area with the flow along the car.
   The drags and lift act at the centre of the bounds; native traffic
   templates keep their own force policy and get none of them.
+- **Body panels (#549).** When the installed body parts carry CFG `wing`
+  surface lines (type 4, exponent 0.666: the Invictus Aero calculator's
+  faces of the body mesh, 25-50 per stock car), they replace the bounds'
+  drag and lift: each panel pushes along its normal with `½ρAv² Cp`, the
+  pressure coefficient from the incidence c of the flow on it (cos of the
+  angle to its outward normal): `1.0 c² - 0.2 (1 - c²)` on a face meeting
+  the flow, `-0.2 c² - 0.2 (1 - c²)` behind, and on an underbody panel
+  (facing the ground) `-0.15` times 0.30 m over its height above the ground
+  (0.3 to 3 times; the ground is the wheels' mean contact). Fitted on five
+  stock cars to a road car's Cd A 0.53-0.70 m² and CL A 0.25-0.52 m²; a
+  stock CoupeSport measures 0.65 and 0.49 m² on the bench. So the body's
+  shape, a kit, its ride height and its pitch change its drag, lift and
+  balance; the slender-body side force stays.
+- **Slipstream (#549).** The air behind a moving car follows it at 35 % of
+  its velocity close behind, fading over 15 m along the wake and across a
+  wake as wide as the car spreading 5 cm per metre, up to 40 m; a car in it
+  meets slower air (less drag, lift and downforce). The batch snapshots the
+  moving cars at its start (`slipstream_air`).
 - **Chassis drag.** `Chassis.updatevariables` sets `C_drag` to
   `fully_stripped_drag` minus the `drag_reduction` of each body part on the
   chassis slots, floored at 0, and the EXE reads it with `drag_center`

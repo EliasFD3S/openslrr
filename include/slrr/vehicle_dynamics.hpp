@@ -100,14 +100,26 @@ struct AeroWing {
   Vec3 position, normal;
   double area = 0;
 };
+// A body panel (#549): one CFG `wing` surface line of a body part, in
+// chassis-frame metres: unit outward normal, area m².
+struct AeroPanel {
+  Vec3 position, normal;
+  double area = 0;
+};
 struct Aerodynamics {
   // Chassis.C_drag (kg/m): the extra drag of missing body panels, against
   // the velocity of drag_center (chassis frame) above 1 m/s.
   double drag = 0;
   Vec3 drag_center;
-  // Drag and lift of the body, sized by the rigid body's bounds.
+  // Drag and lift of the body: from its panels when it has any (#549), else
+  // sized by the rigid body's bounds.
   bool body = false;
+  std::vector<AeroPanel> panels;
   std::vector<AeroWing> wings;
+  // The ground under the car (world), from the wheels in contact (#549):
+  // the underbody's suction grows as it nears it. `ground` false: airborne.
+  bool ground = false;
+  Vec3 ground_point, ground_normal{0, 1, 0};
   // Air velocity around the car (world m/s); every force uses the car's
   // velocity relative to it.
   Vec3 wind;

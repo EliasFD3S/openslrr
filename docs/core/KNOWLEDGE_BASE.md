@@ -173,7 +173,8 @@ current gaps to SLRR_rev code are in
   (`src/resources/scene_ambience.cpp`, debug logging of random ambience
   requests), `SLRR_DYNO_LOG` (`src/resources/part_runtime.cpp`, one stderr line
   per dyno run: power, boost, compressor and intercooler, #540) and
-  `SLRR_BOOST_LOG` (same file, the live turbo boost at 4 Hz, #547).
+  `SLRR_BOOST_LOG` (same file, the live turbo boost at 4 Hz, #547) and
+  `SLRR_AERO_LOG` (same file, speed, drag, lift and underbody height, #549).
   `SLRR_TOOLS_CACHE_DIR` is build-time only (see README.md).
 - Automated checks on `main`: the only CTest target is `audio_recovery`
   (`-DBUILD_TESTING=ON`, `CMakeLists.txt`). Every other regression is a
@@ -373,8 +374,10 @@ flare, FMV, OSD and HUD, previews, ImGui, `bgfx::frame`.
    The renderer, chase and cockpit cameras and car shadows draw that pose;
    scripts and physics still read the ticked one
    (`src/resources/scene_instances.cpp:chain_matrix`).
-11. Aerodynamics are real-life `½ρCAv²` forces: body drag, side force and
-   lift over the chassis bounds, `Chassis.C_drag` at `drag_center` (read by
+11. Aerodynamics are real-life `½ρCAv²` forces: body drag and lift from the
+   body parts' CFG `wing` surface panels with ground effect (#549; the
+   chassis bounds when a body has none), a slender-body side force, the
+   slipstream of cars ahead, `Chassis.C_drag` at `drag_center` (read by
    `src/resources/part_runtime.cpp:configure_drive`), and wing faces from the
    installed parts' CFG `wing` lines
    (`src/resources/part_config.cpp:parse_part_config`,
