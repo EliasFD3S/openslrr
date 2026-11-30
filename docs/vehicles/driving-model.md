@@ -411,17 +411,31 @@ pressure and the intake temperature (intercooling and nitrous cooling
 included), then finds the naturally aspirated compression with the same
 Douaud-Eyzat ignition delay (tau ~ p^-1.7 exp(3800/T)). Above the limit it
 scales the burned heat by 1 − 0.025 × excess, down to 0.6, like a spark
-retard. The boost heating `prepare()` applies to combustion (T × sqrt(1 + boost))
-is left out of the knock state: DynoData carries no intercooler, so every
-stock turbo would knock as if it had none. The driving curve is the dyno curve,
-so the loss applies on the road too. `minComp`/`maxComp` no longer follow the
+retard. The knock state uses the charge temperature (#540): the compressor's
+heat less what the intercooler takes out. The driving curve is the dyno curve,
+so the loss applies on the road too.
+
+Turbos and intercoolers (#540): a TurboCharger's working band
+(`calculateOptandRange`, from = opt − range, to = opt + range) is a compressor
+map in `turbo_pressure()`: boost builds from `from` and is full a quarter of
+the band later; past three quarters the compressor nears choke and its
+delivery falls to half at `to`, then to a fifth. The wastegate
+(`P_turbo_waste`) holds the boost wherever the turbo could give more. The
+compressor heats the charge adiabatically with `charger_efficiency` (a
+TurboCharger's `compressor_efficiency`, 0.7 by default); `charger_intercooled`
+(the best AirCooler part's `efficiency`, or a SuperCharger's
+`built_in_intercooler`; 0 = none) takes that share of the heat back out
+(`charge_temperature()`). Density follows the pressure ratio over the charge
+temperature. `SLRR_DYNO_LOG=1` prints each dyno run's power, boost and
+cooling to stderr. `minComp`/`maxComp` no longer follow the
 mixture; they only refuse engines that cannot run on the fuel. See
 [patch](../../patch/README.md#fuel-heat-blends-and-knock-203-407).
 
 Superchargers (#415): `DynoData.charger_type` 1 selects a positive-displacement
 law in `prepare()` (delivery proportional to blower speed with internal
 leakage, adiabatic outlet temperature for the drive power, charge cooled
-back to intake temperature by `charger_intercooled`, default 1) instead of the
+back toward intake temperature by `charger_intercooled`, 0 without an
+intercooler since #540) instead of the
 turbo bell curve, and `blower_drive()` in `src/physics/dyno_model.cpp`
 subtracts the blower's drive torque from each dyno row and lets an overloaded
 belt slip. `dyno_boost_fraction` follows the same law. See

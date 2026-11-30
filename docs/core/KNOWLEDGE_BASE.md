@@ -171,7 +171,9 @@ current gaps to SLRR_rev code are in
 - Runtime environment variables: `SLRR_GAME_ROOT` (`src/main.cpp`),
   `SLRR_VLC_DIR` (`src/platform/video_fmv_vlc.cpp`) and `SLRR_AMBIENCE_LOG`
   (`src/resources/scene_ambience.cpp`, debug logging of random ambience
-  requests). `SLRR_TOOLS_CACHE_DIR` is build-time only (see README.md).
+  requests), `SLRR_DYNO_LOG` (`src/resources/part_runtime.cpp`, one stderr line
+  per dyno run: power, boost, compressor and intercooler, #540).
+  `SLRR_TOOLS_CACHE_DIR` is build-time only (see README.md).
 - Automated checks on `main`: the only CTest target is `audio_recovery`
   (`-DBUILD_TESTING=ON`, `CMakeLists.txt`). Every other regression is a
   standalone `tests/test_<name>.cpp` built and run by

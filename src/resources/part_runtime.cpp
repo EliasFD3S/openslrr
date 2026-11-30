@@ -10506,6 +10506,20 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
         write_dyno(self, "RPM_maxTorque", stats.torque_rpm);
         write_dyno(self, "maxHP", stats.max_hp);
         write_dyno(self, "RPM_maxHP", stats.hp_rpm);
+        // #540: SLRR_DYNO_LOG=1 prints each dyno run (power checks).
+        if (std::getenv("SLRR_DYNO_LOG")) {
+          auto field = [&](const char *name) {
+            const auto it = fields.find(name);
+            return it == fields.end() ? 0.f : it->second;
+          };
+          std::fprintf(stderr,
+                       "[dyno] %.1f hp @%.0f, %.1f Nm @%.0f; boost %.2f bar (waste %.2f), "
+                       "compressor %.2f, intercooled %.2f, charger %.0f, knock %.1f, CR %.2f\n",
+                       stats.max_hp, stats.hp_rpm, stats.max_torque, stats.torque_rpm,
+                       field("P_turbo_max"), field("P_turbo_waste"), field("charger_efficiency"),
+                       field("charger_intercooled"), field("charger_type"),
+                       field("knockCompression"), stats.compression);
+        }
         const auto rpm = fields.find("maxRPM");
         if (rpm == fields.end() || !(rpm->second > 0.f))
           write_dyno(self, "maxRPM", stats.maximum_rpm);

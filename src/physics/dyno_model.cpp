@@ -260,15 +260,30 @@ double advance_timing(const Bank& s, int start, int shift, int low, int high) {
   return fraction * s.get(shift) + s.get(start);
 }
 
+// #540 turbo law. A TurboCharger's working band (calculateOptandRange:
+// from = opt - range, to = opt + range) is read as a real compressor map:
+// boost builds from `from` and the turbo is fully spooled a quarter of the
+// band later; past three quarters the compressor nears choke and its delivery
+// falls to half at `to`, then on to a fifth. The wastegate holds the boost at
+// P_turbo_waste wherever the turbo could give more (the old law was a tent
+// peaking at the band's middle, so the wastegate held only a few hundred rpm).
+double smoothstep01(double x) {
+  x = std::clamp(x, 0.0, 1.0);
+  return x * x * (3.0 - 2.0 * x);
+}
+
 double turbo_pressure(const Bank& s, double rpm) {
   const double multiplier = s.get(kTurboMultiplier);
   const double range = s.get(kTurboRange);
   if (multiplier <= 0 || range <= 0) return 0;
-  const double distance = std::fabs(rpm * multiplier - s.get(kTurboOptimum));
-  const double plateau = s.get(kTurboPlateau);
-  const double response = distance < plateau ? 1.0
-      : std::max(0.0, 1.0 - (distance - plateau) / (range - plateau));
-  return std::min(response * s.get(kTurboPressure), s.get(kWastePressure));
+  const double speed = rpm * multiplier;
+  const double from = s.get(kTurboOptimum) - range;
+  const double quarter = 0.5 * range;  // a quarter of the 2 x range band
+  const double spool = smoothstep01((speed - from) / quarter);
+  const double choke_start = s.get(kTurboOptimum) + range - quarter;
+  const double choke = speed <= choke_start ? 1.0
+      : std::max(0.2, 1.0 - 0.5 * (speed - choke_start) / quarter);
+  return std::min(spool * choke * s.get(kTurboPressure), s.get(kWastePressure));
 }
 
 // #415 positive-displacement supercharger (DynoData.charger_type 1). The
@@ -293,28 +308,35 @@ double charger_pressure(const Bank& s, double rpm) {
 }
 
 // Adiabatic compression: T2 = T1 (1 + (PR^((g-1)/g) - 1) / efficiency), g = 1.4.
+// A turbo without its own figure (a mod's TurboCharger) is taken at 0.7.
 double compressor_outlet_temperature(const Bank& s, double pressure_ratio) {
-  const double efficiency = std::max(0.05, static_cast<double>(s.get(kChargerEfficiency)));
+  double efficiency = s.get(kChargerEfficiency);
+  if (!(efficiency > 0)) efficiency = 0.7;
+  efficiency = std::max(0.05, efficiency);
   return s.get(kIntakeTemperature) *
          (1.0 + (std::pow(pressure_ratio, 0.4 / 1.4) - 1.0) / efficiency);
+}
+
+// #540 the charge after the compressor and the intercooler: the intercooler
+// (DynoData.charger_intercooled, an AirCooler's effectiveness; 0 = none) takes
+// that share of the compressor's heat back out.
+double charge_temperature(const Bank& s, double pressure_ratio) {
+  const double outlet = compressor_outlet_temperature(s, pressure_ratio);
+  const double cooled = std::clamp(static_cast<double>(s.get(kChargerCooled)), 0.0, 1.0);
+  return outlet - cooled * (outlet - s.get(kIntakeTemperature));
 }
 
 // #407 knock. The fuel sets the knock-limited static compression of a
 // naturally aspirated 20 C charge (DynoData.knockCompression, 0 = no knock).
 // The unburned charge at TDC is compressed polytropically (n = 1.3, as in
-// step()) from the boosted intake pressure and the intake temperature
-// (intercooling and nitrous cooling included). The boost heating of prepare()
-// is left out: DynoData carries no intercooler, and with that heating every
-// stock turbo engine would knock as if it had none. The equivalent
-// compression is the naturally aspirated one with the same Douaud-Eyzat
-// ignition delay, tau ~ p^-1.7 exp(3800/T).
+// step()) from the boosted intake pressure and the charge temperature: the
+// compressor's heat less what the intercooler takes out (#540), nitrous
+// cooling included. The equivalent compression is the naturally aspirated one
+// with the same Douaud-Eyzat ignition delay, tau ~ p^-1.7 exp(3800/T).
 double knock_equivalent_compression(const Bank& s) {
   const double compression = s.get(kCompression);
   const double pressure = s.get(kEffectivePressure) / 101325.0;
-  // Superchargers (#415) are treated as turbos here: their outlet heating
-  // drives density and drive power, not knock, for the same missing
-  // intercooler data.
-  const double temperature = s.get(kIntakeTemperature);
+  const double temperature = s.get(kEffectiveTemperature);
   if (!(compression > 1) || !(pressure > 0) || !(temperature > 0)) return compression;
   const auto delay = [](double pressure_ratio, double tdc_temperature) {
     return -1.7 * std::log(pressure_ratio) + 3800.0 / tdc_temperature;
@@ -356,20 +378,20 @@ void prepare(Bank& s) {
   s.set(kEffectiveDensity, s.get(kIntakeDensity));
   if (positive_displacement(s) && s.get(kTurboMultiplier) > 0) {
     const double ratio = 1.0 + positive_displacement_pressure(s, s.get(kRpm));
-    // The game has no intercooler part, so the charge-cooling share
-    // (charger_intercooled, 1 = back to intake temperature) defaults to 1 and
-    // bypasses the outlet heating; the drive power still pays for it.
-    const double outlet = compressor_outlet_temperature(s, ratio);
-    const double cooled = std::clamp(static_cast<double>(s.get(kChargerCooled)), 0.0, 1.0);
-    const double charge = outlet - cooled * (outlet - s.get(kIntakeTemperature));
+    // The drive power pays for the outlet heating whatever the intercooler.
+    const double charge = charge_temperature(s, ratio);
     s.set(kEffectivePressure, ratio * s.get(kIntakePressure));
     s.set(kEffectiveTemperature, charge);
     s.set(kEffectiveDensity, s.get(kIntakeDensity) * ratio * s.get(kIntakeTemperature) / charge);
   } else if (s.get(kTurboMultiplier) > 0 && s.get(kTurboRange) > 0) {
-    const double boost = std::sqrt(turbo_pressure(s, s.get(kRpm)) + 1.0);
-    s.set(kEffectivePressure, boost * boost * s.get(kIntakePressure));
-    s.set(kEffectiveTemperature, s.get(kIntakeTemperature) * boost);
-    s.set(kEffectiveDensity, s.get(kIntakeDensity) * boost);
+    // #540: the turbo's compressor heats the charge adiabatically (it was
+    // T x sqrt(PR) before, about a 0.6-efficient compressor with no cooling);
+    // an intercooler takes part of that heat back out.
+    const double ratio = 1.0 + turbo_pressure(s, s.get(kRpm));
+    const double charge = charge_temperature(s, ratio);
+    s.set(kEffectivePressure, ratio * s.get(kIntakePressure));
+    s.set(kEffectiveTemperature, charge);
+    s.set(kEffectiveDensity, s.get(kIntakeDensity) * ratio * s.get(kIntakeTemperature) / charge);
   }
   if (s.get(kFuelLimit) > 0 && s.get(kFuelLimit) < s.get(kFuelConsumption))
     s.set(kEffectiveHeat, s.get(kMixtureHeat) / (s.get(kFuelConsumption) / s.get(kFuelLimit)));
@@ -736,7 +758,8 @@ bool calculate_into(Session* session, const std::unordered_map<std::string, floa
     s.set(index, value);
   }
   s.set(kChargerSlip, 1);
-  const float cooled = field_of(fields, "charger_intercooled", 1.f);
+  // #540: no intercooler unless an AirCooler part sets one.
+  const float cooled = field_of(fields, "charger_intercooled", 0.f);
   if (!std::isfinite(cooled)) return bad("charger_intercooled");
   s.set(kChargerCooled, cooled);
   const float knock = field_of(fields, "knockCompression", 0.f);

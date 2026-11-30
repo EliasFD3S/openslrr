@@ -23,6 +23,7 @@ flags & 1 adds 12 floats. A sound is typeof 6, flags 4, its payload an RSD
 text naming the WAV; a part is typeof 8, its payload naming the class and
 the CFG.
 """
+import json
 import os
 import struct
 import sys
@@ -82,6 +83,16 @@ for _pack, _alias, _source in (line.split(None, 2) for line in open(
     PACKS.setdefault(os.path.join("parts", "engines", _pack + ".rpk"), []).append(
         (0x5, 6, 4, _alias,
          f"sourcefile {_source.strip()}\r\nvolume 1.000\r\ninstances 2.000\r\nmindist 2.000\r\n"))
+# The I4 and I6 turbo and intercooler parts (#540, merge_turbo_parts.py
+# assets): textures, meshes, renders and click shapes, then the parts, each a
+# JSON list (pack, super id, typeof, flags, alias, text naming earlier aliases).
+_TURBO_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "turbo_parts_rpk.txt")
+if os.path.exists(_TURBO_LIST):
+    for _line in open(_TURBO_LIST):
+        if _line.strip() and not _line.startswith("#"):
+            _pack, _super, _typeof, _flags, _alias, _text = json.loads(_line)
+            PACKS.setdefault(os.path.join("parts", "engines", _pack + ".rpk"), []).append(
+                (_super, _typeof, _flags, _alias, _text))
 
 
 def append(source, target, resources):

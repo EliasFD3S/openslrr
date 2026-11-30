@@ -938,3 +938,26 @@ powershell -File scripts/run_save_io_tests.ps1 -Suite port_flow
 
 The suite runs `updatevariables` in the VM for every fuel at four mixtures and
 the host dyno with and without knock, boost and intercooling.
+
+## Turbos and intercoolers (#540)
+
+Copy `parts/scripts` (DynoData, AirCooler, TurboCharger, SuperCharger),
+`parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`, `parts/engines/Baiern_Emer.rpk`
+and both packs' `scripts/`, `meshes/t540/` and `textures/t540/`, and
+`sl/Scripts/game/Catalog.class`.
+
+- The host heats a charger's charge with its compressor efficiency; an
+  intercooler (`AirCooler.efficiency`, a blower's `built_in_intercooler`)
+  takes that share of the heat back out, and knock follows the charge
+  temperature. Turbos follow a compressor map: spool over the first quarter
+  of their band, the wastegate's plateau, choke over the last quarter.
+- New parts, merged from Elias's MP_i6 and modded Focer packs by
+  `scripts/merge_turbo_parts.py` under fictional names: I4 single and twin
+  turbos, a turbo intake manifold, intercoolers and turbo air filters; the
+  SL Tuners inline-6 twin-turbo kit and its intercoolers. The Duhen SolarWind
+  turbo header fits the Einvagen heads.
+- New WRZ, SuperTurizmo, RC 300, WRC and CDVC cars come with an intercooler;
+  their wastegates are back to 0.8, 1.5, 0.65, 0.8 and 0.3 bar. The GTK
+  blower has a 0.7 charge cooler and 1.0 bar.
+- The catalog's belts page lists the pulleys (BELTS & PULLEYS).
+Details: [notes](../docs/vehicles/notes.md#turbos-and-intercoolers-for-the-stock-i4-and-i6-540).

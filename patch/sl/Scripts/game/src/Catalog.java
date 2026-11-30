@@ -509,7 +509,7 @@ public class Catalog extends GameType implements GameState
 		m.addItem( "EXHAUST SYSTEM", CMD_MAIN1_12 );
 		m.addItem( "EXHAUST TIPS", CMD_MAIN1_13 );
 		m.addSeparator();
-		m.addItem( "DRIVE BELTS", CMD_MAIN1_14 );
+		m.addItem( "BELTS & PULLEYS", CMD_MAIN1_14 );
 		m.addItem( "ACCESSORIES & OTHERS", CMD_MAIN1_15 );
 		m.addSeparator();
 		m.addItem( "CHARGING SYSTEM", CMD_MAIN1_16 );
@@ -1434,7 +1434,7 @@ public class Catalog extends GameType implements GameState
 				if( cmd == CMD_MAIN1_14 )
 				{
 					pageNumberPrefix="E-XIIV/";
-					collectObjects( new GameRef(parts:0x00BEr) ); // Drive Belts
+					collectObjects( new GameRef(parts:0x00BEr), new GameRef(parts:0x023Dr) ); // Drive Belts, pulleys (OpenSLRR #540)
 					filter = NO_FILTER;
 				}
 				if( cmd == CMD_MAIN1_15 )
