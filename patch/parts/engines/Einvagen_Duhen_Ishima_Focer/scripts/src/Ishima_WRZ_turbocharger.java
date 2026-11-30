@@ -14,14 +14,14 @@ public class Ishima_WRZ_turbocharger extends TurboCharger
 	{
 		super( id );
 		name = "Ishima WRZ turbocharger";
-		description = "This turbocharger is built into the Ishima Enula WRZ. \n It's designed to work from 2600 to 7800 RPM, but optimal pressure is from 3700 to 6500 RPM. It's a big help for the IshiBox powerplant. \n Charging stops at 1.0 bar (14.5 psi) thanks to the wastegate. The WG cannot be adjusted or bypassed on this model.";
+		description = "This turbocharger is built into the Ishima Enula WRZ. \n It's designed to work from 2600 to 7800 RPM, but optimal pressure is from 3700 to 6500 RPM. It's a big help for the IshiBox powerplant. \n With its factory intercooler, charging stops at 0.8 bar (11.6 psi) thanks to the wastegate, adjustable up to 1.0 bar.";
 
 		value = tHUF2USD(315);
 		brand_new_prestige_value = 109.30;
 
 		calculateOptandRange (2600.0, 7800.0);
 		P_turbo_max	= 1.15;
-		default_P_turbo_waste	= 1.0;
+		default_P_turbo_waste	= 0.8; // OpenSLRR #540: with its factory intercooler
 		P_turbo_waste	= default_P_turbo_waste;
 
 		max_waste	= 1.0;
@@ -38,7 +38,7 @@ public class Ishima_WRZ_turbocharger extends TurboCharger
 
 		getCar_LocalVersion();
 
-		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000054r, "turbocharger_air_out_pipe", desc );
+		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000198r, "Factory_I4_intercooler", desc ); // OpenSLRR #540: factory intercooler
 		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000055r, "turbocharger_exhaust_pipe", desc );
 		
 		

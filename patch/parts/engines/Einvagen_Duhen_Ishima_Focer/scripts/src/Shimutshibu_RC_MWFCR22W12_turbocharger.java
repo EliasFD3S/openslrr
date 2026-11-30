@@ -21,7 +21,7 @@ public class Shimutshibu_RC_MWFCR22W12_turbocharger extends TurboCharger
 
 		calculateOptandRange (1500.0, 8750.0);
 		P_turbo_max	= 4.00;
-		default_P_turbo_waste	= 1.5;
+		default_P_turbo_waste	= 0.8; // OpenSLRR #540: with its factory intercooler
 		P_turbo_waste	= default_P_turbo_waste;
 
 		max_waste	= 2.0;
@@ -39,7 +39,7 @@ public class Shimutshibu_RC_MWFCR22W12_turbocharger extends TurboCharger
 
 		getCar_LocalVersion();
 
-		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000054r, "turbocharger_air_out_pipe", desc );
+		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000196r, "SL_Tuners_FMIC_FWD_intercooler", desc ); // OpenSLRR #540: factory intercooler
 		addPart( parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000055r, "turbocharger_exhaust_pipe", desc );
 		
 		

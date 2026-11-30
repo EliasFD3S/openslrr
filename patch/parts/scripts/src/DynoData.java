@@ -87,6 +87,9 @@ public class DynoData extends Native
 	float	charger_belt_force	= 0;	// N, effective belt tension before slip (0 = no limit)
 	float	charger_pulley_radius	= 0;	// m, blower pulley
 	float	crank_pulley_diameter	= 0;	// mm, blower driver pulley on the crank (0 = none)
+	// OpenSLRR #540: share of the compressor's heat an intercooler (AirCooler)
+	// takes back out of the charge: 0 = none, 1 = back to the intake temperature.
+	float	charger_intercooled	= 0;
 	// OpenSLRR #508: the clutch and the driveline. A part's fillDynoData may set
 	// them; 0 lets the host use typical values (1.6 x the peak torque, 10000
 	// Nm/rad at the driven wheels, damping ratio 0.2).
@@ -240,6 +243,7 @@ public class DynoData extends Native
 		charger_belt_force	= 0.0;
 		charger_pulley_radius	= 0.0;
 		crank_pulley_diameter	= 0.0;
+		charger_intercooled	= 0.0;
 		clutch_torque		= 0.0;
 		driveline_stiffness	= 0.0;
 		driveline_damping	= 0.0;
@@ -301,6 +305,10 @@ public class DynoData extends Native
 		nitro_H		     = (one.nitro_H              + other.nitro_H)*0.5;
 		nitro_cooling        = (one.nitro_cooling        + other.nitro_cooling)*0.5;
 		nitro_consumption    = (one.nitro_consumption    + other.nitro_consumption)*0.5;
+		// one intercooler cools the charge of both banks //
+		charger_intercooled = one.charger_intercooled;
+		if (other.charger_intercooled > charger_intercooled)
+			charger_intercooled = other.charger_intercooled;
 		// one blower feeds both banks: keep the bank that carries it //
 		if (other.charger_type > one.charger_type)
 		{
@@ -368,6 +376,7 @@ public class DynoData extends Native
 		clonedDynoData.charger_efficiency	= charger_efficiency;
 		clonedDynoData.charger_belt_force	= charger_belt_force;
 		clonedDynoData.charger_pulley_radius	= charger_pulley_radius;
+		clonedDynoData.charger_intercooled	= charger_intercooled;
 		clonedDynoData.crank_pulley_diameter	= crank_pulley_diameter;
 
 		clonedDynoData.mixture_ratio = mixture_ratio;

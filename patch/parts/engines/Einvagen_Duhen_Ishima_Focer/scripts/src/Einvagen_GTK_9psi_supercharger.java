@@ -27,6 +27,7 @@ public class Einvagen_GTK_9psi_supercharger extends SuperCharger
 		default_rpm_turbo_mul = 1.0;
 		P_turbo_max	= 0.8;
 		adiabatic_efficiency = 0.65;
+		built_in_intercooler = 0.6;	// OpenSLRR #540: the G60's side-mount charge cooler
 		belt_slot_ID = 16;
 		P_turbo_waste	= 0.8;
 	}
