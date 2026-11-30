@@ -298,7 +298,7 @@ struct Record {
   // throttle was last open, whether this lift was judged, pops still to fire
   // (delay s, strength), their flames and the flash of light they cast (s
   // left, its length, strength, script world position).
-  float backfire_tune = 1, exhaust_heat = 0, backfire_throttle_peak = 0;
+  float backfire_tune = 1, exhaust_heat = 0, backfire_open_age = 9;
   bool lift_seen = false;
   std::vector<std::pair<float, float>> pending_pops;
   // The jets of fire burning at the outlets (part_flame_jets): each follows
@@ -396,11 +396,10 @@ struct Record {
   std::array<Object *, 7> sfx{};
   // Forced induction sounds (#532): 0 none, 1 turbo, 2 supercharger
   // (configure_drive); the turbo's spool (0..1, a lagged boost proxy), its
-  // whine loop, the recent throttle peak (held, falling 1 per 0.8 s), the
-  // spool reached while the throttle was open, and whether this lift was
-  // judged for a blow-off.
+  // whine loop, the time since the throttle was last past half, the spool
+  // reached while it was, and whether this lift was judged for a blow-off.
   int charger_kind = 0;
-  float spool = 0, throttle_peak = 0, spool_open = 0;
+  float spool = 0, charger_open_age = 9, spool_open = 0;
   int charger_voice = 0;
   bool bov_seen = false;
   // The smoothed throttle the engine loops' load windows follow (#532).
@@ -4519,13 +4518,13 @@ void update_charger_audio(Record &rec, bool active, float rpm, float engine_volu
       return it->second[random ? backfire_random()() % it->second.size() : 0].path;
     return {};
   };
-  // The blow-off valve. The controls smooth the throttle, so a released key
-  // takes a few tenths of a second to reach zero, and the spool falls
-  // meanwhile: the lift is judged on the throttle's recent peak and the spool
-  // reached while it was open (Elias heard no blow-off with a 0.25 s window).
-  rec.throttle_peak = std::max(throttle, rec.throttle_peak - dt / .8f);
+  // The blow-off valve. The controls smooth the throttle: a released key took
+  // over a second to fall from 1 to 0 in Elias's trace, and the spool fell
+  // meanwhile. The lift is the throttle below 0.15 within 1.5 s of being past
+  // half, judged on the spool reached while it was.
+  rec.charger_open_age = throttle > .5f ? 0.f : rec.charger_open_age + dt;
   if (throttle > .5f) rec.spool_open = rec.spool;
-  if (rec.charger_kind == 1 && throttle < .15f && rec.throttle_peak > .55f &&
+  if (rec.charger_kind == 1 && throttle < .15f && rec.charger_open_age < 1.5f &&
       rec.spool_open > .3f && !rec.bov_seen) {
     rec.bov_seen = true;
     auto path = override_path(6, true);
@@ -4880,14 +4879,13 @@ void update_backfires(Record &rec, bool active, double dt) {
   if (dyn.ignition_cuts != rec.backfires_heard && active) backfire_pop(rec, 1.25f, 1024u);
   rec.backfires_heard = dyn.ignition_cuts;
   if (active && dyn.engine_running) {
-    // The throttle's recent peak, held and falling 1 per 0.8 s: the controls
-    // smooth a released key over a few tenths of a second (#532).
-    rec.backfire_throttle_peak =
-        std::max(throttle, rec.backfire_throttle_peak - static_cast<float>(dt) / .8f);
+    // The time since the throttle was past half: the controls smooth a
+    // released key over a second or more (#532).
+    rec.backfire_open_age = throttle > .5f ? 0.f : rec.backfire_open_age + static_cast<float>(dt);
     const bool high = rpm > .55 * limit;
     // Snapped shut at high rpm: 7 % of the lifts on a stock engine, about
     // a third on a tuned one, sometimes a short volley.
-    if (throttle < .15f && rec.backfire_throttle_peak > .55f && high && !rec.lift_seen) {
+    if (throttle < .15f && rec.backfire_open_age < 1.5f && high && !rec.lift_seen) {
       rec.lift_seen = true;
       if (backfire_unit() < std::clamp(.07f * tune, 0.f, .65f)) {
         backfire_pop(rec, .7f + .3f * backfire_unit(), 512u);

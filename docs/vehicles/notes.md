@@ -3870,12 +3870,13 @@ Change:
     0.35 x spool^1.5.
   - Snapping the throttle shut plays one of three blow-offs (0x38-0x3a, the
     old project's `Blowoff_valve*`, trimmed of their silence) and dumps
-    65 % of the spool. The lift is the throttle below 0.15 while its recent
-    peak (held, falling 1 per 0.8 s) is past 0.55, and the spool reached
-    while the throttle was open is past 0.3. The first version judged the
-    throttle within 0.25 s and the spool at that moment. The controls smooth a
-    released key over a few tenths of a second, during which the spool fell,
-    and Elias heard no blow-off. The lift-off backfire uses the same held peak.
+    65 % of the spool. The lift is the throttle below 0.15 within 1.5 s of
+    being past half, judged on the spool reached while it was past half
+    (above 0.3). The controls smooth the throttle: a released key took over a
+    second to fall from 1 to 0 in Elias's trace (0.63, 0.36, 0.21, 0.12 at
+    0.33 s steps), and the spool fell meanwhile. A 0.25 s window, then a held
+    peak falling 1 per 0.8 s, both missed every lift: no blow-off was heard.
+    The lift-off backfire uses the same 1.5 s window.
   - A supercharger whines with the rpm and the throttle, with no valve.
   - SfxTable 5's first sound replaces the whine, SfxTable 6's sounds the
     blow-offs. The whine loop pauses with the game.
