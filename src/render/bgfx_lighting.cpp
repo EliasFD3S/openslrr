@@ -544,11 +544,14 @@ void LibBgfxBackend::draw_flame_particles(const float* view, uint16_t view_id,
 
 // Exhaust backfire jets (#528): each a ribbon along its flame from the
 // outlet to the tip, turned about its axis to face the camera, drawn by
-// fs_particle.sc mode 6 (a torn tongue of fire). Seen down the pipe the
-// ribbon thins to a line, so a round core (mode 5) takes over there.
+// fs_particle.sc mode 6 from the flame atlas (particles.rpk). Seen down the
+// pipe the ribbon thins to a line, so a round core (mode 7) takes over.
 void LibBgfxBackend::draw_flame_jets(const float* view, uint16_t view_id) {
   const auto jets = part_flame_jets();
   if (jets.empty() || !bgfx::isValid(particle_program_)) return;
+  // Without the patch's particles.rpk there is no atlas, and no jet.
+  const std::string atlas = part_flame_texture();
+  if (atlas.empty()) return;
   const float right[3] = {view[0], view[4], view[8]};
   const float up[3] = {view[1], view[5], view[9]};
   const float fwd[3] = {view[2], view[6], view[10]};
@@ -623,7 +626,7 @@ void LibBgfxBackend::draw_flame_jets(const float* view, uint16_t view_id) {
                                   root[2] + d[2] * core * .6f};
     const uint32_t core_alpha = static_cast<uint32_t>(
         std::lround(std::clamp(end_on * end_on * 1.6f, 0.f, 1.f) * float(alpha)));
-    quad(core_centre, cx, cy, core, jet.seed, jet.age, 5.f, 0x0020a0ffu | core_alpha << 24);
+    quad(core_centre, cx, cy, core, jet.seed, jet.age, 7.f, 0x00ffffffu | core_alpha << 24);
   }
   if (q == 0) return;
   float identity[16];
@@ -633,7 +636,7 @@ void LibBgfxBackend::draw_flame_jets(const float* view, uint16_t view_id) {
   enc()->setTransform(identity);
   enc()->setVertexBuffer(0, &vb, 0, q * 4);
   enc()->setIndexBuffer(&ib, 0, q * 6);
-  set_texture(0, s_tex_, white_tex_);
+  set_texture(0, s_tex_, tex_for_osd_icon(atlas), BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
   enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_GREATER |
                   BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE));
   submit_bound(view_id, particle_program_, q * 6);

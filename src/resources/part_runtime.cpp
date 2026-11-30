@@ -1999,6 +1999,10 @@ namespace {
 bool outlet_pose(Object *part, const PartMatrix &l, const physics::Vec3 &centre,
                  physics::Vec3 &p, physics::Vec3 &d);
 }  // namespace
+std::string part_flame_texture() {
+  const uint16_t cloud = index ? surface_backfire_cloud(*index) : uint16_t(0xffff);
+  return cloud != 0xffff ? particle_clouds()[cloud].texture : std::string{};
+}
 std::vector<FlameJetView> part_flame_jets() {
   std::vector<FlameJetView> out;
   for (auto &[key, rec] : records)
@@ -4598,31 +4602,10 @@ void update_engine_audio(Record &rec, bool active) {
 // high specific output, nitrous: backfire_tune) pops far more. Each pop
 // plays one of sound.rpk's backfires, throws a flame from the exhaust
 // outlets and flashes their light (part_car_lights).
-constexpr uint32_t kFlameCloudKey = 0xF1A50528u;
 uint16_t flame_cloud() {
-  static uint16_t cloud = 0xffff;
-  if (cloud != 0xffff) return cloud;
-  using K = ParticleDomain::Kind;
-  ParticleCloudConfig c;
-  c.ok = true;
-  c.flame = true;
-  // Embers (the jets are drawn apart, part_flame_jets): burning bits of 3 to
-  // 5 cm, swelling a little as they burn out.
-  c.source_size = {K::Line, {.03f, 0, 0, .05f, 0, 0}, 6};
-  c.dest_size = {K::Line, {.05f, 0, 0, .09f, 0, 0}, 6};
-  // Orange, burning out dark red.
-  c.source_color = {K::Line, {1.f, .62f, .22f, 1.f, .48f, .14f}, 6};
-  c.dest_color = {K::Line, {.8f, .16f, .03f, .6f, .08f, .02f}, 6};
-  c.source_alpha = {K::Point, {1.f, 0, 0}, 1};
-  c.dest_alpha = {K::Point, {0.f, 0, 0}, 1};
-  c.lifetime = {K::Line, {.08f, 0, 0, .22f, 0, 0}, 6};
-  // A little scatter (emit takes 0.4 of it), hot gas rising, slowing fast.
-  c.velocity = {K::Sphere, {1.5f, 1.5f, 1.5f}, 3};
-  c.gravity = {0, 2.f, 0};
-  c.damping = {0, 0, 0};
-  c.has_damping = true;
-  cloud = particle_cloud_register(kFlameCloudKey, c);
-  return cloud;
+  // The patch's particles.rpk backfire cloud (#528): its cfg gives the
+  // embers, its texture the jets' flame atlas.
+  return index ? surface_backfire_cloud(*index) : uint16_t(0xffff);
 }
 
 struct FlameEmitter {

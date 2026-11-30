@@ -6,7 +6,11 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 ## Exhaust backfires and flames (#528)
 
-Nothing to copy beyond #526's `sound.rpk` and backfire WAVs. Cars now
+Copy `particles.rpk` (it replaces the stock one) and `particles`: the
+patched `particles.rpk` adds the backfire cloud and its flame texture
+(`particles/textures/particle_clouds/backfire_flames.png`, made from Kenney's
+Particle Pack, CC0, www.kenney.nl) and
+`particles/scripts/particle_clouds/backfire.cfg`. The sounds are #526's. Cars now
 backfire: on every ignition-cut shift, when the throttle is snapped shut at
 high rpm, on the overrun while the exhaust is hot, and on the limiter.
 Tuned engines (turbo, supercharger, high output, nitrous) pop much more.

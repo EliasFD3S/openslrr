@@ -9,6 +9,10 @@ Usage: python scripts/build_patch_rpks.py <stock game root> <patch root>
 - parts/engines/Einvagen_Duhen_Ishima_Focer.rpk: the Focer WRC's RC-S6R
   rally transmission, a Transmission part (parts.rpk 0x23b) on the
   RC-T5600R1's mesh and slots.
+- particles.rpk (#528): the backfire flame atlas (a texture, typeof 7, under
+  the "particle" texture folder 0x7) and the backfire cloud (typeof 14,
+  under the "particle" folder 0x100) naming its cfg and that texture.
+  A resource text may name an earlier resource's id as {alias}.
 
 RPAK 0x200 layout (src/resources/rpk_index.cpp): a 16-byte header, 64-byte
 dependency records, a 16-byte table header (table size, entry count, 0, the
@@ -40,6 +44,16 @@ PACKS = {
         sound("backfire_1", "backfire_1.wav"),  # 0x30
         sound("backfire_2", "backfire_2.wav"),  # 0x31
         sound("backfire_3", "backfire_3.wav"),  # 0x32
+    ],
+    "particles.rpk": [
+        # 0x32
+        (0x7, 7, 4, "backfire_flames",
+         "sourcefile particles\\textures\\particle_clouds\\backfire_flames.png\r\n"),
+        # 0x33 (surface_effects.cpp kCloudBackfire)
+        (0x100, 14, 0, "backfire",
+         "mesh 0x00000003\r\nflags 256.000\r\n"
+         "particle particles\\scripts\\particle_clouds\\backfire.cfg\r\n"
+         "texture 0x{backfire_flames:08X}\r\n"),
     ],
     os.path.join("parts", "engines", "Einvagen_Duhen_Ishima_Focer.rpk"): [
         # 0x149 (0x147 and 0x148 are taken above the pack's id counter)
@@ -80,13 +94,15 @@ def append(source, target, resources):
     taken = {e[1] & 0xFFFF for e in entries}
     used = top_id
     added = []
+    ids = {}
     for super_id, typeof, flags, alias, text in resources:
         if len(alias) > 31 or alias.encode() in names:
             raise SystemExit(f"{source}: bad or duplicate alias {alias}")
         used += 1
         while used in taken:
             used += 1
-        text = text.encode()
+        ids[alias] = used
+        text = text.format(**ids).encode()
         added.append([super_id, used, typeof, flags, 1.0, payload_start + len(payloads),
                       len(text), alias.encode() + b"\0"])
         payloads += text

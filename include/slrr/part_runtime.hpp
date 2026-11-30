@@ -95,6 +95,9 @@ struct FlameJetView {
   float length = 0, width = 0, age = 0, seed = 0, strength = 0;
 };
 std::vector<FlameJetView> part_flame_jets();
+// The jets' flame atlas (#528): the texture of particles.rpk's backfire
+// cloud, as a disk path; empty with the stock particles.rpk.
+std::string part_flame_texture();
 // Render node or one of its parents, when that node is an installed part.
 Object *part_render_owner(void *key);
 // Part.getTexture and the cfg `texture` (the paint slot; 0 = unpaintable).
