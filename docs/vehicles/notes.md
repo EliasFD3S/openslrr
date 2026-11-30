@@ -4210,9 +4210,11 @@ Change (`scripts/gen_race_suspension.py`):
     The trailing arms take camber and toe through the stock `Suspension`
     fields (`setYpr`). A strut's hub is fitted along the strut, which
     overrides `setYpr`'s camber (Elias saw no change in the garage), so its
-    camber and caster move the top mount as camber plates do, inboard and
-    rearward (the strut's `setHub` again with its top point and direction
-    shifted by `Math.tan` of the offsets).
+    camber and caster move the top mount alone as camber plates do, inboard
+    and rearward (the strut's `setHub` again with its top point shifted by
+    `Math.tan` of the offsets, 0.84 of the strut height for camber); its
+    `setYpr` keeps the factory camber. Moving the strut's direction in the
+    hub frame too had cancelled most of it (1.3 deg for 4 asked).
   - Shock absorbers: bound damping (0.5 to 2 times factory), slow rebound
     (the stock rebound factor, ±60 %) and fast rebound (30 to 100 % of the
     slow slope past the valve's knee, `WheelRef.setDampingCurve`).
@@ -4228,9 +4230,14 @@ Change (`scripts/gen_race_suspension.py`):
 Validation:
 - Build: the 40 parts, the four cars and the kits compile.
 - Bench: a spawned GT III builds with its ten adjustable parts, no error.
+- `SLRR_WHEEL_LOG=1` (each corner's static camber and toe from the fit): a
+  Focer WRC whose front left strut asks 4 deg more negative camber gets
+  4.0 deg (the right side unchanged), and its rear left arm 4 deg.
 - Not tuned in game yet.
 
 Limitations:
 - Camber and toe are static offsets on the factory geometry; the camber
   gain and bump steer curves stay the factory ones.
 - Caster only on the front struts; the rear trailing arms have none.
+- Moving a strut's top mount adds about 0.07 deg of toe per degree of
+  camber (the fit's shortest rotation); the toe setting compensates.

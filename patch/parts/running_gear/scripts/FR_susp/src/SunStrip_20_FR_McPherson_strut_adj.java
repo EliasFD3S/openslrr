@@ -24,7 +24,10 @@ public class SunStrip_20_FR_McPherson_strut_adj extends SunStrip_20_FR_McPherson
 
 	public void updatevariables()
 	{
+		float tuned = camber;
+		camber = factory_camber;
 		super.updatevariables();
+		camber = tuned;
 		// A strut's camber and caster come from its top mount: the fit lays
 		// the hub along the strut, so the offsets move the top mount (camber
 		// plates), inboard for negative camber, rearward for more caster.
@@ -34,10 +37,12 @@ public class SunStrip_20_FR_McPherson_strut_adj extends SunStrip_20_FR_McPherson
 			if (wheel)
 			{
 				float tc = Math.tan(caster*DEG2RAD);
-				float tx = -side*Math.tan((camber - factory_camber)*DEG2RAD);
+				// 0.84: the lower joint stands above the hub point the strut's
+				// height is measured from (measured: 4 deg asked gave 4.75).
+				float tx = -0.84*side*Math.tan((camber - factory_camber)*DEG2RAD);
 				wheel.setHub( 0.0000,
 				              0.0770, -0.0430, -0.0040,
-				              -0.0710 + 0.4065*tx, 0.4065, 0.0198 + 0.4065*tc,
+				              -0.0710, 0.4065, 0.0198,
 				              -0.1565 + (0.7503 - (-0.0430))*tx, 0.7503, 0.0326 + (0.7503 - (-0.0430))*tc );
 			}
 		}

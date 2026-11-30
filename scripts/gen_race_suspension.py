@@ -120,10 +120,12 @@ def strut_source(pkg, cls, base, text, front):
 			if (wheel)
 			{{
 				float tc = Math.tan(caster*DEG2RAD);
-				float tx = -side*Math.tan((camber - factory_camber)*DEG2RAD);
+				// 0.84: the lower joint stands above the hub point the strut's
+				// height is measured from (measured: 4 deg asked gave 4.75).
+				float tx = -0.84*side*Math.tan((camber - factory_camber)*DEG2RAD);
 				wheel.setHub( {l},
 				              {p1x}, {p1y}, {p1z},
-				              {p2x} + {p2y}*tx, {p2y}, {p2z} + {p2y}*tc,
+				              {p2x}, {p2y}, {p2z},
 				              {pcx} + ({pcy} - ({p1y}))*tx, {pcy}, {pcz} + ({pcy} - ({p1y}))*tc );
 			}}
 		}}"""
@@ -139,6 +141,13 @@ def strut_source(pkg, cls, base, text, front):
     tuning = TUNING.format(restore="\t\t\tcamber = old_camber;\n\t\t\ttoe = old_toe;\n\t\t\tcaster = old_caster;")
     caster_reset = "\t\t\tm.gadget.osd.findGadget( this, 3 ).setValue( caster );" if caster_code else ""
     what = ", and caster (the top mount moved fore and aft)" if caster_code else ""
+    if caster_code:
+        # A strut's camber comes from its top mount alone: setYpr keeps the
+        # factory camber, which the fit would otherwise partly fight.
+        update_body = ("\t\tfloat tuned = camber;\n\t\tcamber = factory_camber;\n"
+                       "\t\tsuper.updatevariables();\n\t\tcamber = tuned;" + caster_code)
+    else:
+        update_body = "\t\tsuper.updatevariables();"
     return f"""package java.game.parts.running_gear.{pkg};
 
 {imports(text)}import java.render.osd.*;
@@ -163,7 +172,7 @@ public class {cls} extends {base}
 
 	public void updatevariables()
 	{{
-		super.updatevariables();{caster_code}
+{update_body}
 	}}
 
 	public void save( File saveGame )

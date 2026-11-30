@@ -3548,6 +3548,18 @@ void dynamics_wheels(Record &rec) {
     cfg.side_instant_center = finite_center(live.ic_offset[4], live.ic_offset[5]);
     cfg.side_center_offset = {0, live.ic_offset[4], live.ic_offset[5]};
     cfg.enabled = cfg.radius > 0;
+    // SLRR_WHEEL_LOG=1 (#551): each corner's static camber and toe as the
+    // geometry fit gives them, with the strut's top mount.
+    if (std::getenv("SLRR_WHEEL_LOG") && cfg.enabled) {
+      const auto pose = physics::wheel_pose(cfg, cfg.rest);
+      const physics::Vec3 up = pose.hub_rotation.rotate({0, 1, 0});
+      const physics::Vec3 fwd = pose.hub_rotation.rotate({0, 0, -1});
+      std::fprintf(stderr,
+                   "[wheel] %zu camber %.2f toe %.2f deg ypr roll %.2f top (%.3f %.3f %.3f) hub %d\n", i,
+                   std::asin(std::clamp(up.x, -1.0, 1.0)) * 57.2958,
+                   std::atan2(fwd.x, -fwd.z) * 57.2958, live.ypr[2] * 57.2958, live.hub[7],
+                   live.hub[8], live.hub[9], cfg.has_hub ? 1 : 0);
+    }
     cfg.rigid_contact =
         cfg.enabled &&
         !(cfg.rest > 0 && cfg.maximum > cfg.minimum && cfg.spring > 0);

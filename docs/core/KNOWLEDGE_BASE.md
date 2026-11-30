@@ -174,7 +174,9 @@ current gaps to SLRR_rev code are in
   requests), `SLRR_DYNO_LOG` (`src/resources/part_runtime.cpp`, one stderr line
   per dyno run: power, boost, compressor and intercooler, #540) and
   `SLRR_BOOST_LOG` (same file, the live turbo boost at 4 Hz, #547) and
-  `SLRR_AERO_LOG` (same file, speed, drag, lift and underbody height, #549).
+  `SLRR_AERO_LOG` (same file, speed, drag, lift and underbody height, #549)
+  and `SLRR_WHEEL_LOG` (same file, each corner's static camber, toe and strut
+  top as configured, every pass, #551).
   `SLRR_TOOLS_CACHE_DIR` is build-time only (see README.md).
 - Automated checks on `main`: the only CTest target is `audio_recovery`
   (`-DBUILD_TESTING=ON`, `CMakeLists.txt`). Every other regression is a

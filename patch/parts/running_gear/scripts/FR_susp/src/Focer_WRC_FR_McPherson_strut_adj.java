@@ -24,7 +24,10 @@ public class Focer_WRC_FR_McPherson_strut_adj extends Focer_WRC_FR_McPherson_str
 
 	public void updatevariables()
 	{
+		float tuned = camber;
+		camber = factory_camber;
 		super.updatevariables();
+		camber = tuned;
 		// A strut's camber and caster come from its top mount: the fit lays
 		// the hub along the strut, so the offsets move the top mount (camber
 		// plates), inboard for negative camber, rearward for more caster.
@@ -34,10 +37,12 @@ public class Focer_WRC_FR_McPherson_strut_adj extends Focer_WRC_FR_McPherson_str
 			if (wheel)
 			{
 				float tc = Math.tan(caster*DEG2RAD);
-				float tx = -side*Math.tan((camber - factory_camber)*DEG2RAD);
+				// 0.84: the lower joint stands above the hub point the strut's
+				// height is measured from (measured: 4 deg asked gave 4.75).
+				float tx = -0.84*side*Math.tan((camber - factory_camber)*DEG2RAD);
 				wheel.setHub( 0.0000,
 				              0.0770, -0.0430, -0.0040,
-				              -0.0710 + 0.4058*tx, 0.4058, 0.0306 + 0.4058*tc,
+				              -0.0710, 0.4058, 0.0306,
 				              -0.1415 + (0.7165 - (-0.0430))*tx, 0.7165, 0.0486 + (0.7165 - (-0.0430))*tc );
 			}
 		}
