@@ -157,3 +157,29 @@ placements and the 623,853-vertex render resident; TestTrack and ROC still
 pass. In game (bench drive on a copy of `game/` with the addon): the pit
 building, control tower, stands, trees and power pylons now render.
 Collision is unchanged (the render-only SCX carries none, as intended).
+
+## A flat test map (#564)
+
+`scripts/gen_flat_map.py <game root>` writes `maps/Addon_Maps/Flat_Test.rpk`
+and `maps/Addon_Maps/Flat_Test/` (patch copy under `patch/maps/`): a 2 km
+square of flat dry asphalt at height 0, a 10 m grid, nothing on it. It is for
+handling tests (steady circles, slaloms, lane changes) that every stock
+track ends against a wall. `--bench-map Flat` starts it. The track class
+`Flat_Test_Track` is compiled with `compile_game_sources.exe <root>
+maps/Addon_Maps/Flat_Test/Scripts`.
+
+Layout, as `src/resources/scene_instances.cpp:walk_ground_node` reads it:
+the ground entry 0x1 (typeof 1, flags 0x11, its bbox) is a root node with
+one child node per 50 m tile and an RSD (`gametype 0x00010035`, the native
+ground; `params 0x00000004,0,0,0,0,0,0,<SCM>`, the render entry and the
+material file). Each tile node holds a POLY chunk (one section, four 56-byte
+vertices, two triangles wound so that (b - a) x (c - a) points up) and a PHYS
+chunk (two faces and four vertices, metres). Child node offsets are absolute
+in the file. The SCY is one INVO v3 material without geometry, the SCM a text
+file (`material 0 Road`, friction 1). The Track script entry sits under
+MW_Mod's MAP_ROOT (0x20abc, MW_Mod.rpk the pack's dependency slot 2), which
+GameLogic lists after `System.rpkScan("maps\\Addon_Maps\\")`.
+
+Validation: the host lists "Flat Test", loads 3,200 POLY and PHYS triangles
+and drives a Duhen on it (bench drive, screenshot: the grid to the horizon).
+Not checked in the original game exe.

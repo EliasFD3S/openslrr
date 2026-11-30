@@ -217,18 +217,18 @@ tear; removing, moving, destroying or repairing the part is reflected by the
 next refresh/tick without an accumulated command or new save state. Extraction
 is independent of the engine and controller.
 
-The kernel reimplements the bounded chassis-couple approach found in SLRR_rev
-`77b0fb6` and `4ca11c2`, not a recovered original MWM force law. Both axle corners
-must be enabled, touching and non-rigid. After tyre evaluation, opposite world-Y
-forces act at the two suspension hardpoints, with magnitude capped at half the
-body's weight. Stiffness uses the right-minus-left solved length relative to
-each corner's own rest length (unlike the upstream raw-length rule); damping
-opposes their relative world-Y velocity. This adds no net lift and does not
-rewrite the already-evaluated tyre loads. Zero inputs leave prior behavior
-unchanged. Kernel callers' invalid coefficients act as zero; an invalid script
-coefficient pair disables that installed bar. The couple uses the same fixed
-substeps, including on passive/engine-less cars; it is not a full bar/linkage or
-same-step tyre-load-transfer model.
+The bar acts in each corner's suspension (#564, `update_jacking`), as a real
+bar pushes on its two arms: the compressed side's body is pushed up and its
+wheel down onto the tyre, the extended side the reverse, so the bar moves
+load from the inner tyre to the outer one and sets how the roll moment
+splits between the axles. Both axle corners must be enabled, touching and
+non-rigid. Stiffness uses the right-minus-left spring length relative to each
+corner's own rest length from the last step, damping their travel rates; the
+force is capped at half the car's weight and adds no net lift. Zero inputs
+leave prior behavior unchanged; invalid coefficients act as zero. Before
+#564 the bar was a couple on the body alone after tyre evaluation (after
+SLRR_rev `77b0fb6`), so it resisted body roll without changing any tyre
+load ([notes](notes.md#anti-roll-bars-never-reached-the-tyres-564)).
 
 The approved migration keeps that tyre law but corrects brake coupling.
 After the drivetrain impulse, one bearing/service/handbrake impulse budget

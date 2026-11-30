@@ -1197,51 +1197,6 @@ void solve_rest_contacts(RigidBody& body, std::array<RestContact, 12>& contacts,
   }
 }
 
-// Host approximation following the bounded paired chassis couple in
-// SLRR_rev 77b0fb6, suspension-3d.ts (not recovered MWM physics). Reimplemented
-// mathematically, with per-corner rest offsets removed to avoid a static
-// preload from unequal spring rest lengths. Tyre loads have already been used.
-void solve_anti_roll(RigidBody& body, const std::array<WheelConfig, 4>& wheels,
-                     const std::array<WheelState, 4>& state,
-                     const std::array<AntiRollConfig, 2>& config) {
-  for (size_t axle = 0; axle < config.size(); ++axle) {
-    const auto coefficient = [](double value) {
-      return std::isfinite(value) && value > 0 ? value : 0.0;
-    };
-    const double stiffness = coefficient(config[axle].stiffness);
-    const double damping = coefficient(config[axle].damping);
-    const double scale = std::max(stiffness, damping);
-    if (!(scale > 0)) continue; // Preserve the unconfigured force path exactly.
-    const size_t left = axle * 2, right = left + 1;
-    if (!wheels[left].enabled || !wheels[right].enabled ||
-        wheels[left].rigid_contact || wheels[right].rigid_contact ||
-        !state[left].contact || !state[right].contact)
-      continue;
-    const auto hardpoint = [&](size_t corner) {
-      const auto& w = wheels[corner];
-      return body_point(body, w.center - w.down.normalized() * w.anchor_length());
-    };
-    const Vec3 a = hardpoint(left), b = hardpoint(right);
-    if (!a.finite() || !b.finite()) continue;
-    const double deflection = (state[right].length - wheels[right].rest) -
-                              (state[left].length - wheels[left].rest);
-    const double speed = body.point_velocity(a).y - body.point_velocity(b).y;
-    const double limit = body.mass * (.5 * 9.81);
-    if (!std::isfinite(deflection) || !std::isfinite(speed) ||
-        !std::isfinite(limit) || !(limit > 0))
-      continue;
-    // Scale before combining: even finite DBL_MAX coefficients must not
-    // overflow two products into an indeterminate infinity-minus-infinity.
-    const double response = (stiffness / scale) * deflection -
-                            (damping / scale) * speed;
-    if (response == 0) continue;
-    const double force = std::abs(response) >= limit / scale
-        ? std::copysign(limit, response) : response * scale;
-    body.add_force({0, force, 0}, a);
-    body.add_force({0, -force, 0}, b);
-  }
-}
-
 constexpr double rpm_per_rad = 9.54929658551372;
 // The wheel's spin inertia (kg m^2): WheelConfig::spin_inertia (#497,
 // from its rim, tyre and brake rotor), or the fixed 1.6 it replaces.
@@ -2257,6 +2212,42 @@ void VehicleDynamics::update_jacking() {
     else
       state[i].jacking += rc_inboard[i] * rc_slope[i];
   }
+  // Anti-roll bars (#564): the bar twists between an axle's two wheels and
+  // pushes each end on its corner, so it acts like a spring in each corner's
+  // suspension: the compressed side's body is pushed up and its wheel down
+  // onto the tyre, the other side the reverse. Its force moves load from the
+  // inner tyre to the outer one, the axle's share of the roll moment, as a
+  // real bar does. It was a couple on the body alone (after SLRR_rev
+  // 77b0fb6): the body rolled less but no tyre load changed, so a stiff
+  // front bar never made a car understeer (the Duhen, 13.2 kN/m front and
+  // 3.4 rear, was neutral and lifted its inner rear in every slalom).
+  // From the last step's travel: the deflection is the right corner's
+  // extension past its rest length minus the left's, the damping on its
+  // rate; capped at half the car's weight. Both corners must touch, be
+  // enabled and not rigid.
+  for (size_t axle = 0; axle < anti_roll.size(); ++axle) {
+    const auto coefficient = [](double value) { return std::isfinite(value) && value > 0 ? value : 0.0; };
+    const double stiffness = coefficient(anti_roll[axle].stiffness);
+    const double damping = coefficient(anti_roll[axle].damping);
+    const size_t left = axle * 2, right = left + 1;
+    if (!(stiffness > 0 || damping > 0) || right >= wheels.size()) continue;
+    if (!wheels[left].enabled || !wheels[right].enabled || wheels[left].rigid_contact ||
+        wheels[right].rigid_contact || !state[left].contact || !state[right].contact)
+      continue;
+    const double deflection = (state[right].length - wheels[right].rest) -
+                              (state[left].length - wheels[left].rest);
+    const double rate = state[right].speed - state[left].speed;
+    const double limit = body.mass * (.5 * 9.81);
+    if (!std::isfinite(deflection) || !std::isfinite(rate) || !(limit > 0)) continue;
+    // Scaled before combining, so huge finite coefficients cannot overflow.
+    const double scale = std::max(stiffness, damping);
+    const double response = (stiffness / scale) * deflection + (damping / scale) * rate;
+    if (response == 0) continue;
+    const double force = std::abs(response) >= limit / scale ? std::copysign(limit, response)
+                                                             : response * scale;
+    state[left].jacking += force;
+    state[right].jacking -= force;
+  }
 }
 
 // Camber gain (#481) and bump steer (#484): each wheel's curves are centred on its static ride
@@ -2569,9 +2560,6 @@ void VehicleDynamics::step(const Terrain &terrain) {
       s.spin = speed / rolling_radius(wheels[i], s);
     }
   }
-  // Bars also work without an engine/drive, and never feed back into the tyre
-  // forces already evaluated above. Always apply both sides as one couple.
-  solve_anti_roll(body, wheels, state, anti_roll);
   const bool parked = !drive.torque && !drive.native_traffic;
   for (size_t i = 0; i < wheels.size(); ++i) {
     const auto& s = state[i];

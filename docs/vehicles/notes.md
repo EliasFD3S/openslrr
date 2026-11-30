@@ -4413,4 +4413,79 @@ Validation:
   (15 cm square kerb from rest at 30 % / full throttle) climb.
 - Bench drive (MC, Valo City start, 25 % throttle): it used to stop dead on
   the first pavement at 20 km/h; now it rolls over it at 20 km/h.
-- Not yet tested in game by Elias.
+- In game (Elias, MC): fine.
+
+## Anti-roll bars never reached the tyres (#564)
+
+Problem (Elias): the cars slid too easily; with a gamepad a quick left-right
+lost the rear, and a big steering input always did. The Duhen showed it most.
+
+Measurements on the new flat test map (`maps/Addon_Maps/Flat_Test`,
+[world notes](../world/notes.md#a-flat-test-map-564)), bench drives with
+temporary steering hooks (not committed):
+- Steady circle, Duhen SunStrip (1228 kg, 62 % front, bars 13.2 kN/m front
+  and 3.4 kN/m rear, equal springs): front and rear slip angles nearly equal
+  up to 0.75 g (2.8 and 2.5 degrees), and the rear axle moved as much load
+  as the front (inner rear 1.2 kN, outer 3.4 kN).
+- Gamepad slalom at 77 km/h (stick thrown left and right every 0.6 s): the
+  inner rear wheel unloaded to zero at the first turn-in and at every
+  reversal.
+
+Cause: `solve_anti_roll` applied the bar as a couple on the body after the
+tyres were evaluated (after SLRR_rev 77b0fb6). The body rolled less, but no
+tyre load changed: the roll moment the bar took never passed through the
+tyres, so a stiff front bar could not make a car understeer, and the axle
+loads came from the springs alone.
+
+Fix: the bar's force goes into each corner's suspension, with the
+anti-squat and roll-centre pushes (`VehicleDynamics::update_jacking`): the
+compressed side's body is pushed up and its wheel down onto the tyre, the
+other side the reverse. Same deflection, damping and cap as before, from the
+last step's travel.
+
+Validation (Duhen steady circle): at 0.73 g the front axle now moves 2.0 kN
+from the inner to the outer tyre (was 1.1 kN) and the rear 1.3 kN (was 1.1),
+and the front slips 0.6-0.8 degrees more than the rear. physics_lab prints
+the same figures (its car has no bars). `tests/test_vehicle_dynamics.cpp`
+still describes the body couple; it is built by no CMake target.
+
+Not fixed: roll damping is low. The dampers were softened for Mark's
+feedback (#512 x0.5, #518 x0.7): the Duhen's roll damping ratio is about
+0.2 (real cars 0.3-0.5), so in a fast slalom the body overshoots in roll and
+the inner wheels still unload. Whether to firm the dampers back up is left
+to Elias.
+
+## Gamepad steering assist (#564)
+
+Problem: a stick went straight to the wheels at 6 rad/s, inside a lock
+window narrowed with speed by the speed-sensitivity option (50 % by
+default): a flick put 23 degrees on at 90 km/h within 0.1 s, far past the
+tyres' peak, and nothing brought the wheels back when the rear stepped out.
+
+Fix: `pad_steering` (part_runtime.cpp), used when a gamepad stick steers
+(`InputKind::Pad`), in the spirit of pad-first driving games that emulate a
+force-feedback wheel:
+- the centred stick lets the wheels align with the front axle's travel, as a
+  released wheel's aligning torque turns it: in a slide they countersteer by
+  themselves;
+- the stick sets the front slip angle from there, up to 0.13 rad (about the
+  tyre's peak); below 8 m/s it blends to the plain lock window (what a 1.2 g
+  turn needs plus 7 degrees);
+- the wheels return towards the travel direction at 8 rad/s and move away
+  from it at 6 rad/s at rest, 2.3 at 90 km/h.
+Wheels and keyboards keep their paths; the steering help and speed
+sensitivity options do not apply to the pad. Two options in Options >
+Controls > Response set the assist (host options 36 and 37, saved with the
+others): PAD COUNTERSTEER (0-100 %, default 100: the share of the front
+axle's travel the wheels follow; 0 is the raw stick inside the plain window)
+and PAD STEERING RANGE (4-12 degrees of front slip at full stick, default
+7). STEERING HELP still shapes the keyboard (the curvature limit) and, for
+keys and wheels, the slide correction; STEERING SPEED SENS. now narrows only
+a steering wheel's lock. Their descriptions say so.
+
+physics_lab `pad_slalom` (env PAD_ASSIST, PAD_SENS, PAD_RATE, PAD_HALF,
+PAD_KPH, PAD_SLIP, PAD_THROTTLE) and `balance` (a steady circle with the
+speed creeping up; front and rear slip angles at each 0.1 g) were added.
+The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
+slow pad slalom with the assist: a neutral car with no bars gives up its
+rear in transients whatever the steering does.

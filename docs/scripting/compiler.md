@@ -135,6 +135,12 @@ it: copy the folder into the compile root, run
 and `OsdxOptions.java` in `sl/Scripts/game/src`. Results: 49 osdx classes
 (37 + 12 dialogs) and the game classes, with `W_UNVERIFIED` warnings only.
 
+The compile root must be a whole game copy, not only `system` and `sl`: a
+root without the other packs (`frontend`, `MW_Mod`...) compiled an
+`OptionsDialog` 88 bytes shorter whose resource literals did not resolve, and
+the main menu lost its frame (#564). Check a root by rebuilding the committed
+sources byte for byte before compiling a change.
+
 The class index takes the first class file of a name in directory order, so
 remove backup folders (for example `_openslrr_backup_235/`) from the compile
 root: an old `OptionsDialog.class` there hides the fields of the current one.
