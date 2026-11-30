@@ -35,6 +35,19 @@ def sound(alias, wav):
 
 
 FOCER = "parts\\engines\\Einvagen_Duhen_Ishima_Focer\\scripts\\"
+FOCER_SOUNDS = "parts\\engines\\Einvagen_Duhen_Ishima_Focer\\sounds\\i4\\"
+# The I4 engine samples (#532, scripts/convert_engine_sounds.py), under the
+# pack's "Einvagen_Duhen_Ishima_Focer" sound folder (0x5) next to the stock
+# engine sounds; their ids follow the RC-S6R's (EngineSound_I4.java).
+I4_SOUNDS = [(brand, name) for brand, names in [
+    ("duhen", ["idle", "revup", "revdown", "exhaust", "exhaust_tuned"]),
+    ("einvagen", ["idle", "revup", "revdown", "exhaust", "revup_tuned", "revdown_tuned",
+                  "exhaust_tuned"]),
+    ("ishima", ["idle", "revup", "revdown", "exhaust", "revup_tuned", "revdown_tuned",
+                "exhaust_tuned"]),
+    ("shimutshibu", ["idle", "revup", "revdown", "exhaust", "revup_tuned", "revdown_tuned",
+                     "exhaust_tuned"]),
+] for name in names]
 PACKS = {
     "sound.rpk": [
         sound("gear_whine_acc", "gear_whine_acc.wav"),  # 0x2c
@@ -64,6 +77,11 @@ PACKS = {
         (0x2023B, 8, 0, "Shimutshibu_RC_S6R_transmission",
          f"script {FOCER}Shimutshibu_RC_S6R_transmission.class\r\n"
          f"native part {FOCER}Shimutshibu_RC_T5600R1_transmission.cfg\r\n"),
+    ] + [
+        (0x5, 6, 4, f"i4_{brand}_{name}",
+         f"sourcefile {FOCER_SOUNDS}{brand}\\{name}.wav\r\nvolume 1.000\r\n"
+         f"instances 2.000\r\nmindist 2.000\r\n")
+        for brand, name in I4_SOUNDS
     ],
 }
 

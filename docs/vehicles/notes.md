@@ -3802,3 +3802,71 @@ Limitations:
 - One light per car (the mean of its outlets), unshadowed.
 - Flames do not heat or light the smoke; no anti-lag.
 - Native traffic cars do not backfire.
+
+## Engine sounds from the EngineSounds samples (#532)
+
+Request (Elias): use the engine samples of his old EngineSounds project,
+starting with the I4s, without the old project's per-part conditions. Enrich
+SfxTable with reverb and echo. Fix the ignition cut's backfire sound (one
+sound) while the other backfires stay random. Let Java override these sounds.
+
+The old project: per brand `Idle`, `RevUp`, `RevDown`, `Exhaust` and `_Tuned`
+loops (`EngineSounds/Engine/I4/<brand>`, also I6 and V8), declared in its own
+`EngineSounds.rpk`. The engine blocks of that install fill the three
+SfxTables per tuning stage; none of them used EngineSounds.
+
+Change:
+- Assets (`scripts/convert_engine_sounds.py`): the 26 I4 loops (Duhen has no
+  `_Tuned` RevUp or RevDown) are made mono and levelled to an RMS of 0.25. They
+  go into `patch/parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/i4/<brand>/`,
+  declared as entries 0x14A-0x163 of the patched
+  `Einvagen_Duhen_Ishima_Focer.rpk`, under its sound folder 0x5 next to the
+  stock engine sounds (`scripts/build_patch_rpks.py`).
+- `EngineSound_I4` (patched, `scripts/gen_engine_sound_i4.py`) fills the
+  tables per brand:
+  - table 1: the idle loop, fading out by 2600 rpm;
+  - table 0: the rev loops from 1800 rpm, RevUp under load (throttle 0.25
+    and up), RevDown off it (0.2 and below);
+  - table 2: the exhaust, with a little reverb (mix 0.12, size 0.35) and an
+    exhaust minimum volume of 0.6.
+  The `_Tuned` loops play on a prepped engine (variant 2), the stock ones
+  otherwise. Each loop's pitch reference is the rpm it was recorded at,
+  measured from its firing frequency (an I4 fires twice per turn; the idles
+  were brought into 600-1200 rpm).
+- The seven stock I4 blocks call `EngineSound_I4.set` in `updatevariables`
+  instead of their stock SfxTable lines:
+  - Duhen D15V, D18V and D22V;
+  - Einvagen 110 GT and PerPro GTA;
+  - Ishima IshiBox;
+  - Shimutshibu RC-B94S200.
+  The six not yet patched compile byte-identical to the installed classes
+  from `sources/`, apart from the header bytes 9-11.
+- SfxTable (patched class and host): `addItemLoad`, `setReverb`, `setEcho`,
+  tables 0-4 ([natives](../scripting/natives.md#sfxtable-effects-load-windows-and-backfire-tables-532)).
+  - `update_engine_audio` plays tables 0-2 against the throttle smoothed
+    over 0.1 s (`Record::sound_load`).
+  - Items cross-fade only within their layer, so RevUp and RevDown on the
+    same rpm range do not cancel out.
+- Effects: `host_sfx_set_effects` gives a voice its own echo (a delay line
+  with feedback) and a small Schroeder reverb (four combs and two allpasses
+  per channel, Freeverb tunings). They run on the mixer thread in the track's
+  cooked callback (`MIX_SetTrackCookedCallback`); the voice destroys its track
+  before its effects.
+- Backfires (`backfire_sound`): the ignition cut always plays backfire_4
+  (sound.rpk 0x33) or SfxTable 4's first sound, at one pitch. The other pops
+  pick at random among SfxTable 3's sounds, else among the six other
+  backfires.
+
+Validation:
+- Build: `slrr_host` Release.
+- Focer WRC bench with a temporary trace (removed): the B94S200 fills its
+  tables with the seven Shimutshibu loops from the RPK, with their windows
+  and variants.
+- Not heard in game yet.
+
+Limitations:
+- Only the I4s; the I6 and V8 samples are not used yet.
+- The loops' reference rpm is measured, not authored; one RevUp loop covers
+  1800 rpm to the limiter, pitched 0.58-3x.
+- The effects are the same on every voice of a table and have no
+  distance or room dependence.

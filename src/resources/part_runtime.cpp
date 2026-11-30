@@ -148,6 +148,13 @@ struct SfxItem {
   std::string path;
   int32_t voice = 0;
   float pitch = 1, pmin = 0, pmax = 0, vmin = 0, vmax = 0;
+  // SfxTable.addItemLoad (#532): the throttle window it is heard in and its
+  // variant (0 any engine, 1 stock only, 2 prepped only).
+  float load_min = 0, load_max = 1;
+  int variant = 0;
+  bool same_layer(const SfxItem &o) const {
+    return load_min == o.load_min && load_max == o.load_max && variant == o.variant;
+  }
 };
 struct Record {
   bool external_motion = false;
@@ -383,7 +390,11 @@ struct Record {
   physics::Vec3 render_from_position;
   physics::Quaternion render_from_orientation;
   PartMatrix render_parent{};
-  std::array<Object *, 3> sfx{};
+  // SfxTables (#532: 0-2 engine, idle and exhaust loops; 3 the backfire
+  // pops and 4 the ignition cut's bang, both overriding the defaults).
+  std::array<Object *, 5> sfx{};
+  // The smoothed throttle the engine loops' load windows follow (#532).
+  float sound_load = 0;
   // Host engine loop of a native (script-less) car: one voice per diesel
   // sample, cross-faded by a speed-modelled RPM. See update_traffic_engine_audio.
   std::array<int32_t, 3> traffic_voice{};
@@ -392,6 +403,8 @@ struct Record {
   uint32_t traffic_audio_epoch = 0;
 };
 std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
+// SfxTable.setReverb / setEcho (#532), by table.
+std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
 // Pedal travel above which brake lamps light (#279).
 constexpr float kBrakeLampMin = .05f;
@@ -1105,6 +1118,7 @@ void release_side(Record &rec) {
     if (table == sfx_items.end()) continue;
     for (auto &item : table->second) host_sfx_stop(item.voice);
     sfx_items.erase(table);
+    sfx_effects.erase(tab);
   }
 }
 float comp(Object *o, const char *name) {
@@ -4561,20 +4575,44 @@ void update_engine_audio(Record &rec, bool active) {
       active ? 1.f
              : .5f * std::clamp(rpm / static_cast<float>(std::max(400.0, rec.dynamics.drive.idle)),
                                 0.f, 1.f);
-  for (size_t i : {0u, 2u}) {
+  // The load the items' windows follow (#532): the throttle, smoothed over
+  // 0.1 s, nothing while the engine is off.
+  const float target_load =
+      active ? static_cast<float>(std::clamp(rec.dynamics.drive.throttle, 0.0, 1.0)) : 0.f;
+  rec.sound_load += (target_load - rec.sound_load) * (1.f - std::exp(-1.f / 60.f / .1f));
+  // A prepped engine (#532): the backfire criterion (turbo, supercharger or
+  // a high output per litre).
+  const bool prepped = rec.backfire_tune >= 2.f;
+  // Tables 0-2: the engine, idle and exhaust loops (table 1, empty on the
+  // stock blocks, is played since #532).
+  for (size_t i : {0u, 1u, 2u}) {
     const auto table = sfx_items.find(rec.sfx[i]);
     if (table == sfx_items.end()) continue;
     auto &items = table->second;
+    const auto fx = sfx_effects.find(rec.sfx[i]);
     for (size_t j = 0; j < items.size(); ++j) {
       auto &item = items[j];
       float gain = 0;
-      if ((active || spinning) && rpm >= item.pmin && rpm <= item.pmax) {
+      const bool variant_ok = item.variant == 0 || (item.variant == 2) == prepped;
+      if (variant_ok && (active || spinning) && rpm >= item.pmin && rpm <= item.pmax) {
         const float t = (rpm - item.pmin) / (item.pmax - item.pmin);
         gain = std::lerp(item.vmin, item.vmax, t);
-        if (j > 0 && items[j - 1].pmax > item.pmin)
-          gain *= std::clamp((rpm - item.pmin) / (items[j - 1].pmax - item.pmin), 0.f, 1.f);
-        if (j + 1 < items.size() && items[j + 1].pmin < item.pmax)
-          gain *= std::clamp((item.pmax - rpm) / (item.pmax - items[j + 1].pmin), 0.f, 1.f);
+        // Cross-fade with the neighbouring items of the same layer (load
+        // window and variant), in the table's order.
+        const SfxItem *previous = nullptr, *next = nullptr;
+        for (size_t k = j; k-- > 0;)
+          if (items[k].same_layer(item)) { previous = &items[k]; break; }
+        for (size_t k = j + 1; k < items.size(); ++k)
+          if (items[k].same_layer(item)) { next = &items[k]; break; }
+        if (previous && previous->pmax > item.pmin)
+          gain *= std::clamp((rpm - item.pmin) / (previous->pmax - item.pmin), 0.f, 1.f);
+        if (next && next->pmin < item.pmax)
+          gain *= std::clamp((item.pmax - rpm) / (item.pmax - next->pmin), 0.f, 1.f);
+        // The load window, faded over 0.1 at its edges.
+        if (item.load_min > 0.f)
+          gain *= std::clamp((rec.sound_load - item.load_min) / .1f + 1.f, 0.f, 1.f);
+        if (item.load_max < 1.f)
+          gain *= std::clamp((item.load_max - rec.sound_load) / .1f + 1.f, 0.f, 1.f);
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
                             active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
@@ -4582,12 +4620,13 @@ void update_engine_audio(Record &rec, bool active) {
       }
       if (gain > .001f) {
         const float pitch = std::clamp(rpm / item.pitch, .58f, 3.f);
-        if (!item.voice)
+        if (!item.voice) {
           item.voice = host_sfx_play_at(item.path, engine_place(rec), pitch, gain, true);
-        else {
+        } else {
           host_sfx_update_loop(item.voice, pitch, gain);
           host_sfx_set_place(item.voice, engine_place(rec));
         }
+        if (item.voice && fx != sfx_effects.end()) host_sfx_set_effects(item.voice, fx->second);
       } else if (item.voice) {
         host_sfx_stop(item.voice);
         item.voice = 0;
@@ -4669,12 +4708,32 @@ float backfire_unit() {
 
 // One bang of `strength` (about 0.3 a crackle, 1 a hard lift-off, 1.25 an
 // ignition cut) at the outlets of `mask`.
+// The bang's sound (#532): the ignition cut always plays one sound, the
+// first of the car's SfxTable 4, else sound.rpk's backfire_4; the other
+// pops pick at random among SfxTable 3's sounds, else among the six other
+// backfires of sound.rpk. Java overrides both by filling those tables.
+constexpr uint32_t kSoundCutBackfire = 0x33;
+std::string backfire_sound(Record &rec, bool cut) {
+  if (const auto table = sfx_items.find(rec.sfx[cut ? 4 : 3]);
+      table != sfx_items.end() && !table->second.empty()) {
+    const auto &items = table->second;
+    return items[cut ? 0 : backfire_random()() % items.size()].path;
+  }
+  if (cut) return sound_rpk_wav(kSoundCutBackfire);
+  uint32_t pick = backfire_random()() % (kSoundBackfires - 1);
+  if (kSoundBackfire + pick >= kSoundCutBackfire) ++pick;
+  return sound_rpk_wav(kSoundBackfire + pick);
+}
+
 void backfire_pop(Record &rec, float strength, uint32_t mask) {
   const auto &dyn = rec.dynamics;
-  const auto path = sound_rpk_wav(kSoundBackfire + backfire_random()() % kSoundBackfires);
+  const bool cut = mask == 1024u;
+  const auto path = backfire_sound(rec, cut);
   if (!path.empty()) {
     const float volume = std::clamp(.35f + .55f * strength, 0.f, 1.f) * host_sfx_engine_volume();
-    const float pitch = std::clamp(1.18f - .2f * strength + .12f * (backfire_unit() - .5f), .8f, 1.3f);
+    // The cut's bang keeps one pitch; the pops vary a little.
+    const float jitter = cut ? 0.f : .12f * (backfire_unit() - .5f);
+    const float pitch = std::clamp(1.18f - .2f * strength + jitter, .8f, 1.3f);
     host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), pitch,
                      volume);
   }
@@ -10928,7 +10987,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
           [&jvm](Object *s, const std::vector<Value> &a) {
             auto *p = record(s);
             const int id = number(a, 0);
-            if (!p || id < 0 || id > 2)
+            if (!p || id < 0 || id > 4)
               return Value::make_obj(nullptr);
             if (!p->sfx[static_cast<size_t>(id)]) {
               auto *tab = jvm.new_object("java.game.parts.SfxTable");
@@ -10948,6 +11007,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       for (auto &item : found->second) host_sfx_stop(item.voice);
       sfx_items.erase(found);
     }
+    sfx_effects.erase(s);
     return Value::make_void();
   });
   sfx("getItems", "()I", [](Object *s, const std::vector<Value> &) {
@@ -10963,26 +11023,50 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     }
     return Value::make_void();
   });
+  // addItem and addItemLoad (#532) share the reading of the sound and its
+  // rpm window.
+  const auto add_item = [](Object *s, const std::vector<Value> &a, float load_min,
+                           float load_max, int variant) {
+    auto it = sfx_items.find(s);
+    if (it == sfx_items.end() || it->second.size() >= 16 || !index) return;
+    SfxItem item;
+    auto path = index->payload_prop(res_id(object(a, 0)), "sourcefile");
+    if (path.empty()) return;
+    std::replace(path.begin(), path.end(), '\\', '/');
+    item.path = (std::filesystem::path(index->game_root()) / path).string();
+    item.pitch = scalar(a, 1, 1);
+    item.pmin = scalar(a, 2, 0);
+    item.pmax = scalar(a, 3, 0);
+    item.vmin = scalar(a, 4, 0);
+    item.vmax = scalar(a, 5, 0);
+    item.load_min = std::clamp(load_min, 0.f, 1.f);
+    item.load_max = std::clamp(load_max, item.load_min, 1.f);
+    item.variant = std::clamp(variant, 0, 2);
+    if (item.pitch > 0 && item.pmax > item.pmin) it->second.push_back(std::move(item));
+  };
   sfx("addItem", "(Ljava.util.resource.ResourceRef;FFFFF)V",
-      [](Object *s, const std::vector<Value> &a) {
-        auto it = sfx_items.find(s);
-        if (it == sfx_items.end() || it->second.size() >= 16)
-          return Value::make_void();
-        SfxItem item;
-        if (!index) return Value::make_void();
-        auto path = index->payload_prop(res_id(object(a, 0)), "sourcefile");
-        if (path.empty()) return Value::make_void();
-        std::replace(path.begin(), path.end(), '\\', '/');
-        item.path = (std::filesystem::path(index->game_root()) / path).string();
-        item.pitch = scalar(a, 1, 1);
-        item.pmin = scalar(a, 2, 0);
-        item.pmax = scalar(a, 3, 0);
-        item.vmin = scalar(a, 4, 0);
-        item.vmax = scalar(a, 5, 0);
-        if (item.pitch > 0 && item.pmax > item.pmin)
-          it->second.push_back(std::move(item));
+      [add_item](Object *s, const std::vector<Value> &a) {
+        add_item(s, a, 0.f, 1.f, 0);
         return Value::make_void();
       });
+  sfx("addItemLoad", "(Ljava.util.resource.ResourceRef;FFFFFFFI)V",
+      [add_item](Object *s, const std::vector<Value> &a) {
+        add_item(s, a, scalar(a, 6, 0), scalar(a, 7, 1), number(a, 8));
+        return Value::make_void();
+      });
+  sfx("setReverb", "(FF)V", [](Object *s, const std::vector<Value> &a) {
+    auto &fx = sfx_effects[s];
+    fx.reverb_mix = std::clamp(scalar(a, 0, 0), 0.f, 1.f);
+    fx.reverb_size = std::clamp(scalar(a, 1, .5f), 0.f, 1.f);
+    return Value::make_void();
+  });
+  sfx("setEcho", "(FFF)V", [](Object *s, const std::vector<Value> &a) {
+    auto &fx = sfx_effects[s];
+    fx.echo_delay = std::clamp(scalar(a, 0, 0), 0.f, .5f);
+    fx.echo_feedback = std::clamp(scalar(a, 1, 0), 0.f, .9f);
+    fx.echo_mix = std::clamp(scalar(a, 2, 0), 0.f, 1.f);
+    return Value::make_void();
+  });
   auto wheel = [&](const char *name, const char *signature, NativeFn fn) {
     const bool setter = std::string_view(name).starts_with("set");
     jvm.natives().register_method("java.game.parts.WheelRef", name, signature,

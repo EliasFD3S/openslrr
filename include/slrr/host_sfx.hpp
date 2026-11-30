@@ -22,6 +22,15 @@ void host_sfx_update_loop(int32_t instance, float pitch, float volume);
 void host_sfx_set_loop_pan(int32_t instance, float pan);
 bool host_sfx_is_playing(int32_t instance);
 void host_sfx_set_volume(float volume);
+// Per-voice effects (#532, SfxTable.setReverb / setEcho): a reverb's wet
+// share (0 off) and room size (0..1), an echo's delay (s, at most 0.5),
+// feedback (0..0.9) and wet share (0 off).
+struct HostSfxEffects {
+  float reverb_mix = 0.f, reverb_size = .5f;
+  float echo_delay = 0.f, echo_feedback = 0.f, echo_mix = 0.f;
+  bool any() const { return reverb_mix > 0.f || (echo_mix > 0.f && echo_delay > 0.f); }
+};
+void host_sfx_set_effects(int32_t instance, const HostSfxEffects& effects);
 // The Options ENGINE volume (Sound channel 2, #526), 0..1: the callers scale
 // every engine sound by it (engine loops, starter, nitrous, gearbox, backfires).
 void host_sfx_set_engine_volume(float volume);

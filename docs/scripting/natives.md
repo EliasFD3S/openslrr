@@ -590,6 +590,29 @@ the host table, and a synchromesh box for any other. The chassis command
 box for testing; `gearbox part` restores it
 ([notes](../vehicles/notes.md#race-gearboxes-and-realistic-shifting-526)).
 
+### SfxTable effects, load windows and backfire tables (#532)
+
+The patched `parts/scripts/SfxTable.class` declares three natives besides
+the stock `getItems`, `clear` and `addItem`:
+
+- `addItemLoad(sfx, pitch, pmin, pmax, vmin, vmax, loadMin, loadMax,
+  variant)`: an item heard only within a throttle window (0 to 1, faded over
+  0.1 outside it) and for a variant: 0 any engine, 1 stock only, 2 prepped
+  only (a turbo or supercharger, or a high output per litre: the host's
+  backfire proneness of 2 or more). Neighbouring items cross-fade only with
+  items of the same window and variant.
+- `setReverb(mix, size)`: a reverb on the table's voices, its wet share (0
+  off) and room size (0 to 1).
+- `setEcho(delay, feedback, mix)`: an echo, its delay (s, at most 0.5),
+  feedback (0 to 0.9) and wet share (0 off).
+
+`Chassis.getSfxTable(id)` now takes 0 to 4. Tables 0-2 are played (table 1,
+empty on the stock blocks, is new). Table 3 overrides the backfire pops: the
+host picks one of its sounds at random. Table 4 overrides the ignition cut's
+bang: its first sound. With them empty, the host uses `sound.rpk`: backfire_4
+on the cut, the six others at random for the pops
+([notes](../vehicles/notes.md#engine-sounds-from-the-enginesounds-samples-532)).
+
 ### Math functions (#463)
 
 The patched `system/Scripts/lang/Math.java` declares, besides the stock

@@ -53,29 +53,8 @@ public class Shimutshibu_RC_B94S200_block extends Block_Inline_OHC
 
 		if (the_car)
 		{
-			SfxTable tab;
-			if (tab = the_car.getSfxTable(0))
-			{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x000000A2r), 1500.0,  500.0, 6500.0, 0.42, 0.52);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x000000A9r), 5000.0, 3000.0,18000.0, 0.62, 1.00);
-			}
-
-			if (tab = the_car.getSfxTable(1))
-			{
-				tab.clear();
-			}
-
-			if (tab = the_car.getSfxTable(2))
-			{
-				tab.clear();
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x000000Acr),  900.0,  500.0, 1350.0, 1.0, 1.0);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x000000Aer), 1500.0, 1000.0, 4500.0, 1.0, 1.0);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x000000B3r), 5500.0, 3000.0,18000.0, 1.0, 1.0);
-				the_car.setSfxExhaustMinVol(0.9);
-
-			}
+			// OpenSLRR #532: the Shimutshibu I4 samples (EngineSound_I4).
+			EngineSound_I4.set( the_car, EngineSound_I4.SHIMUTSHIBU );
 		}
 	}
 
