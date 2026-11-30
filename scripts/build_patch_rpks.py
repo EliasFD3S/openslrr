@@ -9,7 +9,8 @@ Usage: python scripts/build_patch_rpks.py <stock game root> <patch root>
 - parts/engines/Einvagen_Duhen_Ishima_Focer.rpk: the Focer WRC's RC-S6R
   rally transmission, a Transmission part (parts.rpk 0x23b) on the
   RC-T5600R1's mesh and slots.
-- parts.rpk (#545): the LE2MWM catalog categories (le2mwm_categories.json).
+- parts.rpk (#545): the LE2MWM catalog categories (le2mwm_categories.json);
+  DestructionTools.rpk (#545): the Prime Gold Edition parts out of ENGINE KITS.
 - particles.rpk (#528): the backfire flame atlas (a texture, typeof 7, under
   the "particle" texture folder 0x7) and the backfire cloud (typeof 14,
   under the "particle" folder 0x100) naming its cfg and that texture.
@@ -112,6 +113,14 @@ if os.path.exists(_LE2MWM):
             int(_id): _super for _id, _super in _moves.items()}
     for _pack, _moves in _cats["alias_resuper"].items():
         ALIAS_RESUPER[os.path.join("parts", "engines", _pack + ".rpk")] = _moves
+
+# The MWM DestructionTools pack files the Prime "Gold Edition" parts under
+# parts.rpk 0xF23C, the ENGINE KITS page's category (#545). They go to the
+# lights (taillights, parts.rpk 0xF24C) and to the Prime's body
+# ">Replacement" folder (hood, mask, grill; its dependency 5 is prime.rpk).
+PACKS.setdefault("DestructionTools.rpk", [])
+RESUPER["DestructionTools.rpk"] = {0x43: 0x4F24C, 0x47: 0x4F24C, 0x72: 0x50131, 0x76: 0x50131,
+                                   0x80: 0x50131}
 
 
 def append(source, target, resources, resuper=None, alias_resuper=None):

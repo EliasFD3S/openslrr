@@ -542,6 +542,12 @@ Change:
     their pack's engine type; engine kits stay in the "Engine" kit folder
     the ENGINE KITS page reads.
 
+- ENGINE KITS showed the Prime "Gold Edition" taillights, hood, mask and
+  grill (Elias): the MWM DestructionTools pack files them under parts.rpk
+  0xF23C (its dependency 4 is parts.rpk), the kits' category, in the stock
+  catalog too. The patched DestructionTools.rpk moves the taillights to the
+  lights (0xF24C) and the rest to the Prime's body ">Replacement" folder.
+
 Validation:
 - Build: `Catalog` compiles in the game scripts; the packs keep every id.
 - Not checked in game yet.
