@@ -70,7 +70,9 @@ bool part_tear_off(Object *part);
 // part reports nothing) and lit by part_lamp_lit with that group.
 // Positions and directions are render space (script Z flipped), the space
 // of the scenery lamps; the light resource values are as authored.
-enum class CarLightKind : int32_t { Headlight = 0, Brake = 1, Nitro = 2 };
+// Flame (#528): an exhaust backfire's light, omnidirectional (zero
+// direction), its `power` the flame's flicker 0..1.
+enum class CarLightKind : int32_t { Headlight = 0, Brake = 1, Nitro = 2, Flame = 3 };
 struct CarLight {
   Object *part = nullptr;  // owning part, the light's stable identity
   Object *car = nullptr;   // chassis it is installed on

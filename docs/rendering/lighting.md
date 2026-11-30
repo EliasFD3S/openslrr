@@ -584,6 +584,30 @@ city at night.
   cone instead), lens flares, reverse and indicator lights, native traffic
   cars without part records, not validated in game yet.
 
+## Exhaust backfire flames and their light (#528)
+
+- Each backfire throws flame particles from the car's exhaust outlets
+  (`backfire_pop`, see the
+  [vehicle notes](../vehicles/notes.md#exhaust-backfires-and-flames-528)). Their cloud has
+  `ParticleCloudConfig::flame` set: a host-built cloud, not a cfg.
+  `draw_flame_particles` draws them after the smoke and before the sparks.
+  - Each one is a streak along its screen motion: 1.7 widths plus 15 ms of
+    travel, with its root behind and its tip ahead. It is added to the scene
+    (blend one, one) and is neither lit nor sorted.
+  - `fs_particle.sc` mode 5 shapes it as a teardrop whose edge is torn by 2D
+    fbm noise boiling with the time and the particle's seed. Its core is
+    white-yellow while young; the cloud's colours take it from yellow-white
+    to orange and dark red as it burns out (0.06-0.15 s).
+- Light: while a flame burns, `part_car_lights` adds one
+  `CarLightKind::Flame` per car at the mean of its outlets.
+  `update_car_lights` makes it an omnidirectional orange lamp (intensity 6,
+  range 7 m, quadratic 0.45). Its `power` is the pop's strength fading
+  over the flame's life. It shares the car-light budget, has no shadow, and
+  lights at any hour.
+- Checked on the Focer WRC (Tsukuba, 22:00, a temporary loop of pops): the
+  flame reads as an irregular tongue of fire, and the rear bumper and the
+  road take its orange light.
+
 ## Headlight beam shape: trees lit like day at night
 
 - Symptom (Elias, forest road at 04:55): trees and bushes up to 40–50 m

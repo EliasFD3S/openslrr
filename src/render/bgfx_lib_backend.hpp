@@ -409,6 +409,9 @@ class LibBgfxBackend final : public IRenderBackend {
   void draw_skid_marks(uint16_t view_id);
   // Tyre smoke and ground dust (#454): volumetric impostors, after the marks.
   void draw_particles(const float* view, const float* projection, uint16_t view_id);
+  // Exhaust flames (#528), from draw_particles.
+  void draw_flame_particles(const float* view, uint16_t view_id,
+                            const std::vector<uint32_t>& flames);
 
   void draw_previews();
 
@@ -674,6 +677,9 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr float kHeadlightAboveAxis=.25f;
   static constexpr float kHeadlightInnerDegrees=14.f, kHeadlightOuterDegrees=30.f;
   static constexpr float kBrakeLightIntensity=1.5f, kBrakeLightRange=6.f, kBrakeLightQuadratic=.3f;
+  // An exhaust flame (#528): a bright, short orange flash lighting the car's
+  // rear and the road around it.
+  static constexpr float kFlameLightIntensity=6.f, kFlameLightRange=7.f, kFlameLightQuadratic=.45f;
   static constexpr float kBrakeLightInnerDegrees=55.f, kBrakeLightOuterDegrees=85.f;
   size_t car_lamp_count_=0;
   void update_car_lights();

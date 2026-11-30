@@ -14,7 +14,7 @@ $input v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_worldPos, v_viewPos, v
 // Modes (v_texcoord2.y): 0 smoke/dust, 1 debris (grass blades, pebbles:
 // small lit sprites of the cloud texture), 2 skid mark (texture times the
 // vertex colour, for a multiply-over-alpha blend), 3 smoke shadow map,
-// 4 spark (emissive streak, additive).
+// 4 spark (emissive streak, additive), 5 exhaust flame (#528, additive).
 #include <bgfx_shader.sh>
 
 SAMPLER2D(s_texColor, 0);
@@ -77,6 +77,27 @@ vec3 applyFog(vec3 colour, vec3 worldPos) {
 
 void main() {
 	float mode = v_texcoord2.y;
+	if (mode > 4.5) {
+		// An exhaust flame (#528): a tongue of fire along its motion, its
+		// edge torn by noise that boils fast, white-yellow at the core and
+		// orange to red outside, added to the scene. v_texcoord0.x runs along
+		// the flame (-1 its root, 1 its tip), v_texcoord2.x is its age (0..1).
+		vec2 cf = v_texcoord0;
+		float seedF = v_texcoord1.y;
+		float ageF = v_texcoord2.x;
+		vec3 qf = vec3(cf.x * 1.3 - u_particleParams.x * 9.0, cf.y * 2.2,
+		               seedF * 31.0 + u_particleParams.x * 5.0);
+		float nf = fbm2(qf * 1.7);
+		// A teardrop: full width at the root, thinning to the tip.
+		float across = cf.y / mix(1.0, 0.45, saturate(cf.x * 0.5 + 0.5));
+		float df = cf.x * cf.x * 0.85 + across * across;
+		float bodyF = saturate(1.0 - df - (nf - 0.5) * 1.1);
+		if (bodyF <= 0.0) discard;
+		float coreF = bodyF * bodyF * (1.0 - ageF);
+		vec3 fire = mix(v_color0.rgb, vec3(1.0, 0.92, 0.7), saturate(coreF * 1.4));
+		gl_FragColor = vec4(fire * bodyF * v_color0.a * 3.0, 0.0);
+		return;
+	}
 	if (mode > 3.5) {
 		// A spark: a glowing streak, its core white-hot, added to the scene.
 		vec2 cp = v_texcoord0;

@@ -3735,3 +3735,65 @@ Limitations:
 - No dog or synchro wear, missed shifts or false neutrals.
 - The grind is a synthesised placeholder.
 - The automatic box keeps its shift points.
+
+## Exhaust backfires and flames (#528)
+
+Request (Elias, after #526): engine backfires, a flame on the ignition cut,
+a real irregular particle flame that casts light (not the NOS texture),
+emitted at the NOS exhaust outlets. Two new flags mark emitters. Every car
+can backfire, and tuned cars (turbo and the like) more often.
+
+Change (OpenSLRR, `update_backfires`, `backfire_pop`, `flame_emitters`):
+- Events, per committed frame for released scripted cars:
+  - Every ignition-cut shift (`ignition_cuts`, #526) bangs at strength 1.25.
+  - Lift-off: the throttle shut (below 0.12) within 0.25 s of being past
+    0.5, above 55 % of the limiter. A pop has a 0.07 x tune chance (at most
+    0.65), and a 0.1 x tune chance of one or two more within 0.26 s.
+  - Overrun crackle: throttle below 0.05, above 45 % of the limiter, with
+    the exhaust hot. Pops come at 0.15 x tune x heat per second. The heat
+    follows throttle x rpm/limit, rising in 0.8 s and falling in 2.5 s;
+    below 0.25 there are no pops.
+  - Limiter: throttle past 0.5 while the limiter cuts: 0.4 x tune per
+    second.
+- Proneness (`backfire_tune`, `configure_drive`):
+  - 1 for a stock engine;
+  - +2 for a turbo (`P_turbo_max` > 0, `charger_type` 0), +0.7 for a
+    supercharger;
+  - up to +2 for the specific output past 55 kW/l (+2 at 125, from the
+    torque curve and `DynoData.Displacement`);
+  - +0.5 for a nitrous kit;
+  - at most 5. The Focer WRC (turbo, 380 hp from 2.0 l) is at 5.
+- A pop:
+  - plays one of sound.rpk's backfires: volume 0.35 + 0.55 x strength,
+    pitch lower for a big one;
+  - throws 5 + 12 x strength flame particles per outlet, at 4-12 m/s out of
+    the pipe plus the car's velocity;
+  - flashes the outlets' light for 0.05 + 0.07 x strength s
+    ([rendering](../rendering/lighting.md#exhaust-backfire-flames-and-their-light-528)).
+- Outlets (`flame_emitters`), taken from the cfg `render` children of the
+  car's installed parts:
+  - render flag 512 marks engine-backfire emitters and 1024 ignition-cut
+    emitters; no stock cfg uses either;
+  - without them, the NOS flame children (flag 256: the 21 stock mufflers
+    and 15 racer exhausts) are used;
+  - position and direction come from the part's drawn matrix and the
+    child's pose. The flame leaves along the child's z axis, pointing away
+    from the car, and never above 0.05 upward (the stock children are
+    tilted about 15 deg);
+  - flag 512/1024 children create no mesh: they are markers only.
+- The ignition-cut sound moved from `update_engine_audio` to
+  `update_backfires`.
+
+Validation:
+- Build: `slrr_host` Release.
+- Focer WRC on Tsukuba at 22:00, with a temporary loop of pops (removed):
+  - two outlets found 2.1 m behind the body, pointing back;
+  - the flame is an irregular tongue of fire, and the rear bumper takes its
+    orange light. The low outlets sit under the HUD in the chase view.
+- Not checked in game by Elias yet.
+
+Limitations:
+- The odds and rates are typical guesses, to tune in game.
+- One light per car (the mean of its outlets), unshadowed.
+- Flames do not heat or light the smoke; no anti-lag.
+- Native traffic cars do not backfire.
