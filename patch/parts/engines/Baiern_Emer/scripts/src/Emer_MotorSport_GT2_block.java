@@ -53,6 +53,8 @@ public class Emer_MotorSport_GT2_block extends Block_Inline_OHC
 		if (the_car)
 		{
 			// OpenSLRR #538: EngineSounds loops (scripts/gen_i6_v8_sound_tables.py).
+			the_car.starter_torque = 40.0;
+
 			SfxTable tab;
 			if (tab = the_car.getSfxTable(0))
 			{

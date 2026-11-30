@@ -3956,9 +3956,11 @@ stock volumes past 1 and swapped an exhaust loop.
   - Table 2: the exhaust (0.35 to 0.8), louder with the throttle; the
     exhaust minimum volume is 0.5.
   - `_Tuned` loops are variant 2 (prepped engine), the stock ones variant 1.
-- The generator keeps the body's `the_car.x = ...` settings: the Devils
-  block sets `starter_torque` there, and the first build dropped it, so a
-  car with that block reported "problem with the starter" (Elias).
+- The generator keeps the body's `the_car.x = ...` settings: the four I6
+  blocks set `starter_torque` there (30 for KraftWerk and StreetGT, 40 for
+  Devils and GT2), and the first build dropped it, so their cars reported
+  "problem with the starter" (Elias). The V8 blocks set nothing there;
+  their transmissions set the starter torque.
 - Ignition cut sound (Elias): `sound/wav/engine/backfire_4.wav` is now his
   `f2_doohanMonza_int_upshift2.wav`, made mono at its 48 kHz rate.
 - Checked: CoupeSport (Baiern I6) and MC GT (V8) benches run with no
