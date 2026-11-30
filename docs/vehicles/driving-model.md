@@ -427,7 +427,21 @@ TurboCharger's `compressor_efficiency`, 0.7 by default); `charger_intercooled`
 `built_in_intercooler`; 0 = none) takes that share of the heat back out
 (`charge_temperature()`). Density follows the pressure ratio over the charge
 temperature. `SLRR_DYNO_LOG=1` prints each dyno run's power, boost and
-cooling to stderr. `minComp`/`maxComp` no longer follow the
+cooling to stderr.
+
+Turbo lag (#547): the dyno also keeps, for a turbo engine, its naturally
+aspirated table (turbo off) and the static full-throttle boost of each row
+(`dyno_turbo()`). `VehicleDynamics` holds the live boost: it moves toward
+the static boost times the throttle, spooling with a time constant of
+0.3 s × (band start / 2,500 rpm) × (3,500 / rpm), clamped to 0.08-2.5 s
+(less exhaust flow at low rpm, a bigger turbo starts its band higher), and
+dropping in 0.1 s through the blow-off valve when the throttle closes
+(0.25 s through the wastegate when it only eases). The engine torque blends
+the naturally aspirated curve toward the boosted one by the share of the
+static boost held. Superchargers stay instant. The HUD's boost gauge, the
+turbo whistle (a table 0 layer) and the blow-off (a table 1 layer, at the
+share of boost dumped on a lift, fading in 0.5 s) follow the live boost.
+`SLRR_BOOST_LOG=1` prints rpm, throttle and boost four times a second. `minComp`/`maxComp` no longer follow the
 mixture; they only refuse engines that cannot run on the fuel. See
 [patch](../../patch/README.md#fuel-heat-blends-and-knock-203-407).
 

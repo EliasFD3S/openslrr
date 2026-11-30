@@ -4110,3 +4110,39 @@ Limitations:
 - The kits copy what a new stock car gets, with #540's factory intercoolers;
   their power is the stock car's dyno, not a value of the kit.
 - The spawn logs are not in the repository; regenerating needs them again.
+
+## Turbo lag (#547)
+
+Request (Elias): the boost followed the static dyno curve, so a turbo made
+its full boosted torque the instant the throttle opened, with no lag.
+
+Change:
+- `src/physics/dyno_model.cpp`: for a turbo (not a positive-displacement
+  blower), the session keeps the naturally aspirated table (the same bank
+  with the turbo off), the static boost at each row and the rpm the working
+  band starts at; `dyno_turbo()` hands them out as immutable copies.
+- `VehicleDynamics` (`src/physics/vehicle_dynamics.cpp`): a live boost
+  moves toward static boost × throttle. Spool time constant 0.3 s ×
+  (band start / 2,500) × (3,500 / rpm), 0.08 to 2.5 s; a closed throttle
+  dumps it in 0.1 s (blow-off), a partly closed one in 0.25 s. Torque =
+  naturally aspirated + (boosted - naturally aspirated) × the share of the
+  static boost held.
+- `src/resources/part_runtime.cpp`: the drive gets the curves; the HUD
+  boost gauge reads the live boost; a turbo's whistle (table 0 layer)
+  follows its share of the peak boost and its blow-off (table 1 layer)
+  sounds after a lift at the share dumped, fading in 0.5 s.
+- `SLRR_BOOST_LOG=1` traces rpm, throttle and boost.
+
+Validation:
+- Build: `slrr_host` Release.
+- Bench, Enula WRZ (`--bench-drive 40`): at full throttle in first, 0.02 to
+  0.25 bar (its static boost there) in about 1.25 s at 3,000 rpm; 0.37 bar of
+  0.78 at 3,500 rpm, 0.73 of 0.80 at 4,700, then the wastegate's 0.8 bar.
+- Not felt in game yet.
+
+Limitations:
+- One spool law for every turbo, scaled by its band; no turbine inertia or
+  exhaust energy model, no anti-lag.
+- Part throttle: the boosted share of torque goes with throttle squared
+  (the boost follows the throttle, and the torque is then scaled by it).
+- Superchargers have no lag (belt driven), as before.

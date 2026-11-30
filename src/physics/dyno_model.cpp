@@ -565,6 +565,11 @@ struct Curve {
   std::vector<float> watts;
   std::vector<float> nitro_torque;
   std::vector<float> nitro_watts;
+  // #547 turbo lag: the same engine with the turbo off, and the turbo's
+  // static full-throttle boost (bar) at each row; empty without a turbo.
+  std::vector<float> na_torque;
+  std::vector<float> boost;
+  float spool_rpm = 0.f;
 };
 
 bool converge_row(Bank& s) {
@@ -801,6 +806,23 @@ bool calculate_into(Session* session, const std::unordered_map<std::string, floa
   stats.max_hp = static_cast<float>(s.get(kPeakHorsepower));
   stats.torque_rpm = static_cast<float>(s.get(kPeakTorqueRpm));
   stats.hp_rpm = static_cast<float>(s.get(kPeakHorsepowerRpm));
+  // #547: a turbo's naturally aspirated table and its static boost, for the
+  // live boost the drive builds up and dumps (superchargers stay instant).
+  if (!positive_displacement(s) && s.get(kTurboMultiplier) > 0 && s.get(kTurboRange) > 0 &&
+      s.get(kTurboPressure) > 0) {
+    Bank na = s;
+    na.set(kTurboMultiplier, 0);
+    std::vector<float> na_watts;
+    if (!table(na, rpm_step, &next.na_torque, &na_watts)) {
+      if (error) *error = "non-finite naturally aspirated cycle";
+      return false;
+    }
+    next.boost.resize(next.torque.size());
+    for (size_t i = 0; i < next.boost.size(); ++i)
+      next.boost[i] = static_cast<float>(turbo_pressure(s, static_cast<double>(i) * rpm_step));
+    next.spool_rpm = static_cast<float>(
+        std::max(0.0, (s.get(kTurboOptimum) - s.get(kTurboRange)) / s.get(kTurboMultiplier)));
+  }
   s.set(kIntakeTemperature, 293.15);
   const float nitro_h = field_of(fields, "nitro_H", 1.f);
   const float nitro_cooling = field_of(fields, "nitro_cooling", 1.f);
@@ -883,6 +905,25 @@ std::function<double(double)> dyno_torque_function(void* key, float nitro) {
   return [curve = it->second.curve, nitro](double rpm) {
     return static_cast<double>(sample_curve(*curve, static_cast<float>(rpm), nitro, false));
   };
+}
+
+DynoTurbo dyno_turbo(void* key) {
+  const auto it = g_sessions.find(key);
+  if (it == g_sessions.end() || it->second.curve->na_torque.empty()) return {};
+  const auto curve = it->second.curve;
+  const auto row = [curve](const std::vector<float>& table, double rpm) {
+    const double position = rpm / curve->rpm_step;
+    if (!std::isfinite(position) || position <= 0) return static_cast<double>(table.front());
+    const auto index = static_cast<std::size_t>(position);
+    if (index + 1 >= table.size()) return static_cast<double>(table.back());
+    const double fraction = position - static_cast<double>(index);
+    return table[index] * (1 - fraction) + table[index + 1] * fraction;
+  };
+  DynoTurbo turbo;
+  turbo.na_torque = [curve, row](double rpm) { return row(curve->na_torque, rpm); };
+  turbo.boost = [curve, row](double rpm) { return row(curve->boost, rpm); };
+  turbo.spool_rpm = curve->spool_rpm;
+  return turbo;
 }
 
 float dyno_boost_fraction(void* key, float rpm) {
