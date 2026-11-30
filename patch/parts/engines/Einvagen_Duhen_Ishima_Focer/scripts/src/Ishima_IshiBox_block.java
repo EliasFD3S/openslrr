@@ -103,449 +103,58 @@ public class Ishima_IshiBox_block extends Block_Inline_OHC
 
 		if (the_car)
 		{
-			// OpenSLRR #532: Mark's SfxTables from Elias's old install, per turbo
-			// stage (getStage); the mod turbos' sounds left out.
+			// OpenSLRR #538: Mark's samples in tables built for a realistic engine
+			// (scripts/gen_i4_sound_tables.py; loops' references 810, 2055, 3570, 4920, 7185 rpm).
 			getStage();
 			SfxTable tab;
 			if (tab = the_car.getSfxTable(0))
 			{
-				if(stage == 0)
-				{
 				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 1)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 2)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 3)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 4)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				if(dynodata.P_turbo_waste > 0)
-							tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000015Fr), 5000,   1500, RPM_limit+1000, 1.0, 2.0);//BoostMaster_WHISTLE
-				}
-				else
-				if(stage == 5)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				if(dynodata.P_turbo_waste > 0)
-							tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000160r), 5000,   1500, RPM_limit+1000, 1.0, 2.0);//GTK_9psi_supercharger
-				}
-				else
-				if(stage == 6)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				if(dynodata.P_turbo_waste > 0)
-							tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000161r), 5000,   1500, RPM_limit+1000, 1.0, 2.0);//SuperTurizmo_WHISTLE
-				}
-				else
-				if(stage == 7)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				if(dynodata.P_turbo_waste > 0)
-							tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000163r), 5000,   1500, RPM_limit+1000, 1.0, 2.0);//Ishima_WRZ_WHISTLE
-				}
-				else
-				if(stage == 8)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				if(dynodata.P_turbo_waste > 0)
-							tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000165r), 5000,   1500, RPM_limit+1000, 1.0, 2.0);//M3FCR15W7_WHISTLE
-				}
-				else
-				if(stage == 9)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				if(dynodata.P_turbo_waste > 0)
-							tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000167r), 5000,   1500, RPM_limit+1000, 1.0, 2.0);//MWFCR22W12_WHISTLE
-				}
-				else
-				if(stage == 10)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 11)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 12)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 13)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 14)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 15)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
-				else
-				if(stage == 16)
-				{
-				tab.clear();
-
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2500.0,  1400.0, 3800.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 4700.0,  3600.0, 5800.0, 2.00, 3.00);			
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 6300.0,  5400.0, RPM_limit+1500, 3.00, 4.00);
-				}
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 810.0, 0.0, 1458.0, 0.45, 0.50);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2055.0, 1215.0, 2672.0, 0.26, 0.34);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 3570.0, 1952.0, 4641.0, 0.36, 0.48);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 4920.0, 3392.0, 6396.0, 0.42, 0.54);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7185.0, 4674.0, RPM_limit+1500.0, 0.51, 0.61);
+				if (stage == 4 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000015Fr), 5000.0, 2000.0, RPM_limit+1000.0, 0.05, 0.35);
+				if (stage == 6 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000161r), 5000.0, 2000.0, RPM_limit+1000.0, 0.05, 0.35);
+				if (stage == 7 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000163r), 5000.0, 2000.0, RPM_limit+1000.0, 0.05, 0.35);
+				if (stage == 8 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000165r), 5000.0, 2000.0, RPM_limit+1000.0, 0.05, 0.35);
+				if (stage == 9 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000167r), 5000.0, 2000.0, RPM_limit+1000.0, 0.05, 0.35);
+				if (stage == 5)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000160r), 5000.0, 800.0, RPM_limit+1000.0, 0.15, 0.40);
 			}
 
 			if (tab = the_car.getSfxTable(1))
 			{
-				if(stage == 0)
-				{
 				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 1)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 2)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 3)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 4)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				if(dynodata.P_turbo_waste > 0)
-						tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000015Er), 5500, 4000.0, RPM_limit+1000, 8.0, 9.0);//BoostMaster_BOV
-				}
-				else
-				if(stage == 5)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				// if(dynodata.P_turbo_waste > 0)
-						// tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000015Er), 5500, 4000.0, RPM_limit+1000, 8.0, 9.0);//BoostMaster_BOV
-				}
-				else
-				if(stage == 6)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				if(dynodata.P_turbo_waste > 0)
-						tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000162r), 5500, 4000.0, RPM_limit+1000, 8.0, 9.0);//SuperTurizmo_BOV
-				}
-				else
-				if(stage == 7)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				if(dynodata.P_turbo_waste > 0)
-						tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000164r), 5500, 4000.0, RPM_limit+1000, 8.0, 9.0);//Ishima_WRZ_BOV
-				}
-				else
-				if(stage == 8)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				if(dynodata.P_turbo_waste > 0)
-						tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000166r), 5500, 4000.0, RPM_limit+1000, 8.0, 9.0);//M3FCR15W7_BOV
-				}
-				else
-				if(stage == 9)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				if(dynodata.P_turbo_waste > 0)
-						tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000168r), 5500, 4000.0, RPM_limit+1000, 8.0, 9.0);//MWFCR22W12_BOV
-				}
-				else
-				if(stage == 10)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 11)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 12)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 13)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 14)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 15)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
-				else
-				if(stage == 16)
-				{
-				tab.clear();
-				
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 1000.0,  500.0, 1600.0, 1.00,2.00);
-				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7400.0, 1500.0,RPM_limit+1500, 2.00, 3.00);			
-				}
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000154r), 810.0, 0.0, 1539.0, 0.55, 0.40);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000155r), 2055.0, 1215.0, 2672.0, 0.12, 0.16);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000156r), 3570.0, 1952.0, 4641.0, 0.16, 0.22);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000157r), 4920.0, 3392.0, 6396.0, 0.19, 0.24);
+				tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000158r), 7185.0, 4674.0, RPM_limit+1500.0, 0.23, 0.27);
+				if (stage == 4 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000015Er), 5500.0, 3500.0, RPM_limit+1000.0, 0.80, 0.90);
+				if (stage == 6 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000162r), 5500.0, 3500.0, RPM_limit+1000.0, 0.80, 0.90);
+				if (stage == 7 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000164r), 5500.0, 3500.0, RPM_limit+1000.0, 0.80, 0.90);
+				if (stage == 8 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000166r), 5500.0, 3500.0, RPM_limit+1000.0, 0.80, 0.90);
+				if (stage == 9 && dynodata.P_turbo_waste > 0)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000168r), 5500.0, 3500.0, RPM_limit+1000.0, 0.80, 0.90);
+				if (stage == 5)
+					tab.addItem(new ResourceRef(parts.engines.Einvagen_Duhen_Ishima_Focer:0x00000160r), 5000.0, 800.0, RPM_limit+1000.0, 0.05, 0.12);
 			}
 
 			if (tab = the_car.getSfxTable(2))
 			{
-				if(stage == 0)
-				{
 				tab.clear();
 				the_car.setSfxExhaustMinVol(0.9);
-				}
-				else
-				if(stage == 1)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 2)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 3)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 4)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 5)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 6)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 7)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 8)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 9)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 10)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 11)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 12)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 13)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 14)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 15)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
-				else
-				if(stage == 16)
-				{
-				tab.clear();
-				the_car.setSfxExhaustMinVol(1.2);
-				}
 			}
 		}
 	}

@@ -8,14 +8,19 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 Copy `parts`, `sound` and `sound.rpk`: the seven stock I4 blocks (Duhen
 D15V, D18V, D22V, Einvagen 110 GT, PerPro GTA, Ishima IshiBox, Shimutshibu
-RC-B94S200) carry Mark's SfxTables from Elias's old install. Each turbo or
+RC-B94S200) play Mark's samples from Elias's old install, in tables built for
+a realistic engine (#538: each loop near its recorded rpm, volumes rising with
+the rpm, the same engine quieter on the overrun). Each turbo or
 supercharger of the game gets its own whistle and blow-off, from
 `parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/`, declared in the patched
 `Einvagen_Duhen_Ishima_Focer.rpk`. The patched `parts/scripts/SfxTable.class`
 adds `addItemLoad` (throttle window and stock/prepped variant), `setReverb`
 and `setEcho`. The ignition cut's backfire is always the same sound; a mod can
 override the backfires through `getSfxTable(3)` (the pops) and
-`getSfxTable(4)` (the cut).
+`getSfxTable(4)` (the cut). The I6 (Baiern, Emer) and V8 (MC, Prime,
+SuperDuty) blocks play Elias's EngineSounds loops from
+`parts/engines/<pack>/sounds/es/`, declared in the patched `Baiern_Emer.rpk` and
+`MC_Prime_SuperDuty.rpk`.
 
 ## Chase camera from ext_camera (#529)
 

@@ -4608,12 +4608,21 @@ void update_engine_audio(Record &rec, bool active) {
         const float t = (rpm - item.pmin) / (item.pmax - item.pmin);
         gain = std::lerp(item.vmin, item.vmax, t);
         // Cross-fade with the neighbouring items of the same layer (load
-        // window and variant), in the table's order.
+        // window and variant), in the table's order, when they form a
+        // series of rising pitch references (#538): a turbo whistle or a
+        // blow-off listed after the engine loops is a layer of its own, and
+        // used to fade the last loop out under it.
         const SfxItem *previous = nullptr, *next = nullptr;
         for (size_t k = j; k-- > 0;)
-          if (items[k].same_layer(item)) { previous = &items[k]; break; }
+          if (items[k].same_layer(item)) {
+            if (items[k].pitch < item.pitch) previous = &items[k];
+            break;
+          }
         for (size_t k = j + 1; k < items.size(); ++k)
-          if (items[k].same_layer(item)) { next = &items[k]; break; }
+          if (items[k].same_layer(item)) {
+            if (items[k].pitch > item.pitch) next = &items[k];
+            break;
+          }
         if (previous && previous->pmax > item.pmin)
           gain *= std::clamp((rpm - item.pmin) / (previous->pmax - item.pmin), 0.f, 1.f);
         if (next && next->pmin < item.pmax)

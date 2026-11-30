@@ -3886,3 +3886,90 @@ Limitations:
 - Only the I4 blocks. The I6 and V8 blocks keep the stock tables, and only
   the stock chargers have their own whistle and blow-off.
 - The effects are the same for every voice of a table.
+
+## Realistic I4 sound tables (#538)
+
+Request (Elias): keep Mark's samples, but make the tables realistic, a
+sound that fits each engine.
+
+Cause:
+- Mark's tables (#532) gave each loop a wide rpm range and volumes of 1 to
+  9 on FMOD's scale. The host clamps a gain to 1, so everything played at
+  full volume with no dynamics, and the loops were pitched far from their
+  recording.
+- The off-load table held only the idle and the high loop, so lifting off
+  changed the engine's sound rather than softening it.
+- The host cross-faded each item with its table neighbours, so the turbo
+  whistle listed after the loops faded the last loop out under it.
+
+Change:
+- `scripts/gen_i4_sound_tables.py` rewrites the seven blocks' tables after
+  the port, keeping Mark's `getStage`.
+  - Pitch reference: each sample's firing frequency x 30, from its
+    spectrum's harmonic comb, at the octave nearest Mark's own reference.
+    Results, idle then onverylow, onlow, onmid, onhigh:
+    - Duhen: 1118, 2782, 4665, 6045, 7425 rpm;
+    - Einvagen: 952, 3578, 4148, 6525, 7710;
+    - Ishima: 810, 2055, 3570, 4920, 7185;
+    - Focer (B94S200): 758, 3000, 3998, 5512, 7005.
+  - Table 0 (on load): the idle up to 1.8x its reference, then the four
+    loops, each from 0.95x the previous reference to 1.3x its own (the last
+    to the limiter). The volume rises with the rpm, and each sample's level
+    is evened out to an RMS of 0.45.
+  - Table 1 (off load): the idle, then the same loops at 0.45 of their
+    on-load volume, and the turbo's blow-off from 3500 rpm (0.8-0.9).
+  - Turbo stages: the whistle in table 0 (0.05 to 0.35 with the rpm); the
+    GTK supercharger's whine in both tables (0.15-0.4 on load, 0.05-0.12
+    off). As Mark did, a turbo's sounds need `dynodata.P_turbo_waste` > 0.
+- Host: neighbouring items cross-fade only when their pitch references rise
+  in the table's order, so a whistle or blow-off is a layer of its own.
+
+Validation:
+- Build: `slrr_host` Release; the seven blocks compile.
+- Not heard in game yet.
+
+I6 and V8 (Elias: "on attaque les I6 et V8"; his choice: the EngineSounds
+samples). Mark made no sounds for them; his tables there only raised the
+stock volumes past 1 and swapped an exhaust loop.
+- `scripts/gen_i6_v8_sound_tables.py convert` takes the EngineSounds loops of
+  each brand: Baiern and Emer (I6); MC, Prime and Superduty (V8). Each brand
+  has Idle, RevUp, RevDown and Exhaust; Prime adds RevDownLow; Baiern, MC and
+  Superduty add `_Tuned` loops.
+  - The loops are made mono, at their own rate, levelled to an RMS of 0.25,
+    with no other processing.
+  - They go into `patch/parts/engines/<pack>/sounds/es/<brand>/`, listed in
+    `scripts/es_engine_sounds.txt`.
+  - `build_patch_rpks.py` declares them under each pack's sound folder: the
+    patched `Baiern_Emer.rpk` takes 0xE3 on, `MC_Prime_SuperDuty.rpk` 0x10A
+    to 0x11E.
+- `... tables` writes the seven blocks' tables, reading the ids by alias:
+  - which blocks: Baiern Devils 6SFi 3.6 and KraftWerk 2.5, Emer MotorSport
+    GT2 and StreetGT, MC GT, Prime DLH (104er), SuperDuty 5.4;
+  - the five not yet patched compile byte-identical from `sources/`.
+  - Pitch reference: the firing frequency x 20 (I6) or x 15 (V8), at the
+    octave nearest a typical value (idle 850, rev loops 4000 on an I6 and
+    3500 on a V8, exhaust 3000).
+  - Table 0: the idle up to 1.8x its reference, fading out, and RevUp from
+    1.2x the idle reference to the limiter (0.25 to 0.95).
+  - Table 1: the idle, and RevDown (0.2 to 0.6); Prime plays RevDownLow below
+    the middle of the range.
+  - Table 2: the exhaust (0.35 to 0.8), louder with the throttle; the
+    exhaust minimum volume is 0.5.
+  - `_Tuned` loops are variant 2 (prepped engine), the stock ones variant 1.
+- The generator keeps the body's `the_car.x = ...` settings: the four I6
+  blocks set `starter_torque` there (30 for KraftWerk and StreetGT, 40 for
+  Devils and GT2), and the first build dropped it, so their cars reported
+  "problem with the starter" (Elias). The V8 blocks set nothing there;
+  their transmissions set the starter torque.
+- Ignition cut sound (Elias): `sound/wav/engine/backfire_4.wav` is now his
+  `f2_doohanMonza_int_upshift2.wav`, made mono at its 48 kHz rate.
+- Checked: CoupeSport (Baiern I6) and MC GT (V8) benches run with no
+  missing sound.
+
+Limitations:
+- The references come from a spectral measure and may be an octave off
+  where the comb is ambiguous; Mark's values, or a typical value for the
+  I6/V8, decide the octave.
+- No dedicated overrun samples for the I4s: their off-load loops are the
+  on-load ones, quieter. The I6/V8 have one rev loop each way, pitched over
+  the whole range.
