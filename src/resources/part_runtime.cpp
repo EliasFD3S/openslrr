@@ -1714,21 +1714,9 @@ physics::MassProperties body_mass_properties(const PartBody &body) {
 // places children with them (0x00472E80). Measured in the original game with
 // pose dumps on the MC's grill frame B at body pitches 0, -0.262 and -0.524
 // (resources/notes.md): its children turn by twice the main body's rotation,
-// in the body's sense, about one fixed point (within 6 mm). That point is not
-// a slot, body or centre of the part; the measured one is kept per CFG in
-// mount_pivot, and the part origin stands in elsewhere. Only that frame has a
-// tilted main body and children in the game.
-PartPose mount_pivot(const std::string &cfg) {
-  std::string key = cfg;
-  std::replace(key.begin(), key.end(), '\\', '/');
-  std::transform(key.begin(), key.end(), key.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  PartPose pivot;
-  if (key.size() >= 47 &&
-      key.compare(key.size() - 47, 47, "cars/racers/mc_data/scripts/f_grill_frame_b.cfg") == 0)
-    pivot.position = {0.f, .086f, -.026f};
-  return pivot;
-}
+// in the body's sense, about the main body's centre (its position plus its
+// shape's centre, the body's own rotation left out), within about 1.5 cm.
+// Only that frame has a tilted main body and children in the game.
 bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &matrix) {
   if (!part_slot_matrix(config, slot, matrix))
     return false;
@@ -1741,7 +1729,12 @@ bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &ma
   if (!config.mount_turn_ready) {
     PartPose spin;
     spin.rotation = r;
-    const PartPose to = mount_pivot(config.source);
+    PartBody upright = body;
+    upright.pose.rotation = {};
+    const physics::Vec3 centre = body_mass_properties(upright).center;
+    PartPose to;
+    to.position = {static_cast<float>(centre.x), static_cast<float>(centre.y),
+                   static_cast<float>(centre.z)};
     PartPose back;
     back.position = {-to.position[0], -to.position[1], -to.position[2]};
     const PartMatrix turn = part_pose_matrix(spin);

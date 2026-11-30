@@ -295,23 +295,22 @@ Measurements in a copy of the original 2.2.1 game:
   `getOri` of the part and the chassis to a file; the executable compiles the
   `.java` itself. At body pitches 0, -0.262 and -0.524, both children's
   orientation changes by exactly twice the pitch, and their positions fit a
-  rotation by twice the pitch about one fixed point, (0, 0.086, -0.026) in
-  the frame's coordinates, within 6 mm. No slot, body or centre of the part
-  is at that point (the mount slot, its half, the origin, the body centre
-  all miss by 27 to 102 mm).
+  rotation by twice the pitch about one fixed point within 6 mm. `getPos`
+  of the frame is not its origin: placed by its children's untilted poses,
+  that point falls within 1.5 cm of the main body's centre (body position
+  plus its shape's centre, without the body's own rotation).
 
 Fix: `mount_matrix` (`src/resources/part_runtime.cpp`) turns a parent's slot
-by twice its main body's rotation about `mount_pivot`, the measured point per
-CFG (the part origin for any other CFG), cached in `PartConfig::mount_turn`.
-Every place that puts a child on a parent's slot uses it. Two earlier
-versions (once about the origin, once about the body centre) left the
-splitter too low and the indicators sunken.
+by twice its main body's rotation about that body's centre, cached in
+`PartConfig::mount_turn`. Every place that puts a child on a parent's slot
+uses it. Earlier versions (the rotation once, about the origin or the centre;
+twice about the fitted point taken from the frame's `getPos`) left the
+splitter too low, then too far back; Elias confirmed this one in game.
 
 Scope: of all game CFGs, only the MC's grill frame B has a tilted main body
 and slots for other parts (the MC/Prime hoods, the mirrors and the Focer
 taillights tilt their main body but carry nothing).
 
-Limitations: the pivot is measured, not derived; a modded part with a tilted
-main body and children would turn about its origin. The frame's own
-position in the original game also shifts by about 4 cm with the body's
-pitch; the host keeps it in place.
+Limitations: the rule is fitted on one part and pitch only (yaw checked by
+eye); the frame's own `getPos` also moves about 4 cm with the body's pitch,
+which the host does not reproduce (not visible in game).
