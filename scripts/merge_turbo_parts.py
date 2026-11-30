@@ -3,9 +3,13 @@ from two mods Elias owns: MP_i6 (an inline-6 twin-turbo kit) and a modded
 Einvagen_Duhen_Ishima_Focer pack (I4 turbos, a twin-turbo kit, intercoolers).
 
 Usage:
-  python scripts/merge_turbo_parts.py assets <mods engines folder> <patch root>
+  python scripts/merge_turbo_parts.py assets <Focer mod engines> <MP_i6 engines> <patch root>
   python scripts/build_patch_rpks.py <stock game> <patch root>
-  python scripts/merge_turbo_parts.py parts <stock game> <patch root> <mods engines folder> <stock sources>
+  python scripts/merge_turbo_parts.py parts <stock game> <patch root> <Focer mod engines> <MP_i6 engines> <stock sources>
+
+Each mods folder is a game's parts/engines folder: the modded Focer pack's
+(Elias's SLRR Reborn install) and MP_i6's (his SLRR Light Edition: the Reborn
+copy has its slots at the origin and heavier meshes).
 
 `assets` copies each part's meshes and textures into the stock pack's folder
 (patch/parts/engines/<pack>/meshes/t540, textures/t540) and lists the RPK
@@ -210,9 +214,10 @@ def file_of(part):
     return part.get("file") or MOD_FILES[part["mod"]]
 
 
-def assets(mods, patch):
+def assets(roots, patch):
     resources = []  # (pack, super, typeof, flags, alias, text)
     for rpk, mod_pack, pack, parts in SETS:
+        mods = roots[mod_pack]
         entries = rpk_entries(os.path.join(mods, rpk))
         mod_dir = os.path.join(mods, mod_pack)
         done = {}
@@ -546,8 +551,8 @@ def stock_cfg_attach(game, patch, pack, cfg_name, attach):
 
 
 def parts(game, patch):
-    mods = MODS_FROM_LIST
     for rpk, mod_pack, pack, plist in SETS:
+        mods = MODS_FROM_LIST[mod_pack]
         ids = new_ids(patch, pack)
         mod_to_alias = {}
         for p in plist:  # a duplicated mod id maps to its first part
@@ -624,10 +629,11 @@ def stock_turbo_intercooler(patch, cls, part_id, label):
 MODS_FROM_LIST = None
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["assets"] and len(sys.argv) == 4:
-        assets(sys.argv[2], sys.argv[3])
-    elif sys.argv[1:2] == ["parts"] and len(sys.argv) == 6:
-        MODS_FROM_LIST, STOCK_SOURCES = sys.argv[4], sys.argv[5]
+    if sys.argv[1:2] == ["assets"] and len(sys.argv) == 5:
+        assets({FOCER: sys.argv[2], "MP_i6": sys.argv[3]}, sys.argv[4])
+    elif sys.argv[1:2] == ["parts"] and len(sys.argv) == 7:
+        MODS_FROM_LIST = {FOCER: sys.argv[4], "MP_i6": sys.argv[5]}
+        STOCK_SOURCES = sys.argv[6]
         parts(sys.argv[2], sys.argv[3])
     else:
         raise SystemExit(__doc__)

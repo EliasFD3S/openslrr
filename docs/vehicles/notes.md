@@ -4029,6 +4029,9 @@ Change:
     twin-turbo FWD/RWD 0.85) and eight air filters for the turbo's inlet
     (slot 59, which the stock turbos leave open; free flowing like the stock
     filters).
+  - Sources: the modded Focer pack from Elias's SLRR Reborn install; MP_i6
+    from his SLRR Light Edition (the Reborn copy has every slot at the
+    origin and heavier header, turbo and downpipe meshes).
   - I6 (Baiern_Emer.rpk, 0x10E-0x117): the SL Tuners inline-6 twin-turbo
     kit (header on the four I6 heads, turbos, downpipe, intake pipe, filter,
     charge pipe) and four intercoolers (0.62 to 0.86).
