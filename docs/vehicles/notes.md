@@ -4146,3 +4146,50 @@ Limitations:
 - Part throttle: the boosted share of torque goes with throttle squared
   (the boost follows the throttle, and the torque is then scaled by it).
 - Superchargers have no lag (belt driven), as before.
+
+## Body panel aerodynamics, ground effect and slipstream (#549)
+
+Request (Elias): ride-height and pitch sensitive downforce and drag, and a
+slipstream. SLRR's aero works from the body mesh (the Invictus Aero 3ds Max
+calculator writes each body part's faces as CFG `wing` lines); modders had
+to make very aggressive meshes to feel it, because the original panel law
+is weak (suction 0.25, speed^0.666). His choice: realistic panels from the
+mesh.
+
+Cause: OpenSLRR read only the wing (airfoil) lines; the body was a box
+(Cd 0.32, CL 0.25 on the frontal area), so its shape, a kit, the ride
+height and the pitch changed nothing.
+
+Change:
+- `rebuild_aerodynamics` collects the installed body parts' surface lines
+  (type 4, exponent 0.666) as `AeroPanel`s (25-50 per stock car: doors,
+  bumpers, hood, roof, windows, the chassis' underbody).
+- `each_aero_force`: each panel pushes along its normal with ½ρAv² Cp, Cp
+  from the flow's incidence (stagnation 1.0 c², suction 0.2 along it, base
+  0.2 behind); an underbody panel has suction 0.15 at 0.30 m over the
+  ground, inversely with its height (0.3 to 3 times). Fitted on five stock
+  cars' panels; the bounds' drag and lift remain only for a body without
+  panels; the slender-body side force stays.
+- `VehicleDynamics::apply_aero` sets the ground under the car from the
+  wheels' contact patches.
+- Slipstream: `prepare_batch` snapshots the cars moving faster than 5 m/s;
+  `slipstream_air` adds to a car's air the strongest wake ahead of it (35 %
+  of the leader's velocity close behind, fading over 15 m, as wide as the
+  car and spreading 5 cm per metre, up to 40 m).
+- `SLRR_AERO_LOG=1` traces speed, drag, lift, pitch moment, panel count and
+  underbody height.
+
+Validation:
+- Build: `slrr_host` Release.
+- Bench, Baiern CoupeSport at 58 km/h: drag 103 N, lift 78 N (Cd A 0.65,
+  CL A 0.49 m², about Cd 0.33 and CL 0.26); underbody panel 0.31 m at rest.
+- Not felt in game yet; the slipstream was not measured.
+
+Limitations:
+- One pressure law for every panel; no flow separation, diffuser or splitter
+  model beyond the panels' angles; the side force is still the slender-body
+  term.
+- Ground effect uses the panel's centroid height and the wheels' mean contact
+  plane, not the ground right under each panel.
+- The slipstream snapshot is taken once per physics batch.
+- The `vehicle_dynamics` suite's aero cases were not run here.

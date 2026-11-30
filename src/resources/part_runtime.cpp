@@ -2921,6 +2921,7 @@ double wind_clock = 0;
 void rebuild_aerodynamics(Object* chassis, Record& rec) {
   auto& aero = rec.dynamics.aero;
   aero.wings.clear();
+  aero.panels.clear();
   aero.body = !rec.native_vehicle;
   if (rec.native_vehicle) return;
   const auto to_chassis = part_matrix_inverse_rigid(world_matrix(chassis));
@@ -2929,7 +2930,11 @@ void rebuild_aerodynamics(Object* chassis, Record& rec) {
     if (!part || !part->config || part->config->wings.empty()) continue;
     const auto m = part_matrix_multiply(to_chassis, world_matrix(item.object));
     for (const auto& line : part->config->wings) {
-      if (!part_wing_is_airfoil(line)) continue;
+      // A body surface line (#549): the Invictus Aero calculator's panels,
+      // type 4 with exponent 0.666, each a face of the installed body.
+      const bool panel = !part_wing_is_airfoil(line) && line.type == 4 &&
+                         std::abs(line.exponent - .666f) < .002f;
+      if (!part_wing_is_airfoil(line) && !panel) continue;
       const auto& p = line.position;
       const auto& n = line.normal;
       physics::AeroWing wing;
@@ -2940,8 +2945,12 @@ void rebuild_aerodynamics(Object* chassis, Record& rec) {
                                   m[1] * n[0] + m[5] * n[1] + m[9] * n[2],
                                   m[2] * n[0] + m[6] * n[1] + m[10] * n[2]}.normalized();
       wing.area = part_wing_area(line);
-      if (wing.position.finite() && wing.normal.length() > .5 &&
-          std::isfinite(wing.area) && wing.area > 0)
+      if (!(wing.position.finite() && wing.normal.length() > .5 &&
+            std::isfinite(wing.area) && wing.area > (panel ? .005 : 0)))
+        continue;
+      if (panel)
+        aero.panels.push_back({wing.position, wing.normal, wing.area});
+      else
         aero.wings.push_back(wing);
     }
   }
@@ -4612,6 +4621,29 @@ void update_engine_audio(Record &rec, bool active) {
     return it != sfx_items.end() && !it->second.empty();
   };
   const float on_load = std::clamp((rec.sound_load - .05f) / .2f, 0.f, 1.f);
+  // SLRR_AERO_LOG=1 (#549): speed, drag, lift and pitch moment, 4 Hz.
+  {
+    static const bool aero_log = std::getenv("SLRR_AERO_LOG") != nullptr;
+    static int aero_frame = 0;
+    if (aero_log && rec.dynamics.aero.body && ++aero_frame % 15 == 0) {
+      const auto &body = rec.dynamics.body;
+      const auto load = physics::aero_load(rec.dynamics.aero, body, 1.0 / 120);
+      const physics::Vec3 v = body.velocity;
+      const double speed = v.length();
+      const physics::Vec3 up = body.orientation.rotate({0, 1, 0});
+      const physics::Vec3 right = body.orientation.rotate({1, 0, 0});
+      double under = 0;  // the underbody panels' height over the ground
+      for (const auto &panel : rec.dynamics.aero.panels)
+        if (panel.normal.y < -.5 && rec.dynamics.aero.ground)
+          under = (body.position + body.orientation.rotate(panel.position - body.center) -
+                   rec.dynamics.aero.ground_point)
+                      .dot(rec.dynamics.aero.ground_normal);
+      std::fprintf(stderr,
+                   "[aero] %.0f km/h drag %.0f N lift %.0f N pitch %.0f Nm panels %zu underbody %.3f m\n",
+                   speed * 3.6, speed > .1 ? -load.force.dot(v / speed) : 0.0, load.force.dot(up),
+                   load.torque.dot(right), rec.dynamics.aero.panels.size(), under);
+    }
+  }
   // Turbo sounds follow the live boost (#547): the whistle its share of the
   // peak boost; the blow-off, on a lift, the share it dumps, fading in 0.5 s.
   const bool turbo = rec.dynamics.drive.boost_target && rec.boost_peak > .05f;
@@ -6496,7 +6528,43 @@ struct SimBatch {
   int64_t thread_ticks = 0;         // physics-thread time for the frame profiler
   physics::Wind wind;               // world_wind, and wind_clock at the first tick
   double wind_time = 0;
+  // Slipstream (#549): the moving cars at the batch's start, whose wakes
+  // drag the air along behind them.
+  struct AirWake {
+    size_t car = 0;
+    physics::Vec3 position, velocity;
+    double half_width = 1;
+  };
+  std::vector<AirWake> slipstream;
 };
+
+// The air a car's wake carries (#549): behind a car moving at v the air
+// follows it at a share of v, 35 % close behind, fading over 15 m along the
+// wake and across a wake as wide as the car, spreading 5 cm per metre. A
+// car in it meets slower air: less drag (a third less two lengths behind),
+// and less downforce and lift. The strongest wake counts.
+physics::Vec3 slipstream_air(const SimBatch& batch, size_t index) {
+  const auto& me = batch.cars[index].dynamics.body;
+  physics::Vec3 best;
+  double best_share = 0;
+  for (const auto& wake : batch.slipstream) {
+    if (wake.car == index) continue;
+    const double speed = wake.velocity.length();
+    if (!(speed > 5)) continue;
+    const physics::Vec3 direction = wake.velocity / speed;
+    const physics::Vec3 offset = wake.position - me.position;
+    const double behind = offset.dot(direction);
+    if (behind < 1 || behind > 40) continue;
+    const double across = (offset - direction * behind).length();
+    const double width = wake.half_width + .05 * behind;
+    const double share = .35 * std::exp(-behind / 15) * std::exp(-(across * across) / (width * width));
+    if (share > best_share) {
+      best_share = share;
+      best = wake.velocity * share;
+    }
+  }
+  return best;
+}
 
 bool sim_live(const SimCar& car) { return car.ready && !car.fault_reported; }
 
@@ -7135,7 +7203,8 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
     const double wind_time =
         batch.wind_time + (batch.step_base[tick] + substep) * physics::VehicleDynamics::timestep;
     car.dynamics.aero.wind =
-        car.released ? physics::wind_velocity(batch.wind, car.dynamics.body.position, wind_time)
+        car.released ? physics::wind_velocity(batch.wind, car.dynamics.body.position, wind_time) +
+                           slipstream_air(batch, index)
                      : physics::Vec3{};
     // One shared solver substep; controls remain on their 60 Hz host tick.
     const auto before_body = car.dynamics.body;
@@ -7771,6 +7840,14 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
             {&mesh, part_matrix_multiply(inverse_script, world_matrix(installed.object))});
       }
     }
+  // Slipstream sources (#549): the released cars moving faster than 5 m/s.
+  for (size_t i = 0; i < batch.cars.size(); ++i) {
+    const auto& car = batch.cars[i];
+    const auto& body = car.dynamics.body;
+    if (!car.released || !(body.velocity.length() > 5)) continue;
+    batch.slipstream.push_back(
+        {i, body.position, body.velocity, std::max(.5, .5 * (body.maximum.x - body.minimum.x))});
+  }
   return batch;
 }
 

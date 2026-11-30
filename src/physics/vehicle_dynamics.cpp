@@ -286,6 +286,17 @@ constexpr double frontal_fill = .85;       // frontal area / (width × height)
 constexpr double body_drag = .32;          // road-car Cd on the frontal area
 constexpr double body_cross_drag = 1.0;    // crossflow Cd of the side and plan
 constexpr double body_lift = .25;          // road-car CL on the frontal area
+// Body panels (#549): the pressure coefficient of a panel meeting the flow
+// at incidence c (cos of the angle between the flow and its normal) is
+// panel_stagnation c² there, panel_suction less where the flow runs along
+// it, panel_base behind; an underbody panel (facing the ground) has
+// panel_underbody of suction at the reference clearance, inversely with
+// its height over the ground (0.3 to 3 times). Fitted on five stock cars'
+// panels to a road car's Cd A 0.53-0.70 m² and CL A 0.25-0.52 m².
+constexpr double panel_stagnation = 1.0, panel_suction = .2, panel_base = .2;
+// The reference: the stock CoupeSport's underbody panel stands 0.31 m over
+// the ground at rest (the panel's centroid, not the floor).
+constexpr double panel_underbody = .15, panel_ground_reference = .30;
 constexpr double wing_lift_slope = 4.2;    // per radian, 2π·A/(A+2) at A = 4
 constexpr double wing_normal_limit = 1.5;  // stalled single-element wing
 constexpr double wing_profile_drag = .05;
@@ -328,9 +339,36 @@ void each_aero_force(const Aerodynamics &aero, const RigidBody &body, double dt,
             point);
     }
   }
+  // Body panels (#549): each pushes along its normal by its pressure
+  // coefficient times the dynamic pressure at it.
+  if (aero.body && !aero.panels.empty()) {
+    for (const auto &panel : aero.panels) {
+      const Vec3 point = body_point(body, panel.position);
+      const Vec3 normal = body.orientation.rotate(panel.normal);
+      const Vec3 velocity = body.point_velocity(point) - aero.wind;
+      const double square = velocity.dot(velocity);
+      if (!(square > 1)) continue;
+      const double incidence = velocity.dot(normal) / std::sqrt(square);
+      double cp;
+      if (panel.normal.y < -.5) {
+        double factor = .3;  // airborne: little suction left
+        if (aero.ground) {
+          const double height = (point - aero.ground_point).dot(aero.ground_normal);
+          factor = std::clamp(panel_ground_reference / std::max(height, .02), .3, 3.0);
+        }
+        cp = -panel_underbody * factor;
+      } else if (incidence > 0) {
+        cp = panel_stagnation * incidence * incidence - panel_suction * (1 - incidence * incidence);
+      } else {
+        cp = -panel_base * incidence * incidence - panel_suction * (1 - incidence * incidence);
+      }
+      apply(normal * -(cp * .5 * air_density * square * panel.area), point);
+    }
+  }
   // The body, from the air's velocity in the car's axes: drag along each
   // axis on the projected bounds, a side force at a quarter of the length
-  // from the leading end, and lift from the flow along the car.
+  // from the leading end, and lift from the flow along the car. With panels
+  // (#549) only the side force remains: the panels carry the rest.
   if (aero.body) {
     const Vec3 size = body.maximum - body.minimum;
     const Vec3 centre = (body.minimum + body.maximum) * .5;
@@ -349,9 +387,12 @@ void each_aero_force(const Aerodynamics &aero, const RigidBody &body, double dt,
                                        speed),
             point);
     };
-    axis_drag({0, 0, 1}, local.z, body_drag * frontal);
-    axis_drag({1, 0, 0}, local.x, body_cross_drag * side);
-    axis_drag({0, 1, 0}, local.y, body_cross_drag * plan);
+    const bool panels = !aero.panels.empty();
+    if (!panels) {
+      axis_drag({0, 0, 1}, local.z, body_drag * frontal);
+      axis_drag({1, 0, 0}, local.x, body_cross_drag * side);
+      axis_drag({0, 1, 0}, local.y, body_cross_drag * plan);
+    }
     // Slender-body side force: the side view as a wing of chord L and span
     // 2H, the ground mirroring it, so πAR/2 = πH/L per radian of yaw on the
     // side area, at the quarter chord.
@@ -369,9 +410,10 @@ void each_aero_force(const Aerodynamics &aero, const RigidBody &body, double dt,
                             local.x),
             at);
     }
-    apply(body.orientation.rotate({0, 1, 0}) *
-              (.5 * air_density * body_lift * frontal * local.z * local.z),
-          point);
+    if (!panels)
+      apply(body.orientation.rotate({0, 1, 0}) *
+                (.5 * air_density * body_lift * frontal * local.z * local.z),
+            point);
   }
   // Wings: the face meeting the air carries the normal force of the whole
   // element, rising with incidence until it stalls, plus its profile drag.
@@ -427,6 +469,21 @@ AeroLoad aero_load(const Aerodynamics &aero, const RigidBody &body, double dt) {
 }
 
 void VehicleDynamics::apply_aero() {
+  // The ground under the car (#549): the mean contact patch and normal of
+  // the wheels touching it.
+  Vec3 point, normal;
+  int touching = 0;
+  for (size_t i = 0; i < state.size(); ++i)
+    if (wheels[i].enabled && state[i].contact && state[i].patch.finite()) {
+      point += state[i].patch;
+      normal += state[i].normal;
+      ++touching;
+    }
+  aero.ground = touching > 0 && normal.length() > 1e-6;
+  if (aero.ground) {
+    aero.ground_point = point / touching;
+    aero.ground_normal = normal.normalized();
+  }
   each_aero_force(aero, body, dt_, [&](Vec3 force, Vec3 point) {
     if (force.finite()) body.add_force(force, point);
   });
