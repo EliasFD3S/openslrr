@@ -3601,3 +3601,79 @@ at 6 s, unchanged. Not checked in game.
 
 Limitations: the Panhard rod's own angle (a lift or pull as it tilts) is
 not modelled.
+
+## Race gearboxes and realistic shifting (#526)
+
+Request (Elias, drivetrain stage part C): race gearboxes (straight cut,
+sequential, ignition cut); no shift without the clutch; more realistic
+shifts.
+
+Before: every box cut the drive for 0.12 s on an upshift and 0.22 s on a
+downshift and changed gear whatever the clutch did, even with the manual
+clutch pedal. A press made during a shift was dropped. Only the automatic
+box cut the throttle and matched the engine over a shift; a manual shift
+with the auto clutch let the engine flare on the open throttle.
+
+Change (OpenSLRR, `update_gear`, `step_drive`, `gearbox_shift_time`):
+- `DriveInput::gearbox`: synchromesh, dog H or sequential, its shift times
+  (0.12/0.22 s, 0.08/0.11 and 0.05/0.07 by default), ignition cut and
+  auto-blip.
+- Presses queue (up to 3, for 0.4 s), so two quick presses go down two
+  gears.
+- With the auto clutch, every shift is a robot's: the throttle is cut and
+  the engine settles at the new gear's road speed in a third of the shift
+  (at most 70 ms).
+- With the clutch pedal: a synchro box shifts, and engages reverse, only
+  with the pedal down (`clutch` < 0.5); otherwise it grinds
+  (`shift_grinds`) and stays in gear. A dog or sequential box also changes
+  between forward gears (or out to neutral) with the clutch closed once the
+  throttle is below 0.2, or flat out on an upshift with an ignition cut,
+  which cuts the spark for the shift (`ignition_cutting`). A press made
+  under load waits for the lift. Engaging a gear from neutral or reverse
+  still needs the clutch.
+- A downshift is blipped by the auto clutch or a box with an auto-blip.
+  Without it, the clutch yanks the engine up to the new gear's speed and
+  drags the driven tyres.
+
+Host (`configure_drive`, `stock_gearbox`, `update_engine_audio`):
+- The box comes from the patched `DynoData` (`gearbox_type` and the rest)
+  or from a table by transmission class:
+  - the RaceMan6 is a straight-cut dog H box (its description names
+    straight-cut gears);
+  - the Emer GT2 is a sequential box with ignition cut and auto-blip;
+  - the Faktun Group Tran6 is a rally sequential box with ignition cut;
+  - every other box is a synchromesh box.
+  These are typical choices, not game data.
+- The `gearbox` chassis command overrides the box.
+- A refused shift plays `sound/wav/engine/gear_grind.wav`.
+- Straight-cut gears play the `gear_whine.wav` loop, pitched on the input
+  shaft's speed (the mesh tone at 3000 rpm) and louder with the throttle.
+  Both sounds are synthesised (`patch/`).
+
+Validation:
+- `vehicle_dynamics`: 99/99, with six new tests:
+  - synchro: closed clutch, the box stays in 2nd with 1 grind; pedal down,
+    it shifts to 3rd;
+  - dog box: flat out it stays in 2nd, then reaches 3rd on the lift with no
+    grind; a press held past 0.4 s is dropped; engaging from neutral
+    grinds;
+  - flat shift: the sequential box with ignition cut reaches 3rd with about
+    51 ms of cut, then accelerates at 2.4 m/s^2;
+  - clutchless downshift from 3rd to 2nd at 60 km/h: peak rear slip 0.302
+    without a blip, 0.004 with the auto-blip;
+  - robot shift at 6500 rpm: the rpm peaks at 5311 and ends 4612 (3rd's
+    road speed 4489);
+  - 6 s flat out from 30 km/h: synchro 103.8 km/h, sequential 105.2 km/h.
+- Build: `slrr_host` Release.
+- Tsukuba bench at 6 s:
+  - GT III (now dog H): 135.5 km/h, was 134.3; 0-100 km/h still 4.0 s;
+  - CoupeSport (synchro): 75.2 km/h, was 75.3.
+- Not checked in game.
+
+Limitations:
+- The keys are sequential up/down, so an H box cannot skip gears in one
+  move; it can be pressed twice.
+- The synchro's time does not grow with the speed difference.
+- No dog or synchro wear, missed shifts or false neutrals.
+- The whine and the grind are synthesised placeholders.
+- The automatic box keeps its shift points.

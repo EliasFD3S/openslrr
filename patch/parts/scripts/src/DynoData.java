@@ -93,6 +93,15 @@ public class DynoData extends Native
 	float	clutch_torque		= 0;	// Nm the engaged clutch passes before it slips
 	float	driveline_stiffness	= 0;	// Nm per rad of windup at the driven wheels
 	float	driveline_damping	= 0;	// damping ratio of the driveline's windup
+	// OpenSLRR #526: the gearbox. gearbox_type 0 lets the host use the stock
+	// box's (a synchromesh box for unknown ones); 1 synchromesh, 2 dog H,
+	// 3 sequential. The times (s) of 0 take the type's; the flags are on > 0.
+	float	gearbox_type	= 0;
+	float	upshift_time	= 0;	// drive cut of an upshift
+	float	downshift_time	= 0;	// drive cut of a downshift
+	float	ignition_cut	= 0;	// flat upshifts cut the spark
+	float	auto_blip	= 0;	// downshifts blip the throttle
+	float	straight_cut	= 0;	// straight-cut gears: they whine
 	String	fuelType = "";
 	float	maxTorque		= 0;
 	float	maxHP			= 0;
@@ -234,6 +243,12 @@ public class DynoData extends Native
 		clutch_torque		= 0.0;
 		driveline_stiffness	= 0.0;
 		driveline_damping	= 0.0;
+		gearbox_type	= 0.0;
+		upshift_time	= 0.0;
+		downshift_time	= 0.0;
+		ignition_cut	= 0.0;
+		auto_blip	= 0.0;
+		straight_cut	= 0.0;
 
 		mixture_ratio	= 14.0;
 		mixture_H	= 1000000.0;

@@ -580,6 +580,16 @@ which lets the host use 1.6 times the peak torque (times the stock
 `Clutch.maxF / 500` and `Flywheel.surface_roughness`), 10000 Nm/rad and 0.2
 ([notes](../vehicles/notes.md#clutch-capacity-and-driveline-compliance-508)).
 
+`DynoData.gearbox_type`, `upshift_time`, `downshift_time`, `ignition_cut`,
+`auto_blip`, `straight_cut` (#526, patched `DynoData`, fields): a part's
+`fillDynoData` may set its gearbox: type 1 synchromesh, 2 dog H, 3
+sequential, its drive cut per shift (s; 0 takes the type's) and the flags
+(on above 0). `clear()` resets them to 0, which leaves the stock box's from
+the host table, and a synchromesh box for any other. The chassis command
+`gearbox synchro|dog|sequential [cut] [blip] [straight]` replaces a car's
+box for testing; `gearbox part` restores it
+([notes](../vehicles/notes.md#race-gearboxes-and-realistic-shifting-526)).
+
 ### Math functions (#463)
 
 The patched `system/Scripts/lang/Math.java` declares, besides the stock

@@ -48,6 +48,7 @@
 #include <memory>
 #include <random>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -191,6 +192,16 @@ struct Record {
   bool ignition = false, ignition_down = false, engine_auto = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
+  // The gearbox (#526): the stock box's type (stock_gearbox), the box's
+  // straight-cut gears (their whine), the whine loop and the grinds already
+  // heard.
+  const struct StockGearbox *stock_box = nullptr;
+  bool straight_cut = false;
+  // The `gearbox` command's box, replacing the part's while set.
+  std::optional<physics::Gearbox> box_override;
+  bool box_override_straight = false;
+  int whine_voice = 0;
+  unsigned grinds_heard = 0;
   // The corners' parked spring lengths at the scripts' rates (#512,
   // apply_wheel_rates); 0 until the car is parked.
   std::array<float, 4> rate_parked{};
@@ -1055,6 +1066,8 @@ void release_side(Record &rec) {
   rec.nitro_voice = 0;
   host_sfx_stop(rec.starter_voice);
   rec.starter_voice = 0;
+  host_sfx_stop(rec.whine_voice);
+  rec.whine_voice = 0;
   for (auto &voice : rec.traffic_voice) {
     host_sfx_stop(voice);
     voice = 0;
@@ -2393,6 +2406,34 @@ bool part_command(Object *part, const std::string &command) {
     rec->starter_command = index == 2 || index == 3 ? 3.0 : 0.0;
     return true;
   }
+  if (verb == "gearbox") {
+    // Gearbox (#526): "synchro", "dog" or "sequential", then any of "cut"
+    // (ignition cut), "blip" (auto-blip) and "straight" (straight-cut
+    // whine); "part" gives the car back its part's box.
+    auto* rec = record(as_part(part));
+    std::string type;
+    if (!rec || !(input >> type)) return false;
+    if (type == "part") {
+      rec->box_override.reset();
+      return true;
+    }
+    using T = physics::Gearbox::Type;
+    physics::Gearbox box;
+    if (type == "synchro") box.type = T::Synchro;
+    else if (type == "dog") box.type = T::Dog;
+    else if (type == "sequential") box.type = T::Sequential;
+    else return false;
+    bool straight = false;
+    for (std::string flag; input >> flag;) {
+      if (flag == "cut") box.ignition_cut = true;
+      else if (flag == "blip") box.auto_blip = true;
+      else if (flag == "straight") straight = true;
+      else return false;
+    }
+    rec->box_override = box;
+    rec->box_override_straight = straight;
+    return true;
+  }
   if (verb == "damage_multiplier") {
     auto* rec = record(as_part(part));
     float value;
@@ -3042,10 +3083,35 @@ const StockDiff *stock_diff(const std::string &class_name) {
   return nullptr;
 }
 
+// Stock gearboxes (#526). Every stock box is a synchromesh box but the race
+// ones: the RaceMan6's straight-cut gears (its description) make a dog H
+// box, the Emer GT2 a sequential with ignition cut and auto-blip (a GT
+// car's), the Faktun Group Tran6 (the Enula WR SuperTurizmo's) a rally
+// sequential with ignition cut. Typical figures, not data from the game.
+struct StockGearbox {
+  const char *transmission;
+  physics::Gearbox gearbox;
+  bool straight_cut = false;
+};
+const StockGearbox *stock_gearbox(const std::string &class_name) {
+  using T = physics::Gearbox::Type;
+  static const StockGearbox table[] = {
+      {"Baiern_Devils_RaceMan6_transmission", {T::Dog, 0, 0, false, false}, true},
+      {"Emer_MotorSport_GT2_transmission", {T::Sequential, 0, 0, true, true}, true},
+      {"Faktun_Group_Tran6_transmission", {T::Sequential, 0, 0, true, false}, true},
+  };
+  const auto dot = class_name.rfind('.');
+  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  for (const auto &entry : table)
+    if (name == entry.transmission) return &entry;
+  return nullptr;
+}
+
 void dynamics_wheels(Record &rec) {
   // The stock transmission and centre extension (#506), for their
   // differentials; parts only change while the car is parked.
   rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+  rec.stock_box = nullptr;
   rec.clutch_grip = 1;
   if (runtime && rec.state.object) {
     float clutch = 1, flywheel = 1;
@@ -3064,9 +3130,12 @@ void dynamics_wheels(Record &rec) {
     rec.clutch_grip = std::clamp(clutch * flywheel, .2f, 5.f);
   }
   if (runtime && rec.state.object)
-    for (const auto &installed : part_installed_tree(rec.state.object))
+    for (const auto &installed : part_installed_tree(rec.state.object)) {
       if (const auto *spec = stock_diff(installed.object->class_name))
         (spec->has_center ? rec.stock_center_diff : rec.stock_axle_diff) = spec;
+      if (const auto *box = stock_gearbox(installed.object->class_name))
+        rec.stock_box = box;
+    }
   for (size_t i = 0; i < 4; ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     const auto &live = rec.wheels[i];
@@ -3893,12 +3962,16 @@ struct DriveRefresh {
 };
 // The ignition key turned (#504): sound/wav/engine/ignition_key.wav,
 // shipped with the patch; a mod can replace the file.
-void play_ignition_key() {
-  if (!index) return;
-  const auto path = std::filesystem::path(index->game_root()) / "sound" / "wav" / "engine" /
-                    "ignition_key.wav";
+// A sound of the patch's sound/wav/engine (#504, #526), empty when missing.
+std::string engine_wav(const char *name) {
+  if (!index) return {};
+  const auto path = std::filesystem::path(index->game_root()) / "sound" / "wav" / "engine" / name;
   std::error_code error;
-  if (std::filesystem::exists(path, error)) host_sfx_play_file(path.string());
+  return std::filesystem::exists(path, error) ? path.string() : std::string{};
+}
+void play_ignition_key() {
+  const auto path = engine_wav("ignition_key.wav");
+  if (!path.empty()) host_sfx_play_file(path);
 }
 
 DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
@@ -4080,6 +4153,28 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
                                               : std::max(50.0, 1.6 * peak * rec.clutch_grip);
     drive.driveline_stiffness = stiffness > 0 ? stiffness : 10000.0;
     drive.driveline_damping = damping > 0 ? std::clamp(damping, .02f, 2.f) : .2;
+    // The gearbox (#526): DynoData.gearbox_type (1 synchromesh, 2 dog H,
+    // 3 sequential) with its shift times, ignition cut, auto-blip and
+    // straight-cut gears when a part sets it; otherwise the stock box's
+    // (stock_gearbox), a synchromesh box for every other.
+    const float type = comp(dyno, "gearbox_type");
+    if (type >= 1 && type < 4) {
+      using T = physics::Gearbox::Type;
+      auto &box = drive.gearbox;
+      box.type = type >= 3 ? T::Sequential : type >= 2 ? T::Dog : T::Synchro;
+      box.upshift_time = std::max(0.f, comp(dyno, "upshift_time"));
+      box.downshift_time = std::max(0.f, comp(dyno, "downshift_time"));
+      box.ignition_cut = comp(dyno, "ignition_cut") > 0;
+      box.auto_blip = comp(dyno, "auto_blip") > 0;
+      rec.straight_cut = comp(dyno, "straight_cut") > 0;
+    } else {
+      drive.gearbox = rec.stock_box ? rec.stock_box->gearbox : physics::Gearbox{};
+      rec.straight_cut = rec.stock_box && rec.stock_box->straight_cut;
+    }
+    if (rec.box_override) {
+      drive.gearbox = *rec.box_override;
+      rec.straight_cut = rec.box_override_straight;
+    }
     rec.nitro_input = std::isfinite(in.drive_nitro) ? std::clamp(in.drive_nitro, 0.f, 1.f) : 0.f;
     rec.nitro_requested = controlled && controls && rec.nitro_input > .1f && rec.physics_released;
   } else {
@@ -4314,6 +4409,44 @@ void update_engine_audio(Record &rec, bool active) {
   } else if (rec.starter_voice) {
     host_sfx_stop(rec.starter_voice);
     rec.starter_voice = 0;
+  }
+  // The gearbox (#526): a grind for each shift the box refused
+  // (sound/wav/engine/gear_grind.wav), and straight-cut gears whine
+  // (gear_whine.wav, the mesh at 3000 rpm of the input shaft) while a gear
+  // is in, louder under load.
+  const auto &dyn = rec.dynamics;
+  if (dyn.shift_grinds != rec.grinds_heard && active) {
+    const auto path = engine_wav("gear_grind.wav");
+    if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f);
+  }
+  rec.grinds_heard = dyn.shift_grinds;
+  double input_rpm = 0;
+  if (rec.straight_cut && active && dyn.gear != 0) {
+    double spin = 0, weights = 0;
+    for (size_t i = 0; i < 4; ++i)
+      if (dyn.wheels[i].enabled && dyn.drive.wheels[i].weight > 0) {
+        spin += dyn.drive.wheels[i].weight * dyn.state[i].spin;
+        weights += dyn.drive.wheels[i].weight;
+      }
+    if (weights > 0)
+      input_rpm = std::abs(spin / weights * dyn.drive.ratios[dyn.gear]) * 9.54929658551372;
+  }
+  if (input_rpm > 150) {
+    const float pitch = std::clamp(static_cast<float>(input_rpm / 3000), .2f, 3.f);
+    const float load = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
+    const float volume =
+        (.12f + .3f * load) * std::clamp(static_cast<float>(input_rpm / 1500), 0.f, 1.f);
+    if (!rec.whine_voice) {
+      const auto path = engine_wav("gear_whine.wav");
+      if (!path.empty())
+        rec.whine_voice = host_sfx_play_at(path, engine_place(rec), pitch, volume, true);
+    } else {
+      host_sfx_update_loop(rec.whine_voice, pitch, volume);
+      host_sfx_set_place(rec.whine_voice, engine_place(rec));
+    }
+  } else if (rec.whine_voice) {
+    host_sfx_stop(rec.whine_voice);
+    rec.whine_voice = 0;
   }
   // Switched off (#504), the engine is heard spinning down, quieter without
   // combustion, instead of the loops stopping at once.
@@ -8553,6 +8686,8 @@ void part_pause_engine_audio(bool paused) {
       rec.nitro_voice = 0;
       host_sfx_stop(rec.starter_voice);
       rec.starter_voice = 0;
+      host_sfx_stop(rec.whine_voice);
+      rec.whine_voice = 0;
     }
   // These voice IDs belong to the engine/exhaust loops, including any
   // currently stopped chassis whose audio was last updated by the solver.

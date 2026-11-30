@@ -1291,6 +1291,24 @@ double limiter_factor(double rpm, double previous, double limit) {
 }
 } // namespace
 
+double gearbox_shift_time(const Gearbox &box, bool upshift) {
+  // A synchro box's are the old auto-box times. A dog ring has no cone to
+  // spin up, so it engages as soon as the selector has moved (60-120 ms on
+  // an H dog box); a sequential barrel turns in 40-70 ms.
+  const double own = upshift ? box.upshift_time : box.downshift_time;
+  if (std::isfinite(own) && own > 0)
+    return std::min(own, 1.0);
+  switch (box.type) {
+  case Gearbox::Type::Dog:
+    return upshift ? .08 : .11;
+  case Gearbox::Type::Sequential:
+    return upshift ? .05 : .07;
+  case Gearbox::Type::Synchro:
+    break;
+  }
+  return upshift ? .12 : .22;
+}
+
 double clutch_pack_lock(double ramp_degrees) {
   // A ramp at angle a turns the input torque into a separating force
   // T / (r tan a) on the clutch pack, whose plates then hold a torque
@@ -1340,28 +1358,90 @@ void VehicleDynamics::update_gear(double rpm, double shaft,
                                   double road_shaft) {
   const bool shift_pressed = drive.shift && drive.shift != previous_shift_;
   previous_shift_ = drive.shift;
+  const bool reverse_pressed = drive.reverse && !previous_reverse_;
+  previous_reverse_ = drive.reverse;
   if (!drive.engaged || drive.gears <= 0) {
     gear = 0;
     shift_time_ = 0;
     forced_reverse_ = false;
+    pending_shift_ = 0;
+    upshifting_ = blipping_ = cutting_ = false;
     return;
   }
 
   shift_time_ = std::max(0.0, shift_time_ - dt_);
+  if (shift_time_ == 0)
+    blipping_ = cutting_ = false;
   if (gear != 7 && gear > drive.gears)
     gear = drive.gears;
+  // The gearbox (#526). The auto clutch opens itself for every shift; the
+  // driver with the clutch pedal changes gear freely only with it pressed.
+  const bool declutched = drive.auto_clutch || drive.clutch < .5;
+  const auto begin_shift = [&](int next) {
+    const int current = gear == 7 ? -1 : gear;
+    upshifting_ = next > current;
+    // A downshift into a forward gear is blipped by the auto clutch or a
+    // box with an auto-blip; an upshift with the throttle held and the
+    // clutch closed is a flat shift, under the box's ignition cut.
+    blipping_ = !upshifting_ && next > 0 && (drive.auto_clutch || drive.gearbox.auto_blip);
+    cutting_ = upshifting_ && !declutched && drive.gearbox.ignition_cut && drive.throttle >= .2;
+    gear = next < 0 ? 7 : next;
+    shift_time_ = gearbox_shift_time(drive.gearbox, upshifting_);
+  };
   if (drive.reverse && !forced_reverse_ && drive.ratios[7] < 0) {
-    forced_reverse_ = true;
-    gear = 7;
-    shift_time_ = 0;
+    // Reverse has no synchro on most boxes, and a dog box's cannot be
+    // engaged under load: the pedal driver needs the clutch.
+    if (declutched) {
+      forced_reverse_ = true;
+      gear = 7;
+      shift_time_ = 0;
+      pending_shift_ = 0;
+    } else if (reverse_pressed) {
+      ++shift_grinds;
+    }
   } else if (!drive.reverse && forced_reverse_) {
     forced_reverse_ = false;
     gear = drive.automatic_shift || drive.automatic_first ? 1 : 0;
-  } else if (shift_pressed && shift_time_ == 0 && !forced_reverse_) {
-    const int next = std::clamp((gear == 7 ? -1 : gear) + drive.shift,
-                                drive.ratios[7] < 0 ? -1 : 0, drive.gears);
-    gear = next < 0 ? 7 : next;
-    shift_time_ = .22;
+  }
+  if (shift_pressed && !forced_reverse_) {
+    // A press made during a shift, or while the dogs are loaded, waits
+    // (#526): two quick presses go down two gears instead of one.
+    if (pending_shift_ * drive.shift < 0)
+      pending_shift_ = 0;
+    pending_shift_ = std::clamp(pending_shift_ + drive.shift, -3, 3);
+    pending_time_ = .4;
+  }
+  if (pending_shift_ && !forced_reverse_) {
+    pending_time_ -= dt_;
+    const int current = gear == 7 ? -1 : gear;
+    const int step = pending_shift_ > 0 ? 1 : -1;
+    const int next = std::clamp(current + step, drive.ratios[7] < 0 ? -1 : 0, drive.gears);
+    if (next == current) {
+      pending_shift_ = 0;
+    } else if (shift_time_ == 0) {
+      // Without the clutch: a synchro's cones cannot match the speeds
+      // against the engine, so the box grinds and stays in gear. A dog
+      // box changes between forward gears (or out to neutral) once the
+      // dogs are unloaded, the throttle lifted, or under the ignition
+      // cut on an upshift; it cannot engage a gear from neutral or
+      // reverse while the input shaft turns with the engine.
+      bool allowed = declutched, grind = false;
+      if (!allowed) {
+        if (drive.gearbox.type == Gearbox::Type::Synchro || current < 1 || next < 0)
+          grind = true;
+        else
+          allowed = drive.throttle < .2 || (next > current && drive.gearbox.ignition_cut);
+      }
+      if (allowed) {
+        begin_shift(next);
+        pending_shift_ -= step;
+      } else if (grind) {
+        ++shift_grinds;
+        pending_shift_ = 0;
+      }
+    }
+    if (pending_time_ <= 0)
+      pending_shift_ = 0;
   }
 
   if ((!drive.automatic_shift && !drive.automatic_first) || !engine_running ||
@@ -1390,12 +1470,10 @@ void VehicleDynamics::update_gear(double rpm, double shaft,
     if (gear > 1 && drive.ratios[gear - 1] > 0 &&
         road_rpm(gear) < drive.idle * 1.6 &&
         road_rpm(gear - 1) < drive.limit * .42) {
-      --gear;
-      shift_time_ = .22;
+      begin_shift(gear - 1);
     } else if (gear < drive.gears && drive.ratios[gear + 1] > 0 &&
                rpm > drive.limit * .88 && road_rpm(gear) > drive.limit * .7) {
-      ++gear;
-      shift_time_ = .12;
+      begin_shift(gear + 1);
     }
     return;
   }
@@ -1404,13 +1482,11 @@ void VehicleDynamics::update_gear(double rpm, double shaft,
   const double coupled_rpm = std::abs(road_shaft * ratio) * rpm_per_rad;
   if (gear < drive.gears && rpm > drive.limit * .88 &&
       coupled_rpm > drive.limit * .7 && drive.ratios[gear + 1] > 0) {
-    ++gear;
-    shift_time_ = .12;
+    begin_shift(gear + 1);
   } else if (gear > 1 &&
              rpm < std::max(drive.idle * 1.45, drive.limit * .42) &&
              shaft * ratio * rpm_per_rad < drive.limit * .65) {
-    --gear;
-    shift_time_ = .22;
+    begin_shift(gear - 1);
   }
 }
 
@@ -1451,7 +1527,14 @@ void VehicleDynamics::step_drive() {
   // moving against it never applies the brakes. The old direction brake
   // locked every wheel whenever the car slid backwards in a forward gear,
   // so a spin could not be caught.
-  const bool automatic_shift = drive.automatic_shift && shift_time_ > 0;
+  // A shift with the auto clutch is a robot's (#526): the throttle is cut
+  // and the engine matched to the new gear, in every auto-clutch mode (only
+  // the automatic box did before; a manual shift with the auto clutch let
+  // the engine flare on the open throttle). A flat shift under the ignition
+  // cut cuts the spark too.
+  const bool robot_shift = drive.auto_clutch && shift_time_ > 0;
+  ignition_cutting = cutting_ && shift_time_ > 0;
+  const bool spark_cut = robot_shift || ignition_cutting;
   const bool accelerator = drive.throttle > .1;
   if (drive.auto_start && !engine_running && accelerator && !accelerator_down_)
     starter_remaining_ = 2;
@@ -1534,7 +1617,7 @@ void VehicleDynamics::step_drive() {
   // speed, while the driver accelerates and does not brake.
   const bool asr_allowed = engine_running && gear != 0 && drive.clutch >= .5 &&
                            drive.brake < .05 && drive.handbrake < .2 && gas > .05 &&
-                           !automatic_shift;
+                           !robot_shift;
   gas *= asr_.update(dt_, drive.asr_strength, asr_allowed, reference, wheel_speed, driven,
                      contact);
   // Hard braking with the auto clutch declutches, as a driver does for a
@@ -1554,7 +1637,7 @@ void VehicleDynamics::step_drive() {
       braking_clutch_, braking_target,
       -std::expm1(-dt_ / (braking_target > braking_clutch_ ? .04 : .25)));
   double combustion_torque = 0;
-  if ((engine_running || catching) && rpm < drive.limit && !automatic_shift) {
+  if ((engine_running || catching) && rpm < drive.limit && !spark_cut) {
     const double limiter = engine_limit_fraction();
     // Dyno banks are net torque: recover indicated torque before scaling.
     double torque = (drive.torque(rpm) + friction) * gas * limiter;
@@ -1660,13 +1743,18 @@ void VehicleDynamics::step_drive() {
     clutch_slipping = false;
     driveline_windup_ *= std::exp(-dt_ / .02);
   }
-  if (automatic_shift && engine_running && !(weights > 0 && ratio != 0 && shift_time_ == 0)) {
+  if ((robot_shift || blipping_) && engine_running && shift_time_ > 0) {
+    // The engine is matched to the new gear's road speed over the shift:
+    // the robot's clutch on every shift, a blip on a downshift. It settles
+    // in a third of the shift's time (at most 70 ms) so the short dog and
+    // sequential shifts are matched too.
     const double target =
         std::max(drive.idle, std::abs(road_shaft * ratio) * rpm_per_rad);
+    const double settle = std::min(.07, gearbox_shift_time(drive.gearbox, upshifting_) / 3);
     engine_omega = std::lerp(engine_omega, target / rpm_per_rad,
-                             -std::expm1(-dt_ / .07));
+                             -std::expm1(-dt_ / settle));
   }
-  if (braking_clutch_ > 0 && engine_running && ratio != 0 && !automatic_shift) {
+  if (braking_clutch_ > 0 && engine_running && ratio != 0 && !robot_shift) {
     // While declutched for a hard stop the engine follows the road speed in
     // the gear (#448), as the shift blip does: the clutch takes up again
     // without a jolt when the brake is released at speed, and the engine
@@ -2513,7 +2601,9 @@ void VehicleDynamics::reset_drive() {
   engine_omega = previous_rpm_ = shift_time_ = 0;
   starter_remaining_ = service_brake_ = crank_timer_ = driveline_windup_ = 0;
   clutch_slipping = false;
-  gear = previous_shift_ = 0;
+  gear = previous_shift_ = pending_shift_ = 0;
+  pending_time_ = 0;
+  upshifting_ = blipping_ = cutting_ = previous_reverse_ = ignition_cutting = false;
   abs_.reset();
   asr_.reset();
   sensors_seeded_ = false;

@@ -319,6 +319,26 @@ struct Differential {
   // Viscous: locking torque per rad/s of speed difference (Nm s/rad).
   double viscous = 0;
 };
+// The gearbox (#526). A synchromesh box needs the clutch to change gear;
+// dog boxes (H pattern or sequential) also change between forward gears
+// with the clutch closed once the dogs are unloaded. Only the driver with
+// the clutch pedal (no auto clutch) is held to these rules: the auto clutch
+// opens itself for every shift.
+struct Gearbox {
+  enum class Type { Synchro, Dog, Sequential };
+  Type type = Type::Synchro;
+  // Time (s) the drive is cut for an upshift and a downshift; 0 takes the
+  // type's own (gearbox_shift_time).
+  double upshift_time = 0, downshift_time = 0;
+  // A flat upshift with the throttle held cuts the spark for the shift.
+  bool ignition_cut = false;
+  // The box blips the throttle on a downshift to match the new gear.
+  bool auto_blip = false;
+};
+// The drive cut (s) of a shift in a box of that type: synchro 0.12 up and
+// 0.22 down, dog 0.08 and 0.11, sequential 0.05 and 0.07; the box's own
+// times when it sets them.
+double gearbox_shift_time(const Gearbox &box, bool upshift);
 // A clutch pack's locking fraction for a ramp angle in degrees (#506):
 // 0.5 / tan(angle), 45 deg about 50 %, 30 deg about 87 %, 90 deg none.
 double clutch_pack_lock(double ramp_degrees);
@@ -373,6 +393,7 @@ struct DriveInput {
   // between the axles when both are driven (#506). All open by default.
   std::array<Differential, 2> axle_differential{};
   Differential center_differential{};
+  Gearbox gearbox{};
   double inertia = 0, idle = 0, limit = 0, starter = 0;
   double clutch = 1;
   // Ignition and starter (#504). Without the ignition the engine does not
@@ -482,6 +503,11 @@ public:
   bool starter_turning = false;
   // The clutch slipped in the last step (#508).
   bool clutch_slipping = false;
+  // Shifts the box refused because the clutch was closed (#526); the host
+  // plays a grind each time it rises.
+  unsigned shift_grinds = 0;
+  // The ignition cut is cutting the spark for a flat shift (#526).
+  bool ignition_cutting = false;
   int gear = 0;
   uint64_t ticks = 0;
   // Runs the whole solver steps owed after adding `seconds`, at most one host
@@ -523,6 +549,14 @@ private:
   // How far the auto clutch is opened for a hard stop, 0..1 (#448).
   double braking_clutch_ = 0;
   int previous_shift_ = 0;
+  // A shift asked for while another runs or while the dogs are loaded
+  // (#526): its direction and count, and how long it may still wait.
+  int pending_shift_ = 0;
+  double pending_time_ = 0;
+  // The shift running: an upshift, a downshift the box or the auto clutch
+  // blips, a flat shift under ignition cut (#526).
+  bool upshifting_ = false, blipping_ = false, cutting_ = false;
+  bool previous_reverse_ = false;
   bool accelerator_down_ = false, forced_reverse_ = false;
   void step(const Terrain &terrain);
   void update_jacking();

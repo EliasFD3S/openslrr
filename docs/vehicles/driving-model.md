@@ -474,6 +474,25 @@ shuffle). Zero capacity and stiffness keep the old rigid exchange. The host
 takes them from the patched `DynoData` or uses typical values
 ([notes](notes.md#clutch-capacity-and-driveline-compliance-508)).
 
+## Gearbox and shifting (#526)
+
+`DriveInput::gearbox` is a synchromesh, dog H or sequential box. Each
+shift cuts the drive for the type's time (`gearbox_shift_time`: 0.12/0.22 s
+up/down for synchro, 0.08/0.11 dog, 0.05/0.07 sequential, or the box's own).
+A press made during a shift, or while the dogs are loaded, waits up to
+0.4 s. With the auto clutch every shift is a robot's: the throttle is cut and
+the engine matched to the new gear. With the clutch pedal (no auto clutch),
+a synchro box needs the pedal down for every shift and for reverse, or it
+grinds (`shift_grinds`) and stays in gear. A dog box also changes between
+forward gears with the clutch closed once the throttle is lifted, or flat
+out on an upshift under its ignition cut (`ignition_cutting`). A box with an
+auto-blip matches the engine on downshifts; without one, a clutchless
+downshift yanks the engine up through the clutch and drags the driven tyres.
+The host takes the box from the patched `DynoData` or from its stock table
+(`stock_gearbox`: synchro, but dog H on the RaceMan6 and sequential on the
+GT2 and Group Tran6), plays a grind for each refused shift and a whine for
+straight-cut gears ([notes](notes.md#race-gearboxes-and-realistic-shifting-526)).
+
 ## Nitrous driving and exhaust (#303, #304)
 
 The Part chassis owns a native nitrous aggregate, separate from the script's
