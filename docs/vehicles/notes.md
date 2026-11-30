@@ -4218,8 +4218,9 @@ Change (`scripts/gen_race_suspension.py`):
   - Shock absorbers: bound damping (0.5 to 2 times factory), slow rebound
     (the stock rebound factor, ±60 %) and fast rebound (30 to 100 % of the
     slow slope past the valve's knee, `WheelRef.setDampingCurve`).
-  - Springs: ride height, -40 to +20 mm on the spring's rest length, kept
-    within its travel.
+  - Springs: ride height, -60 to +30 mm, the spring perch of a coilover:
+    the rest, shortest and longest lengths move together (bounded by the
+    spring's own travel, the GT III's could drop only 25 mm).
   - Anti-roll bars: stiffness from 0 (disconnected) to twice the factory bar
     (the host reads `force` on every batch).
 - Garage (Elias: no change shown, even for the springs): a parked car's
@@ -4227,8 +4228,11 @@ Change (`scripts/gen_race_suspension.py`):
   `Chassis.forceUpdate` (which `endTuningSession` calls) now parks a parked
   car again where it is (`park_chassis`, no shift): the tuned geometry and
   spring length show at once.
-- Reset to factory defaults: `Slider.setValue` moves the knob but leaves the
-  value label, so the reset looked ignored; `resetSlider` sets both.
+- Reset to factory defaults: the menu's Reset item is a button, and the OSD
+  calls its handler's `osdCommand(0)`, not `handleMessage`, so the reset never
+  ran (the stock shocks' handleMessage reset has the same gap). Each part's
+  `resetDefaults()` runs from both and sets the sliders (knob and value
+  label) through the menu's Osd.
 - Saving: only the new subclasses write their settings, in a versioned block
   after their parent's, so cars saved with the stock parts load as before.
 - The four cars' factory parts lists and their running gear kits (#545)

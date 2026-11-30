@@ -71,6 +71,7 @@ public class Baiern_GT_FR_McPherson_strut_adj extends Baiern_GT_FR_McPherson_str
 
 	public void buildTuningMenu( Menu m )
 	{
+		tune_osd = m.osd;
 		old_camber = camber;
 		old_toe = toe;
 		old_caster = caster;
@@ -81,14 +82,34 @@ public class Baiern_GT_FR_McPherson_strut_adj extends Baiern_GT_FR_McPherson_str
 	}
 
 	// Reset (#551): the slider and its value label (setValue leaves the label).
-	public void resetSlider( Event m, int cmd, float v, String label )
+	public void resetSlider( int cmd, float v, String label )
 	{
-		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		Gadget g = null;
+		if (tune_osd)
+			g = tune_osd.findGadget( this, cmd );
 		if (g)
 		{
 			g.setValue( v );
 			((Slider)g).changeVLabelText( label );
 		}
+	}
+
+	Osd	tune_osd;	// the tuning menu's, for the reset
+
+	public void resetDefaults()
+	{
+			camber = factory_camber;
+			toe = factory_toe;
+			caster = 0.0;
+			resetSlider( 1, camber, Float.toString(camber, "   %1.1f deg") );
+			resetSlider( 2, toe, Float.toString(toe, "   %1.2f deg") );
+			resetSlider( 3, caster, Float.toString(caster, "   %1.2f deg") );
+	}
+
+	public void osdCommand( int cmd )
+	{
+		if (cmd == 0)
+			resetDefaults();
 	}
 
 	public int isTuneable()
@@ -116,14 +137,7 @@ public class Baiern_GT_FR_McPherson_strut_adj extends Baiern_GT_FR_McPherson_str
 	public void handleMessage( Event m )
 	{
 		if( m.cmd == 0 )
-		{
-			camber = factory_camber;
-			toe = factory_toe;
-			caster = 0.0;
-			resetSlider( m, 1, camber, Float.toString(camber, "   %1.1f deg") );
-			resetSlider( m, 2, toe, Float.toString(toe, "   %1.2f deg") );
-			resetSlider( m, 3, caster, Float.toString(caster, "   %1.2f deg") );
-		}
+			resetDefaults();
 		else
 		if( m.cmd == 1 )
 		{

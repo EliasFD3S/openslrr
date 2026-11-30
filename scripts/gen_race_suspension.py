@@ -366,10 +366,10 @@ def spring_source(pkg, cls, base, text):
 import java.game.*;
 
 // OpenSLRR #551 (scripts/gen_race_suspension.py): the adjustable version of
-// {base}: ride height, the spring's rest length moved within its travel.
+// {base}: ride height, the spring perch moving the whole spring.
 public class {cls} extends {base}
 {{
-	float	factory_restlength;
+	float	factory_restlength, factory_minlength, factory_maxlength;
 	float	height = 0.0;	// mm added to the factory ride height
 	float	old_height;
 
@@ -377,17 +377,19 @@ public class {cls} extends {base}
 	{{
 		super( id );
 		factory_restlength = restlength;
+		factory_minlength = minlength;
+		factory_maxlength = maxlength;
 		name = name + " (adjustable)";
 		value = value * 1.5;
 	}}
 
 	public void updatevariables()
 	{{
+		// The spring perch of a coilover: the whole spring moves, its rest,
+		// shortest and longest lengths together.
 		restlength = factory_restlength + height/1000.0;
-		if (restlength > maxlength)
-			restlength = maxlength;
-		if (restlength < minlength + 0.005)
-			restlength = minlength + 0.005;
+		minlength = factory_minlength + height/1000.0;
+		maxlength = factory_maxlength + height/1000.0;
 		super.updatevariables();
 	}}
 
@@ -409,7 +411,7 @@ public class {cls} extends {base}
 	public void buildTuningMenu( Menu m )
 	{{
 		old_height = height;
-		m.addItem( "Ride height", 1, height, -40.0, 20.0, 61, null ).changeVLabelText( Float.toString(height, "   %1.0f mm"));
+		m.addItem( "Ride height", 1, height, -60.0, 30.0, 91, null ).changeVLabelText( Float.toString(height, "   %1.0f mm"));
 		m.addItem( "Reset to factory defaults", 0 );
 	}}
 {tuning}
@@ -499,6 +501,28 @@ public class {cls} extends {base}
 """
 
 
+def with_osd_reset(src):
+    """The menu's Reset item is a button: the OSD calls the part's
+    osdCommand(0), not handleMessage, so the reset lives in resetDefaults()
+    and finds the sliders through the menu's Osd (#551)."""
+    m = re.search(r"\t\tif\( m\.cmd == 0 \)\r?\n\t\t\{\r?\n(.*?)\t\t\}\r?\n", src, re.S)
+    body = m.group(1).replace("resetSlider( m, ", "resetSlider( ")
+    body = body.replace("\t\t\tsuper.handleMessage( m );\n",
+                        "\t\t\tdamping = default_damping;\n\t\t\trebound_factor = default_rebound_factor;\n")
+    src = src.replace(m.group(0), "\t\tif( m.cmd == 0 )\n\t\t\tresetDefaults();\n", 1)
+    src = src.replace("resetSlider( m, ", "resetSlider( ")
+    src = src.replace("public void resetSlider( Event m, int cmd, float v, String label )",
+                      "public void resetSlider( int cmd, float v, String label )")
+    src = src.replace("Gadget g = m.gadget.osd.findGadget( this, cmd );",
+                      "Gadget g = null;\n\t\tif (tune_osd)\n\t\t\tg = tune_osd.findGadget( this, cmd );")
+    src = src.replace("\tpublic void buildTuningMenu( Menu m )\n\t{\n",
+                      "\tpublic void buildTuningMenu( Menu m )\n\t{\n\t\ttune_osd = m.osd;\n", 1)
+    extra = ("\tOsd\ttune_osd;\t// the tuning menu's, for the reset\n\n"
+             "\tpublic void resetDefaults()\n\t{\n" + body + "\t}\n\n"
+             "\tpublic void osdCommand( int cmd )\n\t{\n\t\tif (cmd == 0)\n\t\t\tresetDefaults();\n\t}\n\n")
+    return src.replace("\tpublic int isTuneable()", extra + "\tpublic int isTuneable()", 1)
+
+
 def sources_phase(stock_sources, patch, game):
     parts = {e["text"].split("\r\n")[0].rsplit(BS, 1)[-1][:-6]: e
              for e in rpk_entries(os.path.join(game, "parts.rpk"))
@@ -517,6 +541,7 @@ def sources_phase(stock_sources, patch, game):
                 src = spring_source(pkg, cls, base, text)
             else:
                 src = sway_source(pkg, cls, base, text)
+            src = with_osd_reset(src)
             out = os.path.join(patch, "parts", "running_gear", "scripts", folder, "src", cls + ".java")
             os.makedirs(os.path.dirname(out), exist_ok=True)
             open(out, "w", encoding="latin1", newline="\r\n").write(src)

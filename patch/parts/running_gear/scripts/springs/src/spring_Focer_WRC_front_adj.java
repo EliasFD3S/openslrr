@@ -5,10 +5,10 @@ import java.render.osd.*;
 import java.game.*;
 
 // OpenSLRR #551 (scripts/gen_race_suspension.py): the adjustable version of
-// spring_Focer_WRC_front: ride height, the spring's rest length moved within its travel.
+// spring_Focer_WRC_front: ride height, the spring perch moving the whole spring.
 public class spring_Focer_WRC_front_adj extends spring_Focer_WRC_front
 {
-	float	factory_restlength;
+	float	factory_restlength, factory_minlength, factory_maxlength;
 	float	height = 0.0;	// mm added to the factory ride height
 	float	old_height;
 
@@ -16,17 +16,19 @@ public class spring_Focer_WRC_front_adj extends spring_Focer_WRC_front
 	{
 		super( id );
 		factory_restlength = restlength;
+		factory_minlength = minlength;
+		factory_maxlength = maxlength;
 		name = name + " (adjustable)";
 		value = value * 1.5;
 	}
 
 	public void updatevariables()
 	{
+		// The spring perch of a coilover: the whole spring moves, its rest,
+		// shortest and longest lengths together.
 		restlength = factory_restlength + height/1000.0;
-		if (restlength > maxlength)
-			restlength = maxlength;
-		if (restlength < minlength + 0.005)
-			restlength = minlength + 0.005;
+		minlength = factory_minlength + height/1000.0;
+		maxlength = factory_maxlength + height/1000.0;
 		super.updatevariables();
 	}
 
@@ -47,20 +49,37 @@ public class spring_Focer_WRC_front_adj extends spring_Focer_WRC_front
 
 	public void buildTuningMenu( Menu m )
 	{
+		tune_osd = m.osd;
 		old_height = height;
-		m.addItem( "Ride height", 1, height, -40.0, 20.0, 61, null ).changeVLabelText( Float.toString(height, "   %1.0f mm"));
+		m.addItem( "Ride height", 1, height, -60.0, 30.0, 91, null ).changeVLabelText( Float.toString(height, "   %1.0f mm"));
 		m.addItem( "Reset to factory defaults", 0 );
 	}
 
 	// Reset (#551): the slider and its value label (setValue leaves the label).
-	public void resetSlider( Event m, int cmd, float v, String label )
+	public void resetSlider( int cmd, float v, String label )
 	{
-		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		Gadget g = null;
+		if (tune_osd)
+			g = tune_osd.findGadget( this, cmd );
 		if (g)
 		{
 			g.setValue( v );
 			((Slider)g).changeVLabelText( label );
 		}
+	}
+
+	Osd	tune_osd;	// the tuning menu's, for the reset
+
+	public void resetDefaults()
+	{
+			height = 0.0;
+			resetSlider( 1, height, Float.toString(height, "   %1.0f mm") );
+	}
+
+	public void osdCommand( int cmd )
+	{
+		if (cmd == 0)
+			resetDefaults();
 	}
 
 	public int isTuneable()
@@ -86,10 +105,7 @@ public class spring_Focer_WRC_front_adj extends spring_Focer_WRC_front
 	public void handleMessage( Event m )
 	{
 		if( m.cmd == 0 )
-		{
-			height = 0.0;
-			resetSlider( m, 1, height, Float.toString(height, "   %1.0f mm") );
-		}
+			resetDefaults();
 		else
 		if( m.cmd == 1 )
 		{

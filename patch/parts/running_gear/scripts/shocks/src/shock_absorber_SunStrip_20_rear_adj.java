@@ -49,14 +49,34 @@ public class shock_absorber_SunStrip_20_rear_adj extends shock_absorber_SunStrip
 	}
 
 	// Reset (#551): the slider and its value label (setValue leaves the label).
-	public void resetSlider( Event m, int cmd, float v, String label )
+	public void resetSlider( int cmd, float v, String label )
 	{
-		Gadget g = m.gadget.osd.findGadget( this, cmd );
+		Gadget g = null;
+		if (tune_osd)
+			g = tune_osd.findGadget( this, cmd );
 		if (g)
 		{
 			g.setValue( v );
 			((Slider)g).changeVLabelText( label );
 		}
+	}
+
+	Osd	tune_osd;	// the tuning menu's, for the reset
+
+	public void resetDefaults()
+	{
+			fast_rebound = 0.55;
+			resetSlider( 3, fast_rebound, Float.toString(fast_rebound*100.0, "   %1.0f%%") );
+			damping = default_damping;
+			rebound_factor = default_rebound_factor;
+			resetSlider( 1, damping, Float.toString(damping, "   %1.0f N/m/s") );
+			resetSlider( 2, rebound_factor, Float.toString(rebound_factor*100.0, "   %1.0f%%") );
+	}
+
+	public void osdCommand( int cmd )
+	{
+		if (cmd == 0)
+			resetDefaults();
 	}
 
 	public int isTuneable()
@@ -66,6 +86,7 @@ public class shock_absorber_SunStrip_20_rear_adj extends shock_absorber_SunStrip
 
 	public void buildTuningMenu( Menu m )
 	{
+		tune_osd = m.osd;
 		old_damping = damping;
 		old_rebound_factor = rebound_factor;
 		old_fast_rebound = fast_rebound;
@@ -85,13 +106,7 @@ public class shock_absorber_SunStrip_20_rear_adj extends shock_absorber_SunStrip
 	public void handleMessage( Event m )
 	{
 		if( m.cmd == 0 )
-		{
-			fast_rebound = 0.55;
-			resetSlider( m, 3, fast_rebound, Float.toString(fast_rebound*100.0, "   %1.0f%%") );
-			super.handleMessage( m );
-			resetSlider( m, 1, damping, Float.toString(damping, "   %1.0f N/m/s") );
-			resetSlider( m, 2, rebound_factor, Float.toString(rebound_factor*100.0, "   %1.0f%%") );
-		}
+			resetDefaults();
 		else
 		if( m.cmd == 1 )
 		{
