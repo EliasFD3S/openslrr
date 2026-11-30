@@ -374,6 +374,9 @@ struct Record {
   // start releases the body. Until then a chassis only settles onto a floor.
   // The catalog preview has none, so integrating gravity walks it out of frame.
   bool physics_released = false;
+  // Game clock (game_seconds) of the last coolant catch-up (#553); -1 before
+  // the first one.
+  double coolant_clock = -1;
   unsigned physics_quiet_ticks = 0;
   std::array<PartMatrix, 4> travel_frame{}, steered_frame{}, rolling_frame{};
   std::array<bool, 4> geometry_solved{};
@@ -2397,6 +2400,7 @@ namespace {
 void play_ignition_key();
 } // namespace
 
+namespace { void settle_coolant(Record &rec); }
 bool part_command(Object *part, const std::string &command) {
   if (Object* body = as_part(part)) part = body;
   else part = canonical(part);
@@ -2447,6 +2451,7 @@ bool part_command(Object *part, const std::string &command) {
       // A map with a ground shell is driveable. The garage engine test
       // attaches the same controller to a car on the lift.
       if (car && parent && static_cast<Object*>(parent->key)->fields.contains("_ground_shell")) {
+        settle_coolant(*car);  // the time it stood parked, before it drives
         car->physics_suspended = false;
         car->physics_released = true;
       }
@@ -9603,6 +9608,34 @@ void update_force_feedback(double frame_seconds, bool committed) {
                             vibration_hz, static_cast<float>(frame_seconds));
 }
 
+// Game seconds since the session started, carried across midnight: the sun
+// clock wraps at 24 h, and a jump back by more than an hour is a new day (a
+// night's sleep moves it from evening to morning).
+double game_seconds() {
+  static double last = -1, days = 0;
+  const double now = scene_sun_time();
+  if (last >= 0 && now < last - 3600) days += 86400;
+  last = now;
+  return days + now;
+}
+
+// A parked engine cools with game time (#553): while its car's physics does
+// not run, the coolant follows Newton's law toward the ambient air through
+// the block's 30 W/K (the loss VehicleDynamics uses with the engine off),
+// so a hot Baiern (76 kJ/K) loses two thirds of its excess in about 42 game
+// minutes. A running car keeps its stamp current and cools in the solver.
+void settle_coolant(Record &rec) {
+  const double now = game_seconds();
+  const double elapsed = rec.coolant_clock < 0 ? 0 : now - rec.coolant_clock;
+  rec.coolant_clock = now;
+  const bool stepping = rec.physics_released && !rec.physics_suspended && !rec.state.parent;
+  const double coolant = rec.dynamics.coolant();
+  if (stepping || elapsed <= 0 || !rec.dynamics.drive.cooling_model || coolant < -100) return;
+  const double ambient = rec.dynamics.drive.ambient;
+  const double capacity = std::max(10.0, rec.dynamics.drive.heat_capacity) * 1000;
+  rec.dynamics.set_coolant(ambient + (coolant - ambient) * std::exp(-30 * elapsed / capacity));
+}
+
 void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
   if (committed) {
     if (perf::enabled()) perf::add(perf::Zone::Vehicles, physics_batch.thread_ticks);
@@ -9615,6 +9648,7 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
       if (rec.native_vehicle && rec.slide_voice) ++traffic_slides;
     for (auto &[key, rec] : records) {
       if (rec.config->native_kind == "car") {
+        settle_coolant(rec);
         update_engine_audio(rec, rec.engine_running);
         if (!rec.native_vehicle && rec.physics_released && !rec.state.parent)
           update_backfires(rec, rec.engine_running, frame_seconds);
@@ -10182,6 +10216,16 @@ bool part_physics_state(Object *key, PartPhysicsState &state) {
   state.abs_active = rec->dynamics.abs_active();
   state.asr_active = rec->dynamics.asr_active();
   state.reference_speed = rec->dynamics.reference_speed();
+  state.boost = rec->dynamics.boost();
+  state.cooling_model = rec->dynamics.drive.cooling_model && rec->dynamics.coolant() > -100;
+  state.coolant = state.cooling_model ? rec->dynamics.coolant() : 0;
+  {
+    const auto f = rec->dynamics.body.frame();
+    const auto &v = rec->dynamics.body.velocity;
+    state.local_velocity = {v.x * f[0] + v.y * f[1] + v.z * f[2],
+                            v.x * f[4] + v.y * f[5] + v.z * f[6],
+                            v.x * f[8] + v.y * f[9] + v.z * f[10]};
+  }
   for (size_t i = 0; i < 4; ++i) {
     state.brake_temperature[i] = rec->dynamics.state[i].brake_temperature;
     state.brake_pressure[i] = rec->dynamics.state[i].brake_pressure;

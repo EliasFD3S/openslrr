@@ -963,7 +963,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       draw_osd();
     if (!covered && !video_fmv_block_osd()) draw_previews();
 
-    if (show_debug) {
+    if (debug_overlay_.active()) {
       perf::Scope scope(perf::Zone::Osd);
       std::vector<Object*> vehicles;
       std::unordered_set<Object*> seen;

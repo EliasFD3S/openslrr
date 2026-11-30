@@ -560,6 +560,8 @@ public:
   // Coolant temperature (C, #553) and whether an overheat stalled the
   // engine (it will not restart above 105 C).
   double coolant() const { return coolant_; }
+  // Sets the coolant temperature (#553): a parked car cooling with game time.
+  void set_coolant(double celsius) { coolant_ = celsius; }
   bool overheated() const { return overheated_; }
   double boost_full() const { return boost_full_; }
   double reference_speed() const { return reference_.speed(); }

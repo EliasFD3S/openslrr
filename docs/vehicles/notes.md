@@ -4320,5 +4320,13 @@ Validation:
 Limitations:
 - Cars bought before this change have no radiator and will overheat until
   one is fitted (Elias's choice).
-- No coolant loss on damage beyond the radiator's wear and tear; the
-  temperature is not saved (a loaded car starts cold).
+- No coolant loss on damage beyond the radiator's wear and tear. The
+  temperature is not saved: a loaded car starts cold, as it would after a
+  night (Elias agreed).
+- Parked cooling (follow-up): while a car's physics does not run (garage,
+  parked), `settle_coolant` (`src/resources/part_runtime.cpp`) cools its
+  coolant toward the ambient air with the game time that passed, through the
+  block's 30 W/K: a hot Baiern (76 kJ/K) loses two thirds of its excess in
+  about 42 game minutes. The game clock (`game_seconds`) follows the sun
+  time and adds a day when it jumps back by more than an hour. It catches up
+  each frame in the world and just before a car is released to drive.
