@@ -4206,10 +4206,13 @@ Change (`scripts/gen_race_suspension.py`):
   adjustable subclass `<class>_adj` (same CFG and catalog category, in the
   patched parts.rpk 0x379 on): 40 parts, each with its own tuning menu.
   - Struts and trailing arms: camber (-5 to +1 deg) and toe (-0.5 to +0.5
-    deg) through the stock `Suspension` fields; the front struts also
-    caster (-2 to +3 deg on the factory value), the top mount moved fore and
-    aft as camber plates do (the strut's `setHub` again with its top point
-    and direction shifted by `Math.tan` of the offset).
+    deg); the front struts also caster (-2 to +3 deg on the factory value).
+    The trailing arms take camber and toe through the stock `Suspension`
+    fields (`setYpr`). A strut's hub is fitted along the strut, which
+    overrides `setYpr`'s camber (Elias saw no change in the garage), so its
+    camber and caster move the top mount as camber plates do, inboard and
+    rearward (the strut's `setHub` again with its top point and direction
+    shifted by `Math.tan` of the offsets).
   - Shock absorbers: bound damping (0.5 to 2 times factory), slow rebound
     (the stock rebound factor, ±60 %) and fast rebound (30 to 100 % of the
     slow slope past the valve's knee, `WheelRef.setDampingCurve`).

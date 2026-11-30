@@ -111,18 +111,20 @@ def strut_source(pkg, cls, base, text, front):
     if front and len(args) == 10:
         l, p1x, p1y, p1z, p2x, p2y, p2z, pcx, pcy, pcz = args
         caster_code = f"""
-		// The caster offset moves the strut's top mount fore and aft (camber
-		// plates).
-		if (caster != 0.0 && the_car)
+		// A strut's camber and caster come from its top mount: the fit lays
+		// the hub along the strut, so the offsets move the top mount (camber
+		// plates), inboard for negative camber, rearward for more caster.
+		if ((caster != 0.0 || camber != factory_camber) && the_car)
 		{{
 			WheelRef wheel = the_car.getWheel(getWheelID());
 			if (wheel)
 			{{
-				float t = Math.tan(caster*DEG2RAD);
+				float tc = Math.tan(caster*DEG2RAD);
+				float tx = -side*Math.tan((camber - factory_camber)*DEG2RAD);
 				wheel.setHub( {l},
 				              {p1x}, {p1y}, {p1z},
-				              {p2x}, {p2y}, {p2z} + {p2y}*t,
-				              {pcx}, {pcy}, {pcz} + ({pcy} - ({p1y}))*t );
+				              {p2x} + {p2y}*tx, {p2y}, {p2z} + {p2y}*tc,
+				              {pcx} + ({pcy} - ({p1y}))*tx, {pcy}, {pcz} + ({pcy} - ({p1y}))*tc );
 			}}
 		}}"""
     caster_menu = ('\t\tm.addItem( "Caster", 3, caster, -2.0, 3.0, 21, null ).changeVLabelText('

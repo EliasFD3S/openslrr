@@ -25,18 +25,20 @@ public class Baiern_GT_FR_McPherson_strut_adj extends Baiern_GT_FR_McPherson_str
 	public void updatevariables()
 	{
 		super.updatevariables();
-		// The caster offset moves the strut's top mount fore and aft (camber
-		// plates).
-		if (caster != 0.0 && the_car)
+		// A strut's camber and caster come from its top mount: the fit lays
+		// the hub along the strut, so the offsets move the top mount (camber
+		// plates), inboard for negative camber, rearward for more caster.
+		if ((caster != 0.0 || camber != factory_camber) && the_car)
 		{
 			WheelRef wheel = the_car.getWheel(getWheelID());
 			if (wheel)
 			{
-				float t = Math.tan(caster*DEG2RAD);
+				float tc = Math.tan(caster*DEG2RAD);
+				float tx = -side*Math.tan((camber - factory_camber)*DEG2RAD);
 				wheel.setHub( 0.0000,
 				              0.0770, -0.0430, -0.0040,
-				              -0.0710, 0.4052, 0.0384 + 0.4052*t,
-				              -0.1602, 0.7400, 0.0647 + (0.7400 - (-0.0430))*t );
+				              -0.0710 + 0.4052*tx, 0.4052, 0.0384 + 0.4052*tc,
+				              -0.1602 + (0.7400 - (-0.0430))*tx, 0.7400, 0.0647 + (0.7400 - (-0.0430))*tc );
 			}
 		}
 	}
