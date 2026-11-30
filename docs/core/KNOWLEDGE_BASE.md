@@ -176,7 +176,8 @@ current gaps to SLRR_rev code are in
   `SLRR_BOOST_LOG` (same file, the live turbo boost at 4 Hz, #547) and
   `SLRR_AERO_LOG` (same file, speed, drag, lift and underbody height, #549)
   and `SLRR_WHEEL_LOG` (same file, each corner's static camber, toe and strut
-  top as configured, every pass, #551).
+  top as configured, every pass, #551) and `SLRR_COOLANT_LOG` (same file, the
+  coolant temperature, radiator and engine heat capacity once a second, #553).
   `SLRR_TOOLS_CACHE_DIR` is build-time only (see README.md).
 - Automated checks on `main`: the only CTest target is `audio_recovery`
   (`-DBUILD_TESTING=ON`, `CMakeLists.txt`). Every other regression is a

@@ -438,6 +438,12 @@ struct DriveInput {
   std::function<double(double)> torque_na;
   std::function<double(double)> boost_target;
   double turbo_spool_rpm = 0;
+  // Coolant (#553): the radiator's cooling (kW per degree of coolant over
+  // the air at 100 km/h of airflow, 0 without one), the engine's heat
+  // capacity (kJ/K) and the air temperature (C). `cooling_model` off: no
+  // coolant temperature (traffic).
+  bool cooling_model = false;
+  double radiator_cooling = 0, heat_capacity = 60, ambient = 20;
 };
 double suspension_force(double length, double velocity, double rest,
                         double maximum, double spring, double bump,
@@ -551,6 +557,10 @@ public:
   // The turbo's live boost (bar, #547) and the static full-throttle boost at
   // the current rpm; both 0 without a turbo.
   double boost() const { return boost_; }
+  // Coolant temperature (C, #553) and whether an overheat stalled the
+  // engine (it will not restart above 105 C).
+  double coolant() const { return coolant_; }
+  bool overheated() const { return overheated_; }
   double boost_full() const { return boost_full_; }
   double reference_speed() const { return reference_.speed(); }
 
@@ -574,6 +584,10 @@ private:
   double braking_clutch_ = 0;
   // The turbo's live boost (bar) and its static target at the rpm (#547).
   double boost_ = 0, boost_full_ = 0;
+  // Coolant (#553): below -100 it is not yet set (the car's first step
+  // takes the air temperature).
+  double coolant_ = -273;
+  bool overheated_ = false;
   int previous_shift_ = 0;
   // A shift asked for while another runs or while the dogs are loaded
   // (#526): its direction and count, and how long it may still wait.

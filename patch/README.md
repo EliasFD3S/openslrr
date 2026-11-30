@@ -988,3 +988,10 @@ cars' classes (GT III, Racing SunStrip CDVC, Focer WRC, MotorSport GT II) and
 (camber, toe, front caster), shocks (bound damping, slow and fast rebound),
 springs (ride height) and anti-roll bars (stiffness), each tuned in its part's
 menu. Details: [notes](../docs/vehicles/notes.md#fully-adjustable-suspension-on-the-race-versions-551).
+
+## Radiators (#553)
+
+Copy `cars/racers/*.rpk`, the car classes, `parts/scripts/enginepart/Radiator.class`
+and the cars' new radiator classes and meshes. Every car pack has a stock and a
+performance radiator; without one the engine overheats. The HUD shows the
+coolant temperature. Details: [notes](../docs/vehicles/notes.md#radiators-and-coolant-temperature-553).
