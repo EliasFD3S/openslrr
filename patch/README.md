@@ -976,5 +976,6 @@ Copy `parts.rpk`, the three engine pack RPKs and `sl/Scripts/game/Catalog.class`
 The catalog is SLRR Reborn's (LE2MWM): engine parts by engine type (inline 4,
 inline 6, V8...) with a page per part kind. `parts.rpk` gains LE2MWM's
 catalog folders and the engine packs file their parts in them, as Reborn's
-do. Buying a car keeps the stock car lot. Details:
+do. Buying a car keeps the stock car lot. RUNNING GEAR KITS holds a factory
+running gear kit per stock car (`parts/scripts/rgkits/`). Details:
 [notes](../docs/ui/notes.md#reborn-le2mwm-catalog-with-engine-type-pages-545).

@@ -89,15 +89,17 @@ for _pack, _alias, _source in (line.split(None, 2) for line in open(
 # assets): textures, meshes, renders and click shapes, then the parts, each a
 # JSON list (pack, super id, typeof, flags, alias, text naming earlier aliases).
 # The engine kits (#542, gen_engine_kits.py) come in the same format, after.
-for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt"):
+# The running gear kits (#545, gen_running_gear_kits.py) name their RPK
+# ("parts.rpk") instead of an engine pack.
+for _list in ("turbo_parts_rpk.txt", "engine_kits_rpk.txt", "running_gear_kits_rpk.txt"):
     _list = os.path.join(os.path.dirname(os.path.abspath(__file__)), _list)
     if not os.path.exists(_list):
         continue
     for _line in open(_list):
         if _line.strip() and not _line.startswith("#"):
             _pack, _super, _typeof, _flags, _alias, _text = json.loads(_line)
-            PACKS.setdefault(os.path.join("parts", "engines", _pack + ".rpk"), []).append(
-                (_super, _typeof, _flags, _alias, _text))
+            _rpk = _pack if _pack.endswith(".rpk") else os.path.join("parts", "engines", _pack + ".rpk")
+            PACKS.setdefault(_rpk, []).append((_super, _typeof, _flags, _alias, _text))
 
 # The LE2MWM catalog categories (#545, le2mwm_categories.py): folders added to
 # parts.rpk at their LE2MWM ids (a resource's sixth field fixes its id), and

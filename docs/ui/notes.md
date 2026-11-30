@@ -548,6 +548,17 @@ Change:
   catalog too. The patched DestructionTools.rpk moves the taillights to the
   lights (0xF24C) and the rest to the Prime's body ">Replacement" folder.
 
+- The RUNNING GEAR page drops Reborn's FACTORY SUSPENSIONS, SHOCK
+  ABSORBERS, SPRINGS, BRAKE SYSTEMS and SWAY BARS entries (Elias: nothing is
+  filed there).
+- RUNNING GEAR KITS (parts.rpk 0xF249) gets one kit per stock car model
+  (24, the WRC included): `scripts/gen_running_gear_kits.py` reads the same
+  spawn logs as `gen_engine_kits.py` and lists the car's running gear
+  (parts.rpk) and wheels (parts\wheels.rpk) as many times as the car
+  carries them: four suspensions, two springs, shocks and brakes per axle,
+  the anti-roll bars, four rims and four tyres. The kits are
+  `parts/scripts/rgkits/kit_<car>_running_gear` in the patched parts.rpk.
+
 Validation:
 - Build: `Catalog` compiles in the game scripts; the packs keep every id.
 - Not checked in game yet.

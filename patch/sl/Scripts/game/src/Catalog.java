@@ -966,13 +966,7 @@ public class Catalog extends GameType implements GameState
 		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
 		
 		m= osd.createMenu( Menu_Left, -0.98, -0.6, 0.133 );
-		m.addItem( "FACTORY SUSPENSIONS", CMD_MAIN3_10 );
-		m.addItem( "FACTORY SHOCK ABSORBERS", CMD_MAIN3_11 );
-		m.addItem( "FACTORY SPRINGS", CMD_MAIN3_12 );
-		m.addItem( "FACTORY BRAKE SYSTEMS", CMD_MAIN3_13 );
-		m.addItem( "FACTORY SWAY BARS", CMD_MAIN3_14 );
-		m.addSeparator();
-		m.addSeparator();
+		// OpenSLRR #545: Reborn's FACTORY pages (empty here) are left out.
 		m.addItem( "OTHERS", CMD_MAIN3_8 );
 		m.addItem( "RUNNING GEAR KITS", CMD_MAIN3_9 );
 
