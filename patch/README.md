@@ -13,8 +13,11 @@ Ishima IshiBox, Shimutshibu RC-B94S200) and `EngineSound_I4.class` give them
 their brand's idle, rev up, rev down and exhaust loops (and the tuned ones on a
 prepped engine), from `parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/i4`,
 declared in the patched `Einvagen_Duhen_Ishima_Focer.rpk`. The ignition cut's
-backfire is now always the same sound. A mod can override the backfires
-through `getSfxTable(3)` (the pops) and `getSfxTable(4)` (the cut).
+backfire is now always the same sound. Turbo engines whine as
+they spool and blow off when the throttle is snapped shut; superchargers whine
+with the rpm. A mod can override the backfires through `getSfxTable(3)` (the
+pops) and `getSfxTable(4)` (the cut), the whine through `getSfxTable(5)` and
+the blow-off through `getSfxTable(6)`.
 
 ## Chase camera from ext_camera (#529)
 

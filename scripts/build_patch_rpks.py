@@ -61,6 +61,10 @@ PACKS = {
         sound("backfire_5", "backfire_5.wav"),  # 0x34, a volley
         sound("backfire_6", "backfire_6.wav"),  # 0x35
         sound("backfire_7", "backfire_7.wav"),  # 0x36
+        sound("turbo_whine", "turbo_whine.wav"),  # 0x37 (#532)
+        sound("bov_1", "bov_1.wav"),  # 0x38
+        sound("bov_2", "bov_2.wav"),  # 0x39
+        sound("bov_3", "bov_3.wav"),  # 0x3a
     ],
     "particles.rpk": [
         # 0x32

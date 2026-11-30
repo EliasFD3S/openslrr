@@ -3861,6 +3861,21 @@ Change:
   per channel, Freeverb tunings). They run on the mixer thread in the track's
   cooked callback (`MIX_SetTrackCookedCallback`); the voice destroys its track
   before its effects.
+- Forced induction (`update_charger_audio`; Elias: no turbo or blow-off
+  sound). There was none. `configure_drive` marks a turbo (`P_turbo_max` > 0,
+  `charger_type` 0) or a supercharger (`charger_type` 1).
+  - A turbo spools toward throttle x (rpm from 30 % to 80 % of the
+    limiter), in about 0.6 s, and falls in 0.25 s. Its whine
+    (`turbo_whine`, sound.rpk 0x37, the old project's `Turbo_Whine.wav`)
+    follows the spool: pitch 0.7 + 0.9 x spool (+ a little rpm), volume
+    0.35 x spool^1.5.
+  - Snapping the throttle shut (below 0.12 within 0.25 s of being past 0.5)
+    with the spool above 0.4 plays one of three blow-offs (0x38-0x3a, the
+    old project's `Blowoff_valve*`, trimmed of their silence) and dumps
+    65 % of the spool.
+  - A supercharger whines with the rpm and the throttle, with no valve.
+  - SfxTable 5's first sound replaces the whine, SfxTable 6's sounds the
+    blow-offs. The whine loop pauses with the game.
 - Backfires (`backfire_sound`): the ignition cut always plays backfire_4
   (sound.rpk 0x33) or SfxTable 4's first sound, at one pitch. The other pops
   pick at random among SfxTable 3's sounds, else among the six other
