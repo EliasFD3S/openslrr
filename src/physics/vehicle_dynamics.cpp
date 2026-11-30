@@ -1641,11 +1641,40 @@ void VehicleDynamics::step_drive() {
   braking_clutch_ = std::lerp(
       braking_clutch_, braking_target,
       -std::expm1(-dt_ / (braking_target > braking_clutch_ ? .04 : .25)));
+  // Turbo lag (#547). The turbo spools toward the boost the exhaust drives,
+  // the static full-throttle boost times the throttle: slower at low rpm
+  // (less exhaust flow) and for a bigger turbo (a band starting higher),
+  // 0.3 s at 3,500 rpm for a turbo whose band starts at 2,500. A closed
+  // throttle dumps the boost through the blow-off valve in about 0.1 s; a
+  // partly closed one bleeds it through the wastegate in 0.25 s. Torque
+  // blends the naturally aspirated curve toward the boosted one by the
+  // share of the static boost the turbo holds.
+  double full_torque = 0;
+  if (drive.torque && drive.torque_na && drive.boost_target && engine_running) {
+    boost_full_ = std::max(0.0, drive.boost_target(rpm));
+    const double target = boost_full_ * gas;
+    double tau;
+    if (target > boost_) {
+      const double size = std::max(.4, drive.turbo_spool_rpm / 2500.0);
+      tau = std::clamp(.3 * size * 3500.0 / std::max(rpm, 800.0), .08, 2.5);
+    } else {
+      tau = gas < .2 ? .1 : .25;
+    }
+    boost_ += (target - boost_) * -std::expm1(-dt_ / tau);
+    const double share = boost_full_ > .01 ? std::clamp(boost_ / boost_full_, 0.0, 1.0) : 0.0;
+    const double na = drive.torque_na(rpm);
+    full_torque = na + (drive.torque(rpm) - na) * share;
+  } else {
+    boost_ += (0 - boost_) * -std::expm1(-dt_ / .1);
+    boost_full_ = drive.boost_target ? std::max(0.0, drive.boost_target(rpm)) : 0;
+    // Cranking or catching: no boost yet.
+    if (drive.torque) full_torque = drive.torque_na ? drive.torque_na(rpm) : drive.torque(rpm);
+  }
   double combustion_torque = 0;
   if ((engine_running || catching) && rpm < drive.limit && !spark_cut) {
     const double limiter = engine_limit_fraction();
     // Dyno banks are net torque: recover indicated torque before scaling.
-    double torque = (drive.torque(rpm) + friction) * gas * limiter;
+    double torque = (full_torque + friction) * gas * limiter;
     // MWM 454A15: blend the limited dry output toward the wet bank; the
     // nitrous input is independent of the accelerator (unlike visual flames).
     if (drive.nitro > 0 && drive.nitro_torque)
@@ -2609,6 +2638,7 @@ void VehicleDynamics::reset_drive() {
   gear = previous_shift_ = pending_shift_ = 0;
   pending_time_ = 0;
   upshifting_ = blipping_ = cutting_ = previous_reverse_ = ignition_cutting = false;
+  boost_ = boost_full_ = 0;
   abs_.reset();
   asr_.reset();
   sensors_seeded_ = false;

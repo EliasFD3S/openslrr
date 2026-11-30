@@ -396,6 +396,10 @@ struct Record {
   std::array<Object *, 5> sfx{};
   // The smoothed throttle the engine loops' load windows follow (#532).
   float sound_load = 0;
+  // Turbo sounds (#547): the turbo's peak static boost (bar), the blow-off's
+  // level after a lift (the share of that boost dumped) and the last frame's
+  // boost share.
+  float boost_peak = 0, blowoff_level = 0, boost_share = 0;
   // Host engine loop of a native (script-less) car: one voice per diesel
   // sample, cross-faded by a speed-modelled RPM. See update_traffic_engine_audio.
   std::array<int32_t, 3> traffic_voice{};
@@ -4091,6 +4095,9 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   auto &drive = rec.dynamics.drive;
   drive.torque = {};
   drive.nitro_torque = {};
+  drive.torque_na = {};
+  drive.boost_target = {};
+  drive.turbo_spool_rpm = 0;
   drive.nitro = 0;
   rec.nitro_requested = false;
   clamp_nitro(chassis, rec);
@@ -4234,6 +4241,17 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     // may recalculate or release the dyno session.
     drive.torque = dyno_torque_function(dyno, 0);
     drive.nitro_torque = dyno_torque_function(dyno, 1);
+    // Turbo lag (#547): the naturally aspirated curve and the static boost.
+    {
+      auto turbo = dyno_turbo(dyno);
+      drive.torque_na = std::move(turbo.na_torque);
+      drive.boost_target = std::move(turbo.boost);
+      drive.turbo_spool_rpm = turbo.spool_rpm;
+      rec.boost_peak = 0;
+      if (drive.boost_target)
+        for (double r = drive.idle; r <= drive.limit; r += 250)
+          rec.boost_peak = std::max(rec.boost_peak, static_cast<float>(drive.boost_target(r)));
+    }
     // The clutch and the driveline (#508): DynoData.clutch_torque,
     // driveline_stiffness and driveline_damping when a part sets them;
     // otherwise a clutch good for 1.6 times the engine's peak torque
@@ -4594,6 +4612,23 @@ void update_engine_audio(Record &rec, bool active) {
     return it != sfx_items.end() && !it->second.empty();
   };
   const float on_load = std::clamp((rec.sound_load - .05f) / .2f, 0.f, 1.f);
+  // Turbo sounds follow the live boost (#547): the whistle its share of the
+  // peak boost; the blow-off, on a lift, the share it dumps, fading in 0.5 s.
+  const bool turbo = rec.dynamics.drive.boost_target && rec.boost_peak > .05f;
+  if (turbo) {
+    const float share = active ? std::clamp(static_cast<float>(rec.dynamics.boost()) / rec.boost_peak,
+                                            0.f, 1.f) : 0.f;
+    rec.blowoff_level *= std::exp(-1.f / 60.f / .5f);
+    if (share < rec.boost_share - .02f && rec.dynamics.drive.throttle < .3)
+      rec.blowoff_level = std::max(rec.blowoff_level, std::min(1.f, rec.boost_share * 1.2f));
+    rec.boost_share = share;
+    // SLRR_BOOST_LOG=1 (#547): rpm, throttle, live and static boost, 4 Hz.
+    static const bool boost_log = std::getenv("SLRR_BOOST_LOG") != nullptr;
+    static int boost_frame = 0;
+    if (boost_log && active && ++boost_frame % 15 == 0)
+      std::fprintf(stderr, "[boost] rpm %.0f throttle %.2f boost %.2f bar (full %.2f)\n", rpm,
+                   rec.dynamics.drive.throttle, rec.dynamics.boost(), rec.dynamics.boost_full());
+  }
   const bool split = filled(1);
   for (size_t i : {0u, 1u, 2u}) {
     const auto table = sfx_items.find(rec.sfx[i]);
@@ -4635,6 +4670,14 @@ void update_engine_audio(Record &rec, bool active) {
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
                             active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
+        // A layer (#538, a whistle or a blow-off listed after the loops)
+        // on a turbo engine follows the live boost (#547).
+        if (turbo && i < 2) {
+          bool layer = false;
+          for (size_t k = 0; k < j; ++k)
+            if (items[k].same_layer(item) && items[k].pitch >= item.pitch) layer = true;
+          if (layer) gain *= i == 0 ? rec.boost_share : rec.blowoff_level;
+        }
         if (split && i == 0) gain *= on_load;
         if (split && i == 1) gain *= active ? 1.f - on_load : 1.f;
         gain *= fading * engine_volume;
@@ -9829,8 +9872,16 @@ bool part_vehicle_hud(VehicleHudState &state) {
   for (const auto &[slot, child] : rec->children) {
     if (rec->engine_running)
       if (Object *dyno = part_field(child, "dynodata"))
-        state.turbo = dyno_boost_fraction(dyno, static_cast<float>(state.rpm)) *
-                      static_cast<float>(rec->dynamics.drive.throttle);
+        // The live boost (#547) on a turbo; a blower's follows the throttle.
+        state.turbo = rec->dynamics.drive.boost_target
+            ? static_cast<float>(std::clamp(
+                  rec->dynamics.boost() / std::max(.05, comp(dyno, "P_turbo_waste") > 0
+                                                            ? std::min<double>(comp(dyno, "P_turbo_waste"),
+                                                                               comp(dyno, "P_turbo_max"))
+                                                            : comp(dyno, "P_turbo_max")),
+                  0.0, 1.0))
+            : dyno_boost_fraction(dyno, static_cast<float>(state.rpm)) *
+                  static_cast<float>(rec->dynamics.drive.throttle);
   }
   state.gear = rec->physics_released ? rec->dynamics.gear : 0;
   // The lamp lights past 5 % of the travel, not on an axis resting near zero.

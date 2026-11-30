@@ -420,6 +420,12 @@ struct DriveInput {
   // Optional wet dyno bank. Empty/zero leaves the existing dry drive unchanged.
   std::function<double(double)> nitro_torque;
   double nitro = 0;
+  // Turbo lag (#547): the engine's naturally aspirated net torque and the
+  // turbo's static full-throttle boost (bar) against rpm, and the rpm its
+  // working band starts at. Empty: no turbo, `torque` is used as it is.
+  std::function<double(double)> torque_na;
+  std::function<double(double)> boost_target;
+  double turbo_spool_rpm = 0;
 };
 double suspension_force(double length, double velocity, double rest,
                         double maximum, double spring, double bump,
@@ -530,6 +536,10 @@ public:
   bool abs_active() const { return abs_.active(); }
   unsigned abs_releases(std::size_t i) const { return abs_.releases(i); }
   bool asr_active() const { return asr_.active(); }
+  // The turbo's live boost (bar, #547) and the static full-throttle boost at
+  // the current rpm; both 0 without a turbo.
+  double boost() const { return boost_; }
+  double boost_full() const { return boost_full_; }
   double reference_speed() const { return reference_.speed(); }
 
 private:
@@ -550,6 +560,8 @@ private:
   TractionControl asr_;
   // How far the auto clutch is opened for a hard stop, 0..1 (#448).
   double braking_clutch_ = 0;
+  // The turbo's live boost (bar) and its static target at the rpm (#547).
+  double boost_ = 0, boost_full_ = 0;
   int previous_shift_ = 0;
   // A shift asked for while another runs or while the dogs are loaded
   // (#526): its direction and count, and how long it may still wait.
