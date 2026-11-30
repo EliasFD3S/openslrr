@@ -272,3 +272,45 @@ mixer owner. Looping replays the same track from its first sample. Files it reje
 (another codec, or a first frame it cannot decode) still go to LibVLC, then
 AVIFile/DirectShow. The video_safety suite checks the decoder and a generated
 Cinepak AVI with PCM audio.
+
+## A tilted main body turns the parts mounted on it (#555)
+
+Problem (Elias): on the MC GT, GT-B and GTLE, the front splitter showed as a
+plate sticking out under the front bumper, most visibly in the catalog. In
+the original game it is a valance tucked under the bumper.
+
+Cause: the splitter and both front indicators hang on `F grill frame B`,
+whose first `body` line is pitched -0.262 rad. After loading a part the
+executable re-expresses its slots against its main body (0x0046E400; the
+main body is the first `body` line, or the body before a `bone` line,
+handlers 0x0046BB80 and 0x0046C280) and places children with them
+(`install` -> 0x00474600 -> 0x00472E80). The host ignored body frames.
+
+Measurements in a copy of the original 2.2.1 game:
+- Captures with only that body changed (pitch 0, +-0.262, yaw 0.785,
+  position +0.2 m, pitch -1.571) showed that only the body's rotation
+  matters and that it turns the children, not the frame.
+- Pose dumps: the three part classes got an `isStreetLegal` override (the
+  garage calls it on the part under the cursor) that writes `getPos` and
+  `getOri` of the part and the chassis to a file; the executable compiles the
+  `.java` itself. At body pitches 0, -0.262 and -0.524, both children's
+  orientation changes by exactly twice the pitch, and their positions fit a
+  rotation by twice the pitch about one fixed point within 6 mm. `getPos`
+  of the frame is not its origin: placed by its children's untilted poses,
+  that point falls within 1.5 cm of the main body's centre (body position
+  plus its shape's centre, without the body's own rotation).
+
+Fix: `mount_matrix` (`src/resources/part_runtime.cpp`) turns a parent's slot
+by twice its main body's rotation about that body's centre, cached in
+`PartConfig::mount_turn`. Every place that puts a child on a parent's slot
+uses it. Earlier versions (the rotation once, about the origin or the centre;
+twice about the fitted point taken from the frame's `getPos`) left the
+splitter too low, then too far back; Elias confirmed this one in game.
+
+Scope: of all game CFGs, only the MC's grill frame B has a tilted main body
+and slots for other parts (the MC/Prime hoods, the mirrors and the Focer
+taillights tilt their main body but carry nothing).
+
+Limitations: the rule is fitted on one part and pitch only (yaw checked by
+eye); the frame's own `getPos` also moves about 4 cm with the body's pitch,
+which the host does not reproduce (not visible in game).
