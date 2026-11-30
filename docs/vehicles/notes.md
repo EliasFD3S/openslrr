@@ -3717,6 +3717,10 @@ backfire on the ignition cut):
   engine sound by it: the engine and exhaust loops, the starter, the
   nitrous trigger, the whine, the grind, the backfires, and the traffic
   engine loops.
+- Pause (Elias: the whine looped in the pause menu): the whine loops were
+  stopped on pause like the one-shots, and `update_engine_audio`, which
+  keeps running while paused, started them again. They are now paused
+  like the engine loops (`part_pause_engine_audio`).
 - Validation: `vehicle_dynamics` 99/99 (the flat-shift test also checks
   the auto clutch with and without the cut). Tsukuba bench, Focer WRC:
   the car spawns with the RC-S6R; 0-100 km/h in about 5.5 s; 131 km/h at

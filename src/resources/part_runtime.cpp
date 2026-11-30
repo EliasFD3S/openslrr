@@ -8716,10 +8716,6 @@ void part_pause_engine_audio(bool paused) {
       rec.nitro_voice = 0;
       host_sfx_stop(rec.starter_voice);
       rec.starter_voice = 0;
-      host_sfx_stop(rec.whine_voice);
-      rec.whine_voice = 0;
-      host_sfx_stop(rec.whine_dec_voice);
-      rec.whine_dec_voice = 0;
     }
   // These voice IDs belong to the engine/exhaust loops, including any
   // currently stopped chassis whose audio was last updated by the solver.
@@ -8727,8 +8723,11 @@ void part_pause_engine_audio(bool paused) {
     for (const auto& item : items)
       if (item.voice) host_sfx_pause_loop(item.voice, paused);
   for (const auto &[part, rec] : records)
+    // The gear whine (#526) is a loop the engine audio keeps updating:
+    // stopped, it would start again while the game is paused.
     for (const int32_t voice : {rec.traffic_voice[0], rec.traffic_voice[1], rec.traffic_voice[2],
-                                rec.radio_voice, rec.slide_voice})
+                                rec.radio_voice, rec.slide_voice, rec.whine_voice,
+                                rec.whine_dec_voice})
       if (voice) host_sfx_pause_loop(voice, paused);
 }
 
