@@ -1012,3 +1012,10 @@ classes, `parts/scripts/enginepart/Radiator.class` and the cars' new radiator
 classes and meshes. The catalog lists them under ENGINE > RADIATORS. Every car pack has a stock and a
 performance radiator; without one the engine overheats. The HUD shows the
 coolant temperature. Details: [notes](../docs/vehicles/notes.md#radiators-and-coolant-temperature-553).
+
+## Flat test map (#564)
+
+Copy `maps/Addon_Maps/Flat_Test.rpk` and the `maps/Addon_Maps/Flat_Test`
+folder into the game: the track selector then offers **Flat Test**, a 2 km
+square of flat dry asphalt with a 10 m grid and nothing on it, for handling
+tests. `scripts/gen_flat_map.py` regenerates it.

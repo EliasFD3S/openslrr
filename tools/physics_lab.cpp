@@ -690,6 +690,111 @@ std::string power_oversteer(const std::string& csv) {
   return out;
 }
 
+// A gamepad slalom (#565): the stick thrown full left and right every
+// PAD_HALF seconds (0.6) at PAD_KPH (90), through the host's analog
+// steering: the lock window lerped by PAD_SENS (0.5, the default option)
+// towards what 1.2 g plus 8 degrees needs, at PAD_RATE rad/s (6). Max lock
+// 0.6 rad, wheelbase 2.6 m. Reports the largest rear slip angle and the
+// heading change; a spin is a rear past 45 degrees.
+std::string pad_slalom(const std::string& csv) {
+  Run run("pad_slalom");
+  const auto env = [](const char* name, double fallback) {
+    const char* v = std::getenv(name);
+    return v ? std::atof(v) : fallback;
+  };
+  const double kph = env("PAD_KPH", 90), sens = env("PAD_SENS", .5), rate = env("PAD_RATE", 6),
+               half = env("PAD_HALF", .6), lock = .6, wheelbase = 2.6;
+  reach(run, kph);
+  hold(run, kph, 2);
+  const double t0 = run.t;
+  double rear = 0, wheel = 0, peak_wheel = 0;
+  bool spun = false;
+  while (run.t < t0 + 6 * half) {
+    const double stick = std::fmod(run.t - t0, 2 * half) < half ? 1 : -1;
+    const double v = run.speed();
+    const double limit = std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .14;
+    const double window = std::lerp(lock, std::min(lock, limit), sens);
+    if (env("PAD_ASSIST", 1) > 0) {
+      // The host's pad_steering (#564): centred on the front axle's travel.
+      const auto& b = run.car.dynamics.body;
+      const Vec3 lv = b.orientation.inverse_rotate(b.velocity);
+      const Vec3 ls = b.orientation.inverse_rotate(b.omega());
+      const Vec3 front = lv + ls.cross(Vec3{0, 0, -.5 * wheelbase});
+      const double travel = -front.z > 1 ? std::clamp(-std::atan2(front.x, -front.z), -lock, lock) : 0;
+      const double centre = travel * std::clamp((v - 3) / 5, 0., 1.);
+      const double fade = std::clamp((v - 3) / 5, 0., 1.);
+      const double reach = std::lerp(std::min(lock, std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .12), env("PAD_SLIP", .13), fade);
+      const double target = std::clamp(centre + stick * std::min(lock, reach), -lock, lock);
+      const bool returning = std::abs(target - centre) < std::abs(wheel - centre);
+      const double n = v / 20;
+      const double r = returning ? 8. : std::max(2., 6. / (1 + n * n));
+      const double step = r * VehicleDynamics::timestep;
+      wheel += std::clamp(target - wheel, -step, step);
+    } else {
+      const double target = stick * window;
+      const double step = rate * VehicleDynamics::timestep;
+      wheel += std::clamp(target - wheel, -step, step);
+    }
+    peak_wheel = std::max(peak_wheel, std::abs(wheel));
+    Inputs in;
+    in.throttle = env("PAD_THROTTLE", .3);
+    in.steer = wheel;
+    run.step(in);
+    const auto& d = run.car.dynamics;
+    for (int i : {2, 3}) {
+      const Vec3 pv = d.body.point_velocity(d.state[i].patch);
+      const Vec3 fwd = d.body.orientation.rotate({0, 0, -1});
+      const Vec3 right = d.body.orientation.rotate({1, 0, 0});
+      rear = std::max(rear, std::abs(std::atan2(pv.dot(right), std::abs(pv.dot(fwd)))) * 57.29578);
+    }
+    spun = spun || rear > 45;
+  }
+  run.write_csv(csv, VehicleDynamics::frequency);
+  char out[240];
+  std::snprintf(out, sizeof out, "%.0f km/h sens %.2f rate %.1f: wheel %.1f deg, rear slip max %.1f deg%s, end %.0f km/h",
+                kph, sens, rate, peak_wheel * 57.29578, rear, spun ? " (SPUN)" : "", run.speed() * kKph);
+  return out;
+}
+
+// Steady-state balance (#564): a constant 2-degree wheel angle while the
+// speed creeps up from 40 km/h at 0.25 km/h per second, so the lateral
+// acceleration rises through the tyres' range. Prints, at each 0.1 g, the
+// mean front and rear slip angles: rear above front is oversteer.
+std::string balance(const std::string& csv) {
+  Run run("balance");
+  reach(run, 40);
+  double next = .1, kph = 40;
+  std::string out;
+  while (run.t < 400 && next < 1.3) {
+    kph += .25 * VehicleDynamics::timestep;
+    SpeedHold control{kph / kKph};
+    run.step(control(run.speed(), std::getenv("BAL_STEER") ? std::atof(std::getenv("BAL_STEER")) : .035));
+    const auto& d = run.car.dynamics;
+    const Vec3 fwd = d.body.orientation.rotate({0, 0, -1});
+    const Vec3 right = d.body.orientation.rotate({1, 0, 0});
+    double slip[4];
+    for (int i = 0; i < 4; ++i) {
+      const Vec3 pv = d.body.point_velocity(d.state[i].patch);
+      const Vec3 f = d.body.orientation.rotate(Vec3{0, 0, -1});
+      double heading = 0;
+      if (i < 2) heading = d.drive.wheels[i].steer;
+      slip[i] = (std::atan2(pv.dot(right), pv.dot(fwd)) + heading) * 57.29578;
+      (void)f;
+    }
+    const double lat = std::abs(run.samples.back().lateral_g);
+    if (lat >= next) {
+      char line[160];
+      std::snprintf(line, sizeof line, "%s%.1fg %.0fkm/h F %.1f/%.1f R %.1f/%.1f", out.empty() ? "" : " | ", next,
+                    run.speed() * kKph, slip[0], slip[1], slip[2], slip[3]);
+      out += line;
+      next += .1;
+    }
+    if (std::abs(slip[2]) > 30) { out += " | SPUN"; break; }
+  }
+  run.write_csv(csv, VehicleDynamics::frequency);
+  return out;
+}
+
 std::string burnout(const std::string& csv) {
   Run run("burnout");
   double spin = 0, moved = 0;
@@ -783,7 +888,7 @@ int main(int argc, char** argv) {
                                 {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze}, {"curb_chamfer", curb_chamfer}, {"curb_creep", curb_creep}, {"curb_creep_full", curb_creep_full},
                                 {"tyre_curve", tyre_curve},
                                 {"power_oversteer", power_oversteer}, {"fade", fade},
-                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}};
+                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}, {"pad_slalom", pad_slalom}, {"balance", balance}};
   for (const auto& s : scenarios) {
     if (only != "all" && only != s.name) continue;
     for (unsigned hz : rates) {

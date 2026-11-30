@@ -935,8 +935,9 @@ Each device id has a class (`host_input_device_kind`, `InputDevices.kind`):
 keyboard, mouse, pad (device 2 and SDL gamepads) or wheel (every other SDL
 peripheral: wheel base, pedals, shifter, button box). Filters are chosen per
 class, never per product: keys are digital and ramped by `steering_filter`,
-pad sticks keep their noise floor and dead zone, wheel axes are read as they
-are. `HostInput::drive_steer_kind` says which class steers in this frame.
+pad sticks keep their noise floor and dead zone and steer through
+`pad_steering` (#564: the wheels follow the front axle's travel, the stick
+sets the front slip angle), wheel axes are read as they are. `HostInput::drive_steer_kind` says which class steers in this frame.
 
 The rebind listener is `InputCapture` (`src/platform/host_input_capture.hpp`),
 fed every channel of every device each frame by `host_input_poll_keys`. It

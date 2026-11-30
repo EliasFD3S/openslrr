@@ -4022,12 +4022,67 @@ Object *part_field(Object *part, const char *name) {
 struct SteeringInput {
   float steer = 0;
   bool analog = false, handbrake = false, controls = false;
+  bool pad = false;  // a gamepad stick: the assisted path (#564)
 };
 SteeringInput steering_input(bool controls) {
   const auto &in = host_input();
   // A partly pulled lever counts: the slide correction would fight it.
-  return {in.drive_steer, in.drive_steer_analog, in.drive_handbrake > .05f, controls};
+  return {in.drive_steer, in.drive_steer_analog, in.drive_handbrake > .05f, controls,
+          in.drive_steer_kind == InputKind::Pad};
 }
+// Gamepad steering (#564), after the way pad-first driving games emulate a
+// force-feedback wheel. A stick is a few centimetres of travel: sent to the
+// wheels as is, a flick put 23 degrees on at 90 km/h within 0.1 s and the
+// rear let go (physics_lab pad slalom: 22 degrees of rear slip). Here:
+// - the centred stick lets the wheels align with the direction the front
+//   axle travels in, as the aligning torque turns a wheel the driver lets
+//   go of: in a slide they countersteer by themselves, and straight on they
+//   stay straight;
+// - the stick turns the wheels from there by up to what a 1.2 g turn needs
+//   plus 7 degrees of tyre slip, about the tyre's peak (full lock below
+//   about 25 km/h);
+// - the column follows at 8 rad/s back towards the travel direction and
+//   more slowly away from it as speed rises (6 rad/s at rest, 2.3 at
+//   90 km/h), so a flick builds the slip angle instead of snapping it on.
+// The handbrake keeps the assist: the wheels still follow the slide.
+void pad_steering(const SteeringGeometry &geometry, float steer, const physics::RigidBody &body,
+                  bool grounded, float wheelbase, float &steering_input, double dt) {
+  const float max_steer = std::max(.01f, geometry.max_steer);
+  const auto velocity = body.velocity;
+  const double speed = std::hypot(velocity.x, velocity.z);
+  const auto local_velocity = body.orientation.inverse_rotate(velocity);
+  const auto local_spin = body.orientation.inverse_rotate(body.omega());
+  const double length = wheelbase > 0 ? wheelbase : 2.6;
+  const physics::Vec3 front_axle{0, 0, -.5 * length};
+  const auto front = local_velocity + local_spin.cross(front_axle);
+  // Positive steer points towards local -X; forward is local -Z. Reversing
+  // or parked, the wheels have no travel to follow.
+  double travel = 0;
+  if (grounded && -front.z > 1)
+    travel = std::clamp(-std::atan2(front.x, -front.z), -double(max_steer), double(max_steer));
+  // Faded in from 3 to 8 m/s: at walking pace the travel direction wobbles.
+  const double centre = travel * std::clamp((speed - 3) / 5, 0., 1.);
+  // The stick sets the front tyres' slip angle against that travel, as a
+  // driver's hand balances the aligning torque: full stick is about the
+  // tyre's peak. Below 8 m/s it blends to the plain lock window (what a 1.2 g
+  // turn needs plus 7 degrees, full lock below about 25 km/h).
+  constexpr double grip = 1.2 * 9.81, slip_margin = .12, peak_slip = .13;
+  const double window =
+      speed > 1 ? std::min(double(max_steer), std::atan(length * grip / (speed * speed)) + slip_margin)
+                : double(max_steer);
+  const double reach = std::lerp(window, peak_slip, std::clamp((speed - 3) / 5, 0., 1.));
+  const double wheel = std::clamp(centre + steer * reach,
+                                  -double(max_steer), double(max_steer));
+  const float target = static_cast<float>(wheel / max_steer);
+  const float centre_n = static_cast<float>(centre / max_steer);
+  const bool returning = std::abs(target - centre_n) < std::abs(steering_input - centre_n);
+  const double normalized_speed = speed / 20;
+  const double rate =
+      returning ? 8. : std::max(2., 6. / (1 + normalized_speed * normalized_speed));
+  const float max_delta = static_cast<float>(rate * dt / max_steer);
+  steering_input += std::clamp(target - steering_input, -max_delta, max_delta);
+}
+
 // One host tick of the steering filter on explicit state (update_steering).
 void steering_filter(const SteeringGeometry &geometry, const SteeringInput &in,
                      const physics::RigidBody &body, bool grounded, float &steering_input,
@@ -4041,6 +4096,11 @@ void steering_filter(const SteeringGeometry &geometry, const SteeringInput &in,
   const float help = in.analog ? 0.f : geometry.help;
   float target = steer;
   const float wheelbase = geometry.ackermann > 0 ? geometry.ackermann : geometry.ackermann_length;
+  if (in.pad && in.analog) {
+    pad_steering(geometry, steer, body, grounded, wheelbase, steering_input, dt);
+    steering_correction = 0.f;
+    return;
+  }
   // An analog wheel or stick gets the same window, blended by the steering
   // speed sensitivity option (0: full lock at any speed).
   const float narrowing = in.analog ? geometry.speed_sensitivity : 1.f;
