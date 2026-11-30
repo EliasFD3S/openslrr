@@ -1476,7 +1476,9 @@ double chassis_steering_angle(const Record& rec) {
 // steer between host ticks without reading the record (#203).
 struct SteeringGeometry {
   float max_steer = 0, ackermann = 0, ackermann_length = 0, help = 0;
-  float speed_sensitivity = .5f;  // analog lock narrowing with speed, 0-1
+  float speed_sensitivity = .5f;  // wheel lock narrowing with speed, 0-1
+  float pad_countersteer = 1.f;   // gamepad: share of the travel followed, 0-1 (#564)
+  float pad_range = .122f;        // gamepad: front slip angle at full stick (rad)
   std::array<double, 4> factor{}, center_x{};
 };
 SteeringGeometry steering_geometry(const Record& rec) {
@@ -1486,6 +1488,8 @@ SteeringGeometry steering_geometry(const Record& rec) {
   out.ackermann_length = rec.config->ackermann_length;
   out.help = rec.steering_help;
   out.speed_sensitivity = std::clamp(host_input_tuning().steer_speed_sensitivity, 0, 100) / 100.f;
+  out.pad_countersteer = std::clamp(host_input_tuning().pad_countersteer, 0, 100) / 100.f;
+  out.pad_range = std::clamp(host_input_tuning().pad_range, 4, 12) * .0174533f;
   for (size_t corner = 0; corner < 4; ++corner) {
     const auto& wheel = rec.wheels[corner];
     out.factor[corner] = wheel.steer_set ? wheel.steer
@@ -4061,12 +4065,17 @@ void pad_steering(const SteeringGeometry &geometry, float steer, const physics::
   if (grounded && -front.z > 1)
     travel = std::clamp(-std::atan2(front.x, -front.z), -double(max_steer), double(max_steer));
   // Faded in from 3 to 8 m/s: at walking pace the travel direction wobbles.
-  const double centre = travel * std::clamp((speed - 3) / 5, 0., 1.);
+  // PAD COUNTERSTEER (option 36) scales it: at 0 the stick steers from
+  // straight ahead.
+  const double centre =
+      travel * std::clamp((speed - 3) / 5, 0., 1.) * double(geometry.pad_countersteer);
   // The stick sets the front tyres' slip angle against that travel, as a
   // driver's hand balances the aligning torque: full stick is about the
-  // tyre's peak. Below 8 m/s it blends to the plain lock window (what a 1.2 g
-  // turn needs plus 7 degrees, full lock below about 25 km/h).
-  constexpr double grip = 1.2 * 9.81, slip_margin = .12, peak_slip = .13;
+  // tyre's peak (PAD STEERING RANGE, option 37, 7 degrees by default). Below
+  // 8 m/s it blends to the plain lock window (what a 1.2 g turn needs plus 7
+  // degrees, full lock below about 25 km/h).
+  constexpr double grip = 1.2 * 9.81, slip_margin = .12;
+  const double peak_slip = geometry.pad_range;
   const double window =
       speed > 1 ? std::min(double(max_steer), std::atan(length * grip / (speed * speed)) + slip_margin)
                 : double(max_steer);

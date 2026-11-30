@@ -1019,3 +1019,16 @@ Copy `maps/Addon_Maps/Flat_Test.rpk` and the `maps/Addon_Maps/Flat_Test`
 folder into the game: the track selector then offers **Flat Test**, a 2 km
 square of flat dry asphalt with a 10 m grid and nothing on it, for handling
 tests. `scripts/gen_flat_map.py` regenerates it.
+
+## Gamepad steering assist (#564)
+
+Copy the patched `sl/Scripts/game/OptionsDialog.class` and `OsdxOptions.class`.
+A gamepad stick now steers like a force-feedback wheel: with the stick
+centred the front wheels follow the car's slide (it catches itself), and the
+stick asks the front tyres for up to their best grip. **Options > Controls >
+Response** gains **PAD COUNTERSTEER** (0-100 %, how much the wheels follow
+the slide; 0 is the raw stick) and **PAD STEERING RANGE** (4-12 degrees of
+front tyre slip at full stick). STEERING HELP (keyboard and wheel) and
+STEERING SPEED SENS. (wheel) no longer affect the pad. Anti-roll bars now
+move load between the tyres, so cars with a stiff front bar understeer as
+they should.

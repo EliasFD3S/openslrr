@@ -410,7 +410,11 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 			sl.printValue( "%.0f", 20.0 );
 			deadSlider[i] = sl;
 		}
-		sl = m.addItem( "STEERING SPEED SENS.", OptionsDialog.CMD_STEER_SPEED, OptionsDialog.getRendererOption(21), 0.0, 100.0, 21, "How much a wheel or stick's full lock narrows with speed (percent). 0 keeps full lock at any speed." );
+		sl = m.addItem( "STEERING SPEED SENS.", OptionsDialog.CMD_STEER_SPEED, OptionsDialog.getRendererOption(21), 0.0, 100.0, 21, "Steering wheel and keyboard: how much the full lock narrows with speed (percent). 0 keeps full lock at any speed. A gamepad uses its own assist below." );
+		sl.printValue( "%.0f" );
+		sl = m.addItem( "PAD COUNTERSTEER", OptionsDialog.CMD_PAD_COUNTERSTEER, OptionsDialog.getRendererOption(36), 0.0, 100.0, 21, "Gamepad: how far the wheels follow the car's slide with the stick centred, as a force feedback wheel does (percent). 100 catches a slide by itself, 0 is the raw stick." );
+		sl.printValue( "%.0f" );
+		sl = m.addItem( "PAD STEERING RANGE", OptionsDialog.CMD_PAD_RANGE, OptionsDialog.getRendererOption(37), 4.0, 12.0, 9, "Gamepad: how hard the front tyres work at full stick (degrees of slip). Around 7 is their best grip; more turns in harder but scrubs." );
 		sl.printValue( "%.0f" );
 	}
 
@@ -1264,7 +1268,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		Slider sl;
 		sl = m.addItem( "DIFFICULTY", OptionsDialog.CMD_DIFFICULTY, Config.deformation, 0.5, 1.5, 0, "Damage and deformation (percent of the original)." );
 		sl.printValue( "%.0f", 100.0 );
-		sl = m.addItem( "STEERING HELP", OptionsDialog.CMD_STEERHELP, Config.player_steeringhelp, "Steering assistance (percent)." );
+		sl = m.addItem( "STEERING HELP", OptionsDialog.CMD_STEERHELP, Config.player_steeringhelp, "Keyboard and steering wheel assistance (percent): keys turn less as speed rises, and the wheels lean towards a slide. A gamepad uses PAD COUNTERSTEER in Controls instead." );
 		sl.printValue( "%.0f", 100.0 );
 		sl = m.addItem( "ABS", OptionsDialog.CMD_ABS_SLIDER, Config.player_abs, "Anti-lock brakes. 0 is off; 100 keeps the wheels nearest their best grip, lower settings let them slip further before the brakes are released." );
 		sl.printValue( "%.0f", 100.0 );

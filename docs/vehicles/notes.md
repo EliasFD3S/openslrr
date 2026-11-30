@@ -4474,7 +4474,14 @@ force-feedback wheel:
 - the wheels return towards the travel direction at 8 rad/s and move away
   from it at 6 rad/s at rest, 2.3 at 90 km/h.
 Wheels and keyboards keep their paths; the steering help and speed
-sensitivity options do not apply to the pad.
+sensitivity options do not apply to the pad. Two options in Options >
+Controls > Response set the assist (host options 36 and 37, saved with the
+others): PAD COUNTERSTEER (0-100 %, default 100: the share of the front
+axle's travel the wheels follow; 0 is the raw stick inside the plain window)
+and PAD STEERING RANGE (4-12 degrees of front slip at full stick, default
+7). STEERING HELP still shapes the keyboard (the curvature limit) and, for
+keys and wheels, the slide correction; STEERING SPEED SENS. now narrows only
+a steering wheel's lock. Their descriptions say so.
 
 physics_lab `pad_slalom` (env PAD_ASSIST, PAD_SENS, PAD_RATE, PAD_HALF,
 PAD_KPH, PAD_SLIP, PAD_THROTTLE) and `balance` (a steady circle with the

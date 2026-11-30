@@ -90,6 +90,9 @@ const HostOption kOptions[] = {
     SLRR_AUDIO_BOOL(24, "audio_reverb", reverb),
     // Controls (#383) and force feedback (#395, #399, #405).
     SLRR_INPUT_INT(21, steer_speed_sensitivity, 0, 100),
+    // Gamepad steering assist (#564).
+    SLRR_INPUT_INT(36, pad_countersteer, 0, 100),
+    SLRR_INPUT_INT(37, pad_range, 4, 12),
     HostOption{25, "input", "ffb_invert", 0, 1, true,
                +[] { return int(host_input_tuning().ffb_invert); },
                +[](int v) { host_input_tuning().ffb_invert = v != 0; }, {}},
