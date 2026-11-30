@@ -965,12 +965,9 @@ public class Catalog extends GameType implements GameState
 
 		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
 		
-		m= osd.createMenu( Menu_Left, -0.98, -0.6, 0.133 );
-		// OpenSLRR #545: Reborn's FACTORY pages (empty here) are left out.
-		m.addItem( "OTHERS", CMD_MAIN3_8 );
-		m.addItem( "RUNNING GEAR KITS", CMD_MAIN3_9 );
-
-		m= osd.createMenu( Menu_Right, 0.98, -0.6, 0.133 );
+		// OpenSLRR #545: Reborn's FACTORY pages (empty here) are left out; OTHERS
+		// and the kits go under the tyres, the items a little closer to fit.
+		m= osd.createMenu( Menu_Right, 0.98, -0.6, 0.115 );
 		m.addItem( "SUSPENSIONS", CMD_MAIN3_1 );
 		m.addItem( "SHOCK ABSORBERS", CMD_MAIN3_2 );
 		m.addItem( "SPRINGS", CMD_MAIN3_3 );
@@ -980,6 +977,9 @@ public class Catalog extends GameType implements GameState
 		m.addSeparator();
 		m.addItem( "RIMS", CMD_MAIN3_5 );
 		m.addItem( "TYRES", CMD_MAIN3_6 );
+		m.addSeparator();
+		m.addItem( "OTHERS", CMD_MAIN3_8 );
+		m.addItem( "RUNNING GEAR KITS", CMD_MAIN3_9 );
 
 		osd.createButton( bek, 0.08, -0.92, CMD_FRONTPAGE, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
