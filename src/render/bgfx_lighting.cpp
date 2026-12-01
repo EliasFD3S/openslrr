@@ -720,6 +720,8 @@ void LibBgfxBackend::draw_particles(const float* view, const float* projection,
       const uint32_t rgba = channel(0) | channel(1) << 8 | channel(2) << 16 |
                             static_cast<uint32_t>(std::lround(alpha * 255.f)) << 24;
       const bool debris = config.type == 1;
+      // A sprite atlas (#568): one tile per particle, picked by its seed.
+      const int tiles = debris ? config.atlas_cols * config.atlas_rows : 0;
       const float cx = p.position[0], cy = p.position[1], cz = -p.position[2];
       const auto& n_ground = p.ground_normal;
       // A scripted effect has no ground plane (zero normal): nothing to fade into.
@@ -754,6 +756,13 @@ void LibBgfxBackend::draw_particles(const float* view, const float* projection,
         v.v2 = p.seed;
         v.u3 = height;
         v.v3 = debris ? 1.f : 0.f;
+        if (tiles > 0) {
+          // fs_particle.sc mode 8: v2 the tile, u3 the grid (cols + rows / 16).
+          const int tile = std::min(tiles - 1, static_cast<int>(p.seed * static_cast<float>(tiles)));
+          v.v2 = static_cast<float>(tile) + .5f;
+          v.u3 = static_cast<float>(config.atlas_cols) + static_cast<float>(config.atlas_rows) / 16.f;
+          v.v3 = 8.f;
+        }
         v.rgba = rgba;
         out[j * 4 + k] = v;
       }

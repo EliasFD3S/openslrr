@@ -59,6 +59,15 @@ struct ParticleCloudConfig {
   bool flame = false;
   float bounce_friction = 0.f, bounce_resilience = .35f;
   std::string texture;  // resolved by the caller (RPK `texture`)
+  // OpenSLRR cfg keys (#568). `atlas <alias> [<cols> <rows>]`: a type 1
+  // cloud's sprites come from the particles.rpk texture of that alias, a
+  // grid of tiles (4 x 4 by default), one picked per particle
+  // (fs_particle.sc mode 8); the caller resolves it into `texture`.
+  // `companion <alias>`: the particles.rpk cloud of that alias is thrown
+  // with this one (sand's grains with its dust); the caller resolves it.
+  std::string atlas, companion;
+  int atlas_cols = 0, atlas_rows = 0;  // 0: no atlas
+  uint16_t companion_cloud = 0xffff;
 };
 
 ParticleCloudConfig parse_particle_cloud(std::string_view text);

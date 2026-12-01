@@ -1035,3 +1035,13 @@ front tyre slip at full stick). STEERING HELP (keyboard and wheel) and
 STEERING SPEED SENS. (wheel) no longer affect the pad. Anti-roll bars now
 move load between the tyres, so cars with a stiff front bar understeer as
 they should.
+
+## Detailed tyre debris (#568)
+
+Copy `particles.rpk` and the `particles` folder: grass, gravel, sand and snow
+throw detailed debris (grass clippings, turf clods, stones, sand grains,
+snow clumps) from four sprite atlases in `particles/textures/particle_clouds`,
+named by the patched particles.rpk (0x34-0x3A) and picked by the patched
+`grass.cfg`, `pebbles.cfg` and `sand.cfg` and the new `sand_grains.cfg`,
+`snow.cfg` and `snow_clumps.cfg`. `scripts/build_debris_atlases.py` draws
+the atlases.
