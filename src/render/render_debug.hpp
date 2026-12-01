@@ -47,7 +47,10 @@ struct RenderDebugOverrides {
   // draw into an RGBA16F target that the present pass copies to the window
   // before the OSD. Off draws straight to the backbuffer, as before.
   bool hdr_scene_target = true;
-  bool tonemap = false;            // ACES in the present pass (off: plain copy)
+  // Present tonemap (#600): 0 none, 1 ACES, 2 shoulder (identity below the
+  // knee, hue-preserving roll-off above). ACES shifted the stock art.
+  int tonemap = 2;
+  float tonemap_knee = .9f;
   float exposure = 1.f;            // multiplies the scene before the tonemap
   // Bloom (#599): the pass switch on top of the saved option, and its tuning.
   bool bloom = true;

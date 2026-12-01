@@ -1738,8 +1738,9 @@ void LibBgfxBackend::present_scene() {
   const bool bloom = update_bloom();
   const float intensity = bloom ? std::max(overrides.bloom_strength, 0.f) *
       std::clamp(host_enhanced_graphics().bloom_intensity, 0, 200) * .01f : 0.f;
-  const float params[4] = {std::clamp(overrides.exposure, .01f, 16.f), overrides.tonemap ? 1.f : 0.f,
-                           intensity, 0.f};
+  const float params[4] = {std::clamp(overrides.exposure, .01f, 16.f),
+                           float(std::clamp(overrides.tonemap, 0, 2)), intensity,
+                           std::clamp(overrides.tonemap_knee, .5f, .99f)};
   enc()->setUniform(u_present_params_, params);
   enc()->setTexture(0, s_scene_color_, scene_color_,
                    BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT |

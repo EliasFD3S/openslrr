@@ -309,3 +309,25 @@ written here.
   "Emissive gain (HDR)", shared with lit lamp glass) with the scene target,
   1 without. Without a tonemap a mid-tone sign colour above 1 clamps paler;
   the tonemap of step 3 is meant to bring it back.
+
+## Tonemapping (#600)
+
+ACES (`fs_present.sc`, ported in #598) looked badly calibrated in game: it
+shifts contrast and colour of art authored for a clamped gamma display.
+
+- `shaders/fs_present.sc:shoulder` is the default (`render_debug().tonemap`
+  2; debug Passes "Tonemap": None / ACES / Shoulder, "Shoulder knee" 0.9):
+  identity up to the knee, then the brightest channel rolls off as
+  `knee + (1 - knee) * (1 - exp(-(peak - knee) / (1 - knee)))`, C1 at the
+  knee, and the colour is scaled by mapped / peak, so an overbright red
+  sign stays red instead of clipping pale. A value of 1 maps to 0.963.
+- Tsukuba noon capture against no bloom and no tonemap: the only change is
+  about 7 % of the pixels above the knee (sky, whites) a little darker
+  (mean -1.2 levels), not visible side by side; 21:00 unchanged (no lit
+  lamp in view).
+- The under-world UI (`kOsdUnder`) is in the scene target too, so its
+  whites above the knee are tonemapped the same way.
+- Linear lighting is not done: texture x light products survive a linear
+  round trip unchanged; only sums of lights (ambient + sun + lamps) and
+  blending change, and the map and garage light colours were tuned in gamma,
+  so a linear path would darken mid-tones until those are re-tuned.

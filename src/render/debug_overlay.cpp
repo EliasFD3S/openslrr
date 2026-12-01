@@ -399,8 +399,8 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Ambient occlusion pass", &o.ambient_occlusion);
   ImGui::Checkbox("Soft particles depth", &o.soft_particles);
   ImGui::Checkbox("HDR scene target (RGBA16F, present pass)", &o.hdr_scene_target);
-  ImGui::SameLine();
-  ImGui::Checkbox("Tonemap (ACES)", &o.tonemap);
+  ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0");
+  ImGui::SliderFloat("Shoulder knee", &o.tonemap_knee, .5f, .99f, "%.2f");
   ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
   ImGui::Checkbox("Bloom", &o.bloom);
   ImGui::SliderFloat("Bloom threshold", &o.bloom_threshold, 0.f, 4.f, "%.2f");

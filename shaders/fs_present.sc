@@ -5,9 +5,11 @@ $input v_texcoord0
 // Present pass (#598): copies the RGBA16F scene target to the window before
 // the OSD. Ported from LootDelivery/OpenSLR (openslrr/shaders/fs_present.sc,
 // MIT), which tonemaps its linear scene with exposure and ACES.
-// This renderer still lights in gamma space, so the default is a plain copy
-// (exposure 1, no tonemap) and the image matches the direct backbuffer path.
-// x: exposure, y: 1 = ACES tonemap, z: bloom intensity (#599, 0 = none).
+// This renderer still lights in gamma space. The default tonemap is the
+// shoulder below (#600): below its knee the image matches the direct
+// backbuffer path; only HDR values above 1 (emitters, sun, bloom) roll off.
+// x: exposure, y: tonemap (0 none, 1 ACES, 2 shoulder, #600), z: bloom
+// intensity (#599, 0 = none), w: shoulder knee.
 uniform vec4 u_presentParams;
 
 SAMPLER2D(s_sceneColor, 0);
@@ -24,6 +26,20 @@ vec3 aces(vec3 x)
 	return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// Shoulder (#600): identity up to the knee, then everything above rolls off
+// smoothly towards 1 (C1 at the knee). It scales the colour by its brightest
+// channel, so an overbright red sign stays red instead of clipping pale.
+// The game's art was authored for a clamped gamma display, so content
+// below the knee keeps its look; ACES shifted its contrast and colour.
+vec3 shoulder(vec3 c, float knee)
+{
+	float peak = max(c.r, max(c.g, c.b));
+	if (peak <= knee) return c;
+	float range = max(1.0 - knee, 1e-4);
+	float mapped = knee + range * (1.0 - exp(-(peak - knee) / range));
+	return c * (mapped / peak);
+}
+
 void main()
 {
 	vec3 color = texture2D(s_sceneColor, v_texcoord0).rgb;
@@ -31,7 +47,8 @@ void main()
 	if (u_presentParams.z > 0.0)
 		color += texture2DLod(s_bloom, v_texcoord0, 0.0).rgb * u_presentParams.z;
 	color *= u_presentParams.x;
-	if (u_presentParams.y > 0.5) color = aces(color);
+	if (u_presentParams.y > 1.5) color = shoulder(color, u_presentParams.w);
+	else if (u_presentParams.y > 0.5) color = aces(color);
 	// The window alpha is used by the desktop compositor: keep it opaque.
 	gl_FragColor = vec4(color, 1.0);
 }
