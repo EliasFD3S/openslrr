@@ -856,3 +856,32 @@ dynamic reflections off changed nothing.
 - Validation: `scene_shadow_gpu` passes (29) with unchanged colour sums
   (vehicle lit 534); a Tsukuba 20:12 capture from the same view loses the
   trunk patch and the white mirrors.
+
+## Street lamps fade in and out (#608)
+
+Reported by Elias: at night street lamps switched on and off abruptly while
+driving or turning the camera.
+
+- Cause: `update_scenery_lights` kept the nearest lamps in the view up to the
+  budget every frame; `scenery_lights_select` only fades them in space near
+  the distance cut, and that cut is recomputed each frame from the frustum
+  and the count. When it jumped, the lamps beyond it changed at once. The
+  lamp shadow slots already had priority, hysteresis and a 0.8 s fade.
+- Fix: `LibBgfxBackend::lamp_fades_` keeps, per `LampLight::source`, the last
+  lamp, its displayed intensity, its target and its peak. The displayed
+  intensity moves to the target by peak * dt / `render_debug().lamp_fade`
+  (0.8 s, debug Passes "Street lamp fade (s)"; 0 switches at once). A lamp
+  that left the selection keeps fading out; the selection takes three
+  quarters of the budget so those lamps have room (picks first, nearest
+  first, then fading lamps, brightest first). The first lit frame after a
+  map load, nightfall or the option turning on starts at full.
+- `scenery_lights_generation()` (`src/resources/script_lights.cpp`) changes
+  when a parent's list is attached or removed; the fades reset then, since a
+  freed SceneryLight address could be reused by a new lamp. Forgetting a
+  GameRef without lamps does not change it.
+- dt is real time, or `lamp_shadow_dt_override_` when a test sets it, as for
+  the lamp shadow fade.
+- Validation: Release build; `scene_shadow_gpu` passes (29); `scenery_lights`
+  5 passed, 1 failed (test 3, a light resource count on the patched game
+  folder; same on main); Valo City 22:00 bench drive of 15 s ran to the end.
+  The visual fade is for Elias to check in game.

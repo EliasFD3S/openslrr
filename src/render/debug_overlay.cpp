@@ -452,6 +452,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Street lamp lighting", &o.lamp_lighting);
   ImGui::Checkbox("Car lights (headlight beams, brake lights)", &o.car_lights);
   ImGui::Checkbox("Street lamp shadows", &o.lamp_shadows);
+  ImGui::SliderFloat("Street lamp fade (s)", &o.lamp_fade, 0.f, 3.f, "%.2f");
   ImGui::Checkbox("Car lamp shadow tiles", &o.car_lamp_tiles);
   ImGui::Checkbox("Lamp shadow reference path (slow)", &o.lamp_shadow_reference);
   ImGui::Checkbox("Reflections", &o.reflections);

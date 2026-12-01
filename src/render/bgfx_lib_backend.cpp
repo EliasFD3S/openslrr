@@ -1657,9 +1657,18 @@ void LibBgfxBackend::update_scenery_lights() {
     // shadow beside the sun's.
     const float night = scene_instances_sun_state().night;
     const uint32_t groups = night > kLampNightMin ? kLightGroupCity : 0u;
+    // Real time, so the fade does not depend on the frame rate.
+    const double now = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Tests fix the step with the lamp shadows' override, as for their fade.
+    const float dt = lamp_shadow_dt_override_ >= 0.f ? lamp_shadow_dt_override_
+        : lamp_fade_clock_ < 0.0 ? 0.f : float(std::clamp(now - lamp_fade_clock_, 0.0, .1));
+    lamp_fade_clock_ = now;
     if (!groups || !scenery_lights_count() || !render_debug().lamp_lighting ||
-        !host_enhanced_graphics().street_lamps)
+        !host_enhanced_graphics().street_lamps) {
+      lamp_fades_.clear();
       return;
+    }
     // cull_eye_ is script space (sync_instances); the lights are render space,
     // like the frustum planes of the culled view.
     const std::array<float, 3> eye{cull_eye_[0], cull_eye_[1], -cull_eye_[2]};
@@ -1671,10 +1680,26 @@ void LibBgfxBackend::update_scenery_lights() {
         int(car_lamp_count_));
     const float distance = overrides.lamp_distance > 0.f
         ? std::min(overrides.lamp_distance, 2000.f) : kSceneryLightMaxDistance;
-    const auto picks = scenery_lights_select(eye, size_t(budget), groups,
+    // #608: a quarter of the budget stays free for lamps still fading out.
+    const float fade_seconds = std::max(overrides.lamp_fade, 0.f);
+    const size_t pick_budget = fade_seconds > 0.f && budget > 4
+        ? size_t(budget - budget / 4) : size_t(budget);
+    const auto picks = scenery_lights_select(eye, pick_budget, groups,
         [](void* parent, float* matrix) {
           return scene_instances_render_matrix(parent, matrix);
         }, &frustum, distance);
+    // A new registry generation (lists attached or removed) invalidates the
+    // SceneryLight addresses the fades are keyed on.
+    if (lamp_fade_generation_ != scenery_lights_generation()) {
+      lamp_fades_.clear();
+      lamp_fade_generation_ = scenery_lights_generation();
+    }
+    // The first lit frame (map load, nightfall, option on) starts at full:
+    // only changes of the lit set fade.
+    const bool first = lamp_fades_.empty();
+    for (auto& entry : lamp_fades_) entry.second.target = 0.f;
+    std::vector<const void*> order;  // the picks' nearest-first order
+    order.reserve(picks.size());
     for (const auto& pick : picks) {
       LampLight lamp;
       lamp.position = pick.position;
@@ -1683,8 +1708,39 @@ void LibBgfxBackend::update_scenery_lights() {
       lamp.intensity = pick.intensity * night;
       lamp.range = pick.range;
       lamp.source = pick.source;
-      if (lamp.valid()) scenery_lamps_.push_back(lamp);
+      if (!lamp.valid() || !lamp.source) continue;
+      auto& fade = lamp_fades_[lamp.source];
+      fade.lamp = lamp;
+      fade.target = lamp.intensity;
+      fade.peak = std::max(fade.peak, fade.target);
+      if (fade_seconds <= 0.f || first) fade.shown = fade.target;
+      order.push_back(lamp.source);
     }
+    // Move each displayed intensity towards its target: a full swing (the
+    // lamp's peak) takes fade_seconds.
+    for (auto it = lamp_fades_.begin(); it != lamp_fades_.end();) {
+      auto& fade = it->second;
+      const float step = fade_seconds > 0.f ? std::max(fade.peak, 1e-4f) * dt / fade_seconds
+                                            : std::numeric_limits<float>::max();
+      fade.shown = fade.shown < fade.target ? std::min(fade.target, fade.shown + step)
+                                            : std::max(fade.target, fade.shown - step);
+      if (fade.target <= 0.f && fade.shown <= 0.f) it = lamp_fades_.erase(it);
+      else ++it;
+    }
+    // The picks first, nearest first; then the lamps fading out, brightest first.
+    const auto push = [&](const LampFade& fade) {
+      if (scenery_lamps_.size() >= size_t(budget) || !(fade.shown > 0.f)) return;
+      LampLight lamp = fade.lamp;
+      lamp.intensity = fade.shown;
+      scenery_lamps_.push_back(lamp);
+    };
+    for (const void* source : order) push(lamp_fades_.at(source));
+    std::vector<const LampFade*> leaving;
+    for (const auto& entry : lamp_fades_)
+      if (entry.second.target <= 0.f) leaving.push_back(&entry.second);
+    std::sort(leaving.begin(), leaving.end(),
+              [](const LampFade* a, const LampFade* b) { return a->shown > b->shown; });
+    for (const auto* fade : leaving) push(*fade);
 }
 
 bgfx::TextureFormat::Enum LibBgfxBackend::hdr_format(uint64_t msaa) const {
