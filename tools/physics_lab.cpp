@@ -11,6 +11,7 @@
 // (Baiern-like geometry, sport 205 tyres, 235 N m engine).
 #include "slrr/tire_model.hpp"
 #include "slrr/vehicle_dynamics.hpp"
+#include "slrr/ror_soft_body.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -795,6 +796,111 @@ std::string balance(const std::string& csv) {
   return out;
 }
 
+// The SLRR_rev soft-body solver (#571, ror_soft_body.cpp): a 7 x 9 panel
+// of two layers 8 cm apart over 1.2 x 1.6 m, 15 kg, beams as SLRR_rev's
+// DeformablePanel builds them (in-layer neighbours and 2-node flex beams at
+// 0.3 stiffness, the layers linked over 3 x 3), three mounts. Its middle is
+// hit at ROR_HIT m/s (8), then 2 s at 240 Hz with the Rigs of Rods path (ROR=1, the
+// default) or the XPBD path (ROR=0, 12 iterations). Reports the dent, the
+// mean plastic strain, the sub-steps and whether the mounts held.
+std::string ror_panel(const std::string&) {
+  const bool use_ror = !std::getenv("ROR") || std::atoi(std::getenv("ROR")) != 0;
+  constexpr int nx = 7, nz = 9;
+  const double sx = 1.2, sz = 1.6, thick = .08, stiffness = 400000, yield = .008;
+  auto id = [&](int layer, int i, int k) { return layer * nx * nz + k * nx + i; };
+  std::vector<std::array<double, 3>> pos;
+  for (int layer = 0; layer < 2; ++layer)
+    for (int k = 0; k < nz; ++k)
+      for (int i = 0; i < nx; ++i)
+        pos.push_back({sx * i / (nx - 1) - sx / 2, 1.0 + (layer ? thick / 2 : -thick / 2), sz * k / (nz - 1) - sz / 2});
+  std::vector<std::array<double, 3>> beams;  // a, b, stiffness scale
+  auto add = [&](int a, int b, double scale) {
+    for (const auto& e : beams)
+      if ((int(e[0]) == a && int(e[1]) == b) || (int(e[0]) == b && int(e[1]) == a)) return;
+    beams.push_back({double(a), double(b), scale});
+  };
+  const int offsets[6][2] = {{1, 0}, {0, 1}, {1, 1}, {-1, 1}, {2, 0}, {0, 2}};
+  for (int layer = 0; layer < 2; ++layer)
+    for (int k = 0; k < nz; ++k)
+      for (int i = 0; i < nx; ++i)
+        for (const auto& o : offsets) {
+          const int i2 = i + o[0], k2 = k + o[1];
+          if (i2 < 0 || i2 >= nx || k2 >= nz) continue;
+          add(id(layer, i, k), id(layer, i2, k2), (o[0] == 2 || o[1] == 2) ? .3 : 1.0);
+        }
+  for (int k = 0; k < nz; ++k)
+    for (int i = 0; i < nx; ++i)
+      for (int dk = -1; dk <= 1; ++dk)
+        for (int di = -1; di <= 1; ++di) {
+          const int i2 = i + di, k2 = k + dk;
+          if (i2 < 0 || i2 >= nx || k2 < 0 || k2 >= nz) continue;
+          add(id(0, i, k), id(1, i2, k2), 1.0);
+        }
+  RorSoftBody body;
+  const int n = int(pos.size());
+  if (!body.configure(n, int(beams.size()), 3, 15.0)) return "configure failed";
+  for (int j = 0; j < n; ++j)
+    for (int a = 0; a < 3; ++a) body.positions[j * 3 + a] = body.rest[j * 3 + a] = pos[j][a];
+  for (size_t b = 0; b < beams.size(); ++b) {
+    const auto& p = pos[int(beams[b][0])];
+    const auto& q = pos[int(beams[b][1])];
+    const double length = std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) +
+                                    (p[2] - q[2]) * (p[2] - q[2]));
+    double* r = body.beam_data.data() + b * RorSoftBody::kBeamStride;
+    r[0] = beams[b][0];
+    r[1] = beams[b][1];
+    r[2] = r[3] = length;
+    r[4] = 0;
+    r[5] = stiffness * beams[b][2];
+  }
+  // Mounts: both layers at the two side edges' middles and the front edge.
+  const int mount_nodes[3][2] = {{id(0, 0, nz / 2), id(1, 0, nz / 2)},
+                                 {id(0, nx - 1, nz / 2), id(1, nx - 1, nz / 2)},
+                                 {id(0, nx / 2, 0), id(1, nx / 2, 0)}};
+  for (int m = 0; m < 3; ++m) {
+    double* r = body.mount_data.data() + m * body.mount_stride();
+    r[3] = 2;
+    r[4] = mount_nodes[m][0];
+    r[5] = mount_nodes[m][1];
+  }
+  for (int j = 0; j < n; ++j) body.ground[j] = 0;
+  // The hit: the middle nodes pushed down at ROR_HIT m/s (8), fading over 0.3 m.
+  const double hit = std::getenv("ROR_HIT") ? std::atof(std::getenv("ROR_HIT")) : 8.0;
+  for (int j = 0; j < n; ++j) {
+    const double d = std::hypot(pos[j][0], pos[j][2]);
+    if (d < .3) body.velocities[j * 3 + 1] = -hit * (1 - d / .3);
+  }
+  const double dt = 1.0 / 240;
+  int substeps = 0;
+  bool ok = true, released = false;
+  for (int step = 0; step < 480 && ok; ++step) {
+    if (use_ror) {
+      const int s = body.advance_ror(dt, 9.81, true, yield, 5000);
+      ok = s > 0;
+      substeps = std::max(substeps, s);
+    } else {
+      body.predict(dt, 9.81, true);
+      for (int it = 0; it < 12; ++it) body.solve(dt);
+      released = body.release_mounts(dt, 5000) || released;
+      ok = body.finish(dt, yield);
+    }
+  }
+  for (int m = 0; m < 3; ++m) released = released || body.mount_data[m * body.mount_stride()] != 0;
+  const int centre = id(1, nx / 2, nz / 2);
+  const double dent = 1.0 + thick / 2 - body.positions[centre * 3 + 1];
+  double strain = 0;
+  for (int b = 0; b < body.beams(); ++b) {
+    const double* r = body.beam_data.data() + b * RorSoftBody::kBeamStride;
+    strain += std::abs(r[3] - r[2]) / r[2];
+  }
+  char out[200];
+  std::snprintf(out, sizeof out, "%s: %d nodes %d beams, dent %.1f mm, mean plastic strain %.2f %%, %s%s%s",
+                use_ror ? "RoR" : "XPBD", n, body.beams(), dent * 1000, strain / body.beams() * 100,
+                use_ror ? ("substeps " + std::to_string(substeps) + ", ").c_str() : "",
+                released ? "mounts broke" : "mounts held", ok ? "" : " (NON-FINITE)");
+  return out;
+}
+
 std::string burnout(const std::string& csv) {
   Run run("burnout");
   double spin = 0, moved = 0;
@@ -888,7 +994,7 @@ int main(int argc, char** argv) {
                                 {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze}, {"curb_chamfer", curb_chamfer}, {"curb_creep", curb_creep}, {"curb_creep_full", curb_creep_full},
                                 {"tyre_curve", tyre_curve},
                                 {"power_oversteer", power_oversteer}, {"fade", fade},
-                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}, {"pad_slalom", pad_slalom}, {"balance", balance}};
+                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}, {"pad_slalom", pad_slalom}, {"balance", balance}, {"ror_panel", ror_panel}};
   for (const auto& s : scenarios) {
     if (only != "all" && only != s.name) continue;
     for (unsigned hz : rates) {
