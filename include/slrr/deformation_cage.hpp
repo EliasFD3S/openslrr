@@ -1,5 +1,6 @@
 #pragma once
 
+#include "slrr/ror_soft_body.hpp"
 #include "slrr/vehicle_dynamics.hpp"
 #include <array>
 #include <memory>
@@ -37,6 +38,10 @@ public:
   // Returns whether a cage step ran.
   bool advance(unsigned steps, const GroundContact& ground = {});
   static constexpr unsigned kRate = 120;
+  // The solver (#580): Rigs of Rods beams (RorSoftBody::advance_ror, as
+  // SLRR_rev's panels) by default; SLRR_CAGE_XPBD=1 keeps the former XPBD
+  // projection.
+  static bool use_ror();
   Vec3 displacement(Vec3 point) const;
   Matrix carry_frame(const Matrix& original) const;
   bool active() const { return active_; }
@@ -53,6 +58,7 @@ private:
     Vec3 rest, position, velocity, previous, lambda;
     bool fixed = false;
     Vec3 floor_point, floor_normal;
+    int mount = -1;  // which mount group holds it (RoR mounts, at most 4)
   };
   struct Beam { int a, b; double original, rest, compliance, lambda = 0; };
   Vec3 minimum_, extent_;
@@ -76,6 +82,10 @@ private:
   void keep_out_of_obstacles();
   void yield_beams();
   double step(const GroundContact& ground);
+  double step_ror(const GroundContact& ground);
+  RorSoftBody ror_;
+  bool ror_ready_ = false;
+  void ror_configure();
 };
 
 }  // namespace slrr::physics

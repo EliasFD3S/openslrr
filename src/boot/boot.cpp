@@ -696,6 +696,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         // the velocity); nobody drives, so the throttle stays shut.
         static Object* crash_other = nullptr;
         static std::array<float, 6> crash_launch{};
+        static std::array<float, 3> crash_spin{};  // roll mode (#583): its angular velocity
         static bool crash_ready = false;
         if (!opt.bench_crash.empty() && bench_running) {
           input.bench_throttle = 0.f;
@@ -708,6 +709,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
             if (const char* glass = std::getenv("SLRR_GLASS_TEST"))
               part_debug_crack_glass(bench_car, static_cast<float>(std::atof(glass)));
             part_launch(bench_car, crash_launch.data());
+            if (crash_spin[0] != 0.f || crash_spin[1] != 0.f || crash_spin[2] != 0.f)
+              part_apply_state(bench_car, crash_launch.data(), crash_spin.data());
             if (crash_other) part_launch(crash_other, crash_launch.data() + 3);
           }
           if (crash_ready && bench_frames > kBenchRate / 2 && bench_frames <= 5 * kBenchRate && bench_frames % (kBenchRate / 10) == 0) {
@@ -754,7 +757,23 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
               crash_ready = true;
               std::printf("[crash] wall at %.0f km/h from %.1f, %.1f\n", opt.bench_crash_kph, x, z);
             }
-            Object* other = mode != "wall" && other_pack && other_local && me && map && part_published_local(bench_car, local)
+            // A rollover (#583): the player thrown up and sideways at
+            // --crash-kph, turning about its length, onto the flat ground
+            // where it stands.
+            if (mode == "roll" && me && part_published_local(bench_car, local)) {
+              float fx = -local[8], fz = -local[10];
+              const float flat = std::sqrt(fx * fx + fz * fz);
+              fx /= flat > 1e-4f ? flat : 1.f;
+              fz /= flat > 1e-4f ? flat : 1.f;
+              const float v = opt.bench_crash_kph / 3.6f;
+              // Sideways and up; the spin about the car's length rolls it
+              // over that side.
+              crash_launch = {-fz * v, 4.f + v * .1f, fx * v, 0.f, 0.f, 0.f};
+              crash_spin = {fx * (5.f + v * .2f), 0.f, fz * (5.f + v * .2f)};
+              crash_ready = true;
+              std::printf("[crash] roll at %.0f km/h\n", opt.bench_crash_kph);
+            }
+            Object* other = mode != "wall" && mode != "roll" && other_pack && other_local && me && map && part_published_local(bench_car, local)
                                 ? vehicle_spawn_stock(jvm, rpk, sections.seed_player(opt.player_name),
                                                       RpkIndex::make_full_id(other_pack->pack_id, other_local))
                                 : nullptr;

@@ -366,6 +366,9 @@ struct Record {
   physics::Vec3 glass_impact;
   float glass_crack = 0, glass_seed = 0;
   bool glass_shattered = false;
+  // Chassis only (#581): the car's top as a particle surface its broken
+  // glass lands on, 0xffff none yet.
+  uint16_t glass_surface = 0xffff;
   // Chassis only (#461): each corner's tyre part (looked up again when its
   // rim or tyre changes) and how much of the corner's wear work
   // (WheelState::wear_work) has been charged to a tyre.
@@ -2982,8 +2985,11 @@ void rebuild_body_support(Object* chassis, Record& rec) {
   dynamics.body_support_count = 0;
   dynamics.scrape_count = 0;
   dynamics.scrape_lift = {};
-  std::array<Vec3, 8> lowest{}, hanging{};
-  std::array<double, 8> height, hanging_height;
+  std::array<Vec3, 8> lowest{}, hanging{}, highest{}, widest{};
+  std::array<double, 8> height, hanging_height, top, width;
+  top.fill(-std::numeric_limits<double>::infinity());
+  width.fill(-std::numeric_limits<double>::infinity());
+  dynamics.hull_count = 0;
   height.fill(std::numeric_limits<double>::infinity());
   hanging_height.fill(std::numeric_limits<double>::infinity());
   const auto to_chassis = part_matrix_inverse_rigid(world_matrix(chassis));
@@ -3042,6 +3048,17 @@ void rebuild_body_support(Object* chassis, Record& rec) {
           low[sector] = p.y;
           (scrapes ? hanging : lowest)[sector] = p;
         }
+        if (!scrapes) {
+          if (p.y > top[sector]) {
+            top[sector] = p.y;
+            highest[sector] = p;
+          }
+          const double out = std::abs(p.x - dynamics.body.center.x);
+          if (out > width[sector]) {
+            width[sector] = out;
+            widest[sector] = p;
+          }
+        }
       }
     }
   }
@@ -3049,6 +3066,10 @@ void rebuild_body_support(Object* chassis, Record& rec) {
     if (std::isfinite(height[i])) dynamics.body_supports[dynamics.body_support_count++] = lowest[i];
   for (size_t i = 0; i < hanging.size(); ++i)
     if (std::isfinite(hanging_height[i])) dynamics.scrape_points[dynamics.scrape_count++] = hanging[i];
+  for (size_t i = 0; i < highest.size(); ++i) {
+    if (std::isfinite(top[i])) dynamics.hull_points[dynamics.hull_count++] = highest[i];
+    if (std::isfinite(width[i])) dynamics.hull_points[dynamics.hull_count++] = widest[i];
+  }
   lift_scrape_points(chassis, rec);
   rec.body_support_dirty = false;
 }
@@ -5517,8 +5538,10 @@ void emit_wheel_sparks_and_spray(Record &rec, size_t i, double dt) {
 // Skid marks from the wheel state this frame published (not per solver
 // step, so the free-running 1000 Hz clock adds no work). Cars past `range`
 // metres of the camera skip it.
+void move_car_top_surface(const Record &car);
 void update_skid_marks(Record &rec, double dt, float range = 120.f) {
   const auto &body = rec.dynamics.body;
+  move_car_top_surface(rec);
   if (!(distance_gain(body.position, 1.f, range) > 0)) return;
   const physics::Vec3 forward = body.orientation.rotate({0, 0, -1});
   const double speed = body.velocity.length();
@@ -6092,6 +6115,119 @@ void show_glass(Record& rec) {
   }
 }
 
+// The car's top surface (#581) follows its body: the grid is in the chassis
+// frame, world = position + R (local - centre).
+void move_car_top_surface(const Record &car) {
+  if (car.glass_surface == 0xffff) return;
+  const auto &body = car.dynamics.body;
+  const physics::Vec3 x = body.orientation.rotate({1, 0, 0}), y = body.orientation.rotate({0, 1, 0}),
+                      z = body.orientation.rotate({0, 0, 1});
+  const physics::Vec3 origin = body.position - body.orientation.rotate(body.center);
+  particle_surface_move(car.glass_surface,
+                        {float(x.x), float(x.y), float(x.z), float(y.x), float(y.y), float(y.z), float(z.x),
+                         float(z.y), float(z.z)},
+                        {float(origin.x), float(origin.y), float(origin.z)});
+}
+
+// The car's top as it is now (#581): the highest render vertex of its
+// installed parts over 8 cm cells in the chassis frame, gaps filled from
+// their neighbours, so broken glass lands on the hood, the roof and the
+// trunk instead of falling through to the road.
+uint16_t car_top_surface(Record &car) {
+  Object *chassis = car.state.object;
+  if (!chassis) return 0xffff;
+  const auto inverse = part_matrix_inverse_rigid(world_matrix(chassis));
+  std::vector<std::array<float, 3>> points;
+  for (const auto &item : part_installed_tree(chassis)) {
+    const auto *part = record(item.object);
+    if (!part || !part->config) continue;
+    // Not the glass: it is what breaks, and the shards start on it.
+    std::string file = std::filesystem::path(part->config->source).stem().string();
+    std::transform(file.begin(), file.end(), file.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (file.find("window") != std::string::npos || file.find("windshield") != std::string::npos ||
+        file.find("light") != std::string::npos)
+      continue;
+    const auto relative = part_matrix_multiply(inverse, world_matrix(item.object));
+    for (auto *render : part->renders) {
+      const auto *node = gameref_get(render);
+      if (!node || node->light_flags || node->empty) continue;
+      const auto mesh = node->deformed_geometry && node->deformed_type == node->type_id
+                            ? node->deformed_geometry
+                            : scene_instances_geometry(static_cast<uint32_t>(node->type_id));
+      if (!mesh) continue;
+      const auto m = part_matrix_multiply(relative, node_local(render));
+      const double scale = mesh->position_scale;
+      for (size_t i = 0; i + 2 < mesh->positions.size(); i += 3) {
+        const double px = mesh->positions[i] * scale, py = mesh->positions[i + 1] * scale,
+                     pz = mesh->positions[i + 2] * scale;
+        points.push_back({float(m[0] * px + m[4] * py + m[8] * pz + m[12]),
+                          float(m[1] * px + m[5] * py + m[9] * pz + m[13]),
+                          float(m[2] * px + m[6] * py + m[10] * pz + m[14])});
+      }
+    }
+  }
+  if (points.empty()) return 0xffff;
+  ParticleSurface surface;
+  surface.cell = .08f;
+  float x1 = -1e9f, z1 = -1e9f;
+  surface.x0 = surface.z0 = 1e9f;
+  for (const auto &p : points) {
+    surface.x0 = std::min(surface.x0, p[0]);
+    surface.z0 = std::min(surface.z0, p[2]);
+    x1 = std::max(x1, p[0]);
+    z1 = std::max(z1, p[2]);
+  }
+  surface.nx = std::clamp(int((x1 - surface.x0) / surface.cell) + 1, 1, 64);
+  surface.nz = std::clamp(int((z1 - surface.z0) / surface.cell) + 1, 1, 96);
+  surface.top.assign(size_t(surface.nx) * surface.nz, std::nanf(""));
+  for (const auto &p : points) {
+    const int ix = std::clamp(int((p[0] - surface.x0) / surface.cell), 0, surface.nx - 1);
+    const int iz = std::clamp(int((p[2] - surface.z0) / surface.cell), 0, surface.nz - 1);
+    float &top = surface.top[size_t(iz) * surface.nx + ix];
+    top = std::isnan(top) ? p[1] : std::max(top, p[1]);
+  }
+  // A big flat panel has few vertices: fill a gap from two or more filled
+  // neighbours, a few passes.
+  for (int pass = 0; pass < 4; ++pass) {
+    auto next = surface.top;
+    for (int z = 0; z < surface.nz; ++z)
+      for (int x = 0; x < surface.nx; ++x) {
+        if (!std::isnan(surface.top[size_t(z) * surface.nx + x])) continue;
+        float sum = 0;
+        int count = 0;
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int a = x + dx, b = z + dz;
+            if ((dx || dz) && a >= 0 && b >= 0 && a < surface.nx && b < surface.nz &&
+                !std::isnan(surface.top[size_t(b) * surface.nx + a])) {
+              sum += surface.top[size_t(b) * surface.nx + a];
+              ++count;
+            }
+          }
+        if (count >= 3) next[size_t(z) * surface.nx + x] = sum / count;
+      }
+    surface.top = std::move(next);
+  }
+  if (std::getenv("SLRR_CRASH_LOG")) {
+    size_t filled = 0;
+    float high = -1e9f;
+    for (float t : surface.top)
+      if (!std::isnan(t)) {
+        ++filled;
+        high = std::max(high, t);
+      }
+    std::fprintf(stderr, "[glass-surface] %d x %d cells from x %.2f z %.2f, %zu filled, top %.2f\n", surface.nx,
+                 surface.nz, surface.x0, surface.z0, filled, high);
+  }
+  const uint16_t id = particle_surface_add(std::move(surface));
+  if (id != 0xffff) {
+    car.glass_surface = id;
+    move_car_top_surface(car);
+  }
+  return id;
+}
+
 // Broken glass thrown from a shattering window or light (#577): shards
 // from over its shell, out along the hit and down, a light's in its lens
 // colour. A crack only sheds a few from the hit.
@@ -6102,6 +6238,7 @@ void throw_glass(Record& car, Object* object, Record& part, const physics::Vehic
   const uint16_t cloud = surface_glass_cloud(*index);
   if (cloud == 0xffff) return;
   if (!car.glass.ready()) car.glass.init(cloud);
+  if (car.glass_surface == 0xffff) car.glass_surface = car_top_surface(car);
   // The shell's vertices in the world, to spread the shards over the pane.
   std::vector<Vec3> points;
   const auto world = world_matrix(object);
@@ -6142,7 +6279,21 @@ void throw_glass(Record& car, Object* object, Record& part, const physics::Vehic
   static std::mt19937 rng(0x6a5u);
   std::uniform_real_distribution<double> unit(0.0, 1.0);
   const auto& body = car.dynamics.body;
-  const double ground = lo.y - std::max(.3, body.position.y - body.minimum.y);
+  // The road under the pane (the map's floor below it), else its tyres'
+  // contact patches, else 1 m below the pane.
+  double ground = lo.y - 1.0;
+  SceneFloorHit floor;
+  const Vec3 middle = (lo + hi) * .5;
+  if (scene_instances_sample_floor(float(middle.x), float(middle.z), float(lo.y), car.state.object, floor)) {
+    ground = floor.height;
+  } else {
+    bool on_road = false;
+    for (const auto &state : car.dynamics.state)
+      if (state.contact) {
+        ground = on_road ? std::min(ground, state.patch.y) : state.patch.y;
+        on_road = true;
+      }
+  }
   for (int n = 0; n < count; ++n) {
     const Vec3 at = shatter ? points[size_t(unit(rng) * double(points.size())) % points.size()]
                             : hit.point + Vec3{unit(rng) - .5, unit(rng) - .5, unit(rng) - .5} * .1;
@@ -6154,11 +6305,15 @@ void throw_glass(Record& car, Object* object, Record& part, const physics::Vehic
     spawn.velocity = {float(v.x), float(v.y), float(v.z)};
     spawn.ground = {float(at.x), float(ground), float(at.z)};
     spawn.ground_normal = {0, 1, 0};
-    spawn.buoyancy = 0;
+    spawn.buoyancy = 1;  // the cfg's full gravity: glass falls
     spawn.tint = tint;
     spawn.tint_weight = tint_weight;
+    spawn.surface = car.glass_surface;
     car.glass.emit(spawn);
   }
+  if (std::getenv("SLRR_CRASH_LOG"))
+    std::fprintf(stderr, "[glass-shards] %s: %d shards, road %.2f, pane %.2f..%.2f, pool %zu\n", file.c_str(), count,
+                 ground, lo.y, hi.y, particles().size());
 }
 
 void repair_part(Object* part, Record& rec) {
@@ -6446,6 +6601,8 @@ void damage_engine_mount(Object* chassis, Record& rec, const physics::RigidBody&
   released.push_back(engine);
 }
 
+// The share of a car's kinetic energy into a wall that crushes it (#582).
+constexpr double kWallCrushShare = .85;
 // The radiator's crush (#576): a light core, through in 12 cm.
 constexpr double kRadiatorForce = 20e3, kRadiatorTravel = .12;
 
@@ -6467,8 +6624,15 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
   // A wall or a car met head on presses the whole face; its load goes in
   // through the bumper and the rails, about at the centre of mass's height
   // (as crush_point), not at the top of the hood where the contact may lie.
-  if (std::abs(normal.normalized().y) < .5 && local_hit.y > body.center.y) local_hit.y = body.center.y;
+  // The ground (its normal up in the world: a roll, a landing) meets the
+  // body where it is, a roof pillar as much as a sill.
+  const bool ground_hit = hit.normal_impulse < 0 && hit.normal.normalized().y > .7;
+  if (!ground_hit && std::abs(normal.normalized().y) < .5 && local_hit.y > body.center.y)
+    local_hit.y = body.center.y;
   rec.state.tear = std::max(0.f, rec.state.tear - float((hit.speed - 2) * .014 * internal));
+  // Landing on its floor below 8 m/s (a jump, a kerb) is routine for the
+  // underside, as for the wheel mounts: no crush.
+  if (ground_hit && normal.normalized().y > .5 && hit.speed < 8) return;
   const auto inverse = part_matrix_inverse_rigid(world_matrix(chassis));
 
   // The car's crash structure (#576), in the chassis frame: its panels, the
@@ -6594,7 +6758,13 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       physics::kSideForce, physics::kSideTravel, "left side", -1);
   add(CrashMember::Kind::Rail, {hi.x - sill, lo.y, front + .3}, {hi.x, waist, rear - .3},
       physics::kSideForce, physics::kSideTravel, "right side", -1);
-  add(CrashMember::Kind::Cabin, {lo.x + sill, lo.y, front + .15}, {hi.x - sill, hi.y, rear - .15},
+  // The roof over the cabin, above the waist, gives far sooner than the
+  // floor pan (#583): about three times the car's weight, as a roof crush
+  // test asks, through 30 cm at most; the seats stop it. The cabin below
+  // the waist takes the rest.
+  add(CrashMember::Kind::Rail, {lo.x, waist, front + .15}, {hi.x, hi.y, rear - .15},
+      physics::kRoofForce, physics::kRoofTravel, "roof", -1);
+  add(CrashMember::Kind::Cabin, {lo.x + sill, lo.y, front + .15}, {hi.x - sill, waist, rear - .15},
       physics::kCabinForce, 0, "cabin", -1);
   // Hard parts: they do not crush and stop the dent at their face.
   if (engine_box) add(CrashMember::Kind::Hard, engine_lo, engine_hi, 900e3, .35, "engine", -2);
@@ -6602,7 +6772,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     const auto& c = rec.config->wheels[corner].position;
     const double r = rec.dynamics.wheels[corner].radius > 0 ? rec.dynamics.wheels[corner].radius : .31;
     const double w = rec.dynamics.wheels[corner].half_width > 0 ? rec.dynamics.wheels[corner].half_width : .1;
-    add(CrashMember::Kind::Hard, {c[0] - w, c[1] - r, c[2] - r}, {c[0] + w, c[1] + r, c[2] + r}, 400e3, .2,
+    add(CrashMember::Kind::Hard, {c[0] - w, c[1] - r, c[2] - r}, {c[0] + w, c[1] + r, c[2] + r}, 400e3, .3,
         "wheel " + std::to_string(corner), -10 - int(corner));
   }
   for (size_t k = 0; k < seats.size(); ++k)
@@ -6622,16 +6792,30 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
 
   // The hit's energy, from its impulse when the contact gave one, along the
   // push into the car.
+  // Against another car, its impulse's energy (|J|^2 / 2m: the pair contact
+  // gives the actual impulse). Against the world (a wall, a pole) a share
+  // of the car's own kinetic energy along the push (#582): the reconstructed
+  // impulse put 40 to 74 % of it into the crush depending on where the
+  // contact fell, so cars of the same speed crushed 34 to 81 cm.
   const double energy = deformation * (hit.normal_impulse >= 0
       ? hit.normal_impulse * hit.normal_impulse / (2 * body.mass)
-      : physics::contact_impulse_energy(body, hit.point, hit.normal, hit.speed));
+      : kWallCrushShare * .5 * body.mass * hit.speed * hit.speed);
   // A push along the car (a wall, another car's front or back) loads its
   // whole end, so the path takes in every member across that face (both
   // rails, both fenders, both wheels); any other push a band 0.3 m round its
   // line.
   const bool lengthwise = std::abs(normal.normalized().z) > .8;
+  // The ground pressing the car's top down (a roll, a landing on the roof)
+  // goes through the roof and its pillars into the cabin; the rails and the
+  // crush zones carry pushes along the car and from its sides, not this
+  // (#583). They sit out this path, their crush kept.
+  if (ground_hit && normal.normalized().y < -.3)
+    for (auto& member : members)
+      if ((member.kind == CrashMember::Kind::Rail && member.name != "roof") || member.kind == CrashMember::Kind::Cabin)
+        member.force = 0;
   const double path_radius = lengthwise ? (body.maximum.x - body.minimum.x) * .5 : .3;
-  const auto path = physics::crash_load_path(members, local_hit, normal, energy, path_radius);
+  const auto path = physics::crash_load_path(members, local_hit, normal, energy, path_radius,
+                                             physics::kGapForce * scale);
   for (const auto& member : members) rec.crash_crushed[member.name] = member.crushed;
   std::array<double, 4> at_wheel{};
   double at_engine = 0;
@@ -6655,8 +6839,8 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
                    member.maximum.x, member.maximum.y, member.maximum.z, member.force / 1000, member.travel,
                    member.crushed);
   if (std::getenv("SLRR_CRASH_LOG")) {
-    std::fprintf(stderr, "[crash-path] %.0f kJ at %.1f m/s at (%.2f %.2f %.2f) along (%.2f %.2f %.2f): depth %.0f mm, cabin %.1f kJ |",
-                 energy / 1000, hit.speed, local_hit.x, local_hit.y, local_hit.z, normal.x, normal.y, normal.z,
+    std::fprintf(stderr, "[crash-path] %.0f kg, %.0f kJ at %.1f m/s at (%.2f %.2f %.2f) along (%.2f %.2f %.2f): depth %.0f mm, cabin %.1f kJ |",
+                 body.mass, energy / 1000, hit.speed, local_hit.x, local_hit.y, local_hit.z, normal.x, normal.y, normal.z,
                  path.depth * 1000, path.cabin / 1000);
     for (const auto& share : path.shares)
       std::fprintf(stderr, " %s %.1f kJ %.0f mm @%.2f;", members[share.member].name.c_str(),
@@ -8008,6 +8192,12 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
                                         batch.wake);
       const auto& ground = car.dynamics.ground_impact;
       sim_impact(batch, index, wall.speed >= ground.speed ? wall : ground);
+      if (ground.speed > .5 && std::getenv("SLRR_GROUND_LOG")) {
+        const auto& b = car.dynamics.body;
+        const auto at = b.orientation.inverse_rotate(ground.point - b.position) + b.center;
+        std::fprintf(stderr, "[ground] %.2f m/s at (%.2f %.2f %.2f) up %.2f\n", ground.speed, at.x, at.y, at.z,
+                     b.orientation.rotate({0, 1, 0}).y);
+      }
       if (car.controlled && steps) {
         const auto& body = car.dynamics.body;
         const auto local_acceleration = body.orientation.inverse_rotate(
@@ -11193,7 +11383,10 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
   physics_batch = {};
   physics_batch_pending = false;
   runtime = &jvm;
-  for (auto &[key, rec] : records) release_side(rec);
+  for (auto &[key, rec] : records) {
+    if (rec.glass_surface != 0xffff) particle_surface_remove(rec.glass_surface);
+    release_side(rec);
+  }
   records.clear();
   pending_collisions.clear();
   paint_texture_clear_all();
@@ -12678,6 +12871,17 @@ void part_debug_crack_glass(Object *car, float amount) {
     part->glass_crack = std::min(amount, 1.f);
     part->glass_shattered = amount > 1.5f;
     show_glass(*part);
+    // Shattered: its shards too, thrown gently up and out.
+    if (auto *car_rec = record(car); car_rec && part->glass_shattered) {
+      physics::VehicleDynamics::Impact hit{};
+      const auto w = world_matrix(installed.object);
+      const auto c = part->glass_impact;
+      hit.point = {w[0] * c.x + w[4] * c.y + w[8] * c.z + w[12], w[1] * c.x + w[5] * c.y + w[9] * c.z + w[13],
+                   w[2] * c.x + w[6] * c.y + w[10] * c.z + w[14]};
+      hit.normal = {0, 1, 0};
+      hit.speed = 3;
+      throw_glass(*car_rec, installed.object, *part, hit, true, file);
+    }
   }
 }
 // Crash damage in the car's save (#576): one line per part, sections split

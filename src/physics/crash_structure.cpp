@@ -41,7 +41,7 @@ bool through_box(const CrashMember &m, Vec3 point, Vec3 direction, double radius
 // it, and the members behind it go on taking it without deepening the dent.
 // The cabin takes whatever is left.
 CrashResult crash_load_path(std::vector<CrashMember> &members, Vec3 point, Vec3 direction,
-                            double energy, double radius) {
+                            double energy, double radius, double gap_force) {
   CrashResult result;
   if (!(energy > 0) || direction.length() < 1e-9) return result;
   direction = direction.normalized();
@@ -60,15 +60,20 @@ CrashResult crash_load_path(std::vector<CrashMember> &members, Vec3 point, Vec3 
     // not bring a member nearer.
     if (!through_box(members[i], point, direction, radius, enter, exit)) continue;
     const auto &m = members[i];
-    double near = std::numeric_limits<double>::infinity(), far = -near;
-    for (int k = 0; k < 8; ++k) {
-      const Vec3 c{k & 1 ? m.maximum.x : m.minimum.x, k & 2 ? m.maximum.y : m.minimum.y,
-                   k & 4 ? m.maximum.z : m.minimum.z};
-      const double t = (c - point).dot(direction);
-      near = std::min(near, t);
-      far = std::max(far, t);
+    // Its face along the push: the latest slab entry over the axes the push
+    // mostly runs along (#583: a corner off to the side does not make a
+    // seat under a roof hit nearer than its top).
+    const double p[3] = {point.x, point.y, point.z}, d[3] = {direction.x, direction.y, direction.z};
+    const double lo[3] = {m.minimum.x, m.minimum.y, m.minimum.z}, hi[3] = {m.maximum.x, m.maximum.y, m.maximum.z};
+    double near = -std::numeric_limits<double>::infinity(), far = std::numeric_limits<double>::infinity();
+    for (int axis = 0; axis < 3; ++axis) {
+      if (std::abs(d[axis]) < .3) continue;
+      double a = (lo[axis] - p[axis]) / d[axis], b = (hi[axis] - p[axis]) / d[axis];
+      if (a > b) std::swap(a, b);
+      near = std::max(near, a);
+      far = std::min(far, b);
     }
-    if (far <= 0) continue;
+    if (!(far > 0) || !std::isfinite(near)) continue;
     hits.push_back({i, std::max(0.0, near), far});
   }
   std::sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) { return a.enter < b.enter; });
@@ -121,7 +126,15 @@ CrashResult crash_load_path(std::vector<CrashMember> &members, Vec3 point, Vec3 
     if (hit_hard) continue;
     if (force <= 0) {
       if (next == kInfinity) break;  // nothing left on the path
-      x = next;                      // empty space crushes for free
+      if (!(gap_force > 0)) {
+        x = next;  // empty space crushes for free
+        continue;
+      }
+      // The space between members resists with the body's unlisted
+      // structure.
+      const double dx = std::min(next - x, left / gap_force);
+      left -= gap_force * dx;
+      x += dx;
       continue;
     }
     const double dx = std::min(next - x, left / force);

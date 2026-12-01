@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <sstream>
 #include <utility>
@@ -27,8 +28,13 @@ DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass, std::a
             x1 = static_cast<int>(std::lround(3 * (nx_ - 1) / 4.0));
   for (int z = 0; z < nz_; ++z)
     for (int y = 0; y < ny_; ++y)
-      for (int x = 0; x < nx_; ++x)
-        nodes_[index(x, y, z)].fixed = (z == z0 || z == z1) && (x == x0 || x == x1);
+      for (int x = 0; x < nx_; ++x) {
+        auto& node = nodes_[index(x, y, z)];
+        node.fixed = (z == z0 || z == z1) && (x == x0 || x == x1);
+        // Four mounts, one per corner of that rectangle (SLRR_rev's
+        // "central-four").
+        node.mount = node.fixed ? (x == x0 ? 0 : 1) + (z == z0 ? 0 : 2) : -1;
+      }
 }
 
 void DeformationCage::build(std::array<int, 3> grid, double spacing) {
@@ -90,7 +96,11 @@ DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass,
   mount_strength_ = 1.1 * (hood ? 60000 : std::max(12000.0, mass * 2000));
   inverse_mass_ = static_cast<double>(nodes_.size()) / std::max(2.0, mass);
   for (auto& beam : beams_) beam.compliance *= 900000 / stiffness;
-  for (auto& node : nodes_) node.fixed = false;
+  for (auto& node : nodes_) {
+    node.fixed = false;
+    node.mount = -1;
+  }
+  int group = 0;
   auto anchor = [&](Vec3 target) {
     for (int y = 0; y < ny; ++y) {
       int nearest = -1;
@@ -105,8 +115,12 @@ DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass,
             distance = squared;
           }
         }
-      if (nearest >= 0) nodes_[nearest].fixed = true;
+      if (nearest >= 0) {
+        nodes_[nearest].fixed = true;
+        nodes_[nearest].mount = group;
+      }
     }
+    ++group;
   };
   for (double side : {-1., 1.})
     anchor(mount + Vec3{extent_.x * .32 * side, 0, 0});
@@ -222,7 +236,109 @@ void DeformationCage::keep_out_of_obstacles() {
     }
 }
 
+bool DeformationCage::use_ror() {
+  static const bool ror = [] {
+    const char* xpbd = std::getenv("SLRR_CAGE_XPBD");
+    return !(xpbd && *xpbd && *xpbd != '0');
+  }();
+  return ror;
+}
+
+void DeformationCage::ror_configure() {
+  int mounts = 0;
+  for (const auto& node : nodes_) mounts = std::max(mounts, node.mount + 1);
+  mounts = std::min(mounts, RorSoftBody::kMaxMounts);
+  const double mass = static_cast<double>(nodes_.size()) / inverse_mass_;
+  if (!ror_.configure(int(nodes_.size()), int(beams_.size()), mounts, mass)) return;
+  for (int m = 0; m < mounts; ++m) {
+    double* record = ror_.mount_data.data() + m * ror_.mount_stride();
+    int count = 0;
+    for (size_t i = 0; i < nodes_.size(); ++i)
+      if (nodes_[i].mount == m) record[4 + count++] = double(i);
+    record[3] = count;
+  }
+  // No ground plane of its own: the floor comes as contact planes.
+  for (auto& g : ror_.ground) g = -1e9;
+  ror_ready_ = true;
+}
+
+// One cage step on the Rigs of Rods beams (#580): the nodes and beams go in,
+// advance_ror runs its sub-steps (explicit beam forces, plastic yield, the
+// mounts as stiff springs to their rest places), and come back out. The
+// floor is a contact plane per node, held as deep as the node's rest place
+// already is (a car on its rims), and the hard parts are kept out after.
+double DeformationCage::step_ror(const GroundContact& ground) {
+  const double dt = 1.0 / kRate;
+  if (!ror_ready_) ror_configure();
+  if (!ror_ready_) return 0;
+  const size_t n = nodes_.size();
+  for (size_t i = 0; i < n; ++i) {
+    const auto& node = nodes_[i];
+    const double p[3] = {node.position.x, node.position.y, node.position.z};
+    const double v[3] = {node.velocity.x, node.velocity.y, node.velocity.z};
+    const double r[3] = {node.rest.x, node.rest.y, node.rest.z};
+    for (int a = 0; a < 3; ++a) {
+      ror_.positions[i * 3 + a] = p[a];
+      ror_.velocities[i * 3 + a] = v[a];
+      ror_.rest[i * 3 + a] = r[a];
+      ror_.anchor_velocity[i * 3 + a] = 0;
+    }
+    double* plane = ror_.planes.data() + i * RorSoftBody::kPlaneStride;
+    for (int k = 0; k < RorSoftBody::kPlaneStride; ++k) plane[k] = 0;
+    if (ground) {
+      Vec3 point, normal;
+      if (ground(node.position, point, normal) && normal.length() > .5) {
+        normal = normal.normalized();
+        const double allowed = std::max(0.0, (point - node.rest).dot(normal));
+        plane[0] = normal.x;
+        plane[1] = normal.y;
+        plane[2] = normal.z;
+        plane[3] = normal.dot(point) - allowed;
+        plane[7] = 1;
+      }
+    }
+  }
+  for (size_t b = 0; b < beams_.size(); ++b) {
+    double* record = ror_.beam_data.data() + b * RorSoftBody::kBeamStride;
+    record[0] = beams_[b].a;
+    record[1] = beams_[b].b;
+    record[2] = beams_[b].original;
+    record[3] = beams_[b].rest;
+    record[5] = 1 / beams_[b].compliance;
+  }
+  const bool attached = !released_;
+  const double strength = mount_strength_ > 0 ? mount_strength_ : 1e15;
+  if (!ror_.advance_ror(dt, 0, attached, yield_, strength)) {
+    // A non-finite result: keep the shape as it was, at rest.
+    for (auto& node : nodes_) node.velocity = {};
+    return 0;
+  }
+  if (mount_strength_ > 0 && ror_.mounts() > 0 && ror_.mount_data[0]) released_ = true;
+  double peak_speed = 0;
+  for (size_t i = 0; i < n; ++i) {
+    auto& node = nodes_[i];
+    node.previous = node.position;
+    node.position = {ror_.positions[i * 3], ror_.positions[i * 3 + 1], ror_.positions[i * 3 + 2]};
+    node.velocity = {ror_.velocities[i * 3], ror_.velocities[i * 3 + 1], ror_.velocities[i * 3 + 2]};
+  }
+  for (size_t b = 0; b < beams_.size(); ++b)
+    beams_[b].rest = ror_.beam_data[b * RorSoftBody::kBeamStride + 3];
+  for (int i : hood_stops_) {
+    if (i < 0) continue;
+    auto& node = nodes_[i];
+    const Vec3 delta = node.position - node.rest;
+    if (delta.x * delta.x + delta.z * delta.z < .08 * .08) node.position.y = std::max(node.position.y, node.rest.y);
+  }
+  keep_out_of_obstacles();
+  for (auto& node : nodes_) {
+    node.velocity = (node.position - node.previous) / dt;
+    peak_speed = std::max(peak_speed, node.velocity.length());
+  }
+  return peak_speed;
+}
+
 double DeformationCage::step(const GroundContact& ground) {
+  if (use_ror()) return step_ror(ground);
   const double dt = 1.0 / kRate;
   const double dt2 = dt * dt;
   const double damping = std::exp(-14 * dt);
