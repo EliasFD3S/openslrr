@@ -136,6 +136,14 @@ struct PartConfig {
   int category = 0;
   float mass = 0;
   std::vector<PartBody> bodies;
+  // The main body (#555): the first `body`, or the body before a `bone` line
+  // (EXE handlers 0x46BB80 and 0x46C280, [part+0xFF0]). -1 without bodies.
+  int main_body = -1;
+  // Cached turn of the slots this part's children mount on (#555,
+  // part_runtime.cpp:mount_matrix): twice its main body's rotation about that
+  // body's centre.
+  mutable bool mount_turn_ready = false;
+  mutable PartMatrix mount_turn{};
   // At most 16, the EXE's per-part capacity.
   std::vector<PartWing> wings;
   std::vector<PartWheelSpring> wheel_springs;
@@ -156,6 +164,16 @@ struct PartConfig {
   std::vector<PartPose> wheels;
   float max_steer = .6f, ackermann_length = 0;
   std::vector<PartPose> cameras;
+  // `ext_camera <fov> <move x,y,z> <look x,y,z> <attach x,y,z> <distance>`
+  // (#529): the chase camera of the car's driver. The exe (0x48ce30) sends
+  // it as `look <car> <look> 0,0,-1`, `move <car> <move> <distance>
+  // <attach>` and `zoom <fov>`, the fov scaled by Config.camera_FOV (0.625)
+  // and the distance by Config.camera_distance (1). The last line wins.
+  struct ExtCamera {
+    bool set = false;
+    float fov = 0, distance = 0;
+    std::array<float, 3> move{}, look{}, attach{};
+  } ext_camera;
   float brake_power = 1000.f, handbrake_power = 2000.f;
   float brake_inertia = 50.f;
   std::vector<float> wheel_steering;

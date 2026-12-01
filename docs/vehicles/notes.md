@@ -2478,3 +2478,2186 @@ Validation:
 Limitations: the knock is a vibration effect, not a torque kick along the
 steering axis; the rear channels' releases reach the pad only. The values
 (0.15, 40 ms, 0.3, 50 ms) are chosen, not measured.
+
+## Camber gain (#481)
+
+Cause: a wheel's camber change with travel came only from the single hinge
+each patched corner has (#450). The front strut fit is regressive: about
+-0.65 deg per 25 mm in droop, -0.4 at rest, nearly 0 past 50 mm of bump
+(host `wheel_pose`, 48 fronts). That suits a strut, but the short-long arm
+and multilink fronts (del Sol, Camaro, R34, Prime, Ram) used the same fit,
+so they lost camber gain in bump where a real one gains more, and a rolling
+car's outer front wheel went towards positive camber against the road. The
+rear swing arms are linear (1 / length).
+
+Fix (OpenSLRR, typical values where no data was found):
+
+- Each wheel has a camber curve about its static ride height:
+  gain x bump + progression x bump^2 / 2 (`WheelConfig::camber_gain`,
+  `camber_progression`). `wheel_pose` turns the arm fit's hub about the
+  body's longitudinal axis by the curve's change minus the fit's own change
+  from the static height, about the hub centre. The tyre's camber input
+  (#418), the rendered wheel and the kingpin (#458) all read that hub, so
+  they follow the curve; the static camber stays the fit's.
+- The static height: `VehicleDynamics::update_static_references`, each
+  step, puts the car's weight on its springs (front / rear by the centre of
+  mass between the axles, then across each axle, less the wheel's own
+  mass) and keeps the spring length there with the fit's camber and gain
+  (`update_static_reference`). On the CoupeSport it gives 0.2126 m front and
+  0.2192 m rear, the #450 generator's static lengths.
+- The curve comes from the suspension's script, so mods can set it:
+  `WheelRef.setCamberGain(gain, progression)`, degrees per 25 mm of bump at
+  the static height and the change of that gain per 25 mm (negative:
+  progressive, as short-long arms; positive: fading, as struts), a new
+  native declared by the patched `WheelRef.java`. 86 of the 96 patched
+  corners call it (the #450 generator writes the line; the live rear axles
+  do not): struts -0.4 / +0.15 (close to the fit), del Sol, R34 and Prime
+  fronts -0.9 / -0.15 (race cars -1.0), Camaro -0.8 / -0.15, Ram -0.6 /
+  -0.10; rears E36 -0.9 / -0.05, double wishbone and multilink -0.7 / -0.10,
+  Golf torsion beam -0.2 / 0, Impreza strut -0.4 / +0.10. Table in the
+  [patch README](../../patch/README.md#tyres-and-suspension-geometry-450).
+- A corner whose script does not call it gets typical values by suspension
+  type in `dynamics_wheels`: a front strut fit -0.5 / +0.1; other front arms
+  their geometry's gain at rest, clamped to -1.5..-0.2 (a copy of the stock
+  Baiern arm, which gains positive camber in bump, gets -0.2), growing by
+  0.1; independent rear arms their geometry's gain, clamped, linear. Live
+  axles (the #456 25 m arm) and corners without arms keep their geometry.
+
+Validation:
+
+- Compilation: `slrr_host` Release; `WheelRef` (byte-identical before the
+  change) and the 96 suspension classes in `build/brake-compile-root` (all
+  compiled; the 10 live rear axles unchanged byte for byte), the
+  generator's output identical to the edited sources.
+- `vehicle_dynamics` 74/74 with two new tests: the curve on the patched
+  Nonus GT II strut (static camber unchanged, -1.075 / -2.3 / +0.925 deg at
+  +25 / +50 / -25 mm for -1 / -0.15, mirrored on the right, the geometry's
+  gain when none is set, none without a spring); and the test saloon on
+  1.6 m swing arms in a steady left turn at 16 m/s with 4.5 deg of roll: the
+  outer front wheel 5.1 deg positive against the road with no gain, 2.0 deg
+  with -1 / -0.15. `missing_support` 17/17, `physics_tick_rate` 9/9.
+- Probe (`wheel_pose`, the patched corners' arguments at their static
+  lengths): from -75 to +75 mm, the del Sol front goes +2.0 / 0 / -3.4 deg
+  (before +2.2 / 0 / -1.2), the R34 -0.9 / -1.1 / -4.5 (before +1.1 / -1.1
+  / -2.3); the struts within 0.2 deg of the fit.
+- In `build/needle-game` with the new classes, bench drives on Tsukuba
+  (straight line, so little roll): CoupeSport 8.74 / 34.86 / 71.98 km/h at
+  1 / 3 / 6 s with and without the curve (temporary switch); the script
+  values reach the host (0.40 / 0.15 front, 0.90 / 0.05 rear); MC 9.97 /
+  40.52 km/h at 1 / 3 s either way (the MC slows after 4 s on that start
+  either way).
+- Not checked in game: cornering, its feel, the other cars.
+
+Limitations: the curve depends on the spring's travel only, so a live
+axle's camber still follows the body (and the 25 m arm), not the other
+wheel; bump steer is not modelled; the curves are typical figures for the
+real cars, not their measured kinematics; the static height follows the
+car's current weight (fuel, parts), so the curve's centre moves with it
+instead of staying where the arms were laid out; the hub turns about its
+centre, so the track does not change with the camber as a real upright's
+would.
+
+## Bump steer, static toe and compliance steer (#484)
+
+Cause: a wheel's toe stayed at its static value whatever the travel. The
+single hinge each patched corner has (#450) adds almost none (its axis runs
+along the car), and #481 curves only the camber. Real corners steer with
+travel: a front whose track rod is not on the lower arm's line toes out in
+bump, and independent rears are laid out to toe in as they compress, so the
+loaded outer rear wheel steers the car out of the turn (roll understeer).
+
+Fix (OpenSLRR, typical values):
+
+- A toe curve about the static ride height of #481: bump steer x bump +
+  progression x bump^2 / 2 (`WheelConfig::bump_steer`,
+  `bump_steer_progression`, positive toe-in). `wheel_pose` turns the hub
+  about the body's vertical by the curve's change minus the fit's own, after
+  the camber's turn. The tyre's heading (`wheel_forward`) and the rendered
+  wheel follow it. The static references are renamed for both curves:
+  `WheelConfig::static_length`, `update_static_reference`,
+  `VehicleDynamics::update_static_references`.
+- Camber and toe are now measured from the hub's axle: a strut fit's hub is
+  pitched for its caster (#458), so the old reading of its up axis moved
+  with the toe. The static camber the curves keep is the same reading on
+  both sides, so nothing moves at rest.
+- Moddable: `WheelRef.setBumpSteer(toe, progression)`, degrees of toe-in
+  per 25 mm of bump and its change per 25 mm, a new native declared by the
+  patched `WheelRef.java`. 86 patched corners call it (the generator writes
+  the line after `setCamberGain`; live rear axles do not): road fronts
+  -0.05 (Ram -0.10), race fronts 0; rears E36, Lancer, R34 and Prime +0.10,
+  del Sol, Impreza and the race cars +0.05, Golf +0.03. Table in the
+  [patch README](../../patch/README.md#tyres-and-suspension-geometry-450).
+- Without it, `dynamics_wheels` gives linked fronts -0.05 and independent
+  rear arms +0.10; live axles and corners without arms keep their geometry.
+- Static front toe: a strut fit replaced the whole alignment, so the
+  script's `toe` (setYpr's yaw) never reached a front wheel. `arm_frames`
+  now turns a strut fit's hub by that yaw about the body's vertical (its
+  camber stays the fit's). The patched fronts get their factory toe-in:
+  E36 0.10 deg per wheel, Golf 0.08, Camaro and Prime 0.05, Ram 0.06,
+  Impreza, Lancer, del Sol and R34 0, race cars 0.05 of toe-out (the stock
+  fronts all had 0 but the Golf GTA's -0.5, which the patch already reset).
+- Compliance steer: the bushings let the tyre's forces steer the wheel.
+  `VehicleDynamics::update_compliance_steer` turns each wheel by its
+  compliance times the last step's cornering force pushing the patch
+  inboard and its braking force (driving reverses that part), clamped to
+  2 deg and settling over 30 ms (`WheelState::compliance_steer`, added to
+  the driver's steering in `steered_hub`). Moddable through
+  `WheelRef.setComplianceSteer(lateral, braking)`, degrees of toe-in per kN;
+  86 patched corners call it: road fronts -0.10 / -0.03 (understeer, Ram
+  -0.15 / -0.05), race fronts -0.03 / -0.01; rears E36 0 / 0.05, del Sol and
+  Impreza 0.03 / 0.05, Golf 0.02 / 0.03, Lancer, R34 and Prime 0.05 / 0.08,
+  race cars 0.01 / 0.02. Without it: linked fronts -0.10 / -0.03,
+  independent rear arms 0.03 / 0.05; live axles and corners without arms
+  rigid.
+- Bushing give: the same forces move the hub, along the steered wheel's
+  own side and heading (inboard under the cornering force, back under
+  braking), at most 15 mm each way, settling with the toe
+  (`WheelState::compliance_offset`, body frame). The solver's poses
+  (`state_pose`) carry it, so the patch and the contact move with the
+  wheel. Parking (`park_chassis`) clears it with the compliance steer, and
+  the support estimate of a running car adds it. Moddable through
+  `WheelRef.setBushingCompliance(lateral, longitudinal)`, mm per kN; 86
+  patched corners call it: road fronts 0.30 / 1.00, rears 0.20 / 0.80 (E36
+  1.00 fore and aft, Golf's torsion beam 0.30 / 1.20), Ram 0.50 / 1.50,
+  race cars 0.05 / 0.10. Without it: linked fronts 0.3 / 1.0, independent
+  rear arms 0.2 / 0.8; live axles and corners without arms rigid.
+- The rendered wheel (`pose_wheels`) shows both: the hub moves by the give
+  and turns by the compliance steer on top of the driver's.
+
+Validation:
+
+- Compilation: `slrr_host` Release; `WheelRef` and the 96 suspension
+  classes in `build/brake-compile-root` (all compiled, the 10 live rear
+  axles unchanged), the generator's output identical to the edited sources.
+- `vehicle_dynamics` 76/76 with two new tests: the toe curve on the patched
+  Nonus GT II strut (+0.25 / +0.6 / -0.15 deg at +25 / +50 / -25 mm for
+  0.2 / 0.1, static toe and camber unchanged, mirrored on the right); and
+  the test saloon on swing arms in a steady left turn at 16 m/s: rears
+  toeing in by 0.3 deg per 25 mm put the outer rear at +0.63 deg and yaw at
+  0.445 rad/s, toeing out -0.81 deg and 0.563 rad/s. The #481 tests still
+  pass. Two more: a strut keeps a degree of script toe (camber
+  unchanged); and compliance steer: fronts toeing out by 0.15 deg per kN
+  put the outer front at -0.43 deg in the steady turn and yaw at 0.469
+  rad/s against 0.499 rigid, and rears toeing in by 0.1 deg per kN of
+  braking toe in by 0.24 deg alike under braking, the car running
+  straight; with 0.3 mm per kN sideways and 1 mm per kN fore and aft, the
+  outer front gives 0.86 mm inboard in the turn, square to its steered
+  heading, and a braked front 3.8 mm back. `vehicle_dynamics` 78/78, `missing_support` 17/17,
+  `physics_tick_rate` 9/9.
+- In `build/needle-game` with the new classes, Tsukuba bench (straight
+  line): CoupeSport 8.74 / 34.86 / 71.98 km/h at 1 / 3 / 6 s with and
+  without bump steer, and 71.99 / 71.97 at 6 s with and without compliance
+  steer (temporary switches), 71.99 with the bushing give; the scripts'
+  values reach the host. Elias
+  drove the bump steer in game (before the compliance steer and static toe
+  were added) and liked it.
+- Not checked in game: the compliance steer, bushing give and static toe,
+  their feel and their look on the rendered wheel (a few millimetres and
+  under a degree).
+
+Limitations: the values are typical figures, not the real cars' measured
+toe curves or bushing rates; toe changes with the spring's travel only, so
+a live axle's roll steer (its whole axle yawing as the body rolls) is not
+modelled; compliance steer and give follow the last step's force with a
+fixed 30 ms lag; they are a few millimetres and under a degree, hardly
+visible on screen.
+
+## Live axle camber, roll steer and roll centres (#490)
+
+Cause: the live rear axles (MC, SuperDuty) were two independent corners on
+a 25 m swing arm (#456). Each wheel's camber followed its own travel only,
+about 0.06 deg per 25 mm, so in roll both wheels leaned with the body (the
+outer rear about +4.5 deg against the road in the test turn) instead of
+staying square to the beam that joins them, and the axle never steered as
+the body rolled.
+
+Fix (OpenSLRR, typical values):
+
+- `WheelConfig::live_axle` marks a corner as one end of a beam;
+  `VehicleDynamics::update_live_axles` finds the other end on the same
+  axle and, from the last step's spring lengths, tilts the beam by
+  atan(length difference / track). Both wheels lean towards the drooping
+  side (`WheelState::axle_camber`: positive on it, negative on the other),
+  so against the road they stay near upright in roll.
+- Roll steer: the beam yaws by `roll_steer` times its tilt
+  (`WheelState::axle_steer`, the same for both wheels), towards the turn
+  for a rear axle (roll understeer), away for a front one. It adds to the
+  driver's steering in `steered_hub` (`steer_total`).
+- `state_pose` (moved to `suspension_geometry`, now also used by the
+  rendered wheel) applies the tilt with the bushings' give, so the tyre's
+  camber input, the contact and the rendered wheel follow the beam.
+- Moddable: `WheelRef.setLiveAxle(rollSteer)`, degrees of axle steer per
+  degree of axle roll, a new native declared by the patched `WheelRef.java`.
+  The patched MC rears call it with 0.05 (torque arm and Panhard rod) and
+  the SuperDuty rears with 0.10 (leaf springs). Without it, the 25 m arm
+  corners are live axles with 0.08.
+- Roll centres (every corner, not only live axles): the tyre's cornering
+  force reached the body at the patch, as if every roll centre stood on
+  the ground, so the whole roll moment went through the springs. In
+  `update_jacking`, each wheel's arms now turn its cornering force into a
+  push of force x roll centre height / half track (`WheelState::jacking`,
+  as #469's): the outer wheel's force, towards the car's middle, lifts the
+  body; the inner one's pulls it down. That share of the roll moment skips
+  the springs; the tyres still carry the whole load transfer.
+  `WheelConfig::roll_center_height`, moddable through
+  `WheelRef.setRollCenterHeight(height)` (metres above the ground, 0 to
+  0.6), a new native; all 96 patched corners call it: fronts 5 to 8 cm
+  (Ram 10), independent rears 8 to 15 cm (Golf's torsion beam 15), race
+  cars 3 / 6 cm, the Camaro's Panhard rod 36 cm, the Ram's leaf springs
+  45 cm. Without it: linked fronts 7 cm, independent rear arms 10 cm, live
+  axles 38 cm; corners without arms at the ground, as before.
+
+Validation:
+
+- Compilation: `slrr_host` Release; `WheelRef` and the rear suspension
+  classes in `build/brake-compile-root` (all compiled; the 10 live-axle
+  classes changed, the others byte for byte the same), the generator's
+  output identical to the edited sources.
+- `vehicle_dynamics` 79/79 with a new test: the test saloon in a steady
+  left turn at 16 m/s, outer rear wheel against the road +4.48 deg
+  independent, +0.37 deg on a live axle, +0.28 with 0.15 roll steer, which
+  steers the axle 0.45 deg towards the turn; yaw 0.499 / 0.474 / 0.435
+  rad/s. Both ends of the beam agree. A second one, the roll centres: in
+  the same turn the body rolls 4.48 deg with them at the ground, 3.77 at
+  7 / 10 cm, 3.65 with a live axle's 38 cm at the rear; per newton of
+  cornering force 17 % and 40 % less, and the high rear centre takes more
+  of the load transfer at the rear, so the car turns tighter (13.2 kN of
+  cornering force against 9.8). `vehicle_dynamics` 80/80,
+  `missing_support` 17/17, `physics_tick_rate` 9/9.
+- In `build/needle-game` with the new classes, Tsukuba bench (straight
+  line): without traction control the MC spins its wheels at the limiter
+  after 4 s and hits a wall (Elias), as before this change. With ASR
+  forced on (temporary switch): MC 10.20 / 42.51 / 83.20 km/h at 1 / 3 / 6
+  s, SuperDuty 11.61 / 47.97 / 90.27, the same within 0.01 km/h with the
+  live axle and roll centres switched off; CoupeSport 71.99 km/h at 6 s
+  unchanged; no script error.
+- Not checked in game: cornering on a live axle and with the roll
+  centres, the balance (the live axles' high rear centre adds oversteer)
+  and the look.
+
+Limitations: the beam is kinematic: the wheels' own vertical travel is
+still two springs, so no axle tramp, wrap-up under drive or the beam's
+mass shared between the wheels; a single tilt from the two spring lengths,
+not the axle's locating links' geometry (the Panhard rod's lateral shift
+with travel); the roll centres stay at their static height (no migration
+with travel or roll); the roll steer coefficients and roll centre heights
+are typical figures.
+
+## Unsprung masses and live axle beam (#494)
+
+Cause: every wheel's unsprung mass was the CFG spring's `type 10 sphere`
+value, 10 kg on every stock car, about a third of a real corner. The parts on
+a corner carry their own masses (in game: rim and tyre 16-19 kg, brake 8 kg,
+the suspension part, arms and upright, 10-12 kg, damper 2.5 kg, spring
+2 kg), and a live axle also has its housing and differential, shared by its
+two wheels, and winds up on its leaf springs or links under drive (axle
+wrap, the cause of wheel hop).
+
+Fix (OpenSLRR, typical values):
+
+- `dynamics_wheels` sums the corner's parts: its wheel slots' subtrees and
+  the brake (slot 111 + corner) whole, the suspension part (121 / 131) six
+  tenths (all of it for a live axle's half), the damper, spring and lower
+  arm (301, 311, 351) half. The CFG mass stands in only for a corner with
+  none of them, and zero still selects the massless ray.
+  `WheelRef.setUnsprungMass(kg)` overrides the sum. In game: CoupeSport
+  34.5 kg front and 33.3 rear, MC 33.8 / 39.6, SuperDuty 40.5 / 53.3.
+- Live axle beam: `WheelConfig::axle_mass`, `WheelRef.setAxleMass(kg)`,
+  50 kg without it (patched: Camaro 55, Ram 1500 80, 2500 95). A uniform
+  beam carries half its mass at each end in heave but a sixth in roll: in
+  the quarter-car solve each end has a third of it alone and feels a sixth
+  through the other end's last acceleration (`WheelState::axle_coupling`,
+  `travel_acceleration`).
+- Axle wrap: `WheelConfig::axle_wrap_rate` / `axle_wrap_damping`,
+  `WheelRef.setAxleWrap(kN per mm, damping ratio)`, 0.4 and 0.15 without it
+  (patched: Camaro 0.8 / 0.25 on its torque arm, Ram 0.3 / 0.10 on leaf
+  springs). `update_compliance_steer` integrates each end's fore-and-aft
+  wind-up under the tyre's longitudinal force implicitly (the end's mass:
+  half its parts and a quarter of the beam), at most 4 cm
+  (`WheelState::wrap`, `wrap_offset`). Its velocity adds to the patch's in
+  the tyre's slip, so the wind-up feeds back into the grip. The pose, the
+  contact and the rendered wheel carry the offset; parking clears it.
+- The static ride height of the camber and toe curves (#481) no longer
+  takes the wheels' weight off the springs: in this solver the springs carry
+  the whole car (the wheels have no weight of their own), which the 10 kg
+  hid.
+
+Validation:
+
+- Compilation: `slrr_host` Release; `WheelRef` and the rear suspension
+  classes in `build/brake-compile-root` (the 10 live-axle classes changed),
+  the generator's output identical to the edited sources.
+- `vehicle_dynamics` 81/81 with a new test: a 4 cm bump under the left rear
+  alone shakes the right rear at 9.1 m/s^2 with independent ends and 19.4
+  through a 60 kg beam; a full-throttle launch winds a 0.3 kN per mm, 5 %
+  damped axle up 19 mm, then it swings between 10 and 15 mm. The earlier
+  tests unchanged. `missing_support` 17/17, `physics_tick_rate` 9/9.
+- In `build/needle-game` with the new classes, Tsukuba bench with ASR
+  forced (temporary switch): CoupeSport 71.99 km/h at 6 s unchanged, MC
+  83.14 (83.20 before), SuperDuty 90.23 (90.27); the masses above read
+  from the parts; no script error.
+- Not checked in game: the ride and kerbs with the heavier wheels, wheel
+  hop on a launch without traction control, their feel.
+
+Limitations: the wheel's spin inertia stays the fixed 1.6 kg m^2 (not from
+the rim and tyre); the parts' shares (six tenths, half) are typical, not
+each layout's; the beam's coupling uses the other end's last acceleration
+(explicit); the wrap is a fore-and-aft mode of the beam's end, not the
+housing's rotation with the pinion, and does not change the load on the
+springs; slot ids 111 / 121 / 131 / 301 / 311 / 351 follow the stock
+chassis, so a mod laid out otherwise gets only its wheel parts or the CFG
+mass.
+
+## Roll centre migration, Panhard rod and wheel inertia (#496)
+
+Cause: the #490 roll centres stayed at their static height. A real one
+moves with the travel: a strut's drops about twice as fast as the body,
+short-long arms' and multilinks' about as fast, so in roll the outer
+(loaded) corner's centre drops and the inner one's rises. A live axle on a
+Panhard rod also moves sideways as the body rises and falls over it, the
+rod's axle end swinging on its arc.
+
+Fix (OpenSLRR, typical values):
+
+- `WheelConfig::roll_center_migration`: each corner's arms swing about a
+  front-view instant centre fixed in the body, on the static force line
+  (patch to roll centre) at -half track / migration from the patch (inboard
+  when the centre drops in bump, outboard when it rises). In
+  `update_jacking` the force line runs from the patch as it is now to that
+  point, so its slope (the centre's height) follows the corner's travel and
+  the body's roll, not linearly, and the outer and inner centres part in a
+  turn (the centre's sideways migration). At the static height it is the
+  #490 slope; the static ride height is the #481 one, which
+  `WheelConfig::needs_static_length` now also wants for a migration or a
+  rod. The centre stays within ±0.6 m of the ground. Moddable through
+  `WheelRef.setRollCenterMigration(rate)`; all 96 patched corners call it
+  (struts -2.0, short-long arms and multilinks -1.0, E36 rear -1.5, Golf
+  torsion beam -0.5, Impreza rear strut -2.0, Camaro Panhard axle -0.5, Ram
+  leaf axle 0). Without it: front strut fit -2, other front arms -1,
+  independent rears -1.5, live axles -0.5.
+- Wheel inertia: the fixed 1.6 kg m^2 per wheel becomes
+  `WheelConfig::spin_inertia`, from the corner's parts in `dynamics_wheels`:
+  the tyre an annulus from the bead (0.65 of its radius) to the tread, the
+  rim's mass near the bead, the brake rotor (six tenths of the brake, a disc
+  of the patched spec's diameter, 28 cm without it) and 0.03 for the hub.
+  In game: CoupeSport 0.93, MC 0.75 front and 1.00 rear, SuperDuty 1.46 /
+  1.76. The drive train's reflected inertia sums weight^2 / inertia and the
+  differential evens two spins by their reduced inertia (both the same as
+  before for equal wheels); without a rim, 1.6.
+- Panhard rod: `WheelConfig::panhard_length` / `panhard_side`,
+  `WheelRef.setPanhardRod(length, side)` (patched Camaro: 0.95 m, body end
+  on the left). Level at the static height, the axle moves towards the rod's
+  body end by bump^2 / (2 L) of the axle's mean travel, at most 2 cm, both
+  ends alike (`WheelState::axle_shift`, carried by `state_pose`, so the
+  contact and the rendered wheels follow).
+
+Validation:
+
+- Compilation: `slrr_host` Release; `WheelRef` and the 96 suspension
+  classes in `build/brake-compile-root`, the generator's output identical
+  to the edited sources.
+- `vehicle_dynamics` 84/84 with three new tests: on swing arms in the
+  steady turn with 10 cm centres, roll per kN of cornering force 0.375 deg
+  fixed, 0.392 dropping 2 m per metre, the outer front centre at 5.3 cm and
+  the inner at 14.0; a live axle on a 0.95 m rod pushed 4 cm into bump or
+  droop moves 0.842 mm towards the rod's body end, both ends alike; one
+  brake step slows a 0.9 kg m^2 wheel in the air 1.8 times as much as the
+  generic 1.6.
+  `missing_support` 17/17, `physics_tick_rate` 9/9.
+- In `build/needle-game` with the new classes, Tsukuba bench with ASR
+  forced (temporary switch): with the migration and rod alone CoupeSport
+  71.99, MC 83.14, SuperDuty 90.23 km/h at 6 s, as with #494; with the
+  wheels' own inertia CoupeSport 75.32, MC 86.18 (lighter wheels spin up
+  faster), SuperDuty 90.33; no script error.
+- Not checked in game: cornering, braking and launches with the lighter
+  wheels (ABS, lock-ups), the feel.
+
+Limitations: the instant centre is placed from the roll centre and its
+migration rate, not the arms' real pivots; the rod is level at rest and its
+shift does not steer the axle; the rates, the bead radius and the parts'
+shares in the inertia are typical figures.
+
+## Longitudinal tyre relaxation (#498)
+
+Cause: the tyre's lateral force built over its relaxation length (#383,
+scaled by pressure and temperature since #424 / #461), but its longitudinal
+force followed the slip at once: a braking or driving force appeared in the
+same step as the slip that made it, with no fore-and-aft wind-up of the
+tread. The limitation was listed in #383 and #424.
+
+Fix (OpenSLRR): `VehicleDynamics` relaxes the slip ratio like the slip
+angle, implicitly: `WheelState::slip_ratio` follows slip speed / reference
+speed with a lag of length / speed, the length being
+`kLongitudinalRelaxation` (0.5, a tyre's usual ratio) times the lateral
+relaxation length, so it follows the same pressure and temperature scaling
+and the scripts' `WheelRef.setRelaxation`. The tyre curve gets the relaxed
+slip; the step's force limit, the heat, the wear and the low-speed
+longitudinal cap (`tire_forces`' new `slipping_speed`, the #426 lesson)
+keep the real slip. The relaxation fades out from 5 m/s down to 1 m/s, so a
+stopping or parked car is not pushed back and forth by a lagged force.
+
+- Scripted length: `TireParameters::longitudinal_relaxation`, set by
+  `WheelRef.setLongitudinalRelaxation(m)` (a new native declared by the
+  patched `WheelRef.java`), scaled by the pressure, temperature and
+  puncture like the lateral one; zero keeps half the lateral length. The
+  patched `Tyre.SetInflation` gives a drag radial 0.75 of its lateral
+  length (its soft sidewall winds up far fore and aft at a launch) and
+  sends 0 for every other compound, which also clears a drag radial's
+  length when another tyre replaces it on the corner.
+- Load: both lengths now scale with the load as the tyre's cornering
+  stiffness does (the carcass' stiffness stays):
+  `relaxation_load_factor`, 1 at the nominal load, about 0.7 at half of it
+  and 1.15 at 1.5 times, 0.3 to 1.5.
+- The aligning torque already follows the relaxation: `tire_forces` takes
+  its pneumatic trail and its offset x Fx part from the relaxed slip angle
+  and slip ratio it is given. The patch's offset (#458), lateral force x
+  relaxation / cornering stiffness, now uses the load-scaled length: the
+  carcass' compliance stays the same at any load, where the unscaled
+  length made a light wheel's patch move further for the same force.
+
+Validation:
+
+- Compilation: `slrr_host` Release; `WheelRef` and `Tyre` in
+  `build/brake-compile-root` (the patched `Tyre` first recompiled byte for
+  byte from its source).
+- `vehicle_dynamics` 85/85 with a new test: braking hard from 25 m/s, a
+  0.05 m and a 0.4 m longitudinal length give 782 / 489 N of front braking
+  force after the first frame, 3820 / 3848 N once built, stops of 33.7 /
+  33.8 m, and a scripted 0.4 m with the short lateral length the same as
+  the long one (491 N); at walking pace the relaxed slip equals the real
+  one; the load factor is 1 at the nominal load, below 0.8 at half, above
+  1.05 at 1.5 times; the patch offset per newton is the same (within 2 %)
+  at half the nominal load as at it. The other tests unchanged (dive 2.43 deg against
+  2.42). `missing_support` 17/17,
+  `physics_tick_rate` 9/9.
+- Tsukuba bench with ASR forced (temporary switch): CoupeSport 75.32, MC
+  86.13, SuperDuty 90.35 km/h at 6 s (75.32 / 86.18 / 90.33 before); the
+  CoupeSport the same without ASR.
+- `build/needle-game` had the stock `Math.class` with an older `Tyre`:
+  the patched `Tyre` calls `Math.clamp`, which only the patched `Math`
+  declares, so with the stock one its pressure and relaxation came out 0
+  (0.05 m after the host's clamp) and the CoupeSport spun its wheels. With
+  the patched `Math`, `Tyre` and `WheelRef` copied there (as in `game/`):
+  lateral length 0.300 m read from the script, longitudinal 0 (a sport
+  tyre), CoupeSport 9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s, no missing
+  method.
+- Not checked: ABS and ASR cycling and launches in game, their feel; a
+  drag radial in game; the #383 wheelspin runaway at 120 Hz.
+
+Limitations: street, sport and soft racing tyres keep half their lateral
+length (only the drag radial sets its own); the load factor follows the
+model's cornering stiffness, not a measured carcass (there is no measured
+data for these tyres).
+
+## Nonlinear dampers (#502)
+
+Cause: `suspension_force` damped with one coefficient per direction (the
+scripts' `WheelRef.setDamping`, bump and rebound), so the force grew
+linearly with the shaft speed. A real damper's valving is digressive: firm
+at low speed, where the body rolls, pitches and heaves, and much softer past
+a knee, where kerbs, bumps and wheel hop move the wheel fast. A linear
+coefficient firm enough for the body passed kerb strikes straight into it.
+
+Fix (OpenSLRR):
+
+- `WheelConfig::bump_knee` / `rebound_knee` (m/s) and `bump_high` /
+  `rebound_high`: up to the knee the damper gives the scripted
+  coefficient, past it the force goes on from the knee's at `high` times
+  that slope (`damper_line`, `damper_force`). High 1 is the old linear
+  damper and is the kernel default, so kernel callers and the Lab keep their
+  behaviour. The top-out fade of rebound near full extension is unchanged.
+- The linked quarter-car solve (`solve_linked`) stays implicit: the damper
+  is linear on each of its four pieces (bump and rebound, below and above
+  the knee) and rises overall, so the solve computes each piece's root and
+  takes the one that lies in its own piece. This replaces the two or three
+  fixed-point passes that chose between bump and rebound. Fixed-travel
+  contacts pass the curve's secant coefficient to the joint support solve;
+  the massless ray and the non-linked paths read the force from the curve.
+- `WheelRef.setDampingCurve(kneeBump, highBump, kneeRebound, highRebound)`, a
+  new native declared by the patched `WheelRef.java` (knees 0.01 to 1 m/s,
+  slopes 0.05 to 2 times setDamping's). It shapes the curve only, so the
+  stock shock tuning menu's `setDamping` still sets the low-speed
+  coefficients and the call order does not matter; it is cleared with the
+  damping on every `updatevariables` pass.
+- Fallback (`dynamics_wheels`): the corner's 301/311 `ShockAbsorber`'s
+  `whats_inside`. Gas (every stock shock): 0.45 past 0.10 m/s in bump, 0.55
+  past 0.13 m/s in rebound; oil (twin-tube) 0.6 / 0.7 past 0.15 / 0.18 m/s;
+  gas-oil 0.4 / 0.5 past 0.10 / 0.13 m/s. Typical road and sport valving,
+  not data from the game. The inline traffic wheel stays linear.
+- An overload in absolute values for mods,
+  `setDampingCurve(slowBump, fastBump, kneeBump, slowRebound, fastRebound,
+  kneeRebound)`, N/(m/s) and m/s: it sets the slow slopes as the
+  `setDamping` coefficients and the fast ones as their ratio.
+- Bump stop: `WheelConfig::bump_stop_length` / `bump_stop_rate` and
+  `bump_stop`, a progressive rubber stop over the last centimetres above
+  `minimum`, force k x (1 + x / L) (k as it touches, 3 k fully squashed).
+  It adds to the spring and damper in `suspension_force`, so every support
+  path feels it, and `solve_linked` linearises it about the step's start
+  like the spring. Set by the new `WheelRef.setBumpStop(length m, rate
+  N/mm)`; without it there is none, as before (the tyre takes a bottomed
+  wheel, then the rigid stop).
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` with a new test: on 4000 N s/m dampers, the
+  curve's values and continuity at the knee; at 15 m/s over a 5 cm, 20 cm
+  kerb under the left track, the body's largest vertical acceleration 5.20
+  m/s^2 linear against 3.87 digressive (the wheel moves faster, 1.50 / 1.98
+  m/s); a slow steering ramp rolls the body 1.351 / 1.356 deg. At 120 Hz
+  (`SLRR_VEHICLE_PHYSICS_HZ=120`) the same test passes (8.36 / 5.66 m/s^2,
+  1.470 / 1.470 deg); the two other failures there are on main too.
+  A second test lands the test saloon flat at 1 m/s with 2 cm of bump
+  travel left: no stop, 36 steps (of 240 at 240 Hz) at the rigid limit and
+  an 11310 N peak tyre load; a 2 cm, 150 N/mm stop, none and 8953 N (20 /
+  0 steps, 10294 / 8345 N at 120 Hz). On a 13 ms kerb strike a stop
+  matters little: it is for sustained compressions (landings, big dips).
+  `vehicle_dynamics` 87/87, `missing_support` 17/17, `physics_tick_rate`
+  9/9.
+- Tsukuba bench (CoupeSport 0x6, temporary env switch to force the linear
+  damper): fallback read 3300 N s/m with knees 0.10 / 0.13 m/s and slopes
+  0.45 / 0.55; 9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s with both dampers
+  (the bench's straight is smooth), no missing method; the same with the
+  bump stop code (no stock part sets one).
+- Not exercised in game: the two new natives from a script (no part calls
+  them yet); their dispatch follows `setDamping`'s overloads.
+- Not checked: the feel on kerbs and over bumps in game, Mark's wheel.
+
+Limitations: the knees and slopes are typical values, one set per shock
+type, not per car; no stock or patched part calls `setDampingCurve`, and the
+stock tuning menu cannot change the curve or the stop; no blow-off or
+hysteresis, and the damper has no temperature fade; the stop has no
+typical default and no rebound loss of its own (its energy returns, the
+damper takes it).
+
+## Ignition and starter (#504)
+
+Request: two new game controls, IGNITION and STARTER; the car starts with
+the engine off; a command keeps a way to put a car in a running state for
+bots and tools. First part of the drivetrain stage (then differentials,
+clutch and driveline compliance, race gearbox).
+
+Cause: the solver cranked the engine for up to 2 s whenever the
+accelerator was pressed with the engine stopped (`starter_remaining_`), so
+there was no ignition and no starter for the player to work.
+
+Fix (OpenSLRR):
+
+- `DriveInput::ignition`, `cranking`, `auto_start` (`step_drive`). Without
+  the ignition the engine stops firing at once and cannot start; the
+  starter turns it with or without the ignition (`4 x starter` Nm, as
+  before), and it fires past the same rpm as before only with the ignition
+  on. A push start with the manual clutch also needs the ignition.
+  `auto_start` keeps the accelerator crank. The kernel defaults (ignition
+  on, auto start) leave tools and the Lab unchanged.
+- With the ignition off the closed-throttle pumping loss applies whatever
+  the pedal; before, an open throttle left only the small friction term
+  and a dead engine spun on for seconds.
+- Host (`configure_drive` in `part_runtime.cpp`): the player's car starts
+  with the ignition off (`Record::ignition`); IGNITION toggles it on
+  each press, STARTER cranks while held. Opponents and other driverless
+  cars, the benchmark drive (`--bench-drive`) and the `engine auto`
+  command keep the ignition on and the accelerator crank.
+- The `engine` chassis command (`GameRef.command` / `queueEvent`):
+  `off`, `ignition`, `starter` (a crank until the engine fires, at most
+  3 s), `start` (ignition and starter), `auto`, or 0-4.
+- Controls: the patched `ControlSet` has 130 controls (was 118) and 12 car
+  controls; IGNITION and STARTER (virtual axes 64 and 65, unused by the
+  stock `Input`) take slots 118-129, a primary and a secondary per device
+  class (`carSlot`). Defaults: I and E on the keyboard, the other slots
+  empty. An older control file keeps these defaults; the stock reader
+  skips the extra slots. CAR CONTROLS in OSD v2 (`OsdxOptions`) shows the
+  two rows on each class's page.
+- Starter sound: while the starter turns the engine
+  (`VehicleDynamics::starter_turning`), `update_engine_audio` loops the
+  chassis' `SFX_ignition` (stock sound:0x0A, `sound/wav/engine/ignition.wav`,
+  0.86 s) at the engine, pitch 0.8 + 0.2 x rpm / `sfx_starter_rpm` (stock
+  200) up to 1.4; it stops when the engine fires or the key is released.
+  The stock scripts declare both fields but never used them; the bench
+  resolved the chassis' id to that file.
+- Cranking time (Elias's test: the engine fired after about 0.1 s, the
+  starter was barely heard): `DriveInput::crank_rpm` and `crank_time`. The
+  starter's torque falls linearly to zero at `crank_rpm`, so it turns the
+  engine at about 200 rpm instead of spinning it to the firing rpm; with
+  the ignition on, after `crank_time` s of cranking above 30 % of
+  `crank_rpm` the cylinders catch: combustion runs at full strength from
+  cranking speed and pulls the engine up to the firing rpm (the
+  `combustion` ramp alone gives too little torque at 250 rpm). Releasing
+  the starter before that resets the count. The host sets 250 rpm and 1 s
+  for the player's car (typical warm start values); 0 (kernel default,
+  driverless cars, the bench) keeps the instant start.
+- Key sound: each IGNITION press, and an `engine` command that changes the
+  ignition, plays `sound/wav/engine/ignition_key.wav` (1.23 s, mono 16-bit
+  44.1 kHz, supplied by Elias; a first synthesized click was replaced),
+  shipped in `patch/sound`. The stock sounds have no key sound. Since #526
+  it is the patch `sound.rpk`'s `ignition_key` entry (0x2f).
+- Engine sound when switched off: `update_engine_audio` stopped the engine
+  and exhaust loops the moment the engine stopped running. They now go on
+  while the engine spins down (above 100 rpm, not while the starter turns),
+  at half gain times rpm / idle and with the exhaust at its closed-throttle
+  level, so the sound winds down with the engine.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `ControlSet` and
+  `OsdxOptions` in `build/brake-compile-root`, copied to `patch/` and
+  `build/needle-game` (the recompiled `InputDevices` and `OptionsDialog`
+  are byte-identical to the committed ones, so the new constant values are
+  not inlined into other classes).
+- `vehicle_dynamics` 88/88 with a new test on the test saloon: the
+  accelerator alone no longer cranks; the starter turns the engine with the
+  ignition off without firing it (at 120-250 rpm with a 250 rpm starter);
+  with the ignition on it has not fired after 0.6 s of cranking, has after
+  1.2 s (`crank_time` 0.9 s), and idles once the starter is released;
+  switching the ignition off stops it at
+  full throttle; auto start still cranks on the accelerator.
+- Tsukuba bench (CoupeSport 0x6): the benchmark drive starts by itself,
+  9.29 / 36.88 / 75.32 km/h at 1 / 3 / 6 s, the same as #502.
+- Not checked in game: the IGNITION and STARTER keys, the CAR CONTROLS
+  page with its two new rows (layout and capture), the `engine` command
+  from a script; the starter, key and spin-down sounds by ear.
+
+Limitations: the classic Options screen does not show the two controls
+(like the pad and wheel slots); no dashboard lamp; the
+starter has no duty limit or battery, and the cranking time does not depend
+on the engine's temperature or the part (a typical 1 s for every car); one
+key sound for every car; scripts that expect the player's
+car to be running (a race start, a test drive) do not start it, the player
+does.
+
+## Differential types (#506)
+
+Request: the drivetrain stage's differentials, moddable, with typical
+fallbacks: open, clutch-pack LSD (1, 1.5, 2-way, preload, ramp angles),
+viscous, Torsen (bias ratio).
+
+Cause: `step_drive` had one differential for every driven axle, a pass after
+the drive impulse that moved impulse between the two wheels up to
+`35 x lock x dt + |drive impulse| x axle share x lock x ramp`, the lock from
+the stock `Transmission.diff_lock` (0 to 1) and the ramp 1 when the impulse
+was positive, 0.4 otherwise (a 1.5-way unit; in reverse the power side used
+the coast ramp). The centre of an AWD car was always open (the drive
+weights' split).
+
+Stock data: `Transmission` carries `diff_lock` (min / max / default, the
+"Limited slip differential lock rate" tuning slider) and `drive_front`; the
+stock values run from 0.10 to 0.90. Nothing names a type, a preload or a
+ramp. SLRR_rev (`mechanical-system.ts`) has no differential model to port.
+
+Fix (OpenSLRR):
+
+- `Differential` (`vehicle_dynamics.hpp`): type (open, clutch pack,
+  viscous, Torsen, locked), preload (Nm), power / coast (a clutch pack's
+  locking fractions, a Torsen's bias ratios) and a viscous coupling (Nm per
+  rad/s). `DriveInput::axle_differential` (front, rear) and
+  `center_differential`, open by default.
+- `differential_transfer`: the impulse moved from the faster side to the
+  slower one in a step, never more than evens them. Locking torque T (the
+  largest torque difference between the sides) moves at most T dt / 2: a
+  clutch pack's preload + fraction x input; a Torsen's preload + input x
+  (bias - 1) / (bias + 1), nothing with no input; a viscous unit's coupling
+  x speed difference, implicit over the step so a stiff unit cannot
+  overshoot; a locked unit evens the sides. "Power" is now the engine driving
+  in the gear's direction (`drive_impulse x ratio > 0`).
+- `step_drive`: the centre first (when both axles are driven), on the axles'
+  inertia-weighted mean spins, each axle's wheels moved by the same amount
+  per unit inertia; then each driven axle on its two wheels, its input the
+  drive impulse times its share of the drive weights.
+- `clutch_pack_lock(angle)`: 0.5 / tan(angle), clamped 0 to 1, 90 deg none
+  (typical ramp geometry; 45 deg about 50 %).
+- Natives (patched `WheelRef`, cleared on every `updatevariables` pass):
+  `setDifferential(type, preload, power, coast)` for the wheel's axle,
+  `setDifferentialRamps(preload, powerAngle, coastAngle)` and
+  `setCenterDifferential(type, preload, power, coast)`.
+- Stock cars (Elias asked for each car's real unit): `stock_diff`, a host
+  table keyed by the installed transmission's class name (found by
+  `dynamics_wheels` in the part tree), gives each stock transmission its
+  real counterpart's typical differentials, and each centre-differential
+  extension of the AWD boxes its centre (and the rear it drives). A
+  clutch pack marked `slider` takes its power locking from the
+  Transmission's tuning slider (`diff_lock` as the lock fraction, its real
+  meaning, no longer doubled) and its coast as a share of it. No Java is
+  patched (the MWM transmission classes would have to be rebuilt and
+  checked one by one):
+
+  | Transmission (car) | Front | Rear | Centre |
+  | --- | --- | --- | --- |
+  | Baiern Tourist 5-sp (CoupeSport) | - | open | - |
+  | Baiern Devils Tourist6 | - | clutch 2-way 25 %, 40 Nm | - |
+  | Baiern Devils RaceMan6 (race) | - | clutch 1.5-way, slider, coast 0.5, 80 Nm | - |
+  | Emer StreetGT (Nonus) | - | clutch 1.5-way 25 / 12.5 %, 50 Nm | - |
+  | Emer MotorSport GT2 (race) | - | clutch 1.5-way, slider, coast 0.6, 100 Nm | - |
+  | Duhen D15V, D22V (SunStrip) | open | - | - |
+  | Duhen D20CV | Torsen 2.5 | - | - |
+  | Duhen D20CV RWD extension | - | clutch 1.5-way 40 / 20 %, 60 Nm | viscous 30 |
+  | Einvagen 110 GT, GTK | open | - | - |
+  | Einvagen PerPro GTA (140 GTA) | clutch 1.5-way, slider, coast 0.5, 30 Nm | - | - |
+  | Einvagen GTA centre differential | - | open | viscous 25 |
+  | Faktun Tran6 (Enula) | clutch 1.5-way, slider, coast 0.5, 40 Nm | Torsen 3 | - |
+  | Faktun Tran6 centre differential | - | Torsen 3 | viscous 35 |
+  | Shimutshibu RC-T5600R1 (Focer) | Torsen 2.5 | clutch 1.5-way 40 / 20 %, 60 Nm | - |
+  | Shimutshibu RC-X8550SR5 centre | - | clutch 1.5-way 40 / 20 %, 60 Nm | viscous 30 |
+  | MC GT / GT-B | - | clutch 2-way 30 %, 60 Nm | - |
+  | MC GTLE | - | clutch 2-way 40 %, 80 Nm | - |
+  | Prime DLH | - | clutch 2-way, slider, 80 Nm | - |
+  | Hauler's SuperDuty 500 | - | clutch 2-way 30 %, 60 Nm | - |
+  | Hauler's SuperDuty Extra 750 | clutch 2-way 30 %, 60 Nm | same | - |
+
+  (viscous in Nm per rad/s; "-" an undriven axle, or the open centre.)
+  The counterparts are the usual reading of the stock cars (Baiern a BMW
+  3-series, Duhen a Honda Civic, Einvagen a Golf, Enula an Impreza, Focer a
+  Lancer Evolution, MC and Prime American V8s); EDL, AYC and other
+  brake- or electronically-controlled systems are not modelled.
+- Fallback for any other transmission (a mod's that calls no native):
+  `diff_lock` becomes a clutch pack with preload 70 x lock Nm and power /
+  coast locking 2 / 0.8 times the lock (1: locked), exactly the old
+  limiter; the centre stays open.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 90/90 with two new tests: `differential_transfer`'s
+  limits for each type (open, locked, a 1.5-way and a 1-way clutch pack, a
+  Torsen with and without input torque, a viscous unit at a moderate and a
+  huge coupling, the ramp angles); full throttle from rest with the left
+  rear on ice (friction x 0.1), speed after 2 s and the rear wheels' spin
+  gap: open 1.63 m/s, 101.5 rad/s; clutch pack 60 Nm, 0.5 / 0.25: 3.68,
+  72.1; Torsen 3: 3.42, 77.4; viscous 30 Nm s/rad: 3.72, 15.3; locked 3.70,
+  0.6.
+- Tsukuba bench: the CoupeSport 0x6 found `Baiern_Tourist_transmission`
+  (now an open rear) and the Enula 0x6 `Faktun_Group_Tran6_transmission` and
+  its centre extension (a temporary trace); CoupeSport 9.29 / 36.88 / 75.32
+  km/h at 1 / 3 / 6 s, the same as before (a straight launch on even grip
+  does not load the differential); Enula 45.48 km/h at 3 s.
+- Not checked in game: the natives from a script (no part calls them),
+  the feel of each type on Mark's wheel, the cars other than those two.
+
+Limitations: the stock units are typical values for the real counterparts,
+not data from the game, and they replace the 1.5-way limiter every stock
+car had (some cars now have an open differential); no
+active or electronic differentials, no viscous hump, no clutch wear or
+heat; the tuning slider only moves the clutch packs marked `slider` and
+the fallback, not a scripted differential; a Torsen's bias acts on the input torque only (a braked
+wheel does not load it).
+
+## Clutch capacity and driveline compliance (#508)
+
+Request: the drivetrain stage's clutch (friction torque capacity, slip,
+engagement) and driveline compliance (torsional stiffness and damping
+between the engine and the wheels: shunt on throttle changes), stable from
+120 to 1000 Hz.
+
+Cause: `step_drive` coupled the engine and the driven wheels by an impulse
+that evened their speeds in one step (0.999 of it), scaled by a grip
+fraction (the pedal, the auto clutch's engagement rpm, the low-speed stall
+guard, the braking declutch). A closed clutch never slipped whatever the
+torque, and the driveline was rigid.
+
+Stock data: `Clutch.maxF` (500 on every stock clutch) and
+`Flywheel.surface_roughness` (a friction multiplier, 1.0) exist, and
+`Flywheel.fillDynoData` multiplies them into a value whose assignment to
+the car is commented out. SLRR_rev's port treats `ClutchF` as no torque cap
+(EXTERNAL_RESEARCH.md section 4), so neither is used as Nm.
+
+Fix (OpenSLRR):
+
+- `DriveInput::clutch_capacity` (Nm), `driveline_stiffness` (Nm per rad
+  of windup at the driven wheels) and `driveline_damping` (damping ratio);
+  `VehicleDynamics::clutch_slipping`. Kernel defaults 0 / 0: the old rigid
+  exchange, identical (every printed figure of `vehicle_dynamics` is
+  unchanged).
+- `step_drive`: the torque a holding clutch passes is solved implicitly. With
+  a driveline spring (k = stiffness / ratio^2 at the clutch, c = 2 zeta
+  sqrt(k I), I the engine and reflected wheels' joint inertia) it is
+  k phi + (k dt + c) times the end-of-step speed difference; without one
+  the rigid exchange. The clutch passes that up to its capacity and slips
+  beyond it. Holding, the windup phi follows the two sides' end-of-step
+  speeds; slipping, the spring carries the capacity and relaxes toward it
+  through its damper; with the clutch open or no gear it unwinds (20 ms).
+  The windup is kept at the wheels, so a gear change does not jump it.
+- Capacity: `clutch_capacity` times the pedal's bite (smoothstep from 15 to
+  85 % of the pedal's travel). The auto clutch keeps its rules as torque
+  limits: never pulling the engine below its engagement rpm (the
+  capacity becomes (engine speed - engagement speed) x inertia / dt, as
+  the old grip did), the low-speed stall guard and the braking declutch
+  scale it.
+- Host (`configure_drive`): `DynoData.clutch_torque`, `driveline_stiffness`
+  and `driveline_damping`, new fields of the patched `DynoData` (cleared
+  by `clear()`) that a part's `fillDynoData` may set; without them a clutch
+  good for 1.6 times the engine's peak net torque (sampled every 250 rpm),
+  times the stock clutch's `maxF / 500` and the flywheel's
+  `surface_roughness` (`dynamics_wheels`), at least 50 Nm; 10000 Nm/rad at
+  the wheels; damping ratio 0.2. Typical road values, not data.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `DynoData` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 92/92 with two new tests:
+  - Rolling at 40 km/h in second, full throttle for 1 s: a 150 Nm clutch
+    slips and the 235 Nm engine runs 1271 rpm above the road; a 400 Nm one
+    holds (35 rpm).
+  - A throttle step from 15 % to full at 40 km/h in second: the rigid
+    driveline's surge peaks at 0.98 of the settled pull; at 1000 Hz with
+    10 kNm/rad it peaks at 1.29, half a period 0.183 s (a 2.7 Hz shuffle),
+    within 5 % after a second. At 120 Hz it stays finite and settles (0.97,
+    within 3 %): there the tyres' own longitudinal response is slow (the
+    rigid driveline also takes 0.3 s to build the pull), so the shunt is
+    hardly seen; at 240 Hz it peaks at 1.21.
+- Tsukuba bench: CoupeSport 0x6, the host's figures 240 Nm peak, 384 Nm
+  clutch, 10000 Nm/rad (a temporary trace); 9.29 / 36.87 / 75.34 km/h at 1 /
+  3 / 6 s (was 9.29 / 36.88 / 75.32). Enula 0x6: 13.94 / 45.49 / 73.54
+  (45.48 at 3 s before).
+- Not checked in game: the shunt and a slipping clutch by feel, the manual
+  pedal's bite, nitrous past the capacity.
+
+Limitations: no clutch heat or wear (capacity does not fade), no judder;
+one stiffness for the whole driveline (no separate half-shafts per wheel,
+no propshaft whip); the flywheel's inertia stays in the engine's; no
+stock part sets the new fields; at 120 Hz the shunt is mostly lost to the
+tyre response.
+
+## Tyre grip: temperature, slide and compounds (#510)
+
+Request (Mark, direct-drive wheel, latest main; DevilSport, MC GT, Prime
+DLH, Duhen SunStrip 2.0): the tyres warm up normally but lose too much grip
+with it, which keeps the player from driving ("lower the penalty by 90 %");
+they do not grip enough; there is no sense of compound hardness; and once a
+tyre slides it "gives up", it no longer tries to grip.
+
+Cause: the full temperature curves (`tyre_grip_factor`) took up to 8 % off a
+cold street tyre and 8 to 30 % off a hot one; a slide heats the skin at
+once (`tyre_grip_temperature` is the mean of skin and bulk), so a sliding
+tyre lost 20-30 % more on top of its slide drop: the "giving up". The
+curve's own shape (C from the scripts' sliction 0.72-0.76, E = -1) kept
+0.86 to 0.81 of the peak at 3 to 5 times the peak slip. Compound peaks were
+1.00 / 1.10 / 1.30 (street / sport / soft racing).
+
+Fix (OpenSLRR):
+
+- `tyre_grip_factor` applies a tenth of each compound curve's loss
+  (`kTemperatureGripShare`): a street tyre keeps 99.3 % at 0 deg C and 98 %
+  at 180.
+- `shape` (`tire_model.cpp`): 60 % of the script's slide drop applies
+  (`kSlideDropShare`): the stock 0.74 keeps 0.84 of the peak in a full slide
+  (road tyres keep 0.85-0.9); the peak slip angle of the stock 205 tyre at
+  3500 N moves out a little (inside the 6-10 deg its test checks).
+- Patched `Tyre`: compound peaks street 1.10, sport 1.25, soft racing 1.45,
+  drag radial 1.15 (x 1.35 lengthwise), was 1.00 / 1.10 / 1.30 / 1.05: 10 %
+  more grip on street tyres and a wider step between compounds.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `Tyre` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 92/92. Updated: the temperature test's bounds, the
+  pinned Magic Formula sample (-3936.64 N, was -3973.60), the sliction
+  test (sliction 0.4 now keeps 0.64), and the ABS test: a locked tyre keeps
+  more grip, so ABS stops 37.75 m against 38.45 m locked from 100 km/h (it
+  had to gain 1 m).
+- Tsukuba bench (CoupeSport 0x6): 9.29 / 36.87 / 75.40 km/h at 1 / 3 / 6 s
+  (75.34 before; the launch is clutch- and engine-limited).
+- Not checked in game: the feel (Mark).
+
+Limitations: the values follow one test driver's notes, not data; on dry
+tarmac ABS now gains little over a locked stop (its control lets the
+wheels slip past the peak; a separate tuning); the compound spread is in
+peak grip only (no separate wear rates or heat build per compound beyond
+#472's).
+
+## Brakes lock too early (#511)
+
+Request (Mark, with #510's notes): the brakes lock too early, probably too
+much force.
+
+Cause: with the patched `DiscBrake` (#446) the pedal is the line pressure,
+100 bar at full travel; a floating 54 mm caliper on a 300 mm rotor then
+makes about 2.3 kNm (2 faces x 0.4 pad x 22.9 kN x 0.125 m), against the
+1.4 to 1.7 kNm a road tyre's front holds under braking: the fronts locked
+at about 60 % of the pedal.
+
+Fix (OpenSLRR): `configure_drive` applies 0.8 of the hardware torque
+(`kPhysicalBrakeGain`); with #510's 10 % more grip the fronts lock near 80
+to 85 % of the pedal. The scripts' torques, the brake balance valve, the
+rear proportioning valve, ABS and the handbrake gain are unchanged; brakes
+without the patch keep their gain.
+
+Validation: `slrr_host` Release; `vehicle_dynamics` 92/92 (the solver is
+not touched); not checked in game.
+
+Limitations: one gain for every car (a big race caliper keeps its margin
+over a small one); the lock point is an estimate from the hardware
+figures, not measured per car.
+
+## Suspension wheel rates and travel (#512)
+
+Request (Mark, with #510's notes): no suspension travel; no feeling of the
+car leaning on its suspension; a big input and the rear lets go.
+
+Cause: the host applied the stock springs' `setForce` and the dampers'
+`setDamping` as wheel rates, and their lengths as the wheel's travel.
+Measured on the four test cars (a temporary trace of the corner
+configuration at the parked loads):
+
+| Car | Body frequency F / R | Bump F / R | Droop F / R |
+| --- | --- | --- | --- |
+| Baiern DevilSport | 2.7 / 2.3 Hz | 44 / 34 mm | 38 / 49 mm |
+| MC GT | 1.6 / 1.5 Hz | 63 / 82 mm | 86 / 99 mm |
+| Prime DLH 500 | 2.0 / 2.0 Hz | 57 / 48 mm | 54 / 60 mm |
+| Duhen Racing SunStrip 2.0 | 3.0 / 3.3 Hz | 24 / 25 mm | 39 / 38 mm |
+
+Road cars run 1.2 to 1.8 Hz at the wheel with 70 to 100 mm of bump; the
+stock rates read as the springs' own, before the installation lever.
+
+Fix (OpenSLRR, `apply_wheel_rates`, after every `dynamics_wheels`):
+
+- The wheel feels the spring's and the damper's rates times the motion
+  ratio squared: the new `WheelRef.setMotionRatio(ratio)` (0.3 to 1.2), or
+  for every stock spring 0.71 (ratio^2 0.5, a typical coil-over
+  installation). The damping ratio falls by 1 / sqrt(2) with it (0.46 to
+  0.33 on the DevilSport's front, 0.59 to 0.42 on the SunStrip's).
+- The free length grows so the parked spring length (`park_chassis`'s,
+  at the assembly's centre of mass; kept in `Record::rate_parked` and
+  reused each tick) is the same: the ride height does not change.
+- Without a scripted ratio a corner gets at least 65 mm of bump and 55 mm
+  of droop travel from that parked length.
+
+After it: DevilSport about 1.9 / 1.6 Hz, MC GT 1.15 / 1.05, Prime 1.4 /
+1.4, SunStrip 2.1 / 2.3; DevilSport front 66 mm bump / 54 mm droop,
+SunStrip front 64 / 56. With the springs halved the bars' share of the roll
+stiffness grows; the front bars being the larger, the RWD cars understeer
+more.
+
+Validation:
+
+- Compilation: `slrr_host` and `physics_lab` Release; `WheelRef` in
+  `build/brake-compile-root`, copied to `patch/` and `build/needle-game`.
+- `vehicle_dynamics` 92/92 (the solver is not touched).
+- Tsukuba bench at 6 s: DevilSport 107.8 km/h, MC GT 87.1, Prime 106.2,
+  SunStrip 109.7 (the same as with the stock rates within 0.5 km/h).
+- Not checked in game: the feel (Mark).
+
+Limitations: one installation ratio for every stock corner (real struts
+are near 0.9-1, wishbones 0.6-0.7); the extra travel may let a tyre
+touch its arch on some bodies; the anti-roll bars are unchanged.
+
+## Stock differentials: open on the stock boxes (#513)
+
+Request (Elias and Mark, after #506): the stock cars oversteer, while stock
+road cars should understeer; the MC GT drives as if its differential were
+fully locked, while it should be fully open: the stock values are wrong.
+
+Cause: #506's table gave each stock box its assumed real counterpart's
+unit, which put clutch packs on street boxes (MC GT 2-way 30 %, GTLE 40 %,
+Baiern Tourist6 2-way 25 %, Emer StreetGT, the SuperDutys) and Torsens on
+the Duhen D20CV and Shimutshibu fronts. A 2-way 30 % pack on the MC's V8
+in first or second passes over a kilonewton-metre of difference between
+the rear wheels, so it does act nearly locked. The legacy fallback was
+stronger still (power locking twice the slider's value).
+
+Fix (OpenSLRR, `stock_diff` in `part_runtime.cpp`):
+
+- The stock boxes with a fixed lock rate (`diff_lock_min == diff_lock_max`,
+  no tuning slider) have open axle differentials: Baiern Tourist and
+  Tourist6, Emer StreetGT, Duhen D15V / D20CV / D22V, Einvagen 110 GT /
+  GTK, Shimutshibu RC-T5600R1, MC GT and GTLE, the SuperDuty 500 and Extra
+  750.
+- The boxes whose slider moves have a 1.5-way clutch pack on their driven
+  axle, power locking the slider's value and coast half of it: Baiern
+  RaceMan6 (80 Nm preload), Emer GT2 (100), Einvagen PerPro GTA (front,
+  30), Prime DLH (60), Faktun Tran6 (rear, 40).
+- The AWD centre extensions keep a viscous centre (Duhen 30, Einvagen 25,
+  Faktun 35, Shimutshibu 30 Nm s/rad); the rear they drive keeps the main
+  box's unit.
+- Any other box's `diff_lock`: a 1.5-way clutch pack, power the lock, coast
+  half, preload 50 x lock Nm (it was 2 / 0.8 times the lock, 70 Nm).
+
+Note: the "Duhen 2.0" of the test (Racing SunStrip 2.0 CDVC, `Duhen.rpk`
+0x128) carries the D20CV box and its RWD extension: it is an AWD car with
+35 / 65 % of the drive front / rear, not a front-wheel drive.
+
+Validation: `slrr_host` Release; a temporary trace showed the four test
+cars' boxes (DevilSport `Baiern_Devils_Tourist6`, MC GT `MC_GT`, Prime
+`MC_Prime_SuperDuty`, SunStrip 2.0 `Duhen_D20CV` and its extension), now
+open, open, the slider's pack (default 0.35) and open with a viscous
+centre; `vehicle_dynamics` 92/92. Not checked in game.
+
+Limitations: a stock road car that really had an LSD now has none; the
+balance (understeer) also depends on the anti-roll bars and the tyres,
+which this does not change.
+
+## Suspension knocks at the end of its travel (#518)
+
+Request (Mark, retesting #510-#513): the suspensions knock a bit too much.
+
+Cause: since #512 the stock springs act at half their rate with at least
+65 mm of bump, and no stock corner has a bump stop (#502: none without
+`WheelRef.setBumpStop`), so a big compression ends on the rigid limit; the
+dampers were halved with the springs, the damping ratio falling to about
+0.22 on the MC GT.
+
+Fix (OpenSLRR, `apply_wheel_rates`, stock corners only, without a scripted
+motion ratio): the dampers keep 0.7 of their scripted rate
+(`kStockDamperShare`; the damping ratio is then about 0.84 of the
+original's, the MC GT's front 0.26); a corner without a scripted stop gets
+a progressive one over its last 25 mm of bump, 1.5 times the wheel rate as
+it touches (#502's law: 3 times that fully squashed).
+
+Validation: `slrr_host` Release; `vehicle_dynamics` 92/92 (the solver is
+not touched; #502's bump stop tests cover the law). Not checked in game.
+
+Limitations: one stop length and rate for every stock corner; the top-out
+(full droop) keeps its existing rebound fade.
+
+## Baiern GT III spins its wheels (#519)
+
+Request (Mark, retesting #510-#513): the CoupeSport GT III, meant to be a
+full-grip GT car, still spins its wheels too much.
+
+Cause (a temporary trace on `Baiern.rpk:0xfd`): 1167 kg, 416 Nm, soft
+racing tyres 255 / 295, the Baiern Devils RaceMan6 box (2.7 ... 1.0 x 2.73:
+1st is 7.37 overall, good for 130 km/h) with its slider at its default and
+minimum 0.10, so #513's pack locked 10 %. In 1st the 3.07 kNm at the wheels
+(10.2 kN) passes what the rear tyres hold (about 2 x 3400 N x 1.45 x 1.05,
+9.9 kN, with the load transfer); past the peak a tyre keeps 0.84 of it, so
+the wheels ran away: on the Tsukuba bench 72 km/h at 7345 rpm in 1st (the
+road's 4690), then a spin (13 km/h at 6 s).
+
+Fix (OpenSLRR):
+
+- `stock_diff`: the race boxes' (RaceMan6, Emer GT2) slider spans race
+  locking, power 0.35 + 0.65 x slider and coast half of it
+  (`StockAxleDiff::base`): the default 0.10 gives 41 / 21 %.
+- Patched `Tyre`: the soft racing compound peaks at a slick's 1.65 (was
+  1.45); street 1.10, sport 1.25 and drag radial 1.15 are unchanged.
+
+Validation: `slrr_host` Release; `Tyre` in `build/brake-compile-root`,
+copied to `patch/` and `build/needle-game`; Tsukuba bench GT III 22.4 /
+48.9 / 75.0 / 100.5 / 118.6 / 134.3 km/h at 1 to 6 s (0-100 km/h in 4.0 s,
+the engine about 9 % above the road in 1st, no spin); with the pack alone
+it still spun. Not checked in game.
+
+Limitations: the GT III's gearing (a very long 1st) and power-to-weight are
+the stock data; every car on soft racing tyres gains the same grip.
+
+## ABS on dry tarmac (#522)
+
+Request (Elias): after #510, ABS on dry tarmac barely beats locked wheels.
+
+Cause: from 100 km/h the test saloon stopped in 37.75 m with ABS and 38.45
+m locked. The test tyre (205, 3500 N, 20 m/s) peaks at 16 % slip (3988 N)
+and still made 3647 N locked, 0.91 of the peak: #510's slide share keeps
+0.84 at an infinite slip, and a locked wheel is only some six times past
+the peak. A real tyre locked on dry tarmac keeps about 0.75-0.85, as rubber
+grips less the faster it slides; the best constant pressure without
+locking (a scan of brake torques) did no better than the ABS, so the
+modulator was not the limit.
+
+Fix (OpenSLRR, `tire_forces`): both forces fall with the patch's sliding
+speed (the slip speed and the lateral sliding speed combined), nothing up
+to 2 m/s, then linearly to 12 % less at 22 m/s and beyond
+(`kSlideSpeedLoss`). The curve then gives 3917 N at 20 % slip, 3568 N at 50
+% and 3253 N locked (0.82 of the 3962 N peak). A drift at 20 deg and 80
+km/h (8 m/s sideways) loses about 3 %; the pinned 5.7 deg sample (2 m/s)
+does not change.
+
+Validation: `vehicle_dynamics` 92/92: the ABS test now requires a 2 m gain
+(37.89 m with ABS, 42.07 m locked: 10 % shorter); the sliction test allows
+the full loss on its 116 m/s slide; the other printed figures move by less
+than 3 %. `slrr_host` Release; Tsukuba bench (launch, no braking)
+unchanged: CoupeSport 9.30 / 36.88 / 75.41 km/h, GT III 22.37 / 74.97 /
+134.27 at 1 / 3 / 6 s. Not run: `physics_tick_rate`. Not checked in game.
+
+Limitations: the loss does not depend on the compound, the temperature or
+the surface; the ABS modulator is unchanged.
+
+## Live axle lifts the body in a turn (#524)
+
+Request (Mark, MC GT, perhaps not only that car; mostly felt on soft
+suspensions): loaded sideways, the rear lifts; the car pitches but does
+not roll.
+
+Cause: `update_jacking` (#490) applied the roll centre's push per wheel, as
+independent arms do: each tyre's cornering force along its line to the
+roll centre, the outer wheel's larger force lifting the body more than the
+inner one pulls it down (the jacking of a high roll centre). A live axle is
+one beam located sideways by a near-level Panhard rod or links: its roll
+centre moves load from the inner wheel to the outer one with the same
+anti-roll moment but no net lift. The MC GT's rear (live axle, roll centre
+0.36 m, half track 0.71 m, a temporary trace) got about 1.3 kN of lift at
+1 g, some 3 cm on its #512 springs; every live-axle car did the same.
+
+Fix (OpenSLRR, `update_jacking`): the per-wheel push and slope are kept;
+on a live axle each wheel of the pair takes half the pair's push in
+opposite directions on the pair's mean slope, so the anti-roll moment is
+unchanged and the net lift zero. Independent corners keep their jacking.
+
+Validation: `vehicle_dynamics` 93/93 with a new test: the test saloon in a
+steady left turn at 16 m/s, 18 kN/m rear springs and a 0.36 m rear roll
+centre: the rear rises 59.3 mm as independent arms, 3.0 mm as a live axle,
+which rolls 3.05 deg. `slrr_host` Release; Tsukuba bench MC GT 87.13 km/h
+at 6 s, unchanged. Not checked in game.
+
+Limitations: the Panhard rod's own angle (a lift or pull as it tilts) is
+not modelled.
+
+## Race gearboxes and realistic shifting (#526)
+
+Request (Elias, drivetrain stage part C): race gearboxes (straight cut,
+sequential, ignition cut); no shift without the clutch; more realistic
+shifts.
+
+Before: every box cut the drive for 0.12 s on an upshift and 0.22 s on a
+downshift and changed gear whatever the clutch did, even with the manual
+clutch pedal. A press made during a shift was dropped. Only the automatic
+box cut the throttle and matched the engine over a shift; a manual shift
+with the auto clutch let the engine flare on the open throttle.
+
+Change (OpenSLRR, `update_gear`, `step_drive`, `gearbox_shift_time`):
+- `DriveInput::gearbox`: synchromesh, dog H or sequential, its shift times
+  (0.12/0.22 s, 0.08/0.11 and 0.05/0.07 by default), ignition cut and
+  auto-blip.
+- Presses queue (up to 3, for 0.4 s), so two quick presses go down two
+  gears.
+- With the auto clutch, every shift is a robot's: the throttle is cut and
+  the engine settles at the new gear's road speed in a third of the shift
+  (at most 70 ms).
+- With the clutch pedal: a synchro box shifts, and engages reverse, only
+  with the pedal down (`clutch` < 0.5); otherwise it grinds
+  (`shift_grinds`) and stays in gear. A dog or sequential box also changes
+  between forward gears (or out to neutral) with the clutch closed once the
+  throttle is below 0.2, or flat out on an upshift with an ignition cut,
+  which cuts the spark for the shift (`ignition_cutting`). A press made
+  under load waits for the lift. Engaging a gear from neutral or reverse
+  still needs the clutch.
+- A downshift is blipped by the auto clutch or a box with an auto-blip.
+  Without it, the clutch yanks the engine up to the new gear's speed and
+  drags the driven tyres.
+
+Host (`configure_drive`, `stock_gearbox`, `update_engine_audio`):
+- The box comes from the patched `DynoData` (`gearbox_type` and the rest)
+  or from a table by transmission class:
+  - the RaceMan6 is a straight-cut dog H box (its description names
+    straight-cut gears);
+  - the Emer GT2 is a sequential box with ignition cut and auto-blip;
+  - the Faktun Group Tran6 is a rally sequential box with ignition cut;
+  - every other box is a synchromesh box.
+  These are typical choices, not game data.
+- The `gearbox` chassis command overrides the box.
+- The sounds are entries of the patch's `sound.rpk`. They sit under its
+  "vehicles" folder (id 4), next to the stock engine sounds: `gear_whine_acc`
+  0x2c, `gear_whine_dec` 0x2d, `gear_grind` 0x2e and `ignition_key` 0x2f
+  (#504's key, until then a loose file).
+  - `scripts/build_patch_rpks.py` appends them to the stock `sound.rpk`.
+    The stock entries keep their ids, and the header's highest id becomes
+    0x2f.
+  - `sound_rpk_wav` reads their `sourcefile`. With the stock `sound.rpk`
+    they are silent.
+- A refused shift plays `gear_grind` (synthesised).
+- Straight-cut gears play two loops supplied by Elias, both mono 16-bit
+  48 kHz:
+  - `gear_whine_acc` under power (2.18 s, a mesh tone near 1.3 kHz);
+  - `gear_whine_dec` on the overrun (4.35 s).
+  The throttle mixes them, and both are pitched on the input shaft's speed
+  (1.0 at 4400 rpm).
+
+Validation:
+- `vehicle_dynamics`: 99/99, with six new tests:
+  - synchro: closed clutch, the box stays in 2nd with 1 grind; pedal down,
+    it shifts to 3rd;
+  - dog box: flat out it stays in 2nd, then reaches 3rd on the lift with no
+    grind; a press held past 0.4 s is dropped; engaging from neutral
+    grinds;
+  - flat shift: the sequential box with ignition cut reaches 3rd with about
+    51 ms of cut, then accelerates at 2.4 m/s^2;
+  - clutchless downshift from 3rd to 2nd at 60 km/h: peak rear slip 0.302
+    without a blip, 0.004 with the auto-blip;
+  - robot shift at 6500 rpm: the rpm peaks at 5311 and ends 4612 (3rd's
+    road speed 4489);
+  - 6 s flat out from 30 km/h: synchro 103.8 km/h, sequential 105.2 km/h.
+- Build: `slrr_host` Release.
+- Tsukuba bench at 6 s:
+  - GT III (now dog H): 135.5 km/h, was 134.3; 0-100 km/h still 4.0 s;
+  - CoupeSport (synchro): 75.2 km/h, was 75.3.
+- Not checked in game.
+
+Focer WRC rally box (Elias: a real rally box for the Focer WRC, with a
+backfire on the ignition cut):
+- The WRC shared the road Focers' RC-T5600R1 (RC 200 and RC 300; the
+  block's WRC branch only changed the end ratio to 2.955).
+- It now gets a new part, `Shimutshibu_RC_S6R_transmission`, entry 0x149
+  of the patch's `parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`
+  (`scripts/build_patch_rpks.py`). It is a Transmission (parts.rpk 0x23b)
+  on the RC-T5600R1's CFG, mesh and slots.
+  - The box: sequential, 40 ms up and 60 ms down, with ignition cut,
+    auto-blip and straight-cut gears, set through `DynoData` in its
+    `fillDynoData`, as a mod would.
+  - Ratios 2.92 / 2.13 / 1.72 / 1.41 / 1.19 / 1.03 with a 4.06 final: 78 km/h
+    at the 7500 rpm limit in 1st, 223 km/h in 6th (the old box: 327 km/h).
+  - Differentials (`WheelRef.setDifferential`): front 1.5-way plate LSD
+    (50 Nm, 0.35/0.15), rear plate LSD (80 Nm, 0.5/0.3), and a centre that
+    locks under power (80 Nm, 0.45/0.2) for an active centre. The split
+    is 45 % front.
+- The patched `Shimutshibu_RC_B94S200_block` (WRC branch) and
+  `kit_Focer_WRC_engine` install it. Their stock sources compile
+  byte-identical to the installed classes, apart from the header bytes 9-11.
+  A WRC already bought keeps its RC-T5600R1.
+- With an ignition cut the auto clutch also shifts flat
+  (`begin_shift`); only the pedal driver who presses the clutch shifts
+  without the cut. Each cut counts in `ignition_cuts`, and the host plays
+  one of three backfires (sound.rpk 0x30-0x32), at full volume and full
+  gain to 15 m (the engine's: 6 m). They come from the same pack as the
+  whine, made mono and compressed (x3 into a tanh limiter, about +7 dB
+  RMS) after Elias found them too quiet.
+- The Options ENGINE volume (`Sound.setVolume` channel 2) was stored by
+  the native but applied to nothing. It now goes to
+  `host_sfx_set_engine_volume`, and `update_engine_audio` scales every
+  engine sound by it: the engine and exhaust loops, the starter, the
+  nitrous trigger, the whine, the grind, the backfires, and the traffic
+  engine loops.
+- Pause (Elias: the whine looped in the pause menu): the whine loops were
+  stopped on pause like the one-shots, and `update_engine_audio`, which
+  keeps running while paused, started them again. They are now paused
+  like the engine loops (`part_pause_engine_audio`).
+- Validation: `vehicle_dynamics` 99/99 (the flat-shift test also checks
+  the auto clutch with and without the cut). Tsukuba bench, Focer WRC:
+  the car spawns with the RC-S6R; 0-100 km/h in about 5.5 s; 131 km/h at
+  8 s in 4th.
+
+Limitations:
+- The keys are sequential up/down, so an H box cannot skip gears in one
+  move; it can be pressed twice.
+- No backfire flames yet (their own issue: new exhaust flags, a particle
+  flame that lights its surroundings); no overrun backfires.
+- The synchro's time does not grow with the speed difference.
+- No dog or synchro wear, missed shifts or false neutrals.
+- The grind is a synthesised placeholder.
+- The automatic box keeps its shift points.
+
+## Exhaust backfires and flames (#528)
+
+Request (Elias, after #526): engine backfires, a flame on the ignition cut,
+a real irregular particle flame that casts light (not the NOS texture),
+emitted at the NOS exhaust outlets. Two new flags mark emitters. Every car
+can backfire, and tuned cars (turbo and the like) more often.
+
+Change (OpenSLRR, `update_backfires`, `backfire_pop`, `flame_emitters`):
+- Events, per committed frame for released scripted cars:
+  - Every ignition-cut shift (`ignition_cuts`, #526) bangs at strength 1.25.
+  - Lift-off: the throttle shut (below 0.12) within 0.25 s of being past
+    0.5, above 55 % of the limiter. A pop has a 0.07 x tune chance (at most
+    0.65), and a 0.1 x tune chance of one or two more within 0.26 s.
+  - Overrun crackle: throttle below 0.05, above 45 % of the limiter, with
+    the exhaust hot. Pops come at 0.15 x tune x heat per second. The heat
+    follows throttle x rpm/limit, rising in 0.8 s and falling in 2.5 s;
+    below 0.25 there are no pops.
+  - Limiter: throttle past 0.5 while the limiter cuts: 0.4 x tune per
+    second.
+- Proneness (`backfire_tune`, `configure_drive`):
+  - 1 for a stock engine;
+  - +2 for a turbo (`P_turbo_max` > 0, `charger_type` 0), +0.7 for a
+    supercharger;
+  - up to +2 for the specific output past 55 kW/l (+2 at 125, from the
+    torque curve and `DynoData.Displacement`);
+  - +0.5 for a nitrous kit;
+  - at most 5. The Focer WRC (turbo, 380 hp from 2.0 l) is at 5.
+- A pop:
+  - plays one of sound.rpk's seven backfires (0x30-0x36): volume
+    0.35 + 0.55 x strength, pitch lower for a big one. 4-7 come from Elias's
+    EngineSounds `Fx` folder: trimmed of their trailing silence, made mono and
+    levelled to the RMS of the first three (5 is a volley of pops). #532
+    removed 5-7 and fixed the ignition cut's sound to backfire_4;
+  - throws one jet of fire per outlet, and half the time a second, shorter
+    one 30-80 ms later. A jet is 0.25-0.9 m x strength long and 0.1-0.2 m
+    in half-width (a quarter of them are short round puffs of 0.16-0.3 m and
+    0.16-0.23 m in half-width), lives 0.07-0.16 s and stays anchored to the outlet. It also throws 2 + 6 x strength embers at 6-16 m/s
+    plus the car's velocity;
+  - flashes the outlets' light for 0.05 + 0.07 x strength s
+    ([rendering](../rendering/lighting.md#exhaust-backfire-flames-and-their-light-528)).
+- Outlets (`flame_emitters`), taken from the cfg `render` children of the
+  car's installed parts:
+  - render flag 512 marks engine-backfire emitters and 1024 ignition-cut
+    emitters; no stock cfg uses either;
+  - without them, the NOS flame children (flag 256: the 21 stock mufflers
+    and 15 racer exhausts) are used;
+  - position and direction come from the part's drawn matrix and the
+    child's pose. The flame leaves along the child's z axis, pointing away
+    from the car, and never above 0.05 upward (the stock children are
+    tilted about 15 deg);
+  - flag 512/1024 children create no mesh: they are markers only.
+- The ignition-cut sound moved from `update_engine_audio` to
+  `update_backfires`.
+
+Validation:
+- Build: `slrr_host` Release.
+- Focer WRC on Tsukuba at 22:00, with a temporary loop of pops (removed):
+  - two outlets found 2.1 m behind the body, pointing back;
+  - the flame is an irregular tongue of fire, and the rear bumper takes its
+    orange light. The low outlets sit under the HUD in the chase view.
+- Not checked in game by Elias yet.
+
+Limitations:
+- The odds and rates are typical guesses, to tune in game.
+- One light per car (the mean of its outlets), unshadowed.
+- Flames do not heat or light the smoke; no anti-lag.
+- Native traffic cars do not backfire.
+
+## Engine sounds from the EngineSounds samples (#532)
+
+Request (Elias): give the I4 engines better sounds, with turbo whistles and
+blow-offs, and enrich SfxTable (reverb, echo). The ignition cut's backfire
+must be one fixed sound, the other backfires random. Java must be able to
+override these sounds.
+
+What was tried, then dropped:
+- Elias's EngineSounds samples (Idle, RevUp, RevDown, Exhaust per brand),
+  driven by a generated helper. Elias found them muffled, then preferred his
+  old install's sounds.
+- An upsampling and exciter pass on them; Elias preferred the plain samples.
+- A host turbo model (a spool proxy, a generic whine and three random
+  blow-offs). A random blow-off is not a game feature; each turbo must have
+  its own, as the modders did.
+
+What stays: Mark's tables. Elias's old install (Street Legal Racing Reborn)
+has the seven stock I4 blocks with SfxTables Mark made with FMOD at the time.
+- Each block computes a `stage` from the turbo on its exhaust header's slot
+  53 (`getStage`, `instanceof`). Per stage it fills table 0 with the "on"
+  loops (onverylow, onlow, onmid, plus the turbo's whistle when
+  `P_turbo_waste` > 0), table 1 with the idle, the high deceleration loop and
+  the turbo's blow-off (from 4000 rpm), and table 2 with nothing but the
+  exhaust's minimum volume.
+- A blow-off file is about 1 s of blow-off followed by about 12 s of
+  silence. As a loop in the off-load table, it plays once per lift.
+
+Change:
+- `scripts/port_old_engine_sounds.py`:
+  - copies the 31 sounds the old blocks name for the engines (old ids
+    0x1000-0x1019: the duhen, Einvagen, Ishima and Focer folders) and for the
+    game's six stock chargers (0x1506-0x1516: BoostMaster, GTK 9psi,
+    SuperTurizmo, Ishima WRZ, M3FCR15W7, MWFCR22W12);
+  - makes them mono (the engine voices are placed in 3D) at their own rate
+    and length, at their old paths under
+    `patch/parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/`;
+  - lists them in `scripts/old_engine_sounds.txt`. `build_patch_rpks.py`
+    declares them as entries 0x14A-0x168 of the patched engines RPK, under
+    its sound folder 0x5;
+  - ports each block: its stock source (the B94S200's #526 patch) gains the
+    old `stage` field, `getStage` and the body of `if (the_car)` in
+    `updatevariables` (the tables per stage), with the ids renumbered.
+  - The mod turbos the old blocks also name (diesel WRA/WRB/WRZ,
+    turbocharger_1-6, twin) are not in the game. Their branches, sounds and
+    the `if` that guarded each sound are left out.
+- Host (`update_engine_audio`), as the original game plays them:
+  - with table 1 filled, table 0 fades in with the throttle (0.05 to 0.25,
+    smoothed over 0.1 s) and table 1 out;
+  - the stock blocks leave table 1 empty, and their table 0 plays at any
+    load;
+  - neighbouring items cross-fade only within their layer (load window and
+    variant).
+- SfxTable (patched class): `addItemLoad` (a throttle window and a stock or
+  prepped variant), `setReverb` and `setEcho`, tables 0-4
+  ([natives](../scripting/natives.md#sfxtable-effects-load-windows-and-backfire-tables-532)).
+  The effects run per voice in `host_sfx` (a delay line, and a small
+  Schroeder reverb with Freeverb tunings) on the mixer thread, in the track's
+  cooked callback; the voice destroys its track before its effects.
+- Backfires (`backfire_sound`):
+  - the ignition cut always plays backfire_4 (sound.rpk 0x33) or SfxTable
+    4's first sound, at one pitch;
+  - the other pops pick at random among SfxTable 3's sounds, else among
+    backfire_1-3;
+  - the three backfires #528 added last (5-7) are removed.
+- Lift detection (lift-off backfire): the throttle below 0.15 within 1.5 s
+  of being past half. The controls smooth a released key over a second or
+  more (Elias's trace: 0.63, 0.36, 0.21, 0.12 at 0.33 s steps); a 0.25 s
+  window missed every lift.
+
+Validation:
+- Build: `slrr_host` Release. The seven blocks compile; the six
+  stock-sourced ones were checked byte-identical before the port, apart from
+  the header bytes 9-11.
+- Focer WRC bench: no missing sound.
+- Not heard in game yet with Mark's tables.
+
+Limitations:
+- Mark's volumes run 1 to 9 (FMOD); the host clamps an item's gain to 1, so
+  they mostly play at full volume.
+- Only the I4 blocks. The I6 and V8 blocks keep the stock tables, and only
+  the stock chargers have their own whistle and blow-off.
+- The effects are the same for every voice of a table.
+
+## Realistic I4 sound tables (#538)
+
+Request (Elias): keep Mark's samples, but make the tables realistic, a
+sound that fits each engine.
+
+Cause:
+- Mark's tables (#532) gave each loop a wide rpm range and volumes of 1 to
+  9 on FMOD's scale. The host clamps a gain to 1, so everything played at
+  full volume with no dynamics, and the loops were pitched far from their
+  recording.
+- The off-load table held only the idle and the high loop, so lifting off
+  changed the engine's sound rather than softening it.
+- The host cross-faded each item with its table neighbours, so the turbo
+  whistle listed after the loops faded the last loop out under it.
+
+Change:
+- `scripts/gen_i4_sound_tables.py` rewrites the seven blocks' tables after
+  the port, keeping Mark's `getStage`.
+  - Pitch reference: each sample's firing frequency x 30, from its
+    spectrum's harmonic comb, at the octave nearest Mark's own reference.
+    Results, idle then onverylow, onlow, onmid, onhigh:
+    - Duhen: 1118, 2782, 4665, 6045, 7425 rpm;
+    - Einvagen: 952, 3578, 4148, 6525, 7710;
+    - Ishima: 810, 2055, 3570, 4920, 7185;
+    - Focer (B94S200): 758, 3000, 3998, 5512, 7005.
+  - Table 0 (on load): the idle up to 1.8x its reference, then the four
+    loops, each from 0.95x the previous reference to 1.3x its own (the last
+    to the limiter). The volume rises with the rpm, and each sample's level
+    is evened out to an RMS of 0.45.
+  - Table 1 (off load): the idle, then the same loops at 0.45 of their
+    on-load volume, and the turbo's blow-off from 3500 rpm (0.8-0.9).
+  - Turbo stages: the whistle in table 0 (0.05 to 0.35 with the rpm); the
+    GTK supercharger's whine in both tables (0.15-0.4 on load, 0.05-0.12
+    off). As Mark did, a turbo's sounds need `dynodata.P_turbo_waste` > 0.
+- Host: neighbouring items cross-fade only when their pitch references rise
+  in the table's order, so a whistle or blow-off is a layer of its own.
+
+Validation:
+- Build: `slrr_host` Release; the seven blocks compile.
+- Not heard in game yet.
+
+I6 and V8 (Elias: "on attaque les I6 et V8"; his choice: the EngineSounds
+samples). Mark made no sounds for them; his tables there only raised the
+stock volumes past 1 and swapped an exhaust loop.
+- `scripts/gen_i6_v8_sound_tables.py convert` takes the EngineSounds loops of
+  each brand: Baiern and Emer (I6); MC, Prime and Superduty (V8). Each brand
+  has Idle, RevUp, RevDown and Exhaust; Prime adds RevDownLow; Baiern, MC and
+  Superduty add `_Tuned` loops.
+  - The loops are made mono, at their own rate, levelled to an RMS of 0.25,
+    with no other processing.
+  - They go into `patch/parts/engines/<pack>/sounds/es/<brand>/`, listed in
+    `scripts/es_engine_sounds.txt`.
+  - `build_patch_rpks.py` declares them under each pack's sound folder: the
+    patched `Baiern_Emer.rpk` takes 0xE3 on, `MC_Prime_SuperDuty.rpk` 0x10A
+    to 0x11E.
+- `... tables` writes the seven blocks' tables, reading the ids by alias:
+  - which blocks: Baiern Devils 6SFi 3.6 and KraftWerk 2.5, Emer MotorSport
+    GT2 and StreetGT, MC GT, Prime DLH (104er), SuperDuty 5.4;
+  - the five not yet patched compile byte-identical from `sources/`.
+  - Pitch reference: the firing frequency x 20 (I6) or x 15 (V8), at the
+    octave nearest a typical value (idle 850, rev loops 4000 on an I6 and
+    3500 on a V8, exhaust 3000).
+  - Table 0: the idle up to 1.8x its reference, fading out, and RevUp from
+    1.2x the idle reference to the limiter (0.25 to 0.95).
+  - Table 1: the idle, and RevDown (0.2 to 0.6); Prime plays RevDownLow below
+    the middle of the range.
+  - Table 2: the exhaust (0.35 to 0.8), louder with the throttle; the
+    exhaust minimum volume is 0.5.
+  - `_Tuned` loops are variant 2 (prepped engine), the stock ones variant 1.
+- The generator keeps the body's `the_car.x = ...` settings: the four I6
+  blocks set `starter_torque` there (30 for KraftWerk and StreetGT, 40 for
+  Devils and GT2), and the first build dropped it, so their cars reported
+  "problem with the starter" (Elias). The V8 blocks set nothing there;
+  their transmissions set the starter torque.
+- Ignition cut sound (Elias): `sound/wav/engine/backfire_4.wav` is now his
+  `f2_doohanMonza_int_upshift2.wav`, made mono at its 48 kHz rate.
+- Checked: CoupeSport (Baiern I6) and MC GT (V8) benches run with no
+  missing sound.
+
+Limitations:
+- The references come from a spectral measure and may be an octave off
+  where the comb is ambiguous; Mark's values, or a typical value for the
+  I6/V8, decide the octave.
+- No dedicated overrun samples for the I4s: their off-load loops are the
+  on-load ones, quieter. The I6/V8 have one rev loop each way, pitched over
+  the whole range.
+
+## Turbos and intercoolers for the stock I4 and I6 (#540)
+
+Request (Elias): the stock I4 and I6 engines have no turbo or no
+intercooler; mods add them but must be picked and merged by hand. Add the
+missing parts, rework the turbos and add the intercooler logic. The V8s keep
+their old-style superchargers with no intercooler; their driver pulley was
+missing from the catalog.
+
+Cause:
+- DynoData had no intercooler: `prepare()` heated a turbo's charge by
+  T × sqrt(PR), about a 0.6-efficient compressor with no cooling, and the
+  knock state used the intake temperature so stock turbos would not knock.
+  `AirCooler` parts (the Enula WRZ intercooler) did nothing.
+- The turbo law was a tent peaking at the middle of the working band, so the
+  wastegate held only a few hundred rpm (the WRZ reached 1.0 bar only around
+  5,200 rpm). #411 raised stock wastegates to make up for both.
+- The catalog's belts page asked for `parts:0x00BE` only; the pulleys'
+  category (`parts:0x023D`) was never listed.
+
+Change:
+- Host (`src/physics/dyno_model.cpp`):
+  - `turbo_pressure()`: the working band is a compressor map: boost builds
+    from `from`, full a quarter of the band later, falls to half at `to`
+    (compressor choke), then to a fifth; the wastegate caps it.
+  - `charge_temperature()`: adiabatic compressor heating with
+    `charger_efficiency` (0.7 when a turbo gives none), less
+    `charger_intercooled` × that heat (0 without an intercooler, the host's
+    default for a missing field too). Density follows PR × T_in / T_charge,
+    for turbos and superchargers.
+  - Knock uses the charge temperature.
+  - `SLRR_DYNO_LOG=1` prints each dyno run (`src/resources/part_runtime.cpp`).
+- Java (`patch/parts/scripts`):
+  - `DynoData.charger_intercooled` (reset, cloned; the better bank wins).
+  - `AirCooler.efficiency` (0.7 by default) sets it from `fillDynoData`.
+  - `TurboCharger.compressor_efficiency` (0.7) sets `charger_efficiency`.
+  - `SuperCharger.built_in_intercooler` (0): the GTK's scroll blower sets
+    0.7 (the G60's side-mount cooler) and now gives 1.0 bar (0.8 before) to
+    keep its power. The V8 Roots blowers keep none.
+  - `AirCooler`, `TurboCharger` and the two stock turbo sources patched here
+    rebuild their stock classes byte for byte before the edit.
+- Parts, `scripts/merge_turbo_parts.py` (assets → build_patch_rpks → parts):
+  - Meshes and textures copied into `parts/engines/<pack>/meshes/t540` and
+    `textures/t540`, declared in the patched pack RPKs (meshes 0x1,
+    textures 0x2, renders 0x3, click shapes 0x4; parts under the
+    turbochargers, headers, intake and manifold categories). The modded
+    Focer pack reuses some ids across types; resources are looked up by id
+    and type.
+  - I4 (Einvagen_Duhen_Ishima_Focer.rpk, 0x1A6-0x1BC), renamed to fictional
+    brands: six single turbos (SL Tuners T22 and F2, Ishima WR RH5,
+    Einvagen PerPro K39 and K43, Duhen Racing TD4), the SL Tuners twin-turbo
+    set and header, a turbo intake manifold, six intercoolers (factory
+    top-mount 0.65 and hidden 0.60, SL Tuners front-mount FWD/RWD 0.80,
+    twin-turbo FWD/RWD 0.85) and eight air filters for the turbo's inlet
+    (slot 59, which the stock turbos leave open; free flowing like the stock
+    filters).
+  - Sources: the modded Focer pack from Elias's SLRR Reborn install; MP_i6
+    from his SLRR Light Edition (the Reborn copy has every slot at the
+    origin and heavier header, turbo and downpipe meshes).
+  - I6 (Baiern_Emer.rpk, 0x10E-0x117): the SL Tuners inline-6 twin-turbo
+    kit (header on the four I6 heads, turbos, downpipe, intake pipe, filter,
+    charge pipe) and four intercoolers (0.62 to 0.86).
+  - The stock turbo pipes accept the new turbos; the Duhen SolarWind turbo
+    header fits the Einvagen heads (their own headers have no turbo slot).
+  - Turbo data reworked from the mods' (the MP kit's 40-bar compressor and
+    copies of one curve): each turbo has its own band, compressor
+    efficiency (0.70 to 0.76) and adjustable wastegate.
+- Stock turbo cars whose real model has an intercooler get one when built
+  (the turbo's `addStockParts` fits it instead of the charge pipe): Enula
+  WRZ and SuperTurizmo (factory top-mount), Focer RC 300 (hidden), Focer
+  WRC and Duhen Racing SunStrip CDVC (front-mount). With the intercooler
+  their wastegates go back down (#411 had raised them): WRZ 0.8 bar, RC
+  M3FCR15W7 0.65, RC MWFCR22W12 0.8, BoostMaster 0.3.
+- Catalog: the belts page is "BELTS & PULLEYS" and lists `parts:0x023D`.
+
+Validation:
+Measured with `SLRR_DYNO_LOG=1` on spawned stock cars (`--spawn-car`), on
+the #411 targets:
+
+| Car | Before (#411/#415/#417) | After | Target |
+| --- | --- | --- | --- |
+| Ishima Enula WRZ | 195 PS / 265 Nm | 217 / 319 | 218 / 290 |
+| Ishima Enula WR SuperTurizmo | 230 / 292 | 279 / 420 | 280 / 363 |
+| Shimutshibu Focer RC 300 | 283 / 327 | 283 / 353 | 280 / 373 |
+| Shimutshibu Focer WRC | 298 / 420 | 306 / 453 | ~300 / 500 |
+| Duhen Racing SunStrip 2.0 CDVC | 260 / 241 | 260 / 246 | ~260 / 260 |
+| Einvagen 110 GTK | 154 / 248 | 151 / 246 | 160 / 225 |
+| Hauler's SuperDuty 500 (no charger) | 479 / 645 | 477 / 645 | ~500 |
+| Hauler's SuperDuty Extra 750 | 593 / 830 | 528 / 680 | ~650 |
+
+- Build: `slrr_host` Release; both packs' scripts, `parts/scripts` and
+  `Catalog` compile. A standalone build of `dyno_model.cpp` checked the
+  synthetic cases (an intercooler adds torque and lowers knock; the WRZ
+  turbo holds 1.0 bar from 4,000 to 6,500 rpm).
+- Not checked in game: the new parts' looks, fitting and catalog pages.
+
+Limitations:
+- The mod meshes keep their authors' positions; the I6 header was made for
+  the Devils and GT2 heads and is also allowed on the KraftWerk and StreetGT
+  heads without a visual check.
+- Owned cars keep their charge pipe and their saved wastegate setting.
+- The compressor map is the same shape for every turbo; there is no spool
+  lag beyond what the dyno curve gives.
+- The Extra 750 loses 11% (528 PS): its Roots blower's heat now reaches the
+  charge, with no intercooler as asked. Its boost was not raised.
+- The `port_flow` suite's new intercooler test was not run (it needs a stock
+  `data/game`); a standalone build of `dyno_model.cpp` checked the same cases.
+
+## Engine kits for the stock engines (#542)
+
+Request (Elias): engine kits for about every engine. The catalog's ENGINE
+KITS page held only the Focer WRC kit and two Ishima head/intake kits.
+
+Change:
+- `scripts/gen_engine_kits.py` reads one spawn log per stock car
+  (`SLRR_DYNO_LOG=1 slrr_host --spawn-car ...`): after the spawned car's
+  chassis (the one whose next part is an engine part; the dealer creates
+  every chassis first), the engine-pack parts the host created, mapped to
+  their pack by the `[rpk] openLib` indexes, and the dyno run logged nearest
+  that chassis for the power.
+- One `Set` per stock car model, `kit_<car>_engine` in its block's pack,
+  named "<power> HP <car> engine kit"; `build()` inserts every part as the
+  factory fits it (block to transmission, charger, intercooler and pulleys
+  included). 23 kits: every stock racer and the two Haulers; the Focer WRC
+  keeps its stock kit.
+- RPK: `build_patch_rpks.py` appends them after the #540 parts (their ids
+  stay) under the "Engine" kit category (parts.rpk 0xF23C): Focer pack
+  0x1BD-0x1C8, Baiern_Emer 0x118-0x11C, MC_Prime_SuperDuty 0x11F-0x124.
+
+Validation:
+- Build: the three engine packs compile (60, 22, 29 classes).
+- Not checked in game: buying a kit and assembling the engine.
+
+Limitations:
+- The kits copy what a new stock car gets, with #540's factory intercoolers;
+  their power is the stock car's dyno, not a value of the kit.
+- The spawn logs are not in the repository; regenerating needs them again.
+
+## Turbo lag (#547)
+
+Request (Elias): the boost followed the static dyno curve, so a turbo made
+its full boosted torque the instant the throttle opened, with no lag.
+
+Change:
+- `src/physics/dyno_model.cpp`: for a turbo (not a positive-displacement
+  blower), the session keeps the naturally aspirated table (the same bank
+  with the turbo off), the static boost at each row and the rpm the working
+  band starts at; `dyno_turbo()` hands them out as immutable copies.
+- `VehicleDynamics` (`src/physics/vehicle_dynamics.cpp`): a live boost
+  moves toward static boost × throttle. Spool time constant 0.3 s ×
+  (band start / 2,500) × (3,500 / rpm), 0.08 to 2.5 s; a closed throttle
+  dumps it in 0.1 s (blow-off), a partly closed one in 0.25 s. Torque =
+  naturally aspirated + (boosted - naturally aspirated) × the share of the
+  static boost held.
+- `src/resources/part_runtime.cpp`: the drive gets the curves; the HUD
+  boost gauge reads the live boost; a turbo's whistle (table 0 layer)
+  follows its share of the peak boost and its blow-off (table 1 layer)
+  sounds after a lift at the share dumped, fading in 0.5 s.
+- `SLRR_BOOST_LOG=1` traces rpm, throttle and boost.
+
+Validation:
+- Build: `slrr_host` Release.
+- Bench, Enula WRZ (`--bench-drive 40`): at full throttle in first, 0.02 to
+  0.25 bar (its static boost there) in about 1.25 s at 3,000 rpm; 0.37 bar of
+  0.78 at 3,500 rpm, 0.73 of 0.80 at 4,700, then the wastegate's 0.8 bar.
+- Not felt in game yet.
+
+Limitations:
+- One spool law for every turbo, scaled by its band; no turbine inertia or
+  exhaust energy model, no anti-lag.
+- Part throttle: the boosted share of torque goes with throttle squared
+  (the boost follows the throttle, and the torque is then scaled by it).
+- Superchargers have no lag (belt driven), as before.
+
+## Body panel aerodynamics, ground effect and slipstream (#549)
+
+Request (Elias): ride-height and pitch sensitive downforce and drag, and a
+slipstream. SLRR's aero works from the body mesh (the Invictus Aero 3ds Max
+calculator writes each body part's faces as CFG `wing` lines); modders had
+to make very aggressive meshes to feel it, because the original panel law
+is weak (suction 0.25, speed^0.666). His choice: realistic panels from the
+mesh.
+
+Cause: OpenSLRR read only the wing (airfoil) lines; the body was a box
+(Cd 0.32, CL 0.25 on the frontal area), so its shape, a kit, the ride
+height and the pitch changed nothing.
+
+Change:
+- `rebuild_aerodynamics` collects the installed body parts' surface lines
+  (type 4, exponent 0.666) as `AeroPanel`s (25-50 per stock car: doors,
+  bumpers, hood, roof, windows, the chassis' underbody).
+- `each_aero_force`: each panel pushes along its normal with ½ρAv² Cp, Cp
+  from the flow's incidence (stagnation 1.0 c², suction 0.2 along it, base
+  0.2 behind); an underbody panel has suction 0.15 at 0.30 m over the
+  ground, inversely with its height (0.3 to 3 times). Fitted on five stock
+  cars' panels; the bounds' drag and lift remain only for a body without
+  panels; the slender-body side force stays.
+- `VehicleDynamics::apply_aero` sets the ground under the car from the
+  wheels' contact patches.
+- Slipstream: `prepare_batch` snapshots the cars moving faster than 5 m/s;
+  `slipstream_air` adds to a car's air the strongest wake ahead of it (35 %
+  of the leader's velocity close behind, fading over 15 m, as wide as the
+  car and spreading 5 cm per metre, up to 40 m).
+- `SLRR_AERO_LOG=1` traces speed, drag, lift, pitch moment, panel count and
+  underbody height.
+
+Validation:
+- Build: `slrr_host` Release.
+- Bench, Baiern CoupeSport at 58 km/h: drag 103 N, lift 78 N (Cd A 0.65,
+  CL A 0.49 m², about Cd 0.33 and CL 0.26); underbody panel 0.31 m at rest.
+- Not felt in game yet; the slipstream was not measured.
+
+Limitations:
+- One pressure law for every panel; no flow separation, diffuser or splitter
+  model beyond the panels' angles; the side force is still the slender-body
+  term.
+- Ground effect uses the panel's centroid height and the wheels' mean contact
+  plane, not the ground right under each panel.
+- The slipstream snapshot is taken once per physics batch.
+- The `vehicle_dynamics` suite's aero cases were not run here.
+
+## Fully adjustable suspension on the race versions (#551)
+
+Request (Elias): the race versions get fully adjustable suspension: camber,
+caster and toe, slow and fast rebound, damping, ride height, and adjustable
+anti-roll bars.
+
+Change (`scripts/gen_race_suspension.py`):
+- For the Baiern CoupeSport GT III, Duhen Racing SunStrip 2.0 CDVC, Shimutshibu
+  Focer WRC and Emer MotorSport Nonus GT II, each running gear part gets an
+  adjustable subclass `<class>_adj` (same CFG and catalog category, in the
+  patched parts.rpk 0x379 on): 40 parts, each with its own tuning menu.
+  - Struts and trailing arms: camber (-5 to +1 deg) and toe (-0.5 to +0.5
+    deg); the front struts also caster (-2 to +3 deg on the factory value).
+    The trailing arms take camber and toe through the stock `Suspension`
+    fields (`setYpr`). A strut's hub is fitted along the strut, which
+    overrides `setYpr`'s camber (Elias saw no change in the garage), so its
+    camber and caster move the top mount alone as camber plates do, inboard
+    and rearward (the strut's `setHub` again with its top point shifted by
+    `Math.tan` of the offsets, 0.84 of the strut height for camber); its
+    `setYpr` keeps the factory camber. Moving the strut's direction in the
+    hub frame too had cancelled most of it (1.3 deg for 4 asked).
+  - Shock absorbers: bound damping (0.5 to 2 times factory), slow rebound
+    (the stock rebound factor, ±60 %) and fast rebound (30 to 100 % of the
+    slow slope past the valve's knee, `WheelRef.setDampingCurve`).
+  - Springs: ride height, -60 to +30 mm, the spring perch of a coilover:
+    the rest, shortest and longest lengths move together (bounded by the
+    spring's own travel, the GT III's could drop only 25 mm).
+  - Anti-roll bars: stiffness from 0 (disconnected) to twice the factory bar
+    (the host reads `force` on every batch).
+- Garage (Elias: no change shown, even for the springs): a parked car's
+  physics does not step, so its wheels kept the pose of its last parking.
+  `Chassis.forceUpdate` (which `endTuningSession` calls) now parks a parked
+  car again where it is (`park_chassis`, no shift): the tuned geometry and
+  spring length show at once.
+- Reset to factory defaults: the menu's Reset item is a button, and the OSD
+  calls its handler's `osdCommand(0)`, not `handleMessage`, so the reset never
+  ran (the stock shocks' handleMessage reset has the same gap). Each part's
+  `resetDefaults()` runs from both and sets the sliders (knob and value
+  label) through the menu's Osd.
+- Saving: only the new subclasses write their settings, in a versioned block
+  after their parent's, so cars saved with the stock parts load as before.
+- The four cars' factory parts lists and their running gear kits (#545)
+  name the adjustable parts; an owned race car keeps its stock parts.
+
+Validation:
+- Build: the 40 parts, the four cars and the kits compile.
+- Bench: a spawned GT III builds with its ten adjustable parts, no error.
+- `SLRR_WHEEL_LOG=1` (each corner's static camber and toe from the fit): a
+  Focer WRC whose front left strut asks 4 deg more negative camber gets
+  4.0 deg (the right side unchanged), and its rear left arm 4 deg.
+- Not tuned in game yet.
+
+Limitations:
+- Camber and toe are static offsets on the factory geometry; the camber
+  gain and bump steer curves stay the factory ones.
+- Caster only on the front struts; the rear trailing arms have none.
+- Moving a strut's top mount adds about 0.07 deg of toe per degree of
+  camber (the fit's shortest rotation); the toe setting compensates.
+
+
+## Radiators and coolant temperature (#553)
+
+Request (Elias): radiators modelled in 3D, a radiator class, the water
+temperature on the HUD, the starter and backfires depending on it;
+performance radiators too. Without a radiator the engine overheats.
+
+Change:
+- Parts (`scripts/gen_radiators.py`): every car pack gets a stock and a
+  performance radiator, a mesh generated by the script (a finned core, two
+  end tanks and two hoses; the performance core twice as thick) in centimetres like every car mesh, with a generated texture
+  atlas (fins; black plastic or aluminium tanks; rubber or blue silicone
+  hoses), in the chassis' radiator slot
+  (Baiern 32, Duhen 31, Einvagen 32, Enula 30, MC 40, Nonus 30, Prime 30,
+  SuperDuty 24; the Focer had none: slot 32 added in front of the engine,
+  before the bumper's slot line so the bumper keeps its `compatible` line).
+  Each pack's radiator is sized and placed from its front bay, measured over
+  every model and every hood, bumper and headlight variant: its top 3 cm
+  under the hood's underside, its bottom at the bumper's lower edge but at
+  most 10 cm under the body shell's front floor, its face 1 cm behind the
+  bumper, up to the pack's core size (Baiern 0.60 x 0.19 m, Nonus 0.62 x
+  0.28, MC 0.70 x 0.40, SuperDuty 0.75 x 0.55).
+  Each part's Java class extends `Radiator`, which now has `cooling` (kW/K at
+  100 km/h); the stock one is sized from the pack's most powerful engine
+  (PS × 0.7355 / (1.6 × 72)), the performance one 1.7 times that. New cars
+  carry the stock radiator, the four race versions the performance one.
+- Catalog (Elias: no radiator in the catalog): the parts are filed in a new
+  parts.rpk folder 0xF300 "Radiators" (`build_patch_rpks.py`), which the
+  catalog's ENGINE > RADIATORS page (`Catalog.java`, command 950, past every
+  command range) lists. They had been in parts.rpk 0x8, which no page reads.
+- Physics (`VehicleDynamics`): the coolant model of
+  [driving-model](driving-model.md); the drive's `cooling_model`,
+  `radiator_cooling` and `heat_capacity` come from `configure_drive`.
+- Cold start (`part_runtime.cpp`): idle +250 rpm, crank time 1 to 2.5 s and
+  backfire tune ×1 to ×2.5 from 70 C down to 20 C.
+- HUD (`bgfx_osd.cpp`): a thermometer mark, a bar from 40 to 130 C and the
+  reading in the LCD font, above the brake and tyre temperatures panel; blue
+  while cold, green from 75 C, yellow to red past 100 C. The LCD font has
+  digits only.
+
+Validation:
+- Build: `slrr_host` builds; the radiator parts and the car classes compile.
+- Bench (Baiern CoupeSport, `SLRR_COOLANT_LOG=1`): radiator 2.47 kW/K, heat
+  capacity 76 kJ/K; at the limiter standing still the coolant goes from 20 to
+  67 C in 42 s. The gauge shows the reading (screenshot).
+- The same equation run offline: idling, 72 C after 12 minutes and 95 C (the
+  fan) after an hour; 84 C cruising at 100 km/h on 25 kW; 90 C flat out at
+  200 km/h on 285 kW (87 C with the performance radiator); without a radiator
+  it overheats after 5 minutes at 100 km/h and 29 minutes idling.
+- First in-game test (Elias): the radiator was invisible and untextured. The
+  meshes were in metres (car meshes are in centimetres: 100 times too small)
+  and the MC cooler texture is plain grey noise. Fixed; the catalog's
+  RADIATORS page now shows them at size.
+- Second test (Elias): too big or too high (GT III through the grille, Nonus
+  above the bumper) and the Focer's front bumper gone. The slots sit near
+  the hood (the Nonus' 0.24 m above the bay's middle); the radiators were
+  centred on them and up to 0.45 m tall. The Focer's added slot line came
+  after the bumper's slot and took its `compatible` line, so the bumper had
+  no slot. Fixed as above; garage captures with the hood and bumper off show
+  the GT III's and the Nonus' radiators inside the bay, and the Focer WRC
+  installs its bumper again.
+- Not tested in game yet: the radiator's look in the garage, an owned
+  car without a radiator.
+
+Limitations:
+- Cars bought before this change have no radiator and will overheat until
+  one is fitted (Elias's choice).
+- No coolant loss on damage beyond the radiator's wear and tear. The
+  temperature is not saved: a loaded car starts cold, as it would after a
+  night (Elias agreed).
+- Parked cooling (follow-up): while a car's physics does not run (garage,
+  parked), `settle_coolant` (`src/resources/part_runtime.cpp`) cools its
+  coolant toward the ambient air with the game time that passed, through the
+  block's 30 W/K: a hot Baiern (76 kJ/K) loses two thirds of its excess in
+  about 42 game minutes. The game clock (`game_seconds`) follows the sun
+  time and adds a day when it jumps back by more than an hour. It catches up
+  each frame in the world and just before a car is released to drive.
+## Gentler pinch flats and slanted kerbs (#559)
+
+Problem (Elias): almost any knock punctured a tyre, and a pavement could not
+be climbed at an angle.
+
+Causes:
+- The solver counts a rim strike when the tyre is squashed to the rim while
+  closing faster than 2.5 m/s, and the host punctured the tyre on every
+  strike: a 15 cm kerb at about 20 km/h already did it.
+- A kerb taller than 12 cm beside the hub became a wall against the
+  sidewall (#467) whenever its face was more than 45 degrees from the wheel's
+  heading, so the wheel could not roll onto a pavement met at a slant.
+
+Fix:
+- The solver keeps the last strike's closing speed
+  (`WheelState::rim_strike_speed`); `update_punctures` pinches the tyre with
+  a chance rising from 0 at 4.5 m/s to certain at 9 m/s (a 15 cm kerb at
+  about 20 and 40 km/h) and logs each strike with its chance.
+- The wall needs the face within 20 degrees of the heading
+  (`kWallParallel`, cos 20 deg); a face met at a larger angle is rolled onto,
+  scrubbing.
+- `physics_lab` gains `curb_slant` and `curb_graze`: the 15 cm kerb at 30
+  and 15 degrees between heading and kerb line (the older `curb_angle` and
+  `curb_side` angles are from square, 70 and 82 degrees from the line).
+
+Validation (physics_lab, 20 km/h, 120 Hz): at 30 degrees the car climbs with
+0.82 g of peak deceleration instead of 1.60 g (it struck the wall); at 15
+degrees it scrubs along without climbing, as before; the square and near
+square cases are unchanged. In game (Elias): kerbs and knocks fine.
+
+### Grass wore tyres through
+
+Problem (Elias, Focer): five minutes of driving on grass blew three tyres.
+
+Cause: the tread heat and wear take the patch's sliding power, |Fx slip| +
+|Fy lateral|, whatever the ground. Wheelspin on a lawn slides fast at a low
+force for minutes, so the skin reached 400 deg C and `tyre_wear_weight`
+(e^((T - 100)/59)) wore a sport tyre through: `physics_lab grass_hoon --respec`
+(six seconds of full throttle weaving, three of braking, for five minutes on
+friction 0.65, rolling 0.08) used 130 % of a 150 MJ sport tyre on the driven
+wheels, so `update_punctures` blew them out (wear at 0).
+
+Fix: on loose ground the slip shears the soil and the rubber barely slides,
+so the solver divides the sliding power by 1 + 100 x the surface's rolling
+coefficient before the heat, the wear and the flat spots take it: a ninth
+on grass (0.08), a quarter on gravel (0.03), a sixteenth on sand (0.15).
+Roads (rolling 0) are unchanged.
+
+Validation (physics_lab, 120 Hz, `--respec`): `grass_hoon` now peaks at a
+74 deg C tread and 38 deg C carcass with no measurable wear; every other
+scenario prints the same figures. In game (Elias): fine.
+
+### Chamfered kerbs stopped the car dead
+
+Problem (Elias, MC): a Valo City pavement could not be climbed.
+
+Cause: those kerbs are 12 cm high with a 5 cm bevel at about 67 degrees.
+Every ground contact took the face it sampled as a plane: the tyre's
+footprint samples, the body's low points (`body_supports`), the scrape points
+and the deep-penetration stop. On the bevel the plane's normal is nearly
+horizontal (0.92 across, 0.38 up). The MC's front lip, 12 cm up, reached
+the bevel before the tyres, and its stiff body support pushed it straight
+back: in a bench drive at 25 % throttle (`SLRR_TMP_THROTTLE` hook, not
+committed) the car lost 5.6 m/s in one 1/120 s step and stayed against the
+kerb. The tyres on the bevel met the same near-horizontal normal. The
+physics_lab kerbs were square steps (only flat faces), so they never showed
+it.
+
+Fix: `face_normal` takes a face steeper than 45 degrees (`kSteepFace`) as a
+step: its height is kept and its normal is up. The tyre then meets the
+step's edge and is pushed from the edge to the hub (`contact_normal_at`),
+as on a square kerb. The lip is lifted and scrapes over the kerb. A ground
+whose own normal is within 3 degrees of horizontal is still skipped by the
+body points, as before.
+
+Validation:
+- physics_lab `curb_chamfer` (12 cm kerb, 5 cm bevel, lips 12 cm up,
+  20 km/h): before, it climbed with a 14.8 g bump, 11 g of deceleration and
+  0.66 s airborne; now 1.85 g and 1.3 g, never airborne. Every other
+  scenario prints the same figures. The new `curb_creep` / `curb_creep_full`
+  (15 cm square kerb from rest at 30 % / full throttle) climb.
+- Bench drive (MC, Valo City start, 25 % throttle): it used to stop dead on
+  the first pavement at 20 km/h; now it rolls over it at 20 km/h.
+- In game (Elias, MC): fine.
+
+## Anti-roll bars never reached the tyres (#564)
+
+Problem (Elias): the cars slid too easily; with a gamepad a quick left-right
+lost the rear, and a big steering input always did. The Duhen showed it most.
+
+Measurements on the new flat test map (`maps/Addon_Maps/Flat_Test`,
+[world notes](../world/notes.md#a-flat-test-map-564)), bench drives with
+temporary steering hooks (not committed):
+- Steady circle, Duhen SunStrip (1228 kg, 62 % front, bars 13.2 kN/m front
+  and 3.4 kN/m rear, equal springs): front and rear slip angles nearly equal
+  up to 0.75 g (2.8 and 2.5 degrees), and the rear axle moved as much load
+  as the front (inner rear 1.2 kN, outer 3.4 kN).
+- Gamepad slalom at 77 km/h (stick thrown left and right every 0.6 s): the
+  inner rear wheel unloaded to zero at the first turn-in and at every
+  reversal.
+
+Cause: `solve_anti_roll` applied the bar as a couple on the body after the
+tyres were evaluated (after SLRR_rev 77b0fb6). The body rolled less, but no
+tyre load changed: the roll moment the bar took never passed through the
+tyres, so a stiff front bar could not make a car understeer, and the axle
+loads came from the springs alone.
+
+Fix: the bar's force goes into each corner's suspension, with the
+anti-squat and roll-centre pushes (`VehicleDynamics::update_jacking`): the
+compressed side's body is pushed up and its wheel down onto the tyre, the
+other side the reverse. Same deflection, damping and cap as before, from the
+last step's travel.
+
+Validation (Duhen steady circle): at 0.73 g the front axle now moves 2.0 kN
+from the inner to the outer tyre (was 1.1 kN) and the rear 1.3 kN (was 1.1),
+and the front slips 0.6-0.8 degrees more than the rear. physics_lab prints
+the same figures (its car has no bars). The anti-roll tests in
+`tests/test_vehicle_dynamics.cpp` were rewritten for this model afterwards
+([stale tests](#stale-anti-roll-and-swaybar-tests-564-380)).
+
+Not fixed: roll damping is low. The dampers were softened for Mark's
+feedback (#512 x0.5, #518 x0.7): the Duhen's roll damping ratio is about
+0.2 (real cars 0.3-0.5), so in a fast slalom the body overshoots in roll and
+the inner wheels still unload. Whether to firm the dampers back up is left
+to Elias.
+
+## Gamepad steering assist (#564)
+
+Problem: a stick went straight to the wheels at 6 rad/s, inside a lock
+window narrowed with speed by the speed-sensitivity option (50 % by
+default): a flick put 23 degrees on at 90 km/h within 0.1 s, far past the
+tyres' peak, and nothing brought the wheels back when the rear stepped out.
+
+Fix: `pad_steering` (part_runtime.cpp), used when a gamepad stick steers
+(`InputKind::Pad`), in the spirit of pad-first driving games that emulate a
+force-feedback wheel:
+- the centred stick lets the wheels align with the front axle's travel, as a
+  released wheel's aligning torque turns it: in a slide they countersteer by
+  themselves;
+- the stick sets the front slip angle from there, up to 0.13 rad (about the
+  tyre's peak); below 8 m/s it blends to the plain lock window (what a 1.2 g
+  turn needs plus 7 degrees);
+- the wheels return towards the travel direction at 8 rad/s and move away
+  from it at 6 rad/s at rest, 2.3 at 90 km/h.
+Wheels and keyboards keep their paths; the steering help and speed
+sensitivity options do not apply to the pad. Two options in Options >
+Controls > Response set the assist (host options 36 and 37, saved with the
+others): PAD COUNTERSTEER (0-100 %, default 100: the share of the front
+axle's travel the wheels follow; 0 is the raw stick inside the plain window)
+and PAD STEERING RANGE (4-12 degrees of front slip at full stick, default
+7). STEERING HELP still shapes the keyboard (the curvature limit) and, for
+keys and wheels, the slide correction; STEERING SPEED SENS. now narrows only
+a steering wheel's lock. Their descriptions say so.
+
+physics_lab `pad_slalom` (env PAD_ASSIST, PAD_SENS, PAD_RATE, PAD_HALF,
+PAD_KPH, PAD_SLIP, PAD_THROTTLE) and `balance` (a steady circle with the
+speed creeping up; front and rear slip angles at each 0.1 g) were added.
+The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
+slow pad slalom with the assist: a neutral car with no bars gives up its
+rear in transients whatever the steering does.
+
+## SLRR_rev soft-body solver imported, project relicensed to GPL-3.0-only (#571)
+
+Decision (Elias): port SLRR_rev's damage solver, whose Rigs of Rods path is
+GPL-3.0-only, so OpenSLRR moves from MIT to GPL-3.0-only. `LICENSE` is the
+official GPL-3.0 text (gnu.org, md5 1ebbd3e3...), the MIT notice of the code
+written before stays in `LICENSES/MIT-before-GPL.txt`, and `NOTICE.md`
+credits SLRR_rev and Rigs of Rods.
+
+`src/physics/ror_soft_body.cpp` (`RorSoftBody`) is SLRR_rev
+`native/soft-body/solver.cpp` at 33fc65e099bfe96e2d51c94674ef82255403cca9,
+with the same equations. Its freestanding WebAssembly form (one global
+instance, `exp` and `box_contact` imported from the host) became one
+instance per panel with `std::exp` and a `box_contact` callback. Buffers keep
+SLRR_rev's layouts (beam: a, b, initial, plastic rest, lambda or stress,
+stiffness; mount: broken, force, overload time, node count, node indices;
+box: min, max, restitution, friction; contact plane per node).
+- XPBD path (SLRR_rev's own): `predict` (gravity, damping toward the anchor
+  velocity), `solve` per iteration (beams, mounts at compliance 1e-7, ground
+  and swept boxes), `release_mounts` (all mounts break after 2/240 s over
+  strength), `finish` (rest lengths creep past the yield strain at 120/s,
+  0.5-1.5 x the initial length).
+- Rigs of Rods path (`advance_ror`, from RoR `ActorForcesEuler.cpp` at
+  ebf31a21...): explicit beam forces with damping 0.1 sqrt(k m), plastic
+  yield moving the rest length (0.2-3 x), semi-implicit integration in
+  sub-steps of at most 0.5 ms bounded by each node's load, mounts as stiff
+  springs (k up to 1e7), ground and per-node contact planes, mounts released
+  on a sustained (0.04 s) or a 3 x peak overload.
+
+physics_lab `ror_panel` builds SLRR_rev's 7 x 9 two-layer panel (126 nodes,
+1075 beams, as its benchmark), 15 kg on three mounts, hits its middle at
+ROR_HIT m/s and runs 2 s at 240 Hz (ROR=0 for the XPBD path): dents of
+1 / 2 / 18 / 94 mm at 8 / 20 / 40 / 80 m/s with the RoR path (60 sub-steps
+per 1/240 s), stable, mounts held. The game does not use it yet: the
+existing `DeformationCage` (XPBD, adapted earlier from SLRR_rev's panel)
+still drives the dents. Wiring it in comes with the crash bench (#570) and
+the suspension bending.
+
+## Crash bench: two cars into each other (#570)
+
+`--bench-crash` (src/boot/boot.cpp, docs/platform/build-and-run.md) sets up
+a two-car crash at known speeds for the damage model work. At the drive's
+first frame it spawns the other car (`vehicle_spawn_stock`), parents it to
+the track's map and places it relative to the player's car (heading from the
+car's local -Z), with `setMatrix`'s tyre-contact convention: the track's
+`posStart` height, then `part_park_chassis` lifts it onto its wheels. Half a
+second later both are launched with `part_launch` (sets the body velocity
+and releases it without placing it again; `part_apply_state`, the
+`setState` path, places it again and dropped the cars 0.8 m).
+
+A driverless car with no engine drive was parked: its tyres held it, so the
+oncoming car braked from 50 to 6 km/h before the hit. `part_set_free_rolling`
+(DriveConfig::free_rolling) lets the bench's car roll; other parked cars are
+unchanged.
+
+Results (Duhen against Duhen, Flat Test, 50 km/h each): head-on, both at
+46 km/h at the hit, down to 3-7 km/h, two and one parts off (hoods open,
+bumpers off, sparks); offset (0.9 m), a corner hit that turns the other car;
+T-bone, the hit car spins away at 18 km/h, a door opens; rear, the parked
+car is pushed to 23 km/h. These are the reference runs for the suspension
+bending and impulse-driven crush that follow.
+
+## Bent suspensions follow the dented body (#574)
+
+Problem (Elias): in a hit the body deformed but the suspension did not follow
+it; a crushed rear rose in the air on wheels that stayed on the ground, the
+springs, arms and discs drawn where they were, as if the suspension were
+apart from the shell during the impact.
+
+Cause: the chassis cage (`DeformationCage`) moved the body's render and
+collision meshes and the body parts, but nothing moved the wheel
+hardpoints: the physics hub, the spring's body point and the running gear
+drawn from `state_pose` stayed at their CFG places. Only the mount condition
+(wheel loss) read the cage.
+
+Fix:
+- `WheelConfig::bend_offset`, `bend_toe` and `bend_camber`, applied at the
+  end of `wheel_pose` (hub and arm origin moved, the hub turned about the
+  same axes as the camber and toe curves) and to the spring's body point in
+  `solve_linked` and the rigid path. The tyre contact, the spring and the
+  drawn hub, disc, arm and strut (`pose_wheels`) all follow.
+- `update_wheel_bend` (part_runtime.cpp), after every chassis cage step
+  (`advance_deformation`), not only once it settles: the cage's displacement
+  at the wheel centre moves the corner (at most 25 cm); the sideways
+  difference 20 cm ahead of and behind the hub gives its toe (at most 0.15
+  rad), 15 cm above and below its camber (0.2 rad). Each is measured from
+  the displacement when the wheel was fitted (`wheel_bend_base`).
+- A direct hit on a wheel (`damage_wheel_mounts`): past 4 kJ at the wheel
+  (0.5 m fall-off), each kJ pushes the hub 1 cm along the hit (at most 8 cm),
+  turns it toe-out when its front is pushed in, toe-in for its back, and its
+  top in (`wheel_bend_hit`).
+- A failing mount (below 10 % strength) leans the wheel in by up to 0.4 rad,
+  as SLRR_rev suspension-3d.ts deform (77b0fb6).
+- Refitting a wheel takes the current dent as its new baseline; repair
+  straightens everything. `SLRR_BEND_LOG` prints each corner's bend.
+
+Validation (crash bench #570, Duhen, Flat Test, `SLRR_BEND_LOG`): head-on at
+60 km/h the front-left wheel goes back 5 cm; T-bone at 60 km/h the hit rear
+wheel takes 0.7 degrees of toe; head-on at 100 km/h the rear corners rise
+5 cm with 1.2 degrees of toe and 0.4 of camber. The values are small because
+the current cage is coarse (5 x 2 x 7) and dents little round the wheels:
+step 3 replaces it with SLRR_rev's finer per-panel cages and impulse-driven
+crush (RorSoftBody, #571).
+
+### Cars flipped onto their nose in frontal hits
+
+Elias's test (about 85 km/h into Flat Test's container wall) left the car on
+its rims with two tyres off. The crash bench's new `wall` mode
+(`--bench-crash wall`, `--crash-at x,z`, else 25 m before the wall's east
+end) showed why: the car stood up on its nose against the wall, fell back on
+its tail (rim strikes at 10 m/s pinched both rear tyres, which then came off
+their rims), and head-on at 100 km/h one car was thrown up on its nose, with
+or without the bend.
+
+Cause: the wall and car-to-car contacts stop the body in one impulse at the
+hit's point. The wall probes stand above the lowest 30 % of the body (so
+kerbs do not stop it) and the car boxes' overlap is centred above the
+centres of mass, so that instant stop pitched the car nose up. A car's crush
+load goes through its rails and bumpers, about at the centre of mass's
+height.
+
+Fix: `crush_point` (part_runtime.cpp, collide_chassis) and the car-to-car
+contact (vehicle_contacts.cpp) apply a mostly horizontal push (normal within
+30 degrees of horizontal) no higher than the centre of mass (the lower one
+for two cars); the reported impact point, for damage and sound, is
+unchanged.
+
+Validation (crash bench): wall at 85 km/h, the car stays on its four wheels
+against the wall, no rim strike, no puncture; head-on at 100 km/h both cars
+stay on the ground and lose their front wheels; T-bone at 60 km/h as before
+(both cars at 27-28 km/h after the hit).
+
+Not fixed: the bend is not saved yet (step 4).
+
+## Stale anti-roll and swaybar tests (#564, #380)
+
+Problem: on main (0847f9d, and PR #350 after merging it) `vehicle_dynamics`
+failed 5 of 99 tests and `swaybars` 4 of 9.
+
+Cause: both suites asserted behaviour that was changed on purpose.
+- `vehicle_dynamics` tests 93-95, 98 and 99 checked the bar as a body couple
+  added after the tyres (no tyre load changed, exact couple momentum in the
+  first step). #564 (7a138c7, PR #565) moved the bar into each corner's
+  suspension (`update_jacking`), from the last step's travel, so it now
+  moves tyre load. Tests 91, 92, 96 and 97 still passed, but only because a
+  fresh state has no contact and the bar never acted in their single step.
+- `swaybars` (`SwaybarFixture::advance` and the paired-car advance) expected
+  two solver substeps per 1/60 s host tick. #380 (5e76c8e, PR #382) moved
+  the solver to `SLRR_VEHICLE_PHYSICS_HZ` (1000 Hz by default) and updated
+  the nitrous and contact suites to `part_physics_steps_ahead`, not this one.
+
+Fix (tests only, no engine change):
+- The anti-roll tests seed one step (or settle a linked fixture and seed with
+  the bar off), then check the step under test: the left corner's `jacking`
+  rises and the right one's falls by exactly the bar force from the last
+  step's travel; on massless corners the tyre loads move by that force, the
+  axle total and the body's linear momentum stay the same and the body gets
+  their couple; damping on linked wheels loads the compressing tyre and takes
+  roll momentum out; front and rear stay independent; ineligible corners,
+  invalid coefficients and zero heave leave the car bit-identical; huge
+  coefficients stop at half the weight and stay finite, with the tyre's
+  no-pull floor; an engineless coasting car moves load on both axles.
+- `swaybars` counts the substeps of each tick with `part_physics_steps_ahead(1)`.
+
+Validation: `vehicle_dynamics` 99/99 and `swaybars` 9/9
+(`scripts/run_save_io_tests.ps1`). Against the pre-#564 `vehicle_dynamics.cpp`
+(`-BaselineRef 7a138c7~1`) the rewritten tests 91, 93-96, 98 and 99 fail.
+
+Not fixed: massless wheels (`unsprung` 0, traffic's inline wheels) never
+store a travel rate in `WheelState::speed`, so since #564 a bar's damping
+does nothing on them; its stiffness still acts.

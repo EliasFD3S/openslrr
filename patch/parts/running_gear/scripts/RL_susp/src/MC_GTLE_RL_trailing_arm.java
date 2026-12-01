@@ -46,6 +46,17 @@ public class MC_GTLE_RL_trailing_arm extends Suspension
 				              0.0000, 0.0000, 0.0000);
 				// OpenSLRR (#469): anti-lift braking, anti-squat driving, typical for the real car
 				wheel.setAnti( 0.40, 1.00 );
+				// OpenSLRR (#490): live axle, degrees of axle steer per degree of axle roll, typical for the real car
+				wheel.setLiveAxle( 0.05 );
+				// OpenSLRR (#494): the beam's mass (kg), its wrap (kN per mm) and damping ratio, typical for the real car
+				wheel.setAxleMass( 55.0 );
+				wheel.setAxleWrap( 0.80, 0.25 );
+				// OpenSLRR (#490): roll centre height above the ground (m), typical for the real car
+				wheel.setRollCenterHeight( 0.36 );
+				// OpenSLRR (#496): roll centre migration, metres of height per metre of bump, typical for the real car
+				wheel.setRollCenterMigration( -0.50 );
+				// OpenSLRR (#496): Panhard rod length (m) and the side of its body end (-1 left)
+				wheel.setPanhardRod( 0.95, -1.0 );
 				                        
 				the_car.setSlotPos(101+wheelID, new Vector3(-0.024,0,0), null );
 				the_car.setSlotPos(111+wheelID, new Vector3(-0.013,0,0), null );

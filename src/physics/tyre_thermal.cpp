@@ -30,6 +30,8 @@ double interpolate(const CurvePoint (&curve)[N], double t) {
 // Grip against tread temperature: typical published shapes, not one
 // product's data. A street tyre works from 40 deg C, a soft racing tyre
 // needs 80; both lose grip past their window as the rubber overheats.
+// The share of each curve's grip loss that is applied (#510).
+constexpr double kTemperatureGripShare = .1;
 constexpr CurvePoint kStreet[] = {{0, .93}, {40, 1}, {90, 1}, {130, .92}, {180, .8}, {250, .7}};
 constexpr CurvePoint kSport[] = {{0, .91}, {50, 1}, {100, 1}, {140, .9}, {190, .78}, {250, .68}};
 constexpr CurvePoint kSupersport[] = {{0, .84}, {40, .9}, {80, 1}, {115, 1},
@@ -153,12 +155,18 @@ double tyre_wear_stiffness(double wear) {
 
 double tyre_grip_factor(const TyreThermalSpec& tyre, double temperature) {
   if (!tyre.specified) return 1;
+  double curve;
   switch (tyre.compound) {
-    case TyreCompound::sport: return interpolate(kSport, temperature);
-    case TyreCompound::supersport: return interpolate(kSupersport, temperature);
-    case TyreCompound::drag_radial: return interpolate(kDragRadial, temperature);
-    default: return interpolate(kStreet, temperature);
+    case TyreCompound::sport: curve = interpolate(kSport, temperature); break;
+    case TyreCompound::supersport: curve = interpolate(kSupersport, temperature); break;
+    case TyreCompound::drag_radial: curve = interpolate(kDragRadial, temperature); break;
+    default: curve = interpolate(kStreet, temperature); break;
   }
+  // Mark's test (#510): the full curves (up to 30 % lost on an overheated
+  // street tyre) kept the player from driving. A tenth of each loss stays,
+  // so temperature is felt (a cold tyre, an overheated one) without ruling
+  // the grip.
+  return 1 - kTemperatureGripShare * (1 - curve);
 }
 
 }  // namespace slrr::physics

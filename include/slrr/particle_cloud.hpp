@@ -54,8 +54,20 @@ struct ParticleCloudConfig {
   // Sparks (#454): drawn glowing and added to the scene, stretched along
   // their motion, never lit or shaded. Set for a cfg named spark*.
   bool emissive = false;
+  // Exhaust flames (#528): drawn as tongues of fire along their motion,
+  // added to the scene (fs_particle.sc mode 5), never lit or shaded.
+  bool flame = false;
   float bounce_friction = 0.f, bounce_resilience = .35f;
   std::string texture;  // resolved by the caller (RPK `texture`)
+  // OpenSLRR cfg keys (#568). `atlas <alias> [<cols> <rows>]`: a type 1
+  // cloud's sprites come from the particles.rpk texture of that alias, a
+  // grid of tiles (4 x 4 by default), one picked per particle
+  // (fs_particle.sc mode 8); the caller resolves it into `texture`.
+  // `companion <alias>`: the particles.rpk cloud of that alias is thrown
+  // with this one (sand's grains with its dust); the caller resolves it.
+  std::string atlas, companion;
+  int atlas_cols = 0, atlas_rows = 0;  // 0: no atlas
+  uint16_t companion_cloud = 0xffff;
 };
 
 ParticleCloudConfig parse_particle_cloud(std::string_view text);

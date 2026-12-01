@@ -709,7 +709,10 @@ not mix the two for one visible element.
 
 A missing ground contact means air, not an implicit floor at Y=0.
 Tire radius, centers/hubs, springs, damping, unsprung masses, and bump stops
-must stay consistent. Do not pin a car at an arbitrary height to hide a
+must stay consistent. A corner's unsprung mass comes from the parts on it
+(#494, [notes](../vehicles/notes.md#unsprung-masses-and-live-axle-beam-494));
+the CFG spring's `type` mass only marks the quarter-car solve and stands in
+when the corner has no parts. Do not pin a car at an arbitrary height to hide a
 collision problem.
 
 The scripts size the wheel of the stock rim slot (`101 + corner`). When that
@@ -736,7 +739,7 @@ every force is `½ ρ C A v²` from the air velocity relative to the car
 coefficients, not values recovered from the original game.
 `VehicleDynamics::apply_aero` adds, each substep:
 
-- **Body drag, side force and lift.** The rigid body's bounds (W × H × L)
+- **Body drag, side force and lift** (a body without panels). The rigid body's bounds (W × H × L)
   give a frontal area `0.85 W H`, a side area `0.85 L H` and a plan area
   `0.85 W L`. Each component of the air velocity in the car's axes drags on
   its own area: Cd 0.32 on the frontal area for the flow along the car, and a
@@ -748,6 +751,24 @@ coefficients, not values recovered from the original game.
   end. Lift uses CL 0.25 on the frontal area with the flow along the car.
   The drags and lift act at the centre of the bounds; native traffic
   templates keep their own force policy and get none of them.
+- **Body panels (#549).** When the installed body parts carry CFG `wing`
+  surface lines (type 4, exponent 0.666: the Invictus Aero calculator's
+  faces of the body mesh, 25-50 per stock car), they replace the bounds'
+  drag and lift: each panel pushes along its normal with `½ρAv² Cp`, the
+  pressure coefficient from the incidence c of the flow on it (cos of the
+  angle to its outward normal): `1.0 c² - 0.2 (1 - c²)` on a face meeting
+  the flow, `-0.2 c² - 0.2 (1 - c²)` behind, and on an underbody panel
+  (facing the ground) `-0.15` times 0.30 m over its height above the ground
+  (0.3 to 3 times; the ground is the wheels' mean contact). Fitted on five
+  stock cars to a road car's Cd A 0.53-0.70 m² and CL A 0.25-0.52 m²; a
+  stock CoupeSport measures 0.65 and 0.49 m² on the bench. So the body's
+  shape, a kit, its ride height and its pitch change its drag, lift and
+  balance; the slender-body side force stays.
+- **Slipstream (#549).** The air behind a moving car follows it at 35 % of
+  its velocity close behind, fading over 15 m along the wake and across a
+  wake as wide as the car spreading 5 cm per metre, up to 40 m; a car in it
+  meets slower air (less drag, lift and downforce). The batch snapshots the
+  moving cars at its start (`slipstream_air`).
 - **Chassis drag.** `Chassis.updatevariables` sets `C_drag` to
   `fully_stripped_drag` minus the `drag_reduction` of each body part on the
   chassis slots, floored at 0, and the EXE reads it with `drag_center`
@@ -873,13 +894,30 @@ a script orbit camera around its target (relative azimuth 0 is behind it);
 its rate runs on game time unless `simulate 1` keeps the camera on real time.
 `zoom aov rate` eases the view angle toward aov at rate per second (a negative
 rate snaps).
-The driving chase and interior views (not a script-attached camera or the
-free camera) are an openslrr addition over the native fixed 42 degrees: their
-view angle widens with the smoothed chassis speed (smoothstep from 30 to
-250 km/h, up to 62 degrees) and starts from the current speed's angle when the
-view is activated. In the chase view only, smoothed forward acceleration
-moves the eye up to 1.2 m back while pulling and 0.8 m closer while braking
+While the player drives, the host camera director (#561,
+[ui/camera.md](../ui/camera.md)) poses the driving camera. It does so when
+the scene camera is the driven car's follow camera or cockpit camera and no
+script is staging it (held, aimed, attached, or a chase variant). Its views
+come from `system/camera.cfg`, so a mod changes views without host code. It
+owns SWITCH CAMERA (axis 12), LOOK BACK (axis 13), F1 to F5 and F9: the
+script hotkeys on those keys do not run while a car is driven. Options 34
+and 35 are CAMERA FOV and DYNAMIC FOV; the speed widening is at most
+`dynamic_max` (8 degrees). Its chase view is the stock follow camera below
+(the same ext_camera mapping, no slide, lag or lean effects); its shake
+fires only on bumps and knocks.
+Without the director (no driven car, or a staged camera), the stock follow
+path applies. Its chase and interior views widen with the smoothed chassis
+speed (smoothstep from 30 to 250 km/h, up to 62 degrees), and its chase eye
+moves up to 1.2 m back while pulling and 0.8 m closer while braking
 (`update_chase_feel` in `gameref.cpp`).
+The chase view reads the followed car's cfg `ext_camera` (#529,
+`PartConfig::ExtCamera`) relative to the stock cars' line
+`120 0,1.8,0 0,1,-2 0,0,0 5`: the angle scales by fov / 120, the distance by
+distance / 5, and the followed point and the aim move by the move and look
+offsets from the stock ones. The speed widening and the acceleration
+pull-back scale with them (20/42 of the angle, 1.2 m back and 0.8 m in per
+7 m). A car with the stock line or none keeps the view
+above ([notes](../ui/notes.md#chase-camera-reads-ext_camera-529)).
 
 SDL3 owns joystick/gamepad discovery and polling on that same host thread;
 Win32 still owns the window, keyboard scan codes and mouse. Devices 0/1 remain
@@ -897,8 +935,9 @@ Each device id has a class (`host_input_device_kind`, `InputDevices.kind`):
 keyboard, mouse, pad (device 2 and SDL gamepads) or wheel (every other SDL
 peripheral: wheel base, pedals, shifter, button box). Filters are chosen per
 class, never per product: keys are digital and ramped by `steering_filter`,
-pad sticks keep their noise floor and dead zone, wheel axes are read as they
-are. `HostInput::drive_steer_kind` says which class steers in this frame.
+pad sticks keep their noise floor and dead zone and steer through
+`pad_steering` (#564: the wheels follow the front axle's travel, the stick
+sets the front slip angle), wheel axes are read as they are. `HostInput::drive_steer_kind` says which class steers in this frame.
 
 The rebind listener is `InputCapture` (`src/platform/host_input_capture.hpp`),
 fed every channel of every device each frame by `host_input_poll_keys`. It
@@ -1023,7 +1062,14 @@ Stock Cinepak FMV PCM plays on the FMV mixer. Its playback position
 drives the picture, with continuous wall-clock fallback if audio ends or
 fails. No third-party audio SDK is needed to build. Optional
 VLC/Windows codec fallbacks keep their library-owned audio outputs.
-Engine loops use the scripts' SfxTables.
+Engine loops use the scripts' SfxTables: tables 0-2 (engine under load,
+off load, exhaust; a filled table 1 makes table 0 fade in with the throttle
+and table 1 out, as the original game plays Mark's tables, #532), each item
+heard within its rpm window and, since #532, within a throttle window and for
+a variant (stock or prepped engine; `SfxTable.addItemLoad`),
+with the table's reverb and echo (`setReverb`, `setEcho`) applied per voice
+(`host_sfx_set_effects`). Tables 3 and 4 override the backfire pops (one of
+their sounds at random) and the ignition cut's bang (their first sound).
 World sounds are placed voices (#390): `host_sfx_play_at`/`host_sfx_set_place`
 give a position (and velocity) in script space, and the world camera set each
 frame by `mainloop_frame` (`host_sfx_set_listener`) is the listener. A placed

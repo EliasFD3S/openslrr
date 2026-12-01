@@ -131,6 +131,58 @@ A brain outside traffic finds its ground through the car's parents
 (`src/resources/race_brain.cpp:car_ground`): nothing tags a script GroundRef or
 native map with the GroundRef kind at run time, so before #226 day, quick and
 night race opponents and pursuing police got no route and never moved.
+Before #324 the police chase still failed: Bot.followCar calls remTrafficCar,
+which destroyed the streamed police car the scout had just adopted. It now keeps
+the car, and the scout's `controllable` replaces the host traffic driver. Lead-car
+following (`src/resources/race_brain.cpp:following_speed`, fed once per physics
+tick by `race_set_peers` from `src/resources/part_runtime.cpp:prepare_batch`),
+eased stops (`src/resources/traffic_runtime.cpp:race_traffic_halted` returns the
+distance to the stop point) and camera-aware spawning
+(`src/resources/traffic_runtime.cpp:in_view`) are described in
+[scripting/runtime.md](../scripting/runtime.md).
+The #324 review follow-up (PR #350) fixed four reported problems:
+- Traffic stopping in the middle of roads and junctions. The physical driver
+  rebuilt its lookahead from the nearest curve every 2 s, so overlapping
+  junction curves could swap its exit mid-junction, and it let the lookahead
+  run down to 8 m before extending it. Its straight following corridor also
+  caught oncoming cars on bends and cars waiting on a crossing street, and a
+  red could stop a car whose nose was already in the junction. The driver now
+  keeps a plan of committed curves (`src/resources/race_brain.cpp:traffic_route`),
+  follows peers along that path (`src/resources/race_brain.cpp:along_path`) and
+  clears a light it is past.
+- Bouncy traffic bodies ("hydraulics"): native traffic springs are firmer with
+  the same ride height (`src/resources/part_runtime.cpp:dynamics_wheels`) and
+  traffic pedals move at a bounded rate.
+- Police chasing only along roads: AI_follow drives straight at an off-road or
+  nearby target (`src/resources/race_brain.cpp:pursuit_route`).
+- PR limitations: scouts rejoin traffic with ai_info_entertraffic
+  (`src/resources/traffic_runtime.cpp:race_traffic_request_enter`), car-to-car
+  impacts reach City as EVENT_COLLISION, physical traffic chooses exits branch
+  first and spawn candidates get a budgeted occlusion ray.
+Validation: Release build; race_brain (6), traffic_runtime (10, re-entry
+added), road_routes (6) and vehicle_contacts_runtime (12) pass. race_vehicle
+fails both tests on the merged base before these changes as well. Not run in
+game.
+A second round closed the remaining PR limitations: SLRR_rev speed groups
+(`src/resources/road_routes.cpp:speed_limit`) give traffic rural/urban cruise
+bands and Vehicle.hasCrime a host speed zone, so City's speeding fine is no
+longer zero; traffic changes lanes
+(`src/resources/race_brain.cpp:try_change_lane`), reacts after queues, settles
+after impacts (`race_note_impact`) and rams after a minute stuck; pursuers
+steer round obstacles on direct legs
+(`src/resources/race_brain.cpp:direct_route`); recycled and reshown cars get
+the occlusion ray (`src/resources/traffic_runtime.cpp:seen`); world hits reach
+scripts as EVENT_COLLISION with id 0 and brain-driven cars report
+GIR_CAT_VEHICLE. race_brain gains a speed-zone test (7 pass); traffic_runtime
+allows rural cruise speeds in its per-tick step bound (10 pass).
+race_vehicle had failed on main since #461/#462 and #452, independently of
+#324. Its city leg hits a ground collision shape about 0.5 m from the route
+(near x 115.3, z -1489) at about 55 km/h; since #461 that pinches and debeads
+the Baiern's rear tyres, and the test drove the ROC lap with that damaged car.
+The ROC lap now spawns a new stock car. The Enula's worst deviation, at the
+run-off of the corner near (616, -994), grew from 7.7 m to 12.5 m with #452's
+texture-name sand guess and the later tyre changes (10.4 m without the sand);
+the bound is 14 m. Both race_vehicle tests pass on 880106b plus this change.
 The original issues and #179 were closed for consolidation, not gameplay acceptance;
 #197 retains the remaining work. The [current audit](traffic-races.md)
 records the baseline's missing chassis pairs/player-only movable contacts, the
@@ -157,3 +209,63 @@ placements and the 623,853-vertex render resident; TestTrack and ROC still
 pass. In game (bench drive on a copy of `game/` with the addon): the pit
 building, control tower, stands, trees and power pylons now render.
 Collision is unchanged (the render-only SCX carries none, as intended).
+
+## A flat test map (#564)
+
+`scripts/gen_flat_map.py <game root>` writes `maps/Addon_Maps/Flat_Test.rpk`
+and `maps/Addon_Maps/Flat_Test/` (patch copy under `patch/maps/`): a 2 km
+square of flat dry asphalt at height 0, a 10 m grid, nothing on it. It is for
+handling tests (steady circles, slaloms, lane changes) that every stock
+track ends against a wall. `--bench-map Flat` starts it. The track class
+`Flat_Test_Track` is compiled with `compile_game_sources.exe <root>
+maps/Addon_Maps/Flat_Test/Scripts`.
+
+Layout, as `src/resources/scene_instances.cpp:walk_ground_node` reads it:
+the ground entry 0x1 (typeof 1, flags 0x11, its bbox) is a root node with
+one child node per 50 m tile and an RSD (`gametype 0x00010035`, the native
+ground; `params 0x00000004,0,0,0,0,0,0,<SCM>`, the render entry and the
+material file). Each tile node holds a POLY chunk (one section, four 56-byte
+vertices, two triangles wound so that (b - a) x (c - a) points up) and a PHYS
+chunk (two faces and four vertices, metres). Child node offsets are absolute
+in the file. The SCY is one INVO v3 material without geometry, the SCM a text
+file (`material 0 Road`, friction 1). The Track script entry sits under
+MW_Mod's MAP_ROOT (0x20abc, MW_Mod.rpk the pack's dependency slot 2), which
+GameLogic lists after `System.rpkScan("maps\\Addon_Maps\\")`.
+
+Validation: the host lists "Flat Test", loads 3,200 POLY and PHYS triangles
+and drives a Duhen on it (bench drive, screenshot: the grid to the horizon).
+Not checked in the original game exe.
+
+### Surfaces, obstacles and props (#566)
+
+The generator now lays out, around the start at the origin (facing -z):
+- ahead: cone slaloms every 18 m (x 0) and 12 m (x 30), a lane change
+  (x 60) and a crash zone at z -470..-600 (bins, stacked crates, hydrants,
+  benches, small crates, road barriers, a wall of five containers);
+- behind: 24 cones on a 40 m circle about (0, 100), a skidpad;
+- east, x 150..350: grass (z -450..-250), gravel (-200..0), sand (50..250)
+  and snow (300..500), 200 m squares on the 50 m tile grid;
+- west, lanes driven towards -z: kerb platforms 10 m long every 40 m at 8 cm
+  (x -160), 12 cm with a 67 degree bevel as Valo City's (x -190), 15 cm
+  (x -220) and 20 cm (x -250); 7 cm speed bumps every 25 m (x -280); a 200 m
+  washboard of 3 cm ripples every 0.8 m (x -310); a 1 m jump (x -350); a 15 %
+  hill to 4.5 m (x -400).
+
+The SCY has one material per surface and the render one texture per SCY
+slot. The SCM sets each material's friction, `rollres`, `skid_PS` (particles.rpk
+local ids, 0xffff0102 grass, 0103 pebbles, 0104 sand), `skid_SM` (0xffff0202)
+and `skid_SMcolor` (ARGB). Snow (friction 0.35) uses the sand cloud: the dust
+takes the texture's colour (`ground_texture_color`). A text SCM must start
+with `materials`; with a comment first it was read as the binary form and
+only the name guesses applied. Props are placement children (flags 0x21, an
+RSD `gametype 0x0003<id>` naming objects.rpk, the pack's dependency slot 3,
+and `params x,y,z,yaw,pitch,roll` at the object's base), as test_track's.
+Obstacles are their own ground nodes (POLY + PHYS with side walls).
+
+Validation: the host loads 7 materials (grass 0.65/0.080, gravel 0.70/0.030,
+sand 0.60/0.150, snow 0.35/0.050, each with its cloud, mark and dust),
+126 placements and 16,188 triangles; bench drives from moved starts
+(temporary class, not committed) crossed the four surfaces, the bevelled
+kerb lane and the jump, with screenshots. Light textures saturate under the
+noon sun, so they are darker than their real colour. Not checked in the
+original exe.

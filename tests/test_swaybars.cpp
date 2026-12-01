@@ -253,9 +253,14 @@ struct SwaybarFixture : Fixture {
   }
   PartPhysicsState advance(Object *car) {
     const auto before = state(car);
+    // The solver runs at SLRR_VEHICLE_PHYSICS_HZ (#380), not 120 Hz: a 1/60 s
+    // host tick holds as many substeps as the solver clock says, every one
+    // integrating this released car.
+    const unsigned substeps = part_physics_steps_ahead(1);
+    SLRR_REQUIRE(substeps >= 1);
     part_physics_advance(kTick);
     const auto after = state(car);
-    SLRR_REQUIRE(after.active && after.ticks == before.ticks + 2);
+    SLRR_REQUIRE(after.active && after.ticks == before.ticks + substeps);
     return after;
   }
   void control(Object *car, bool enabled) {
@@ -598,8 +603,9 @@ void installed_damping_reduces_contacted_stock_chassis_roll() {
   };
   auto advance_pair = [&] {
     const auto before = f.state(damped).ticks;
+    const unsigned substeps = part_physics_steps_ahead(1);
     f.advance(plain); // one shared host tick, not one update per car
-    SLRR_REQUIRE(f.state(damped).ticks == before + 2);
+    SLRR_REQUIRE(f.state(damped).ticks == before + substeps);
   };
   const float zero[] = {0, 0, 0};
   unsigned index = 0;

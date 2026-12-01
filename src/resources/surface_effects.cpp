@@ -41,6 +41,16 @@ std::string entry_texture(const RpkIndex &rpk, uint32_t id) {
   return resolved ? rpk.texture_path_for_id(resolved) : std::string{};
 }
 
+// The particles.rpk entry of that alias and kind (#568), as a full id.
+uint32_t particles_alias(const RpkIndex &rpk, const std::string &alias, uint8_t typeof_) {
+  const RpkPack *pack = rpk.pack_by_name("particles.rpk");
+  if (!pack || alias.empty()) return 0;
+  for (const auto &entry : pack->entries)
+    if (entry.typeof_ == typeof_ && entry.alias == alias)
+      return RpkIndex::make_full_id(pack->pack_id, entry.type_id & 0xffff);
+  return 0;
+}
+
 }  // namespace
 
 uint16_t surface_particle_cloud(const RpkIndex &rpk, uint32_t full_id) {
@@ -52,10 +62,24 @@ uint16_t surface_particle_cloud(const RpkIndex &rpk, uint32_t full_id) {
   ParticleCloudConfig config;
   if (!cfg.empty()) config = parse_particle_cloud(read_game_file(rpk, cfg));
   if (config.ok) config.texture = entry_texture(rpk, id);
+  // OpenSLRR keys (#568): the sprite atlas and the companion cloud, both by
+  // their alias in particles.rpk (everything from the RPKs, no direct reads).
+  if (config.ok && !config.atlas.empty()) {
+    const uint32_t texture = particles_alias(rpk, config.atlas, 7);
+    if (texture) config.texture = rpk.texture_path_for_id(texture);
+    else config.atlas_cols = config.atlas_rows = 0;
+  }
+  if (config.ok && !config.companion.empty()) {
+    const uint32_t companion = particles_alias(rpk, config.companion, 14);
+    if (companion && companion != id) config.companion_cloud = surface_particle_cloud(rpk, companion);
+  }
   {
     std::string name = cfg;
     for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     config.emissive = name.find("spark") != std::string::npos;
+    // The patch's backfire cloud (#528): flame embers, and its texture is
+    // the jets' flame atlas.
+    config.flame = name.find("backfire") != std::string::npos;
   }
   jobs_printf("[effects] cloud %08x %s: %s rate %.0f type %d texture %s\n", id, cfg.c_str(),
               config.ok ? "ok" : "missing", config.rate, config.type,
@@ -68,6 +92,14 @@ uint16_t surface_particle_cloud(const RpkIndex &rpk, uint32_t full_id) {
 uint16_t surface_spark_cloud(const RpkIndex &rpk) {
   const RpkPack *pack = rpk.pack_by_name("particles.rpk");
   return pack ? surface_particle_cloud(rpk, RpkIndex::make_full_id(pack->pack_id, kCloudSparks))
+              : uint16_t(0xffff);
+}
+
+uint16_t surface_backfire_cloud(const RpkIndex &rpk) {
+  // particles.rpk 0x33, added by the patch (scripts/build_patch_rpks.py).
+  constexpr uint32_t kCloudBackfire = 0x33;
+  const RpkPack *pack = rpk.pack_by_name("particles.rpk");
+  return pack ? surface_particle_cloud(rpk, RpkIndex::make_full_id(pack->pack_id, kCloudBackfire))
               : uint16_t(0xffff);
 }
 

@@ -14,6 +14,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 REPOSITORY = "EliasFD3S/openslrr"
 TARGET = "windows-x86_64"
 ASSET = "openslrr-windows-x86_64.zip"
+# Committed notice files folded into the package NOTICE.txt (NOTICE.txt is the pre-#571 name;
+# NOTICE.md and the MIT text for pre-relicensing code are required by the GPL-3.0 relicensing).
+NOTICE_FILES = ("NOTICE.txt", "NOTICE.md", "LICENSES/MIT-before-GPL.txt", "third_party/slrrc/LICENSE")
 PATCH_ROOTS = {"cars", "parts", "sl", "system", "MW_Mod", "particles"}
 PATCH_SUFFIXES = {".java", ".class", ".cfg"}
 
@@ -51,7 +54,7 @@ def release_tag(branch, commit):
 
 
 def payload_name(path):
-    if path in {"LICENSE", "NOTICE.txt", "third_party/slrrc/LICENSE"}:
+    if path in {"LICENSE", *NOTICE_FILES}:
         return path
     if path == "patch/README.md":
         return None  # installation instructions, not an overlay
@@ -75,7 +78,7 @@ def committed_files(checkout, commit):
     # checkout filters, CRLF conversion or .gitattributes export substitutions.
     git = ["git", "-C", checkout]
     tree = subprocess.check_output(git + [
-        "ls-tree", "-rlz", commit, "--", "LICENSE", "NOTICE.txt", "patch", "third_party/slrrc/LICENSE",
+        "ls-tree", "-rlz", commit, "--", "LICENSE", *NOTICE_FILES, "patch",
     ])
     entries = []
     paths = {}
@@ -168,7 +171,7 @@ def package(checkout, build, output, branch, commit):
             archive.writestr("slrr_host.exe", host)
             notices = []
             for name, data in committed_files(checkout, commit):
-                if name in {"NOTICE.txt", "third_party/slrrc/LICENSE"}:
+                if name in NOTICE_FILES:
                     notices.extend([name.encode() + b"\n", data, b"\n\n"])
                 else:
                     archive.writestr(name, data)

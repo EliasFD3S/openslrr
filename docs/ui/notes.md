@@ -454,3 +454,220 @@ Verified on the PR branch (f422ebb), by reading the code; not run in game.
 - `host_input_cancel_pointer_gestures` turns a held world button into a
   `world_release`, which `dispatch_world_pointer` emits as cursor event 2
   in the frame after the boundary, without a matching press in that scene.
+
+## Chase camera reads ext_camera (#529)
+
+Request (Elias): put `ext_camera 100 0,1.1,-0.3 0.0,1.0,-2.0 0,0.0,0.0 5`
+(the Rotaro Mx7 mod's) on every car. The host read no `ext_camera`: the
+chase view was fixed at 7 m, 1.4 m of lift over a point 1.1 m above the car,
+and 42 deg.
+
+What the exe does:
+- The cfg handler 0x443d40 reads `%f %f,%f,%f %f,%f,%f %f,%f,%f %f` into the
+  last `driver`/`controller` entry (0x90 bytes from car +0x1784).
+- It multiplies the fov by `Config.camera_FOV` (0.625) and the distance by
+  `Config.camera_distance` x 0.2 (5 x 0.2 = 1).
+- Without the line, the entry defaults to: move 0,0,0; look
+  0,0,-camera_look_ahead; attach 0,-(go_above+1),-(go_behind+10);
+  distance 1; fov 100.
+- Taking the camera (0x449752 -> 0x48ce30) sends `look <car> <look> 0,0,-1`,
+  `move <car> <move> <distance> <attach>` and `zoom <fov>` (when the fov is
+  past a threshold).
+- So the first vector is the point followed on the car and the second the
+  point looked at; the third is `move`'s attach offset (0 on every car, not a
+  tilt). The last number is the distance (m).
+
+Change (OpenSLRR):
+- `part_config` parses `ext_camera` (`PartConfig::ExtCamera`, the last line
+  wins) and `part_ext_camera` returns it.
+- `driving_camera_pose` uses it for the normal chase view, not the cockpit,
+  TV or script-attached views. The chase view was tuned by eye with the
+  stock line `120 0,1.8,0 0,1,-2 0,0,0 5`, and the host's angles are vertical
+  degrees, not the exe's zoom (stock 75), so a car moves the view by its
+  difference from that line:
+  - angle 42 x fov / 120. The speed widening (up to +20 deg on 42) and the
+    acceleration pull-back (up to 1.2 m back and 0.8 m in at 7 m) are
+    proportional to the car's angle and distance, so they follow its
+    ext_camera (Elias: the dynamic FOV did not follow it);
+  - default distance 7 x distance / 5;
+  - followed point 1.1 m above the car plus (move - 0,1.8,0): sideways and
+    lengthways along the car, upward in the world;
+  - aim: the followed point plus (look - 0,1,-2).
+- Walls now pull the eye in toward the followed point (it was the aim, the
+  same point before).
+- The 24 patch racer cfgs carry Elias's line. With it the angle is 35 deg, the
+  eye 0.7 m lower and the followed point 0.3 m further forward.
+
+Validation:
+- Build: `slrr_host` Release.
+- CoupeSport on Tsukuba, bench drive at 10 s: with the stock line the view is
+  as before; with the new line the camera sits lower and closer, the car fills
+  more of the frame and its exhausts show above the HUD.
+- Not checked in game by Elias yet.
+
+Limitations:
+- `Config.camera_FOV` and `camera_distance` are not applied (only their
+  defaults are assumed).
+- The attach vector is read but not used.
+- The traffic, fake racer and police cfgs keep the stock line (they are not in
+  the patch).
+
+## Driving camera director and camera.cfg (#561)
+
+Request (Elias): rebuild the driving camera on `ext_camera`. Ihor's camera
+PRs (#476, #493, #492, #500) had behaviour worth keeping but a script
+backend. The new camera should have:
+- one SWITCH CAMERA key with blended changes (chase, hood, interior, plus a
+  new front bumper view);
+- LOOK BACK;
+- F1 for wheel, between the seats and top;
+- F2 for a free camera;
+- a global `camera.cfg` (one set of views for every car, no per-car lines)
+  that changes every view, seat position included, without host code;
+- options for the FOV and the dynamic FOV, with a clamped widening (it went
+  to +20 deg).
+
+Design: the views are computed host-side, at draw time, on the drawn car
+pose. Ihor's providers ran in the script VM: they cost about 8 natives and 6
+allocations per frame and read a one-frame-old car pose (2.2-2.6 px judder on
+NEAR). From his work the director keeps:
+- frame-rate-independent `1 - exp(-dt k)` smoothing;
+- the bumper and hood eye placement from the bounding box.
+
+His slide, lag, lean and speed-shake effects were tried and removed (see
+the tester feedback below).
+
+Not kept:
+- the provider and mod-key APIs;
+- the patched `Track`: Track is a MWM class without a byte-exact source.
+
+The host withholds the camera hotkeys in `host_input_check_hotkeys` instead
+of patching Track.
+
+Tester feedback (Elias):
+- First try: the shake was uncontrolled. It moved the eye by up to 0.15 m at
+  9 to 18 Hz, and raw velocity steps set off its jolt.
+- Second try: the UG2-style follow effects were too much for SLRR, where
+  cars are rarely at 300 km/h, and gave headaches. Those effects were the
+  yaw toward the slide, the heading lag, the lean, the aim ahead and a
+  permanent speed shake. A chase built straight from the ext_camera points
+  no longer matched the view he knew.
+
+Now:
+- the chase is the stock follow camera from before #561, with the #529
+  ext_camera mapping;
+- the speed widening keeps the `dynamic_max` clamp (8 deg);
+- the shake fires only on bumps and knocks (a vertical velocity change past
+  25 m/s^2, or braking and cornering past 4 g). It turns the aim and dies
+  out at 8/s.
+- Orbit (Elias): the mouse look should resist like a spring. The drag
+  weakens toward the limit (`resist`); a held button lets a share of the
+  spring draw it back (`hold`); after a release, a damped spring brings it
+  home (`spring`, `return`). Before, it was an exponential ease. Elias
+  then asked for no return delay (`return 0`) and a heavier drag: 0.0018
+  rad per pixel instead of 0.003 (`mouse`), resist 0.7.
+- Shaking at speed: the chase eye rode with the car only on the camera
+  step. The physics thread can publish the car between that step and the
+  draw, and the eye then lagged it by a tick. It now rides on every query,
+  as the stock follow camera does. The mouse was also applied on each of
+  the ~8 pose queries per frame; it is now applied once.
+- Third try: Elias set every shake value to 0. The shipped camera.cfg and
+  the code defaults have no shake; `shake_bump` and the views' `shake`
+  turn it back on.
+
+Fixed on the way: `gameref_orbit_world_camera` seeded every follow camera at
+7 m, so `ext_camera`'s distance never reached the chase view (#529). It now
+starts at 7 x distance / 5.
+
+C is the clutch's default key, so SWITCH CAMERA defaults to V.
+
+Validation:
+- Build: `slrr_host` Release builds without warnings.
+- `tests/test_camera_config.cpp` (standalone `cl`; this build has
+  BUILD_TESTING off): passes.
+- Java: on `build/opts454-root`, ControlSet, OptionsDialog and OsdxOptions
+  first rebuilt the shipped classes byte for byte (header aside), then
+  compiled with the change.
+- Bench drive (CoupeSport, ValoCity, `--bench-shots`, a temporary hook
+  pressing a camera key every 10 s):
+  - chase, hood, bumper, wheel, between the seats, top and top look-back
+    render as intended;
+  - interior showed the inside of the driver's neck with `znear 0.03`, and
+    renders the dashboard with 0.2, the stock cockpit's value.
+- Same drive with free-running physics (`--bench-realtime`), camera pose
+  logged at every query, director against the stock follow path: the same
+  eye jerk (both under 1 mm per frame at 45 km/h).
+- In game (Elias): chase follow, shake removal and the orbit spring were
+  tuned over four rounds, then approved for merge.
+
+Limitations:
+- The free camera, the F1 views and the blend between views were not
+  reported on in game; the bench car crashed into a house within 10 s and
+  stood still for most bench views.
+- The shaking Elias reported at speed was not reproduced on the bench
+  (straight line, 45 km/h). Its likely cause (the eye riding with the car
+  only on the camera step) is fixed, but not confirmed by a measurement.
+- The wheel anchor is a box estimate (left side, rear wheel), not the wheel
+  hub.
+- The free camera has fixed keys. It leaves the car coasting; it does not
+  pause the game.
+- A script camera that is not on the driven car (the stock TV view) leaves
+  the stock F1 to F9 keys to the script, so F3 still returns to the follow
+  camera. A staged chase on the car is posed by the host only after a camera
+  key is pressed.
+
+## Reborn (LE2MWM) catalog with engine-type pages (#545)
+
+Request (Elias): adapt SLRR Reborn's `Catalog.java`, LE2MWM's.
+
+Change:
+- `patch/sl/Scripts/game/src/Catalog.java` is Reborn's, with two changes:
+  - Buying a car uses the stock MWM car lot (the current car goes to the lot,
+    the new one to the garage); Reborn's `GarageCars` fosse is not ported.
+  - Its `CMD_INTERNET` handler (Reborn's `Internet` section, no button calls
+    it) is removed.
+  - The part pages keep the original layout and black names (Elias): Reborn
+    had moved the parts (a fixed 0.39 top, other row spacing) and coloured
+    the names 0xFF751A00.
+  - Its pages already cover OpenSLRR's catalog changes: SWAY BARS reads
+    `parts:0x021F` (the stock anti-roll bars' parent), and the pulleys are
+    filed under each engine type's MISC page.
+- Its engine pages sort parts by engine type: inline 4 (0xA...), inline 6
+  (0xB...), V6, V8 (0xC...), V10, V12, V16, other. They read categories
+  LE2MWM added to `parts.rpk`. `scripts/le2mwm_categories.py` (stock game,
+  Reborn game) lists them and the Reborn engine packs' filing into
+  `scripts/le2mwm_categories.json`; `build_patch_rpks.py`:
+  - writes a patched `parts.rpk` with the 63 new folders at their LE2MWM
+    ids (Reborn re-declares some stock ids, such as "veesix" on 0x25D and
+    0xF23C; the game resolves those to the stock folders, so they are left
+    out);
+  - files the three engine packs' parts as Reborn does (146, 75 and 80
+    parts; ids unchanged), the #540 turbo parts and the RC-S6R by kind in
+    their pack's engine type; engine kits stay in the "Engine" kit folder
+    the ENGINE KITS page reads.
+
+- ENGINE KITS showed the Prime "Gold Edition" taillights, hood, mask and
+  grill (Elias): the MWM DestructionTools pack files them under parts.rpk
+  0xF23C (its dependency 4 is parts.rpk), the kits' category, in the stock
+  catalog too. The patched DestructionTools.rpk moves the taillights to the
+  lights (0xF24C) and the rest to the Prime's body ">Replacement" folder.
+
+- The RUNNING GEAR page drops Reborn's FACTORY SUSPENSIONS, SHOCK
+  ABSORBERS, SPRINGS, BRAKE SYSTEMS and SWAY BARS entries (Elias: nothing is
+  filed there).
+- RUNNING GEAR KITS (parts.rpk 0xF249) gets one kit per stock car model
+  (24, the WRC included): `scripts/gen_running_gear_kits.py` reads the same
+  spawn logs as `gen_engine_kits.py` and lists the car's running gear
+  (parts.rpk) and wheels (parts\wheels.rpk) as many times as the car
+  carries them: four suspensions, two springs, shocks and brakes per axle,
+  the anti-roll bars, four rims and four tyres. The kits are
+  `parts/scripts/rgkits/kit_<car>_running_gear` in the patched parts.rpk.
+
+Validation:
+- Build: `Catalog` compiles in the game scripts; the packs keep every id.
+- Not checked in game yet.
+
+Limitations:
+- No stock V6, V10, V12 or V16 engine: those pages are empty unless a mod
+  fills them.
+- Reborn's GarageCars and Internet sections are not ported.

@@ -27,6 +27,11 @@ class DebugOverlay {
   };
   void set_context(Jvm& jvm, const SectionMachine& sections);
   bool visible() const { return open_; }
+  // The in-game telemetry overlay (#557), turned on in the Vehicle tab; it
+  // stays on screen with the debug window closed.
+  bool telemetry() const { return telemetry_; }
+  // Whether the overlay draws anything this frame (debug window or telemetry).
+  bool active() const { return open_ || telemetry_; }
   void set_visible(bool open) { open_ = open; }
   const RenderOptions& render_options() const { return render_options_; }
   RenderOptions& render_options() { return render_options_; }
@@ -39,7 +44,9 @@ class DebugOverlay {
 
  private:
   void draw_vehicle_tab(std::span<Object* const> vehicles);
+  void draw_telemetry(uint16_t width, uint16_t height);
   bool open_ = false;
+  bool telemetry_ = false;
   bool initialized_ = false;
   bool shortcut_down_ = false;
   bool freeze_vehicle_ = false;

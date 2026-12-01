@@ -410,7 +410,11 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 			sl.printValue( "%.0f", 20.0 );
 			deadSlider[i] = sl;
 		}
-		sl = m.addItem( "STEERING SPEED SENS.", OptionsDialog.CMD_STEER_SPEED, OptionsDialog.getRendererOption(21), 0.0, 100.0, 21, "How much a wheel or stick's full lock narrows with speed (percent). 0 keeps full lock at any speed." );
+		sl = m.addItem( "STEERING SPEED SENS.", OptionsDialog.CMD_STEER_SPEED, OptionsDialog.getRendererOption(21), 0.0, 100.0, 21, "Steering wheel and keyboard: how much the full lock narrows with speed (percent). 0 keeps full lock at any speed. A gamepad uses its own assist below." );
+		sl.printValue( "%.0f" );
+		sl = m.addItem( "PAD COUNTERSTEER", OptionsDialog.CMD_PAD_COUNTERSTEER, OptionsDialog.getRendererOption(36), 0.0, 100.0, 21, "Gamepad: how far the wheels follow the car's slide with the stick centred, as a force feedback wheel does (percent). 100 catches a slide by itself, 0 is the raw stick." );
+		sl.printValue( "%.0f" );
+		sl = m.addItem( "PAD STEERING RANGE", OptionsDialog.CMD_PAD_RANGE, OptionsDialog.getRendererOption(37), 4.0, 12.0, 9, "Gamepad: how hard the front tyres work at full stick (degrees of slip). Around 7 is their best grip; more turns in harder but scrubs." );
 		sl.printValue( "%.0f" );
 	}
 
@@ -550,6 +554,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		String[] n = new String[ControlSet.CAR_CONTROLS];
 		n[0] = "ACCELERATE"; n[1] = "BRAKE"; n[2] = "TURN LEFT"; n[3] = "TURN RIGHT"; n[4] = "HAND BRAKE";
 		n[5] = "SHIFT UP"; n[6] = "SHIFT DOWN"; n[7] = "CLUTCH"; n[8] = "ENGAGE NOS"; n[9] = "HONK HORN";
+		n[10] = "IGNITION"; n[11] = "STARTER";
 		for( int i=0; i<ControlSet.CAR_CONTROLS; i++ )
 		{
 			float y = top + 0.16 + i*0.058;
@@ -628,12 +633,12 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		if( kind == 1 )
 		{
 			keyColumnTitles( "KEY", null );
-			int[] id = new int[7];
-			id[0] = 11; id[1] = 12; id[2] = 13; id[3] = 14; id[4] = 75; id[5] = 76; id[6] = 77;
-			String[] n = new String[7];
+			int[] id = new int[8];
+			id[0] = 11; id[1] = 12; id[2] = 13; id[3] = 14; id[4] = 75; id[5] = 35; id[6] = 76; id[7] = 77;
+			String[] n = new String[8];
 			n[0] = "NEXT RADIO STATION"; n[1] = "PREV RADIO STATION"; n[2] = "VOLUME UP"; n[3] = "VOLUME DOWN";
-			n[4] = "CRUISE CONTROL"; n[5] = "LOOK BACK"; n[6] = "VIEW MAP";
-			for( int i=0; i<7; i++ )
+			n[4] = "CRUISE CONTROL"; n[5] = "SWITCH CAMERA"; n[6] = "LOOK BACK"; n[7] = "VIEW MAP";
+			for( int i=0; i<8; i++ )
 			{
 				float y = TOP + 0.10 + i*0.064;
 				keyLabel( n[i], y );
@@ -1263,7 +1268,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		Slider sl;
 		sl = m.addItem( "DIFFICULTY", OptionsDialog.CMD_DIFFICULTY, Config.deformation, 0.5, 1.5, 0, "Damage and deformation (percent of the original)." );
 		sl.printValue( "%.0f", 100.0 );
-		sl = m.addItem( "STEERING HELP", OptionsDialog.CMD_STEERHELP, Config.player_steeringhelp, "Steering assistance (percent)." );
+		sl = m.addItem( "STEERING HELP", OptionsDialog.CMD_STEERHELP, Config.player_steeringhelp, "Keyboard and steering wheel assistance (percent): keys turn less as speed rises, and the wheels lean towards a slide. A gamepad uses PAD COUNTERSTEER in Controls instead." );
 		sl.printValue( "%.0f", 100.0 );
 		sl = m.addItem( "ABS", OptionsDialog.CMD_ABS_SLIDER, Config.player_abs, "Anti-lock brakes. 0 is off; 100 keeps the wheels nearest their best grip, lower settings let them slip further before the brakes are released." );
 		sl.printValue( "%.0f", 100.0 );
@@ -1286,6 +1291,9 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		sw.printValue( "%.0f", 100.0 );
 		sw = m.addItem( "HEAD / ACCEL.", OptionsDialog.CMD_HMF_3, Config.head_move_acc, 0.0, 2.0, 0, "How acceleration moves the driver's head (percent)." );
 		sw.printValue( "%.0f", 100.0 );
+		sw = m.addItem( "CAMERA FOV", OptionsDialog.CMD_CAMERA_FOV, option(34), 30.0, 90.0, 12, "Vertical view angle of the driving camera, in degrees. Each view of system/camera.cfg scales it." );
+		sw.printValue( "%.0f" );
+		m.addToggle( "DYNAMIC FOV", OptionsDialog.CMD_DYNAMIC_FOV, option(35), "The view widens a little with speed (at most the dynamic_max degrees of system/camera.cfg)." );
 	}
 
 	// ---------------------------------------------------------------- behaviour

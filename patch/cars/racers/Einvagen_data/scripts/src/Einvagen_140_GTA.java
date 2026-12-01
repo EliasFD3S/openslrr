@@ -33,9 +33,10 @@ public class Einvagen_140_GTA extends Einvagen_models
 	{
 		// stock 1 stuffs //
 
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000004Fr; // "2.4L I4" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.einvagen:0x00000153r; // "radiator" (OpenSLRR #553) //
 
 		stock_parts_list_FL = new int[2];
 		stock_parts_list_FL[ 0] = cars.racers.einvagen:0x000000BAr; // "L headlights" //

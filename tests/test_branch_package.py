@@ -48,7 +48,8 @@ class Package(unittest.TestCase):
         self.repo.mkdir()
         self.git("init", "-q")
         self.files = {"LICENSE": b"engine\n", "third_party/slrrc/LICENSE": b"compiler\n",
-                      "NOTICE.txt": b"engine notice\n", "patch/README.md": b"docs only", "data/game/base.rpk": b"private"}
+                      "NOTICE.txt": b"engine notice\n", "NOTICE.md": b"relicensing notice\n",
+                      "LICENSES/MIT-before-GPL.txt": b"old mit\n", "patch/README.md": b"docs only", "data/game/base.rpk": b"private"}
         self.overlays = {"patch/sl/Scripts/src/Project.java": b"overlay\n",
                          "patch/MW_Mod/a.class": b"class", "patch/particles/b.cfg": b"cfg",
                          "patch/cars/car.cfg": b"car", "patch/parts/part.cfg": b"part",
@@ -94,7 +95,7 @@ class Package(unittest.TestCase):
                              dict(metadata, version="0.0.0-branch." + self.commit))
             self.assertEqual(archive.read("slrr_host.exe"), self.binary)
             notice = archive.read("NOTICE.txt")
-            for text in [b"compiler\n", b"engine notice\n", *(n.encode() for n in producer.BUILD_NOTICES)]:
+            for text in [b"compiler\n", b"engine notice\n", b"relicensing notice\n", b"old mit\n", *(n.encode() for n in producer.BUILD_NOTICES)]:
                 self.assertIn(text, notice)
             self.assertEqual(archive.read("LICENSE"), b"engine\n")
             for name, data in self.overlays.items():

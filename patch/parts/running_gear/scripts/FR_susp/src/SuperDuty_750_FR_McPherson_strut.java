@@ -21,7 +21,7 @@ public class SuperDuty_750_FR_McPherson_strut extends Suspension
 		LICz =  0.500;
 
 		camber = 0.00;
-		toe    = 0.00;
+		toe    = -0.06;
 
 		side   = SD_RIGHT;
 	}
@@ -46,6 +46,18 @@ public class SuperDuty_750_FR_McPherson_strut extends Suspension
 				              -0.1187, 0.7288, 0.0325);
 				// OpenSLRR (#469): anti-dive braking, anti-lift driving, typical for the real car
 				wheel.setAnti( 0.10, 0.10 );
+				// OpenSLRR (#481): camber gain per 25 mm of bump at the static height and its change per 25 mm, typical for the real car
+				wheel.setCamberGain( -0.60, -0.10 );
+				// OpenSLRR (#484): bump steer, degrees of toe-in per 25 mm of bump at the static height and its change per 25 mm, typical for the real car
+				wheel.setBumpSteer( -0.10, 0.00 );
+				// OpenSLRR (#484): compliance steer, degrees of toe-in per kN of cornering force pushing the tyre inboard and per kN of braking, typical for the real car
+				wheel.setComplianceSteer( -0.15, -0.05 );
+				// OpenSLRR (#484): the bushings' give, mm per kN of cornering and of longitudinal force, typical for the real car
+				wheel.setBushingCompliance( 0.50, 1.50 );
+				// OpenSLRR (#490): roll centre height above the ground (m), typical for the real car
+				wheel.setRollCenterHeight( 0.10 );
+				// OpenSLRR (#496): roll centre migration, metres of height per metre of bump, typical for the real car
+				wheel.setRollCenterMigration( -1.00 );
 
 				the_car.setSlotPos(101+wheelID, new Vector3(0.124,0,0), null );
 				the_car.setSlotPos(111+wheelID, new Vector3(0.113,0,0), null );

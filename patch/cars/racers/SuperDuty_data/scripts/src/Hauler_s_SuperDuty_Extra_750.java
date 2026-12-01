@@ -34,9 +34,10 @@ public class Hauler_s_SuperDuty_Extra_750 extends Hauler_s_models
 	{
 		// stock 1 stuffs //
 
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.MC_Prime_SuperDuty:0x0000000Ar; // "5.4L V8" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.superduty:0x0000012Er; // "radiator" (OpenSLRR #553) //
 
 		stock_parts_list_FL = new int[2];
 		stock_parts_list_FL[ 0] = cars.racers.superduty:0x000000B6r; // "L headlights" //

@@ -23,6 +23,9 @@ public class SuperCharger extends Charger
 	float	adiabatic_efficiency	= 0.55;	// Roots blower
 	float	belt_tension_per_mm	= 27.0;	// N per mm of belt width (8 mm pitch timing belt)
 	int	belt_slot_ID		= 0;	// drive belt slot, 0 = none
+	// OpenSLRR #540: a charge cooler built into the blower's installation
+	// (effectiveness, 0 = none); an AirCooler part can do better.
+	float	built_in_intercooler	= 0.0;
 
 	public SuperCharger( int id )
 	{
@@ -68,6 +71,8 @@ public class SuperCharger extends Charger
 		dd.charger_type = 1.0;
 		dd.charger_leak_rpm = leak_rpm;
 		dd.charger_efficiency = adiabatic_efficiency;
+		if (built_in_intercooler > dd.charger_intercooled)
+			dd.charger_intercooled = built_in_intercooler;
 		dd.charger_pulley_radius = pulley_diameter*0.0005;
 		// The belt as wide as the blower pulley; a worn belt holds less.
 		dd.charger_belt_force = 0.0;

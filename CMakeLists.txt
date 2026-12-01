@@ -42,9 +42,17 @@ target_compile_options(compile_game_sources PRIVATE /utf-8)
 add_executable(physics_lab tools/physics_lab.cpp
   src/physics/vehicle_dynamics.cpp src/physics/tire_model.cpp src/physics/steering_feedback.cpp
   src/physics/brake_system.cpp src/physics/tyre_thermal.cpp
-  src/physics/suspension_geometry.cpp src/physics/dyno_model.cpp)
+  src/physics/suspension_geometry.cpp src/physics/dyno_model.cpp
+  src/physics/ror_soft_body.cpp)
 target_include_directories(physics_lab PRIVATE include)
 target_compile_options(physics_lab PRIVATE /utf-8)
+
+# The shipped camera.cfg (#561) is also built in, for a game without the file.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/patch/system/camera.cfg" SLRR_CAMERA_CFG)
+configure_file(src/resources/camera_config_default.hpp.in
+  "${CMAKE_BINARY_DIR}/generated/camera_config_default.hpp" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/patch/system/camera.cfg")
 
 add_executable(slrr_host
   src/main.cpp
@@ -101,6 +109,8 @@ add_executable(slrr_host
   src/formats/skeleton_text.cpp
   src/formats/matrixdata.cpp
   src/resources/gameref.cpp
+  src/resources/camera_config.cpp
+  src/resources/camera_director.cpp
   src/resources/script_lights.cpp
   src/resources/light_resource.cpp
   src/resources/ground_surface.cpp
@@ -138,6 +148,7 @@ add_executable(slrr_host
   src/physics/vehicle_contacts.cpp
   src/physics/scene_collision.cpp
   src/physics/deformation_cage.cpp
+  src/physics/ror_soft_body.cpp
   src/physics/mass_properties.cpp
   src/physics/wheel_mount.cpp
   src/physics/suspension_geometry.cpp
@@ -427,6 +438,13 @@ if(BUILD_TESTING)
   target_compile_definitions(audio_recovery PRIVATE _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(audio_recovery PRIVATE SDL3_mixer::SDL3_mixer SDL3::SDL3-static)
   add_test(NAME audio_recovery COMMAND audio_recovery)
+  add_executable(camera_config tests/test_camera_config.cpp src/resources/camera_config.cpp)
+  target_include_directories(camera_config PRIVATE include "${CMAKE_BINARY_DIR}/generated")
+  target_compile_features(camera_config PRIVATE cxx_std_20)
+  target_compile_options(camera_config PRIVATE /W3 /utf-8)
+  target_compile_definitions(camera_config PRIVATE
+    SLRR_CAMERA_CFG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/patch/system/camera.cfg")
+  add_test(NAME camera_config COMMAND camera_config)
   add_executable(save_json tests/test_save_json.cpp src/natives/save_json.cpp)
   target_include_directories(save_json PRIVATE src/natives)
   target_compile_features(save_json PRIVATE cxx_std_20)

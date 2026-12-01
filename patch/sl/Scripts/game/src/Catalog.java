@@ -1,5 +1,9 @@
 package java.game;
 
+// OpenSLRR #545: the SLRR Reborn (LE2MWM) catalog, with the stock MWM car lot
+// instead of Reborn's GarageCars, without its unused Internet page, and the
+// original part page layout and name colour.
+
 import java.io.*;
 import java.util.*;
 import java.util.resource.*;
@@ -18,6 +22,8 @@ public class Catalog extends GameType implements GameState
 	final static ResourceRef RR_ICON_CAR_1STEP = new ResourceRef( misc.catalog:0x0005r );
 	final static ResourceRef RR_ICON_INV_COMP = new ResourceRef( misc.catalog:0x0007r );
 
+	public static GameState returnState;
+
 
 	final static int DECALPRICE = 20;
 
@@ -35,129 +41,261 @@ public class Catalog extends GameType implements GameState
 	final static int CMD_MAIN5 = 6;
 	final static int CMD_MAIN6 = 7;
 
-	final static int CMD_MAIN1_1 = 8;
-	final static int CMD_MAIN1_2 = 9;
-	final static int CMD_MAIN1_3 =10;
-	final static int CMD_MAIN1_4 =11;
-	final static int CMD_MAIN1_5 =12;
-	final static int CMD_MAIN1_6 =13;
-	final static int CMD_MAIN1_7 =14;
-	final static int CMD_MAIN1_8 =15;
-	final static int CMD_MAIN1_9 =16;
+	final static int CMD_MAIN1_1  = 8;
+	final static int CMD_MAIN1_2  = 9;
+	final static int CMD_MAIN1_3  =10;
+	final static int CMD_MAIN1_4  =11;
+	final static int CMD_MAIN1_5  =12;
+	final static int CMD_MAIN1_6  =13;
+	final static int CMD_MAIN1_7  =14;
+	final static int CMD_MAIN1_8  =15;
+	final static int CMD_MAIN1_9  =16;
 	final static int CMD_MAIN1_10 =17;
 	final static int CMD_MAIN1_11 =18;
 	final static int CMD_MAIN1_12 =19;
 	final static int CMD_MAIN1_13 =20;
-	final static int CMD_MAIN1_14 =21;
-	final static int CMD_MAIN1_15 =22;
-	final static int CMD_MAIN1_16 =23;
-	final static int CMD_MAIN1_17 =24;
-	final static int CMD_MAIN1_18 =25;
-	final static int CMD_MAIN1_19 =26;
+	final static int CMD_MAIN1_14 =950;	// radiators (#553), past every range
+	//I4
+	final static int CMD_MAIN1_1_1  =21;
+	final static int CMD_MAIN1_1_2  =22;
+	final static int CMD_MAIN1_1_3  =23;
+	final static int CMD_MAIN1_1_4  =24;
+	final static int CMD_MAIN1_1_5  =25;
+	final static int CMD_MAIN1_1_6  =26;
+	final static int CMD_MAIN1_1_7  =27;
+	final static int CMD_MAIN1_1_8  =28;
+	final static int CMD_MAIN1_1_9  =29;
+	final static int CMD_MAIN1_1_10 =30;
+	final static int CMD_MAIN1_1_11 =31;
+	final static int CMD_MAIN1_1_12 =32;
+	final static int CMD_MAIN1_1_13 =33;
+	//I6
+	final static int CMD_MAIN1_2_1  =34;
+	final static int CMD_MAIN1_2_2  =35;
+	final static int CMD_MAIN1_2_3  =36;
+	final static int CMD_MAIN1_2_4  =37;
+	final static int CMD_MAIN1_2_5  =38;
+	final static int CMD_MAIN1_2_6  =39;
+	final static int CMD_MAIN1_2_7  =40;
+	final static int CMD_MAIN1_2_8  =41;
+	final static int CMD_MAIN1_2_9  =42;
+	final static int CMD_MAIN1_2_10 =43;
+	final static int CMD_MAIN1_2_11 =44;
+	final static int CMD_MAIN1_2_12 =45;
+	final static int CMD_MAIN1_2_13 =46;
+	//V6
+	final static int CMD_MAIN1_3_1  =47;
+	final static int CMD_MAIN1_3_2  =48;
+	final static int CMD_MAIN1_3_3  =49;
+	final static int CMD_MAIN1_3_4  =50;
+	final static int CMD_MAIN1_3_5  =51;
+	final static int CMD_MAIN1_3_6  =52;
+	final static int CMD_MAIN1_3_7  =53;
+	final static int CMD_MAIN1_3_8  =54;
+	final static int CMD_MAIN1_3_9  =55;
+	final static int CMD_MAIN1_3_10 =56;
+	final static int CMD_MAIN1_3_11 =57;
+	final static int CMD_MAIN1_3_12 =58;
+	final static int CMD_MAIN1_3_13 =59;
+	//V8
+	final static int CMD_MAIN1_4_1  =60;
+	final static int CMD_MAIN1_4_2  =61;
+	final static int CMD_MAIN1_4_3  =62;
+	final static int CMD_MAIN1_4_4  =63;
+	final static int CMD_MAIN1_4_5  =64;
+	final static int CMD_MAIN1_4_6  =65;
+	final static int CMD_MAIN1_4_7  =66;
+	final static int CMD_MAIN1_4_8  =67;
+	final static int CMD_MAIN1_4_9  =68;
+	final static int CMD_MAIN1_4_10 =69;
+	final static int CMD_MAIN1_4_11 =70;
+	final static int CMD_MAIN1_4_12 =71;
+	final static int CMD_MAIN1_4_13 =72;
+	//V10
+	final static int CMD_MAIN1_5_1  =73;
+	final static int CMD_MAIN1_5_2  =74;
+	final static int CMD_MAIN1_5_3  =75;
+	final static int CMD_MAIN1_5_4  =76;
+	final static int CMD_MAIN1_5_5  =77;
+	final static int CMD_MAIN1_5_6  =78;
+	final static int CMD_MAIN1_5_7  =79;
+	final static int CMD_MAIN1_5_8  =80;
+	final static int CMD_MAIN1_5_9  =81;
+	final static int CMD_MAIN1_5_10 =82;
+	final static int CMD_MAIN1_5_11 =83;
+	final static int CMD_MAIN1_5_12 =84;
+	final static int CMD_MAIN1_5_13 =85;
+	//V12
+	final static int CMD_MAIN1_6_1  =86;
+	final static int CMD_MAIN1_6_2  =87;
+	final static int CMD_MAIN1_6_3  =88;
+	final static int CMD_MAIN1_6_4  =89;
+	final static int CMD_MAIN1_6_5  =90;
+	final static int CMD_MAIN1_6_6  =91;
+	final static int CMD_MAIN1_6_7  =92;
+	final static int CMD_MAIN1_6_8  =93;
+	final static int CMD_MAIN1_6_9  =94;
+	final static int CMD_MAIN1_6_10 =95;
+	final static int CMD_MAIN1_6_11 =96;
+	final static int CMD_MAIN1_6_12 =97;
+	final static int CMD_MAIN1_6_13 =98;
+	//V16
+	final static int CMD_MAIN1_7_1  = 99;
+	final static int CMD_MAIN1_7_2  =100;
+	final static int CMD_MAIN1_7_3  =101;
+	final static int CMD_MAIN1_7_4  =102;
+	final static int CMD_MAIN1_7_5  =103;
+	final static int CMD_MAIN1_7_6  =104;
+	final static int CMD_MAIN1_7_7  =105;
+	final static int CMD_MAIN1_7_8  =106;
+	final static int CMD_MAIN1_7_9  =107;
+	final static int CMD_MAIN1_7_10 =108;
+	final static int CMD_MAIN1_7_11 =109;
+	final static int CMD_MAIN1_7_12 =110;
+	final static int CMD_MAIN1_7_13 =111;
+	//Other
+	final static int CMD_MAIN1_8_1  =112;
+	final static int CMD_MAIN1_8_2  =113;
+	final static int CMD_MAIN1_8_3  =114;
+	final static int CMD_MAIN1_8_4  =115;
+	final static int CMD_MAIN1_8_5  =116;
+	final static int CMD_MAIN1_8_6  =117;
+	final static int CMD_MAIN1_8_7  =118;
+	final static int CMD_MAIN1_8_8  =119;
+	final static int CMD_MAIN1_8_9  =120;
+	final static int CMD_MAIN1_8_10 =121;
+	final static int CMD_MAIN1_8_11 =122;
+	final static int CMD_MAIN1_8_12 =123;
+	final static int CMD_MAIN1_8_13 =124;
 
-	final static int CMD_MAIN2_1 =27;
-	final static int CMD_MAIN2_2 =28;
-	final static int CMD_MAIN2_3 =29;
-	final static int CMD_MAIN2_4 =30;
-	final static int CMD_MAIN2_5 =31;
-	final static int CMD_MAIN2_6 =32;
-	final static int CMD_MAIN2_7 =33;
+	final static int CMD_MAIN2_1 =125;
+	final static int CMD_MAIN2_2 =126;
+	final static int CMD_MAIN2_3 =127;
+	final static int CMD_MAIN2_4 =128;
+	final static int CMD_MAIN2_5 =129;
+	final static int CMD_MAIN2_6 =130;
+	final static int CMD_MAIN2_7 =131;
 
-	final static int CMD_MAIN3_1 =34;
-	final static int CMD_MAIN3_2 =35;
-	final static int CMD_MAIN3_3 =36;
-	final static int CMD_MAIN3_4 =37;
-	final static int CMD_MAIN3_5 =38;
-	final static int CMD_MAIN3_6 =39;
-	final static int CMD_MAIN3_7 =40;
-	final static int CMD_MAIN3_8 =42;
-	final static int CMD_MAIN3_9 =43;
-	final static int CMD_MAIN3_10 =44;
-	final static int CMD_MAIN3_11 =45;
-	final static int CMD_MAIN3_12 =46;
-	final static int CMD_MAIN3_13 =47;
-	final static int CMD_MAIN3_14 =48;
-	final static int CMD_MAIN3_15 =49;
-	final static int CMD_MAIN3_16 =50;
-	final static int CMD_MAIN3_17 =51;
-	final static int CMD_MAIN3_18 =52;
+	final static int CMD_MAIN3_1 =132;
+	final static int CMD_MAIN3_2 =133;
+	final static int CMD_MAIN3_3 =134;
+	final static int CMD_MAIN3_4 =135;
+	final static int CMD_MAIN3_5 =136;
+	final static int CMD_MAIN3_6 =137;
+	final static int CMD_MAIN3_7 =138;
+	final static int CMD_MAIN3_8 =139;
+	final static int CMD_MAIN3_9 =140;
+	//Factory
+	final static int CMD_MAIN3_10 =141;
+	final static int CMD_MAIN3_11 =142;
+	final static int CMD_MAIN3_12 =143;
+	final static int CMD_MAIN3_13 =144;
+	final static int CMD_MAIN3_14 =145;
+	final static int CMD_MAIN3_15 =146;
+	//Rims
+	final static int CMD_MAIN3_5_1  =147;
+	final static int CMD_MAIN3_5_2  =148;
+	final static int CMD_MAIN3_5_3  =149;
+	final static int CMD_MAIN3_5_4  =150;
+	final static int CMD_MAIN3_5_5  =151;
+	final static int CMD_MAIN3_5_6  =152;
+	final static int CMD_MAIN3_5_7  =153;
+	final static int CMD_MAIN3_5_8  =154;
+	final static int CMD_MAIN3_5_9  =155;
+	final static int CMD_MAIN3_5_10 =156;
+	//Tyres
+	final static int CMD_MAIN3_6_1  =157;
+	final static int CMD_MAIN3_6_2  =158;
+	final static int CMD_MAIN3_6_3  =159;
+	final static int CMD_MAIN3_6_4  =160;
+	final static int CMD_MAIN3_6_5  =161;
+	final static int CMD_MAIN3_6_6  =162;
+	final static int CMD_MAIN3_6_7  =163;
+	final static int CMD_MAIN3_6_8  =164;
+	final static int CMD_MAIN3_6_9  =165;
+	final static int CMD_MAIN3_6_10 =166;
 
-	final static int CMD_MAIN4_1 =53;
-	final static int CMD_MAIN4_2 =54;
-	final static int CMD_MAIN4_3 =55;
-	final static int CMD_MAIN4_4 =56;
-	final static int CMD_MAIN4_5 =57;
-	final static int CMD_MAIN4_6 =58;
-	final static int CMD_MAIN4_7 =59;
-	final static int CMD_MAIN4_8 =60;
+	final static int CMD_MAIN4_1 =167;
+	final static int CMD_MAIN4_2 =168;
+	final static int CMD_MAIN4_3 =169;
+	final static int CMD_MAIN4_4 =170;
+	final static int CMD_MAIN4_5 =171;
+	final static int CMD_MAIN4_6 =172;
+	final static int CMD_MAIN4_7 =173;
+	final static int CMD_MAIN4_8 =174;
 
-	final static int CMD_MAIN5_1 =62;
-	final static int CMD_MAIN5_2 =63;
-	final static int CMD_MAIN5_3 =64;
-	final static int CMD_MAIN5_4 =65;
-	final static int CMD_MAIN5_5 =66;
-	final static int CMD_MAIN5_6 =67;
+	final static int CMD_MAIN5_1 =175;
+	final static int CMD_MAIN5_2 =176;
+	final static int CMD_MAIN5_3 =177;
+	final static int CMD_MAIN5_4 =178;
+	final static int CMD_MAIN5_5 =179;
+	final static int CMD_MAIN5_6 =180;
 
-	final static int CMD_MAIN6_1 =68;
-	final static int CMD_MAIN6_2 =69;
-	final static int CMD_MAIN6_3 =70;
-	final static int CMD_MAIN6_4 =71;
-	final static int CMD_MAIN6_5 =72;
-	final static int CMD_MAIN6_6 =73;
-	final static int CMD_MAIN6_7 =74;
+	final static int CMD_MAIN6_1 =181;
+	final static int CMD_MAIN6_2 =182;
+	final static int CMD_MAIN6_3 =183;
+	final static int CMD_MAIN6_4 =184;
+	final static int CMD_MAIN6_5 =185;
+	final static int CMD_MAIN6_6 =186;
+	final static int CMD_MAIN6_7 =187;
+	//final static int CMD_MAIN6_8 =902;
 
+	final static int CMD_DB0 =188;
+	final static int CMD_DB1 =189;
+	final static int CMD_DB2 =190;
+	final static int CMD_DB3 =191;
+	final static int CMD_DB4 =192;
+	final static int CMD_DB5 =193;
+	final static int CMD_DB6 =194;
+	final static int CMD_DB7 =195;
 
-	final static int CMD_DB0 =75;
-	final static int CMD_DB1 =76;
-	final static int CMD_DB2 =77;
-	final static int CMD_DB3 =78;
-	final static int CMD_DB4 =79;
-	final static int CMD_DB5 =80;
-	final static int CMD_DB6 =81;
-	final static int CMD_DB7 =82;
+	final static int CMD_PREVDECALPAGE =196;
+	final static int CMD_NEXTDECALPAGE =197;
 
-	final static int CMD_PREVDECALPAGE =83;
-	final static int CMD_NEXTDECALPAGE =84;
+	final static int CMD_PREVPARTPAGE =198;
+	final static int CMD_NEXTPARTPAGE =199;
 
-	final static int CMD_PREVPARTPAGE =85;
-	final static int CMD_NEXTPARTPAGE =86;
+	final static int NO_FILTER  	 =217;
+	final static int RIMS_FILTER	 =218;
+	final static int TYRES_FILTER	 =219;
+	final static int AUDIO_FILTER	 =220;
+	final static int ENGINE_FILTER	 =221;
 
-// Chassis shop
-	final static int CMD_VEHICLE =100;
-	final static int CMD_VEH0	 =101;
-	final static int CMD_VEH1	 =102;
-	final static int CMD_VEH2	 =103;
-	final static int CMD_VEH3	 =104;
-	final static int CMD_VEH4	 =105;
-	final static int CMD_VEH5	 =106;
-	final static int CMD_VEH6	 =107;
-	final static int CMD_VEH7	 =108;
-	final static int CMD_VEH8	 =109;
-	final static int CMD_VEH9	 =110;
-	final static int CMD_UP		 =111;
-	final static int CMD_DOWN	 =112;
-	final static int CMD_VEHI	 =113;
-	final static int CMD_CHAS	 =114;
-	final static int CMD_VBUY	 =115;
-	final static int CMD_VCOLOR	 =116;
+//Elias stuff
+	final static int CMD_INTERNET	=222;
 
-	final static int NO_FILTER	 =120;
-	final static int RIMS_FILTER	 =121;
-
+// Chassis shop (high IDs: no clash with nested part CMDs)
+	final static int CMD_VEHICLE =300;
+	final static int CMD_VEH0	 =301;
+	final static int CMD_VEH1	 =302;
+	final static int CMD_VEH2	 =303;
+	final static int CMD_VEH3	 =304;
+	final static int CMD_VEH4	 =305;
+	final static int CMD_VEH5	 =306;
+	final static int CMD_VEH6	 =307;
+	final static int CMD_VEH7	 =308;
+	final static int CMD_VEH8	 =309;
+	final static int CMD_VEH9	 =310;
+	final static int CMD_UP		 =311;
+	final static int CMD_DOWN	 =312;
+	final static int CMD_VEHI	 =313;
+	final static int CMD_CHAS	 =314;
+	final static int CMD_VBUY	 =315;
+	final static int CMD_VCOLOR	 =316;
 
 	final static String pageNumberPrefix;
 
 	final static float PRICERATIO = 1.1;	//katalogus ar-szorzo
+	final static float PRICERATIO_VEHICLE = 0.8;	//katalogus ar-szorzo
 
 	Player			player;
-
 	Osd				osd;
 
 	int				actGroup;
 
 	Text			moneytxt, pgNumberL, pgNumberR;
-	Text[]			pageNumberL = new Text[7];
-	Text[]			pageNumberR = new Text[7];
+	Text[]			pageNumberL = new Text[17];
+	Text[]			pageNumberR = new Text[17];
 
 	CatalogInventory	inventory;
 	Vector			collector;
@@ -172,24 +310,20 @@ public class Catalog extends GameType implements GameState
 	Vector			decals;
 	int				showDecals;
 
-	int				mainGroup, VehicleGroup, main1Group, main2Group, main3Group, main4Group, main5Group, main6Group;
-	int				decalsGroup, parts1Group, parts2Group, parts3Group, parts4Group, parts5Group;
+	int				mainGroup, VehicleGroup, main1Group, main2Group, main3Group, main4Group, main5Group, main6Group, main7Group, main8Group;
+	int				decalsGroup, parts1Group, parts2Group, parts3Group, parts4Group, parts5Group, parts7Group, parts8Group;
+	int				main1_1Group, main1_2Group, main1_3Group, main1_4Group, main1_5Group, main1_6Group, main1_7Group, main1_8Group;
+	int				parts1_1Group, parts1_2Group, parts1_3Group, parts1_4Group, parts1_5Group, parts1_6Group, parts1_7Group, parts1_8Group;
 
 	ResourceRef[]	carTypes;
 	Button			VColor_Button, VehButton0, VehButton1, VehButton2, VehButton3, VehButton4, VehButton5, VehButton6, VehButton7, VehButton8, VehButton9, UpButton, DownButton;
-	int				Rim_size, VehAmount, ColorIDX, CurrentPage, CurrentName, CompleteCar, RetailP, DeliveryP, TotalP, ButtonNum;
-	Text			CurrentPageText;
-	GameRef			CarScene, Cam;
-	//Camera		Cam;
+	int				rimSize, tyreSize, VehAmount, ColorIDX, CurrentPage, CurrentName, CompleteCar, RetailP, DeliveryP, TotalP, ButtonNum;
+	Text			CurrentPageText, CurrentCarName, RetailText, DeliveryText, TotalText;
+	TextBox			CurrentCarDescription;
+	GameRef			CarScene, Cam, CurrentChassis;
 	RenderRef		SceneSun;
-	Thread			CamThread;
-	Ypr				CamYpr;
-	Vector3			CamVector;
 	Viewport		CarViewport;
 	Vehicle			CurrentCar;
-	GameRef			CurrentChassis;
-	Text			CurrentCarName, RetailText, DeliveryText, TotalText;
-	TextBox			CurrentCarDescription;
 	Vector3			Size;
 
 	public Catalog()
@@ -400,19 +534,12 @@ public class Catalog extends GameType implements GameState
 
 		GfxEngine.setGlobalEnvmap( new ResourceRef( MW_Mod:0x0069r ));
 	}
-
-	public void exit( GameState next_state )
+	
+	private void createCatalogHeader( String text )
 	{
-		Frontend.loadingScreen.hide();
-
-		clearEventMask( EVENT_ANY );
-		removeAllTimers();
-		Input.cursor.enable(0);
-
-		pageNumberPrefix=null;
-
-		osd.hide();
+			osd.createText( text, Frontend.largeFont, Text.ALIGN_LEFT, -0.95, -0.94 );
 	}
+
 
 	public void VehicleScene()
 	{
@@ -420,7 +547,6 @@ public class Catalog extends GameType implements GameState
 		
 		CarViewport = new Viewport( 12, 0.53, 0.205, 0.45, 0.40 );
 		CarViewport.activate( Viewport.RENDERFLAG_CLEARDEPTH | Viewport.RENDERFLAG_CLEARTARGET );
-		//Cam = new Camera( CarScene, CarViewport, 0 );
 		Cam = new GameRef( CarScene, GameRef.RID_CAMERA, "-2,1,-3 , -2.5,0,0 ,0x02", "camera" );
 		Cam.setMatrix( new Vector3( -2, 1, -4), new Ypr( -2.7, -0.2, 0));
 		Cam.command( "render " + CarViewport.id() + " 0 0 1 " + (Viewport.RENDERFLAG_CLEARDEPTH | Viewport.RENDERFLAG_CLEARTARGET) );
@@ -432,24 +558,19 @@ public class Catalog extends GameType implements GameState
 		RenderRef CarSun = new RenderRef(misc.garage:0x001Dr);
 		SceneSun = new RenderRef( CarScene, CarSun, "light for this scene" );
 
-	// Reset at start
 		ColorIDX = 0;
 		CurrentPage = 0;
 		CompleteCar = 0;
 
 		osdCommand( CMD_UP ); // Refresh page
 		osdCommand( CMD_VEH0 );// Show 1st car
-
-		//getInfo( GameType.GII_SIZE )/100.0, 1 );	//size, enableRotate
-		
-		//CamThread = new Thread( this, "Cam Animate Refresher" );
-		//CamThread.start();
 	}
 
 	public void createOSDObjects()
 	{
 		Style bsm = new Style( 0.70, 0.13, Frontend.largeFont, Text.ALIGN_RIGHT, Osd.RRT_TEST );
 		Style bs = new Style( 0.70, 0.13, Frontend.mediumFont, Text.ALIGN_RIGHT, Osd.RRT_TEST );
+		Style bb = new Style( 0.70, 0.13, Frontend.mediumFont, Text.ALIGN_LEFT, Osd.RRT_TEST );		
 		
 		Style bbsr = new Style( 0.12, 0.12, 1.0, Frontend.mediumFont, Text.ALIGN_RIGHT, new ResourceRef(Osd.RID_ARROWRG) );
 		Style bbsl = new Style( 0.12, 0.12, 1.0, Frontend.mediumFont, Text.ALIGN_LEFT, new ResourceRef(Osd.RID_ARROWLF) );
@@ -464,11 +585,14 @@ public class Catalog extends GameType implements GameState
 		Style Midle_Button = new Style( 0.17, 0.17, Frontend.mediumFont, Text.ALIGN_CENTER, null );
 		Style Big_Button = new Style( 0.2, 0.25, Frontend.mediumFont, Text.ALIGN_CENTER, new ResourceRef( frontend:0x0125r ) );
 
-		Menu m;
+		float bbcy = 0.675;
 
+		Menu m;
 		//always visible objects:
 		moneytxt=osd.createText( null, Frontend.mediumFont, Text.ALIGN_CENTER,	0.50, -0.95 );
 		osd.endGroup();
+
+
 
 		//----------------------------------------Grand Index
 
@@ -482,46 +606,12 @@ public class Catalog extends GameType implements GameState
 		m.addItem( "INTERIOR", CMD_MAIN4 );
 		m.addItem( "AUDIO", CMD_MAIN5 );
 		m.addItem( "DECALS", CMD_MAIN6 );
-		
+
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
 
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_EXIT, this );
 		actGroup = mainGroup = osd.endGroup();
 
-		//----------------------------------------Engine Index
-
-		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
-
-		m= osd.createMenu( Menu_Left, -0.98, -0.83, 0.14 );
-		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_1 );
-		m.addItem( "CRANKSHAFTS & BEARING", CMD_MAIN1_2 );
-		m.addItem( "CONNECTING RODS", CMD_MAIN1_3 );
-		m.addItem( "PISTONS", CMD_MAIN1_4 );
-		m.addItem( "OIL PANS", CMD_MAIN1_5 );
-		m.addItem( "CYLINDER HEADS", CMD_MAIN1_6 );
-		m.addItem( "INTAKE & EXHAUST CRANKSHAFTS", CMD_MAIN1_7 );
-		m.addItem( "AIR DELIVERY", CMD_MAIN1_8 );
-		m.addItem( "FUEL DELIVERY", CMD_MAIN1_9 );
-		m.addItem( "CLUTCHS & FLYWHEELS", CMD_MAIN1_10 );
-		m.addItem( "TRANSMISSION & DRIVETRAIN", CMD_MAIN1_11 );
-
-		m= osd.createMenu( bs, 1.0, -0.55, 0.14 );
-		m.addItem( "EXHAUST SYSTEM", CMD_MAIN1_12 );
-		m.addItem( "EXHAUST TIPS", CMD_MAIN1_13 );
-		m.addSeparator();
-		m.addItem( "DRIVE BELTS", CMD_MAIN1_14 );
-		m.addItem( "ACCESSORIES & OTHERS", CMD_MAIN1_15 );
-		m.addSeparator();
-		m.addItem( "CHARGING SYSTEM", CMD_MAIN1_16 );
-		m.addItem( "N2O SYSTEM", CMD_MAIN1_17 );
-		m.addItem( "PRO TUNING", CMD_MAIN1_18 );
-		m.addItem( "ENGINE KITS", CMD_MAIN1_19 );
-		
-		osd.createButton( bek, 0.08, -0.92, CMD_FRONTPAGE, null );
-		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
-
-		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
-		osd.hideGroup( main1Group = osd.endGroup() );
 
 		//----------------------------------------Vehicle Page
 
@@ -539,36 +629,36 @@ public class Catalog extends GameType implements GameState
 		VColor_Button = m.addItem( new ResourceRef( frontend:0x00AFr ), CMD_VCOLOR, "Change color" );
 		VColor_Button.disable();
 
-		CurrentPageText = osd.createText( "Current Page: " + (CurrentPage+1), Frontend.largeFont, Text.ALIGN_CENTER, -0.45, -0.86 ); CurrentPageText.changeColor(0xFFC0C0C0);// "Unselected" gray
-		CurrentCarName = osd.createText( "-NO VEHICLE SELECTED-", Frontend.largeFont, Text.ALIGN_CENTER, 0.50, -0.65 ); CurrentCarName.changeColor(0xFFC0C0C0);// "Unselected" gray
+		CurrentPageText = osd.createText( "Current Page: " + (CurrentPage+1), Frontend.largeFont, Text.ALIGN_CENTER, -0.45, -0.86 ); CurrentPageText.changeColor(0xFFC0C0C0);
+		CurrentCarName = osd.createText( "-NO VEHICLE SELECTED-", Frontend.largeFont, Text.ALIGN_CENTER, 0.50, -0.65 ); CurrentCarName.changeColor(0xFFC0C0C0);
 
-		CurrentCarDescription = osd.createTextBox( "Description: N/A", Frontend.smallFont, Text.ALIGN_CENTER, 0.09, 0.21, 0.85, null, 10 ); CurrentCarDescription.changeColor(0xFFC0C0C0);// text box, 10 lines max
+		CurrentCarDescription = osd.createTextBox( "Description: N/A", Frontend.smallFont, Text.ALIGN_CENTER, 0.09, 0.21, 0.85, null, 10 ); CurrentCarDescription.changeColor(0xFFC0C0C0);
 
-		osd.createText( "Retail Price:", Frontend.smallFont, Text.ALIGN_LEFT, 0.12, 0.77 ).changeColor(0xFFC0C0C0);// "Unselected" gray
-		RetailText = osd.createText( "N/A", Frontend.smallFont, Text.ALIGN_RIGHT, 0.65, 0.77 ); RetailText.changeColor(0xFFC0C0C0);// "Unselected" gray
+		osd.createText( "Retail Price:", Frontend.smallFont, Text.ALIGN_LEFT, 0.12, 0.77 ).changeColor(0xFFC0C0C0);
+		RetailText = osd.createText( "N/A", Frontend.smallFont, Text.ALIGN_RIGHT, 0.65, 0.77 ); RetailText.changeColor(0xFFC0C0C0);
 
-		osd.createText( "Delivery Cost:", Frontend.smallFont, Text.ALIGN_LEFT, 0.12, 0.82 ).changeColor(0xFFC0C0C0);// "Unselected" gray
-		DeliveryText = osd.createText( "N/A", Frontend.smallFont, Text.ALIGN_RIGHT, 0.65, 0.82 ); DeliveryText.changeColor(0xFFC0C0C0);// "Unselected" gray
+		osd.createText( "Delivery Cost:", Frontend.smallFont, Text.ALIGN_LEFT, 0.12, 0.82 ).changeColor(0xFFC0C0C0);
+		DeliveryText = osd.createText( "N/A", Frontend.smallFont, Text.ALIGN_RIGHT, 0.65, 0.82 ); DeliveryText.changeColor(0xFFC0C0C0);
 
-		osd.createText( "Total:", Frontend.smallFont, Text.ALIGN_LEFT, 0.12, 0.88 ).changeColor(0xFFC0C0C0);// "Unselected" gray
-		TotalText = osd.createText( "N/A", Frontend.smallFont, Text.ALIGN_RIGHT, 0.65, 0.88 ); TotalText.changeColor(0xFFC0C0C0);// "Unselected" gray
+		osd.createText( "Total:", Frontend.smallFont, Text.ALIGN_LEFT, 0.12, 0.88 ).changeColor(0xFFC0C0C0);
+		TotalText = osd.createText( "N/A", Frontend.smallFont, Text.ALIGN_RIGHT, 0.65, 0.88 ); TotalText.changeColor(0xFFC0C0C0);
 
-		osd.createText( "What you want to have today?", Frontend.smallFont, Text.ALIGN_CENTER, -0.45, 0.80 ).changeColor(0xFFC0C0C0);// "Unselected" gray
-		osd.createText( "We have " + GameLogic.ChassisBox.size() + " vehicles at catalog." , Frontend.smallFont, Text.ALIGN_CENTER, -0.45, 0.85 ).changeColor(0xFFC0C0C0);// "Unselected" gray
+		osd.createText( "What you want to have today?", Frontend.smallFont, Text.ALIGN_CENTER, -0.45, 0.80 ).changeColor(0xFFC0C0C0);
+		osd.createText( "We have " + GameLogic.ChassisBox.size() + " vehicles at catalog." , Frontend.smallFont, Text.ALIGN_CENTER, -0.45, 0.85 ).changeColor(0xFFC0C0C0);
 
 		VehAmount = GameLogic.ChassisBox.size()-1;
 
 		m= osd.createMenu( Menu_Left, -0.98, -0.60, 0 );
 		if( CurrentName + 0 <= VehAmount ) VehButton0 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+0].vehicleName, CMD_VEH0 ); else { VehButton0 = m.addItem( "", CMD_VEH0 ); VehButton0.disable(); }
-		if( CurrentName + 1 <= VehAmount ) VehButton1 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+1].vehicleName, CMD_VEH1 ); else { VehButton1 = m.addItem( "", CMD_VEH1 ); VehButton0.disable(); }
-		if( CurrentName + 2 <= VehAmount ) VehButton2 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+2].vehicleName, CMD_VEH2 ); else { VehButton2 = m.addItem( "", CMD_VEH2 ); VehButton0.disable(); }
-		if( CurrentName + 3 <= VehAmount ) VehButton3 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+3].vehicleName, CMD_VEH3 ); else { VehButton3 = m.addItem( "", CMD_VEH3 ); VehButton0.disable(); }
-		if( CurrentName + 4 <= VehAmount ) VehButton4 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+4].vehicleName, CMD_VEH4 ); else { VehButton4 = m.addItem( "", CMD_VEH4 ); VehButton0.disable(); }
-		if( CurrentName + 5 <= VehAmount ) VehButton5 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+5].vehicleName, CMD_VEH5 ); else { VehButton5 = m.addItem( "", CMD_VEH5 ); VehButton0.disable(); }
-		if( CurrentName + 6 <= VehAmount ) VehButton6 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+6].vehicleName, CMD_VEH6 ); else { VehButton6 = m.addItem( "", CMD_VEH6 ); VehButton0.disable(); }
-		if( CurrentName + 7 <= VehAmount ) VehButton7 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+7].vehicleName, CMD_VEH7 ); else { VehButton7 = m.addItem( "", CMD_VEH7 ); VehButton0.disable(); }
-		if( CurrentName + 8 <= VehAmount ) VehButton8 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+8].vehicleName, CMD_VEH8 ); else { VehButton8 = m.addItem( "", CMD_VEH8 ); VehButton0.disable(); }
-		if( CurrentName + 9 <= VehAmount ) VehButton9 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+9].vehicleName, CMD_VEH9 ); else { VehButton9 = m.addItem( "", CMD_VEH9 ); VehButton0.disable(); }
+		if( CurrentName + 1 <= VehAmount ) VehButton1 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+1].vehicleName, CMD_VEH1 ); else { VehButton1 = m.addItem( "", CMD_VEH1 ); VehButton1.disable(); }
+		if( CurrentName + 2 <= VehAmount ) VehButton2 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+2].vehicleName, CMD_VEH2 ); else { VehButton2 = m.addItem( "", CMD_VEH2 ); VehButton2.disable(); }
+		if( CurrentName + 3 <= VehAmount ) VehButton3 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+3].vehicleName, CMD_VEH3 ); else { VehButton3 = m.addItem( "", CMD_VEH3 ); VehButton3.disable(); }
+		if( CurrentName + 4 <= VehAmount ) VehButton4 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+4].vehicleName, CMD_VEH4 ); else { VehButton4 = m.addItem( "", CMD_VEH4 ); VehButton4.disable(); }
+		if( CurrentName + 5 <= VehAmount ) VehButton5 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+5].vehicleName, CMD_VEH5 ); else { VehButton5 = m.addItem( "", CMD_VEH5 ); VehButton5.disable(); }
+		if( CurrentName + 6 <= VehAmount ) VehButton6 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+6].vehicleName, CMD_VEH6 ); else { VehButton6 = m.addItem( "", CMD_VEH6 ); VehButton6.disable(); }
+		if( CurrentName + 7 <= VehAmount ) VehButton7 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+7].vehicleName, CMD_VEH7 ); else { VehButton7 = m.addItem( "", CMD_VEH7 ); VehButton7.disable(); }
+		if( CurrentName + 8 <= VehAmount ) VehButton8 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+8].vehicleName, CMD_VEH8 ); else { VehButton8 = m.addItem( "", CMD_VEH8 ); VehButton8.disable(); }
+		if( CurrentName + 9 <= VehAmount ) VehButton9 = m.addItem(GameLogic.ChassisBox.elementData[CurrentName+9].vehicleName, CMD_VEH9 ); else { VehButton9 = m.addItem( "", CMD_VEH9 ); VehButton9.disable(); }
 
 		m = osd.createMenu( Menu_Button, -0.90,  -0.82, Osd.MD_VERTICAL ); 
 		UpButton = m.addItem( new ResourceRef( frontend:0x00AFr ), CMD_UP, "Prev Page" );
@@ -584,10 +674,277 @@ public class Catalog extends GameType implements GameState
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
 		osd.hideGroup( VehicleGroup = osd.endGroup() );
 
-		//----------------------------------------Running Gear Index
+		//----------------------------------------Engine Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "INLINE 4", CMD_MAIN1_1 );
+		m.addItem( "INLINE 6", CMD_MAIN1_2 );
+		m.addItem( "V6 TYPE", CMD_MAIN1_3 );
+		m.addItem( "V8 TYPE", CMD_MAIN1_4 );
+		m.addItem( "V10 TYPE", CMD_MAIN1_5 );
+		m.addItem( "V12 TYPE", CMD_MAIN1_6 );
+		m.addItem( "V16 TYPE", CMD_MAIN1_7 );
+		m.addItem( "OTHER", CMD_MAIN1_8 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST PIPES", CMD_MAIN1_11 );
+		m.addItem( "EXHAUST TIPS", CMD_MAIN1_12 );
+		m.addSeparator();
+		m.addSeparator();
+		m.addItem( "N2O CANISTERS", CMD_MAIN1_9 );
+		m.addItem( "BATTERIES", CMD_MAIN1_10 );
+		m.addItem( "RADIATORS", CMD_MAIN1_14 );
+		m.addSeparator();
+		m.addSeparator();
+		m.addSeparator();
+		m.addItem( "ENGINE KITS", CMD_MAIN1_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_FRONTPAGE, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
+
+		
+		osd.hideGroup( main1Group = osd.endGroup() );
+
+		//-----------------------------------------Inline 4 Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_1_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_1_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_1_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_1_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_1_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_1_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_1_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_1_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_1_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_1_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_1_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_1_12 );
+		m.addItem( "MISC", CMD_MAIN1_1_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+
+		
+		osd.hideGroup( main1_1Group = osd.endGroup() );
+
+		//-----------------------------------------Inline 6 Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_2_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_2_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_2_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_2_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_2_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_2_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_2_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_2_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_2_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_2_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_2_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_2_12 );
+		m.addItem( "MISC", CMD_MAIN1_2_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+
+		
+		osd.hideGroup( main1_2Group = osd.endGroup() );
+
+		//-----------------------------------------V6 Type Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_3_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_3_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_3_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_3_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_3_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_3_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_3_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_3_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_3_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_3_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_3_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_3_12 );
+		m.addItem( "MISC", CMD_MAIN1_3_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+
+		
+		osd.hideGroup( main1_3Group = osd.endGroup() );
+
+		//-----------------------------------------V8 Type Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_4_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_4_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_4_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_4_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_4_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_4_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_4_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_4_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_4_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_4_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_4_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_4_12 );
+		m.addItem( "MISC", CMD_MAIN1_4_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+		
+		
+		osd.hideGroup( main1_4Group = osd.endGroup() );
+
+		//-----------------------------------------V10 Type Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_5_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_5_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_5_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_5_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_5_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_5_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_5_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_5_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_5_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_5_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_5_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_5_12 );
+		m.addItem( "MISC", CMD_MAIN1_5_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+		
+		
+		osd.hideGroup( main1_5Group = osd.endGroup() );
+
+		//-----------------------------------------V12 Type Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_6_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_6_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_6_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_6_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_6_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_6_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_6_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_6_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_6_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_6_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_6_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_6_12 );
+		m.addItem( "MISC", CMD_MAIN1_6_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+		
+		
+		osd.hideGroup( main1_6Group = osd.endGroup() );
+
+		//-----------------------------------------V10 Type Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_7_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_7_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_7_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_7_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_7_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_7_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_7_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_7_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_7_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_7_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_7_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_7_12 );
+		m.addItem( "MISC", CMD_MAIN1_7_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+		
+		
+		osd.hideGroup( main1_7Group = osd.endGroup() );
+
+		//-----------------------------------------Other Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		
+		m= osd.createMenu( Menu_Left, -0.98, -0.55, 0.16 );
+		m.addItem( "ENGINE BLOCKS", CMD_MAIN1_8_1 );
+		m.addItem( "CRANK SHAFTS", CMD_MAIN1_8_2 );
+		m.addItem( "CONNECTING RODS", CMD_MAIN1_8_3 );
+		m.addItem( "PISTONS", CMD_MAIN1_8_4 );
+		m.addItem( "CYLINDER HEADS", CMD_MAIN1_8_5 );
+		m.addItem( "CAMSHAFTS", CMD_MAIN1_8_6 );
+		m.addItem( "INTAKE SYSTEMS", CMD_MAIN1_8_7 );
+
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
+		m.addItem( "EXHAUST SYSTEMS", CMD_MAIN1_8_8 );
+		m.addItem( "FUEL SYSTEMS", CMD_MAIN1_8_9 );
+		m.addItem( "PERFORMANCE SYSTEMS", CMD_MAIN1_8_10 );
+		m.addItem( "TRANSMISSIONS", CMD_MAIN1_8_11 );
+		m.addItem( "CLUTCH & FLYWHEELS", CMD_MAIN1_8_12 );
+		m.addItem( "MISC", CMD_MAIN1_8_13 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
+		
+		
+		osd.hideGroup( main1_8Group = osd.endGroup() );
+
+		//----------------------------------------Body Index
 
 		osd.createBG( new ResourceRef(misc.catalog:0x0010r) );
-
+		
 		m= osd.createMenu( bs, 1.0, -0.55, 0.18 );
 		m.addItem( "BODY PANELS", CMD_MAIN2_1 );
 		m.addItem( "REPLACEMENT PARTS", CMD_MAIN2_2 );
@@ -601,47 +958,91 @@ public class Catalog extends GameType implements GameState
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
 
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
+		
+		
 		osd.hideGroup( main2Group = osd.endGroup() );
 
 		//----------------------------------------Running Gear Index
 
 		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
-
-		m= osd.createMenu( Menu_Right, 0.98, -0.6, 0.15 );
+		
+		// OpenSLRR #545: Reborn's FACTORY pages (empty here) are left out; OTHERS
+		// and the kits go under the tyres, the items a little closer to fit.
+		m= osd.createMenu( Menu_Right, 0.98, -0.6, 0.115 );
 		m.addItem( "SUSPENSIONS", CMD_MAIN3_1 );
 		m.addItem( "SHOCK ABSORBERS", CMD_MAIN3_2 );
 		m.addItem( "SPRINGS", CMD_MAIN3_3 );
 		m.addItem( "BRAKE SYSTEMS", CMD_MAIN3_4 );
+		m.addItem( "SWAY BARS", CMD_MAIN3_7 );
 		m.addSeparator();
-		m.addItem( "TYRES", CMD_MAIN3_5 );
 		m.addSeparator();
-		m.addItem( "OTHERS", CMD_MAIN3_6 );
-		m.addItem( "PRO TUNNING", CMD_MAIN3_7 );
-		m.addItem( "RUNNING GEAR KITS", CMD_MAIN3_8 );
+		m.addItem( "RIMS", CMD_MAIN3_5 );
+		m.addItem( "TYRES", CMD_MAIN3_6 );
+		m.addSeparator();
+		m.addItem( "OTHERS", CMD_MAIN3_8 );
+		m.addItem( "RUNNING GEAR KITS", CMD_MAIN3_9 );
 
-		m= osd.createMenu( Menu_Left, -0.98, -0.6, 0.133 );
-		m.addItem( "SMALLER RIMS", CMD_MAIN3_9 );
-		m.addItem( "RIMS 15''", CMD_MAIN3_10 );
-		m.addItem( "RIMS 16''", CMD_MAIN3_11 );
-		m.addItem( "RIMS 17''", CMD_MAIN3_12 );
-		m.addItem( "RIMS 18''", CMD_MAIN3_13 );
-		m.addItem( "RIMS 19''", CMD_MAIN3_14 );
-		m.addItem( "RIMS 20''", CMD_MAIN3_15 );
-		m.addItem( "RIMS 21''", CMD_MAIN3_16 );
-		m.addItem( "RIMS 22''", CMD_MAIN3_17 );
-		m.addItem( "BIGGER RIMS ", CMD_MAIN3_18 );
-		
 		osd.createButton( bek, 0.08, -0.92, CMD_FRONTPAGE, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
 
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
+		
+		
 		osd.hideGroup( main3Group = osd.endGroup() );
+
+		//----------------------------------------Rims Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
+		
+		m= osd.createMenu( Menu_Right, 0.98, -0.6, 0.133 );
+		m.addItem( "SMALLER RIMS", CMD_MAIN3_5_1 );
+		m.addItem( "RIMS 14''", CMD_MAIN3_5_2 );
+		m.addItem( "RIMS 15''", CMD_MAIN3_5_3 );
+		m.addItem( "RIMS 16''", CMD_MAIN3_5_4 );
+		m.addItem( "RIMS 17''", CMD_MAIN3_5_5 );
+		m.addItem( "RIMS 18''", CMD_MAIN3_5_6 );
+		m.addItem( "RIMS 19''", CMD_MAIN3_5_7 );
+		m.addItem( "RIMS 20''", CMD_MAIN3_5_8 );
+		m.addItem( "RIMS 21''", CMD_MAIN3_5_9 );
+		m.addItem( "BIGGER RIMS ", CMD_MAIN3_5_10 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN3, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN3, this );
+		
+		
+		osd.hideGroup( main7Group = osd.endGroup() );
+
+		//----------------------------------------Tyres Index
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
+		
+		m= osd.createMenu( Menu_Right, 0.98, -0.6, 0.133 );
+		m.addItem( "SMALLER TYRES", CMD_MAIN3_6_1 );
+		m.addItem( "TYRES 14''", CMD_MAIN3_6_2 );
+		m.addItem( "TYRES 15''", CMD_MAIN3_6_3 );
+		m.addItem( "TYRES 16''", CMD_MAIN3_6_4 );
+		m.addItem( "TYRES 17''", CMD_MAIN3_6_5 );
+		m.addItem( "TYRES 18''", CMD_MAIN3_6_6 );
+		m.addItem( "TYRES 19''", CMD_MAIN3_6_7 );
+		m.addItem( "TYRES 20''", CMD_MAIN3_6_8 );
+		m.addItem( "TYRES 21''", CMD_MAIN3_6_9 );
+		m.addItem( "BIGGER TYRES ", CMD_MAIN3_6_10 );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN3, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN3, this );
+		
+		
+		osd.hideGroup( main8Group = osd.endGroup() );
 
 		//----------------------------------------Interior Index
 
 		osd.createBG( new ResourceRef(misc.catalog:0x001Er) );
-
-		m= osd.createMenu( bs, 1.0, -0.55, 0 );
+		
+		m= osd.createMenu( bs, 1.0, -0.55, 0.16 );
 		m.addItem( "STEERING WHEELS", CMD_MAIN4_1 );
 		m.addItem( "DASHES", CMD_MAIN4_2 );
 		m.addItem( "GEAR KNOBS", CMD_MAIN4_3 );
@@ -655,13 +1056,15 @@ public class Catalog extends GameType implements GameState
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
 
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
+		
+		
 		osd.hideGroup( main4Group = osd.endGroup() );
 
 		//----------------------------------------Audio Index
 
 		osd.createBG( new ResourceRef(misc.catalog:0x001Fr) );
-
-		m= osd.createMenu( bs, 1.0, -0.55, 0.2 );
+		
+		m= osd.createMenu( bs, 1.0, -0.55, 0.18 );
 		m.addItem( "HEAD UNITS", CMD_MAIN5_1 );
 		m.addItem( "AMPLIFIERS", CMD_MAIN5_2 );
 		m.addItem( "BOXES", CMD_MAIN5_3 );
@@ -673,12 +1076,14 @@ public class Catalog extends GameType implements GameState
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
 
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
+		
+		
 		osd.hideGroup( main5Group = osd.endGroup() );
 
 		//----------------------------------------Decal Index
 
 		osd.createBG( new ResourceRef(misc.catalog:0x0022r) );
-
+		
 		m= osd.createMenu( bs, 1.0, -0.55, 0.18 );
 		m.addItem( "MANUFACTURERS", CMD_MAIN6_1 );
 		m.addItem( "LOGOS", CMD_MAIN6_2 );
@@ -687,22 +1092,26 @@ public class Catalog extends GameType implements GameState
 		m.addItem( "SMILIES", CMD_MAIN6_5 );
 		m.addItem( "ANIMALS", CMD_MAIN6_6 );
 		m.addItem( "MISC", CMD_MAIN6_7 );
+		//m.addItem( "FH4", CMD_MAIN6_8 );
 		
 		osd.createButton( bek, 0.08, -0.92, CMD_FRONTPAGE, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
 
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_FRONTPAGE, this );
+		
+		
 		osd.hideGroup( main6Group = osd.endGroup() );
 
 		//----------------------------------------Akatreszlista oldalak 1
 
 		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE" );
+		
+		pageNumberL[0] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[0] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
 
-		pageNumberL[0] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,	-0.96,  0.82);
-		pageNumberR[0] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,	0.96,  0.82);
-
-		osd.createButton( bbsl, -0.96, 0.92, CMD_PREVPARTPAGE, null );
-		osd.createButton( bbsr, 0.96, 0.92, CMD_NEXTPARTPAGE, null );
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
 
 		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
@@ -710,14 +1119,152 @@ public class Catalog extends GameType implements GameState
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1, this );
 		osd.hideGroup( parts1Group = osd.endGroup() );
 
+		//----------------------------------------Inline 4
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - INLINE 4" );
+		
+		pageNumberL[9] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[9] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_1, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_1, this );
+		osd.hideGroup( parts1_1Group = osd.endGroup() );
+
+		//----------------------------------------Inline 6
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - INLINE 6" );
+
+		pageNumberL[10] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[10] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_2, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_2, this );
+		osd.hideGroup( parts1_2Group = osd.endGroup() );
+
+		//----------------------------------------V6 Type
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - V6 TYPE" );
+
+		pageNumberL[11] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[11] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_3, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_3, this );
+		osd.hideGroup( parts1_3Group = osd.endGroup() );
+
+		//----------------------------------------V8 Type
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - V8 TYPE" );
+
+		pageNumberL[12] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[12] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_4, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_4, this );
+		osd.hideGroup( parts1_4Group = osd.endGroup() );
+
+		//----------------------------------------V10 Type
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - V10 TYPE" );
+
+		pageNumberL[13] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[13] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_5, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_5, this );
+		osd.hideGroup( parts1_5Group = osd.endGroup() );
+
+		//----------------------------------------V12 Type
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - V12 TYPE" );
+
+		pageNumberL[14] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[14] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_6, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_6, this );
+		osd.hideGroup( parts1_6Group = osd.endGroup() );
+
+		//----------------------------------------V16 Type
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - V16 TYPE" );
+
+		pageNumberL[15] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[15] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_7, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_7, this );
+		osd.hideGroup( parts1_7Group = osd.endGroup() );
+
+		//----------------------------------------Other
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0009r) );
+		createCatalogHeader( "ENGINE - OTHER" );
+
+		pageNumberL[16] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[16] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN1_8, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN1_8, this );
+		osd.hideGroup( parts1_8Group = osd.endGroup() );
+
 		//----------------------------------------Akatreszlista oldalak 2
+
 		osd.createBG( new ResourceRef(misc.catalog:0x0010r) );
+		createCatalogHeader( "BODY" );
 
-		pageNumberL[1] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,	-0.96,  0.82);
-		pageNumberR[1] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,	0.96,  0.82);
+		pageNumberL[1] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[1] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
 
-		osd.createButton( bbsl, -0.96, 0.92, CMD_PREVPARTPAGE, null );
-		osd.createButton( bbsr, 0.96, 0.92, CMD_NEXTPARTPAGE, null );
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
 
 		osd.createButton( bek, 0.08, -0.92, CMD_MAIN2, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
@@ -726,13 +1273,15 @@ public class Catalog extends GameType implements GameState
 		osd.hideGroup( parts2Group = osd.endGroup() );
 
 		//----------------------------------------Akatreszlista oldalak 3
+
 		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
+		createCatalogHeader( "RUNNING GEAR" );
 
-		pageNumberL[2] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,	-0.96,  0.82);
-		pageNumberR[2] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,	0.96,  0.82);
+		pageNumberL[2] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[2] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
 
-		osd.createButton( bbsl, -0.96, 0.92, CMD_PREVPARTPAGE, null );
-		osd.createButton( bbsr, 0.96, 0.92, CMD_NEXTPARTPAGE, null );
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
 
 		osd.createButton( bek, 0.08, -0.92, CMD_MAIN3, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
@@ -740,14 +1289,50 @@ public class Catalog extends GameType implements GameState
 		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN3, this );
 		osd.hideGroup( parts3Group = osd.endGroup() );
 
+		//----------------------------------------Akatreszlista oldalak 3.5
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
+		createCatalogHeader( "RUNNING GEAR: RIMS" );
+
+		pageNumberL[3] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[3] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN3_5, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN3_5, this );
+		osd.hideGroup( parts7Group = osd.endGroup() );
+
+		//----------------------------------------Akatreszlista oldalak 3.6
+
+		osd.createBG( new ResourceRef(misc.catalog:0x0011r) );
+		createCatalogHeader( "RUNNING GEAR: TYRES" );
+
+		pageNumberL[7] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[7] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
+
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
+
+		osd.createButton( bek, 0.08, -0.92, CMD_MAIN3_6, null );
+		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
+
+		osd.createHotkey( Input.AXIS_CANCEL, Input.VIRTUAL, CMD_MAIN3_6, this );
+		osd.hideGroup( parts8Group = osd.endGroup() );
+
 		//----------------------------------------Akatreszlista oldalak 4
+
 		osd.createBG( new ResourceRef(misc.catalog:0x001Er) );
+		createCatalogHeader( "INTERIOR" );
 
-		pageNumberL[3] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,	-0.96,  0.82);
-		pageNumberR[3] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,	0.96,  0.82);
+		pageNumberL[4] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[4] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
 
-		osd.createButton( bbsl, -0.96, 0.92, CMD_PREVPARTPAGE, null );
-		osd.createButton( bbsr, 0.96, 0.92, CMD_NEXTPARTPAGE, null );
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
 
 		osd.createButton( bek, 0.08, -0.92, CMD_MAIN4, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
@@ -756,13 +1341,15 @@ public class Catalog extends GameType implements GameState
 		osd.hideGroup( parts4Group = osd.endGroup() );
 
 		//----------------------------------------Akatreszlista oldalak 5
+
 		osd.createBG( new ResourceRef(misc.catalog:0x001Fr) );
+		createCatalogHeader( "AUDIO" );
 
-		pageNumberL[4] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,	-0.96,  0.82);
-		pageNumberR[4] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,	0.96,  0.82);
+		pageNumberL[5] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[5] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
 
-		osd.createButton( bbsl, -0.96, 0.92, CMD_PREVPARTPAGE, null );
-		osd.createButton( bbsr, 0.96, 0.92, CMD_NEXTPARTPAGE, null );
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVPARTPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTPARTPAGE, null );
 
 		osd.createButton( bek, 0.08, -0.92, CMD_MAIN5, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
@@ -773,6 +1360,7 @@ public class Catalog extends GameType implements GameState
 		//----------------------------------------Altalanos decallista oldal
 
 		osd.createBG( new ResourceRef(misc.catalog:0x0022r) );
+		createCatalogHeader( "DECALS" );
 
 		Style dbs = new Style( 0.45, 0.45, Frontend.largeFont, Text.ALIGN_CENTER, Osd.RRT_TEST );
 
@@ -787,11 +1375,11 @@ public class Catalog extends GameType implements GameState
 		decalButtons[6] = osd.createButton( dbs,  0.25,  0.40, "", CMD_DB6 );
 		decalButtons[7] = osd.createButton( dbs,  0.75,  0.40, "", CMD_DB7 );
 
-		pageNumberL[5] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,	-0.96,  0.82);
-		pageNumberR[5] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,	0.96,  0.82);
+		pageNumberL[6] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_LEFT,  -0.88, bbcy-0.025 );
+		pageNumberR[6] = osd.createText( null, Frontend.mediumFont, Text.ALIGN_RIGHT,  0.88, bbcy-0.025 );
 
-		osd.createButton( bbsl, -0.96, 0.92, CMD_PREVDECALPAGE, null );
-		osd.createButton( bbsr, 0.96, 0.92, CMD_NEXTDECALPAGE, null );
+		osd.createButton( bbsl, -0.96, bbcy, CMD_PREVDECALPAGE, null );
+		osd.createButton( bbsr,  0.96, bbcy, CMD_NEXTDECALPAGE, null );
 
 		osd.createButton( bek, 0.08, -0.92, CMD_MAIN6, null );
 		osd.createButton( bex, 0.92, -0.92, CMD_EXIT, null );
@@ -804,6 +1392,19 @@ public class Catalog extends GameType implements GameState
 		refreshMoneyString();
 		refreshPage();
 	}	
+
+	public void exit( GameState next_state )
+	{
+		Frontend.loadingScreen.hide();
+
+		clearEventMask( EVENT_ANY );
+		removeAllTimers();
+		Input.cursor.enable(0);
+
+		pageNumberPrefix=null;
+
+		osd.hide();
+	}
 
 
 	public void changeGroup(int group)
@@ -881,6 +1482,7 @@ public class Catalog extends GameType implements GameState
 //----------------------------------------------------------------------
 	public void osdCommand( int cmd )
 	{
+
 		if( cmd == CMD_VCOLOR )
 		{
 			if(CurrentCar)
@@ -894,28 +1496,23 @@ public class Catalog extends GameType implements GameState
 				VColor_Button.changeTexture( new ResourceRef(GameLogic.CARCOLORS[ColorIDX]) );
 			}
 		}
+		else
 		if( cmd == CMD_VBUY )
 		{
-			if( TotalP <= player.money )
+			if( CurrentCar && TotalP <= player.money )
 			{
-			// Create name: car name or chassis name
 				String Vname;
 				if( CompleteCar > 0 ) Vname = CurrentCar.chassis.vehicleName;
 				else Vname = CurrentCar.chassis.name;
 
-			// Check for free space at garage
 				int	GarageFree;
 
+				// OpenSLRR #545: the stock MWM car lot (Reborn's GarageCars fosse is not ported).
 				if( GameLogic.player.car )
 				{
-					//GameLogic.garage.releaseCar();
 					GameLogic.player.carlot.lockPlayerCar();
 					GarageFree = GameLogic.player.carlot.getFreeSlot();
 					GameLogic.player.carlot.releasePlayerCar();
-					
-				//Reset car pos at garage
-					GameLogic.garage.StartPos = new Vector3(0, 0, 0);
-					GameLogic.garage.StartYpr = new Ypr(0, 0, 0);
 				}
 				else
 					GarageFree = 1;
@@ -928,12 +1525,13 @@ public class Catalog extends GameType implements GameState
 						player.money-=TotalP;
 						refreshMoneyString();
 
-						player.carlot.addCar( player.car );
-						player.carlot.saveCar( player.carlot.curcar );
-						player.carlot.flushCars();
+						if( GameLogic.player.car )
+						{
+							player.carlot.addCar( player.car );
+							player.carlot.saveCar( player.carlot.curcar );
+							player.carlot.flushCars();
+						}
 
-						//CurrentCar.command( "start" );	//release
-						
 						if (File.exists("save/temp/CopyCar"))
 						{
 							File.delete( "save/temp/CopyCar" );
@@ -945,6 +1543,9 @@ public class Catalog extends GameType implements GameState
 						if(CurrentChassis) CurrentChassis.destroy();
 
 						GameLogic.player.car = Vehicle.load( "save/temp/CopyCar", GameLogic.player );
+
+						GameLogic.garage.StartPos = new Vector3(0, 0, 0);
+						GameLogic.garage.StartYpr = new Ypr(0, 0, 0);
 
 						changeGroup( -1 );
 						GameLogic.changeActiveSection( GameLogic.garage );
@@ -960,9 +1561,10 @@ public class Catalog extends GameType implements GameState
 					new WarningDialog( player.controller, Dialog.DF_MODAL|Dialog.DF_DEFAULTBG, "NOT ENOUGHT MONEY", "You don't have $" + TotalP + " to buy this car!" ).display();
 			}
 		}
+		else
 		if( cmd == CMD_CHAS )
 		{
-			if(CompleteCar > 0)
+			if(CompleteCar > 0 && CurrentCar)
 			{
 				if(CurrentCar) CurrentCar.destroy();
 				if(CurrentChassis) CurrentChassis.destroy();
@@ -975,14 +1577,14 @@ public class Catalog extends GameType implements GameState
 				CurrentCarName.changeText( CurrentCar.chassis.vehicleName );
 				CurrentCarDescription.changeText( CurrentCar.chassis.description );
 				
-				RetailP = CurrentCar.getTotalPrice()*PRICERATIO; // Clac retail price
-				RetailText.changeText( "$" + RetailP );// show text
+				RetailP = CurrentCar.getTotalPrice()*PRICERATIO_VEHICLE;
+				RetailText.changeText( "$" + RetailP );
 
-				DeliveryP = CurrentCar.chassis.getMass()*5.8; // Calc delivery price
-				DeliveryText.changeText( "$" + DeliveryP );// show text
+				DeliveryP = CurrentCar.chassis.getMass()*5.8;
+				DeliveryText.changeText( "$" + DeliveryP );
 				
-				TotalP = RetailP + DeliveryP; // Calc total price
-				TotalText.changeText( "$" + TotalP );// show text
+				TotalP = RetailP + DeliveryP;
+				TotalText.changeText( "$" + TotalP );
 
 				VColor_Button.disable();
 				VColor_Button.changeTexture( new ResourceRef( frontend:0x00AFr ) );
@@ -990,6 +1592,7 @@ public class Catalog extends GameType implements GameState
 
 			CompleteCar = 0;
 		}
+		else
 		if( cmd == CMD_VEHI )
 		{
 			if(CompleteCar == 0 && CurrentCar)
@@ -998,21 +1601,22 @@ public class Catalog extends GameType implements GameState
 				CurrentCar.chassis.command( "reset" );
 				CurrentCar.chassis.command( "setsteer -0.6" );
 
-				RetailP = CurrentCar.getTotalPrice()*PRICERATIO; // Clac retail price
-				RetailText.changeText( "$" + RetailP );// show text
+				RetailP = CurrentCar.getTotalPrice()*PRICERATIO_VEHICLE;
+				RetailText.changeText( "$" + RetailP );
 
-				DeliveryP = CurrentCar.chassis.getMass()*5.8; // Calc delivery price
-				DeliveryText.changeText( "$" + DeliveryP );// show text
+				DeliveryP = CurrentCar.chassis.getMass()*5.8;
+				DeliveryText.changeText( "$" + DeliveryP );
 				
-				TotalP = RetailP + DeliveryP; // Calc total price
-				TotalText.changeText( "$" + TotalP );// show text
+				TotalP = RetailP + DeliveryP;
+				TotalText.changeText( "$" + TotalP );
 
 				VColor_Button.enable();
 				VColor_Button.changeTexture( new ResourceRef(CurrentCar.chassis.getTexture()) );
 			}
 			CompleteCar = 1;
 		}
-		if( cmd >= CMD_VEH0 && cmd <= CMD_VEH9 ) // All 10 buttons
+		else
+		if( cmd >= CMD_VEH0 && cmd <= CMD_VEH9 )
 		{
 			if(cmd == CMD_VEH0) ButtonNum = 0;
 			if(cmd == CMD_VEH1) ButtonNum = 1;
@@ -1025,6 +1629,8 @@ public class Catalog extends GameType implements GameState
 			if(cmd == CMD_VEH8) ButtonNum = 8;
 			if(cmd == CMD_VEH9) ButtonNum = 9;
 
+			if( CurrentName + ButtonNum > VehAmount ) return;
+
 			if(CurrentCar) CurrentCar.destroy();
 			if(CurrentChassis) CurrentChassis.destroy();
 
@@ -1035,9 +1641,6 @@ public class Catalog extends GameType implements GameState
 
 			Size = CurrentCar.chassis.getMin();
 			Cam.command( "move " + CarScene.id() +" "+(Size.x*2.2)+","+(Size.y*2.2)+","+(Size.z*2.2)+" 1.0 0, -0.2, 0" );
-			
-			//Cam.setMatrix( new Vector3(-(Max.x-Min.x+1), Max.y, -(Max.z-Min.z+1)), new Ypr(-2.358, -0.5, 0));
-			//float size = CurrentCar.chassis.getInfo(GameType.GII_SIZE)/100.0;
 
 			if(CompleteCar)
 			{
@@ -1052,14 +1655,14 @@ public class Catalog extends GameType implements GameState
 			CurrentCarName.changeText( CurrentCar.chassis.vehicleName );
 			CurrentCarDescription.changeText( CurrentCar.chassis.description );
 			
-			RetailP = CurrentCar.getTotalPrice()*PRICERATIO; // Clac retail price
-			RetailText.changeText( "$" + RetailP );// show text
+			RetailP = CurrentCar.getTotalPrice()*PRICERATIO_VEHICLE;
+			RetailText.changeText( "$" + RetailP );
 
-			DeliveryP = CurrentCar.chassis.getMass()*5.8; // Calc delivery price
-			DeliveryText.changeText( "$" + DeliveryP );// show text
+			DeliveryP = CurrentCar.chassis.getMass()*5.8;
+			DeliveryText.changeText( "$" + DeliveryP );
 			
-			TotalP = RetailP + DeliveryP; // Calc total price
-			TotalText.changeText( "$" + TotalP );// show text
+			TotalP = RetailP + DeliveryP;
+			TotalText.changeText( "$" + TotalP );
 		}
 		else
 		if( cmd == CMD_UP )
@@ -1072,12 +1675,12 @@ public class Catalog extends GameType implements GameState
 
 			VehAmount = GameLogic.ChassisBox.size()-1;
 
-			DownButton.changeTexture( new ResourceRef( frontend:0x0084r ) ); // Arrow down
+			DownButton.changeTexture( new ResourceRef( frontend:0x0084r ) );
 			DownButton.enable();
 			
 			if (CurrentPage == 0)
 			{
-				UpButton.changeTexture( new ResourceRef( frontend:0x00AFr ) ); // Empty.ptx
+				UpButton.changeTexture( new ResourceRef( frontend:0x00AFr ) );
 				UpButton.disable();
 			}
 
@@ -1102,14 +1705,14 @@ public class Catalog extends GameType implements GameState
 
 			CurrentPageText.changeText( "Current Page: " + (CurrentPage+1) );
 
-			UpButton.changeTexture( new ResourceRef(frontend:0x004Cr) ); // Arrow up
+			UpButton.changeTexture( new ResourceRef(frontend:0x004Cr) );
 			UpButton.enable();
 
 			VehAmount = GameLogic.ChassisBox.size()-1;
 
 			if (VehAmount < CurrentName+10)
 			{
-				DownButton.changeTexture( new ResourceRef(frontend:0x00AFr) ); // Empty.ptx
+				DownButton.changeTexture( new ResourceRef(frontend:0x00AFr) );
 				DownButton.disable();
 			}
 
@@ -1125,10 +1728,24 @@ public class Catalog extends GameType implements GameState
 			if( CurrentName + 9 <= VehAmount ) { VehButton9.changeLabelText(GameLogic.ChassisBox.elementData[CurrentName+9].vehicleName); VehButton9.enable(); } else { VehButton9.changeLabelText( "" ); VehButton9.disable(); }
 		}
 		else
+		if( cmd==CMD_VEHICLE )
+		{
+			changeGroup( VehicleGroup );
+			VehicleScene();
+		}
+		else
+
 		if( cmd==CMD_EXIT )							//main index pages
 		{
 			changeGroup( -1 );
-			GameLogic.changeActiveSection( GameLogic.garage );
+			if( returnState )
+			{
+				GameState back = returnState;
+				returnState = null;
+				GameLogic.changeActiveSection( back );
+			}
+			else
+				GameLogic.changeActiveSection( GameLogic.garage );
 
 			if(CurrentCar) CurrentCar.destroy();
 			if(CurrentChassis) CurrentChassis.destroy();
@@ -1142,19 +1759,67 @@ public class Catalog extends GameType implements GameState
 			if(CurrentChassis) CurrentChassis.destroy();
 		}
 		else
-		if( cmd==CMD_VEHICLE )
-		{
-			//pgNumberL=pageNumberL[0];
-			//pgNumberR=pageNumberR[0];
-			changeGroup( VehicleGroup );
-			VehicleScene();
-		}
-		else
 		if( cmd==CMD_MAIN1 )
 		{
 			pgNumberL=pageNumberL[0];
 			pgNumberR=pageNumberR[0];
 			changeGroup( main1Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_1 )
+		{
+			pgNumberL=pageNumberL[9];
+			pgNumberR=pageNumberR[9];
+			changeGroup( main1_1Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_2 )
+		{
+			pgNumberL=pageNumberL[10];
+			pgNumberR=pageNumberR[10];
+			changeGroup( main1_2Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_3 )
+		{
+			pgNumberL=pageNumberL[11];
+			pgNumberR=pageNumberR[11];
+			changeGroup( main1_3Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_4 )
+		{
+			pgNumberL=pageNumberL[12];
+			pgNumberR=pageNumberR[12];
+			changeGroup( main1_4Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_5 )
+		{
+			pgNumberL=pageNumberL[13];
+			pgNumberR=pageNumberR[13];
+			changeGroup( main1_5Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_6 )
+		{
+			pgNumberL=pageNumberL[14];
+			pgNumberR=pageNumberR[14];
+			changeGroup( main1_6Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_7 )
+		{
+			pgNumberL=pageNumberL[15];
+			pgNumberR=pageNumberR[15];
+			changeGroup( main1_7Group );
+		}
+		else
+		if( cmd==CMD_MAIN1_8 )
+		{
+			pgNumberL=pageNumberL[16];
+			pgNumberR=pageNumberR[16];
+			changeGroup( main1_8Group );
 		}
 		else
 		if( cmd==CMD_MAIN2 )
@@ -1171,24 +1836,38 @@ public class Catalog extends GameType implements GameState
 			changeGroup( main3Group );
 		}
 		else
-		if( cmd==CMD_MAIN4 )
+		if( cmd==CMD_MAIN3_5 )
 		{
 			pgNumberL=pageNumberL[3];
 			pgNumberR=pageNumberR[3];
+			changeGroup( main7Group );
+		}
+		else
+		if( cmd==CMD_MAIN3_6 )
+		{
+			pgNumberL=pageNumberL[7];
+			pgNumberR=pageNumberR[7];
+			changeGroup( main8Group );
+		}
+		else
+		if( cmd==CMD_MAIN4 )
+		{
+			pgNumberL=pageNumberL[4];
+			pgNumberR=pageNumberR[4];
 			changeGroup( main4Group );
 		}
 		else
 		if( cmd==CMD_MAIN5 )
 		{
-			pgNumberL=pageNumberL[4];
-			pgNumberR=pageNumberR[4];
+			pgNumberL=pageNumberL[5];
+			pgNumberR=pageNumberR[5];
 			changeGroup( main5Group );
 		}
 		else
 		if( cmd==CMD_MAIN6 )
 		{
-			pgNumberL=pageNumberL[5];
-			pgNumberR=pageNumberR[5];
+			pgNumberL=pageNumberL[6];
+			pgNumberR=pageNumberR[6];
 			changeGroup( main6Group );
 		}
 		else
@@ -1196,6 +1875,7 @@ public class Catalog extends GameType implements GameState
 		{
 			decalButtonPressed( cmd - CMD_DB0 );
 		}
+		else
 		if( cmd>=CMD_MAIN6_1 && cmd<=CMD_MAIN6_7 )	//decal subsections
 		{
 			String decalsDir;
@@ -1240,6 +1920,12 @@ public class Catalog extends GameType implements GameState
 				pageNumberPrefix="D-VII/";
 				decalsDir = "misc";
 			}
+			/*else
+			if( cmd == CMD_MAIN6_8 )
+			{
+				pageNumberPrefix="D-VIII/";
+				decalsDir = "FH4";
+			}*/
 
 			decals = collectDecals( decalsDir );
 
@@ -1297,12 +1983,29 @@ public class Catalog extends GameType implements GameState
 				refreshPage();
 			}
 		}
-		else
-	// Collector filters:
+		else // Collector filters:
 		if( cmd == NO_FILTER )
 		{
 			inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
 			step--;
+		}
+		else
+		if( cmd == AUDIO_FILTER )
+		{
+			if( !parts.isScripted( "java.game.parts.EnginePart" ) && !parts.isScripted( "java.game.parts.RGearPart" ) )
+			{
+				inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
+				step--;
+			}
+		}
+		else
+		if( cmd == ENGINE_FILTER )
+		{
+			if( !parts.isScripted( "java.game.parts.Audio" ) && !parts.isScripted( "java.game.parts.BodyPart" ) )
+			{
+				inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
+				step--;
+			}
 		}
 		else
 		if( cmd == RIMS_FILTER )
@@ -1310,26 +2013,26 @@ public class Catalog extends GameType implements GameState
 			Wheel rim = new Wheel();
 			rim = create( null, new GameRef(parts), "0,0,0,0,0,0,", "temp rim");
 
-			if( Rim_size <= 14 ) // Smaller rims
+			if( rimSize <= 13 ) // Smaller rims
 			{
-				if( rim.getRadius() <= 14)
+				if( rim.getRadius() <= 13 )
 				{
 					inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
 					step--;
 				}
 			}
 			else
-			if( Rim_size >= 23 ) // Bigger rims
+			if( rimSize >= 22 ) // Bigger rims
 			{
-				if( rim.getRadius() >= 23)
+				if( rim.getRadius() >= 22 )
 				{
 					inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
 					step--;
 				}
 			}
-			else // 15"-22"
+			else // 14"-21"
 			{
-				if( rim.getRadius() >= Rim_size && rim.getRadius() < Rim_size+1)
+				if( rim.getRadius() >= rimSize && rim.getRadius() < rimSize+1 )
 				{
 					inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
 					step--;
@@ -1337,141 +2040,863 @@ public class Catalog extends GameType implements GameState
 			}
 		}
 		else
-	// Parts collector buttons:
-		if( cmd >= CMD_MAIN1_1 && cmd < CMD_MAIN6_1 ) // all parts pages buttons
+		if( cmd == TYRES_FILTER )
+		{
+			Tyre rubber = new Tyre();
+			rubber = create( null, new GameRef(parts), "0,0,0,0,0,0,", "temp rubber");
+
+			float rimDiameter = rubber.wheel_radius*2/25.4;
+			
+			if( tyreSize <= 13 ) // Smaller tyres
+			{
+				if( rimDiameter <= 13 )
+				{
+					inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
+					step--;
+				}
+			}
+			else
+			if( tyreSize >= 22 ) // Bigger tyres
+			{
+				if( rimDiameter >= 22 )
+				{
+					inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
+					step--;
+				}
+			}
+			else // 14"-21"
+			{
+				if( rimDiameter >= tyreSize && rimDiameter < tyreSize+1 )
+				{
+					inventory.items.addElement( new InventoryItem_Part( inventory, parts.id() ) );
+					step--;
+				}
+			}
+		}
+		else // Parts collector buttons:
+		if( (cmd >= CMD_MAIN1_1 && cmd < CMD_MAIN6_1) || cmd == CMD_MAIN1_14 ) // all parts pages buttons
 		{
 			collectObjectsBegin();
-			if( cmd >= CMD_MAIN1_1 && cmd < CMD_MAIN2_1 ) //all engine part page
+
+			if( (cmd >= CMD_MAIN1_9 && cmd < CMD_MAIN1_1_1) || cmd == CMD_MAIN1_14 ) // all engine part page
 			{
 				changeGroup( parts1Group );
 
-				if( cmd == CMD_MAIN1_1 )						//engine subsections
-				{
-					pageNumberPrefix="E-I/";
-					collectObjects( new GameRef(parts:0x025Cr) ); // Engine Blocks
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN1_2 )
-				{
-					pageNumberPrefix="E-II/";
-					collectObjects( new GameRef(parts:0x025Er) ); // Crankshafts & Bearning
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN1_3 )
-				{
-					pageNumberPrefix="E-III/";
-					collectObjects( new GameRef(parts:0x00B7r) ); // Connecting Rods
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN1_4 )
-				{
-					pageNumberPrefix="E-IV/";
-					collectObjects( new GameRef(parts:0x00B6r) ); // Pistons
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN1_5 )
-				{
-					pageNumberPrefix="E-V/";
-					collectObjects( new GameRef(parts:0x0252r) ); // Oil Pans
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN1_6 )
-				{
-					pageNumberPrefix="E-VI/";
-					collectObjects( new GameRef(parts:0x025Dr) ); // Cylinder Heads
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN1_7 )
-				{
-					pageNumberPrefix="E-VII/";
-					collectObjects(  new GameRef(parts:0x025Fr) ); // Intake & Exhaust Crankshafts
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN1_8 )
-				{
-					pageNumberPrefix="E-VIII/";
-					collectObjects( new GameRef(parts:0x0255r), new GameRef(parts:0x026Fr) ); // Air Delivery
-					filter = NO_FILTER;
-				}
-				else
 				if( cmd == CMD_MAIN1_9 )
 				{
 					pageNumberPrefix="E-IX/";
-					collectObjects( new GameRef(parts:0x026Br), new GameRef(parts:0x026Er) ); // Fuel Delivery
+					collectObjects( new GameRef(parts:0x0277r) ); // N2O
 					filter = NO_FILTER;
 				}
+				else
 				if( cmd == CMD_MAIN1_10 )
 				{
 					pageNumberPrefix="E-X/";
-					collectObjects( new GameRef(parts:0x0249r), new GameRef(parts:0x023Cr) ); // Clutchs & Flywheels
+					collectObjects( new GameRef(parts:0x0010r) ); // Batteries
 					filter = NO_FILTER;
 				}
+				else
 				if( cmd == CMD_MAIN1_11 )
 				{
 					pageNumberPrefix="E-XI/";
-					collectObjects( new GameRef(parts:0x024Ar), new GameRef(parts:0x023Br) ); // Transmission & Drivetrain
+					collectObjects( new GameRef(parts:0x0250r) ); // Exhaust Pipes
 					filter = NO_FILTER;
 				}
+				else
 				if( cmd == CMD_MAIN1_12 )
 				{
 					pageNumberPrefix="E-XII/";
-					collectObjects( new GameRef(parts:0x0282r), new GameRef(parts:0x0250r) ); // Exhaust System
-					filter = NO_FILTER;
-				}
-				if( cmd == CMD_MAIN1_13 )
-				{
-					pageNumberPrefix="E-XIII/";
 					collectObjects( new GameRef(parts:0x00C9r) ); // Exhaust Tips
 					filter = NO_FILTER;
 				}
+				else
+				if( cmd == CMD_MAIN1_13 )
+				{
+					pageNumberPrefix="E-XIII/";
+					collectObjects( new GameRef(parts:0xF23Cr) ); // Engine Kits
+					filter = NO_FILTER;
+				}
+				else
 				if( cmd == CMD_MAIN1_14 )
 				{
-					pageNumberPrefix="E-XIIV/";
-					collectObjects( new GameRef(parts:0x00BEr) ); // Drive Belts
-					filter = NO_FILTER;
-				}
-				if( cmd == CMD_MAIN1_15 )
-				{
 					pageNumberPrefix="E-XIV/";
-					collectObjects( new GameRef(parts:0x0010r), new GameRef(parts:0x0012r) ); // Accesories & Others
-					filter = NO_FILTER;
-				}
-				if( cmd == CMD_MAIN1_16 )
-				{
-					pageNumberPrefix="E-XVI/";
-					collectObjects( new GameRef(parts:0x00BDr), new GameRef(parts:0x0281r), new GameRef(parts:0x0279r) ); // Charging System
-					filter = NO_FILTER;
-				}
-				if( cmd == CMD_MAIN1_17 )
-				{
-					pageNumberPrefix="E-XVII/";
-					collectObjects( new GameRef(parts:0x0277r) ); // N2O system
-					filter = NO_FILTER;
-				}
-				if( cmd == CMD_MAIN1_18 )
-				{
-					pageNumberPrefix="E-XVIII/";
-					collectObjects( new GameRef(parts:0xF27Dr) ); // Pro tunning
-					filter = NO_FILTER;
-				}
-				if( cmd == CMD_MAIN1_19 )
-				{
-					pageNumberPrefix="E-XIX/";
-					collectObjects( new GameRef(parts:0xF23Cr) ); // Engine Kits
+					collectObjects( new GameRef(parts:0xF300r) ); // Radiators (#553)
 					filter = NO_FILTER;
 				}
 			}
 			else
-			if( cmd >= CMD_MAIN2_1 && cmd < CMD_MAIN3_1 )		//body subs
+			if( cmd >= CMD_MAIN1_1_1 && cmd < CMD_MAIN1_2_1 ) // Inline 4
+			{
+				changeGroup( parts1_1Group );
+
+				if( cmd == CMD_MAIN1_1_1 )				
+				{
+					pageNumberPrefix="E-I-I/";
+					collectObjects( new GameRef(parts:0xAB5Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_2 )				
+				{
+					pageNumberPrefix="E-I-II/";
+					collectObjects( new GameRef(parts:0xAA5Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_3 )				
+				{
+					pageNumberPrefix="E-I-III/";
+					collectObjects( new GameRef(parts:0xAB7Er) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_4 )
+				{
+					pageNumberPrefix="E-I-IV/";
+					collectObjects( new GameRef(parts:0x0AB6r) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_5 )				
+				{
+					pageNumberPrefix="E-I-V/";
+					collectObjects( new GameRef(parts:0xA25Dr) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_6 )				
+				{
+					pageNumberPrefix="E-I-VI/";
+					collectObjects( new GameRef(parts:0xA25Fr) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_7 )				
+				{
+					pageNumberPrefix="E-I-VII/";
+					collectObjects( new GameRef(parts:0xA26Fr) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_8 )				
+				{
+					pageNumberPrefix="E-I-VIII/";
+					collectObjects( new GameRef(parts:0xA282r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_9 )				
+				{
+					pageNumberPrefix="E-I-IX/";
+					collectObjects( new GameRef(parts:0xA26Br) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_10 )				
+				{
+					pageNumberPrefix="E-I-X/";
+					collectObjects( new GameRef(parts:0x0AB4r) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_11 )				
+				{
+					pageNumberPrefix="E-I-XI/";
+					collectObjects( new GameRef(parts:0xA24Br) ); // Transmissions
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_12 )				
+				{
+					pageNumberPrefix="E-I-XII/";
+					collectObjects( new GameRef(parts:0xA23Cr) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_1_13 )				
+				{
+					pageNumberPrefix="E-I-XIII/";
+					collectObjects( new GameRef(parts:0x0ABEr) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN1_2_1 && cmd < CMD_MAIN1_3_1 ) // Inline 6
+			{
+				changeGroup( parts1_2Group );
+
+				if( cmd == CMD_MAIN1_2_1 )				
+				{
+					pageNumberPrefix="E-II-I/";
+					collectObjects( new GameRef(parts:0xAA5Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_2 )				
+				{
+					pageNumberPrefix="E-II-II/";
+					collectObjects( new GameRef(parts:0xAB5Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_3 )				
+				{
+					pageNumberPrefix="E-II-III/";
+					collectObjects( new GameRef(parts:0xBB7Er) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_4 )				
+				{
+					pageNumberPrefix="E-II-IV/";
+					collectObjects( new GameRef(parts:0x0BB6r) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_5 )				
+				{
+					pageNumberPrefix="E-II-V/";
+					collectObjects( new GameRef(parts:0xB25Dr) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_6 )				
+				{
+					pageNumberPrefix="E-II-VI/";
+					collectObjects( new GameRef(parts:0xB25Fr) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_7 )				
+				{
+					pageNumberPrefix="E-II-VII/";
+					collectObjects( new GameRef(parts:0xB26Fr) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_8 )				
+				{
+					pageNumberPrefix="E-II-VIII/";
+					collectObjects( new GameRef(parts:0xB282r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_9 )				
+				{
+					pageNumberPrefix="E-II-XI/";
+					collectObjects( new GameRef(parts:0xB26Br) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_10 )				
+				{
+					pageNumberPrefix="E-II-X/";
+					collectObjects( new GameRef(parts:0x0BB4r) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_11 )				
+				{
+					pageNumberPrefix="E-II-XI/";
+					collectObjects( new GameRef(parts:0xB24Br) ); // Transmissions
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_12 )				
+				{
+					pageNumberPrefix="E-II-XII/";
+					collectObjects( new GameRef(parts:0xB23Cr) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_2_13 )				
+				{
+					pageNumberPrefix="E-II-XIII/";
+					collectObjects( new GameRef(parts:0x0BBEr) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN1_3_1 && cmd < CMD_MAIN1_4_1 ) // V6 Type
+			{
+				changeGroup( parts1_3Group );
+
+				if( cmd == CMD_MAIN1_3_1 )				
+				{
+					pageNumberPrefix="E-III-I/";
+					collectObjects( new GameRef(parts:0xAD5Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_2 )				
+				{
+					pageNumberPrefix="E-III-II/";
+					collectObjects( new GameRef(parts:0xAD5Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_3 )				
+				{
+					pageNumberPrefix="E-III-III/";
+					collectObjects( new GameRef(parts:0xDB7Er) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_4 )				
+				{
+					pageNumberPrefix="E-III-IV/";
+					collectObjects( new GameRef(parts:0x0DB6r) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_5 )				
+				{
+					pageNumberPrefix="E-III-V/";
+					collectObjects( new GameRef(parts:0xD25Dr) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_6 )				
+				{
+					pageNumberPrefix="E-III-VI/";
+					collectObjects( new GameRef(parts:0xD25Fr) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_7 )				
+				{
+					pageNumberPrefix="E-III-VII/";
+					collectObjects( new GameRef(parts:0xD26Fr) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_8 )				
+				{
+					pageNumberPrefix="E-III-VIII/";
+					collectObjects( new GameRef(parts:0xD282r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_9 )				
+				{
+					pageNumberPrefix="E-III-IX/";
+					collectObjects( new GameRef(parts:0xD26Br) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_10 )				
+				{
+					pageNumberPrefix="E-III-X/";
+					collectObjects( new GameRef(parts:0x0DB4r) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_11 )				
+				{
+					pageNumberPrefix="E-III-XI/";
+					collectObjects( new GameRef(parts:0xD24Br) ); // Transmissions
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_12 )				
+				{
+					pageNumberPrefix="E-III-XII/";
+					collectObjects( new GameRef(parts:0xD23Cr) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_3_13 )				
+				{
+					pageNumberPrefix="E-III-XIII/";
+					collectObjects( new GameRef(parts:0x0DBEr) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN1_4_1 && cmd < CMD_MAIN1_5_1 ) // V8 Type
+			{
+				changeGroup( parts1_4Group );
+
+				if( cmd == CMD_MAIN1_4_1 )				
+				{
+					pageNumberPrefix="E-IV-I/";
+					collectObjects( new GameRef(parts:0xAC5Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_2 )				
+				{
+					pageNumberPrefix="E-IV-II/";
+					collectObjects( new GameRef(parts:0xAC5Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_3 )				
+				{
+					pageNumberPrefix="E-IV-III/";
+					collectObjects( new GameRef(parts:0xCB7Er) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_4 )				
+				{
+					pageNumberPrefix="E-IV-IV/";
+					collectObjects( new GameRef(parts:0x0CB6r) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_5 )				
+				{
+					pageNumberPrefix="E-IV-V/";
+					collectObjects( new GameRef(parts:0xC25Dr) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_6 )				
+				{
+					pageNumberPrefix="E-IV-VI/";
+					collectObjects( new GameRef(parts:0xC25Fr) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_7 )				
+				{
+					pageNumberPrefix="E-IV-VII/";
+					collectObjects( new GameRef(parts:0xC26Fr) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_8 )				
+				{
+					pageNumberPrefix="E-IV-VIII/";
+					collectObjects( new GameRef(parts:0xC282r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_9 )				
+				{
+					pageNumberPrefix="E-IV-IX/";
+					collectObjects( new GameRef(parts:0xC26Br) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_10 )				
+				{
+					pageNumberPrefix="E-IV-X/";
+					collectObjects( new GameRef(parts:0x0CB4r) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_11 )				
+				{
+					pageNumberPrefix="E-IV-XI/";
+					collectObjects( new GameRef(parts:0xC24Br) ); // Transmissions
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_12 )				
+				{
+					pageNumberPrefix="E-IV-XII/";
+					collectObjects( new GameRef(parts:0xC23Cr) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_4_13 )				
+				{
+					pageNumberPrefix="E-IV-XIII/";
+					collectObjects( new GameRef(parts:0x0CBEr) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN1_5_1 && cmd < CMD_MAIN1_6_1 ) // V10 Type
+			{
+				changeGroup( parts1_5Group );
+
+				if( cmd == CMD_MAIN1_5_1 )				
+				{
+					pageNumberPrefix="E-V-I/";
+					collectObjects( new GameRef(parts:0xAE5Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_2 )				
+				{
+					pageNumberPrefix="E-V-II/";
+					collectObjects( new GameRef(parts:0xAE5Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_3 )				
+				{
+					pageNumberPrefix="E-V-III/";
+					collectObjects( new GameRef(parts:0xEB7Er) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_4 )				
+				{
+					pageNumberPrefix="E-V-IV/";
+					collectObjects( new GameRef(parts:0x0EB6r) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_5 )				
+				{
+					pageNumberPrefix="E-V-V/";
+					collectObjects( new GameRef(parts:0xE25Dr) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_6 )				
+				{
+					pageNumberPrefix="E-V-VI/";
+					collectObjects( new GameRef(parts:0xE25Fr) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_7 )				
+				{
+					pageNumberPrefix="E-V-VII/";
+					collectObjects( new GameRef(parts:0xE26Fr) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_8 )				
+				{
+					pageNumberPrefix="E-V-VIII/";
+					collectObjects( new GameRef(parts:0xE282r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_9 )				
+				{
+					pageNumberPrefix="E-V-IX/";
+					collectObjects( new GameRef(parts:0xE26Br) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_10 )				
+				{
+					pageNumberPrefix="E-V-X/";
+					collectObjects( new GameRef(parts:0x0EB4r) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_11 )				
+				{
+					pageNumberPrefix="E-V-XI/";
+					collectObjects( new GameRef(parts:0xE24Br) ); // Transmissions
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_12 )				
+				{
+					pageNumberPrefix="E-V-XII/";
+					collectObjects( new GameRef(parts:0xE23Cr) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_5_13 )				
+				{
+					pageNumberPrefix="E-V-XIII/";
+					collectObjects( new GameRef(parts:0x0EBEr) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN1_6_1 && cmd < CMD_MAIN1_7_1 ) // V12 Type
+			{
+				changeGroup( parts1_6Group );
+
+				if( cmd == CMD_MAIN1_6_1 )				
+				{
+					pageNumberPrefix="E-VI-I/";
+					collectObjects( new GameRef(parts:0xAF5Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_2 )				
+				{
+					pageNumberPrefix="E-VI-II/";
+					collectObjects( new GameRef(parts:0xAF5Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_3 )				
+				{
+					pageNumberPrefix="E-VI-III/";
+					collectObjects( new GameRef(parts:0xFB7Er) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_4 )				
+				{
+					pageNumberPrefix="E-VI-IV/";
+					collectObjects( new GameRef(parts:0x0FB6r) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_5 )				
+				{
+					pageNumberPrefix="E-VI-V/";
+					collectObjects( new GameRef(parts:0xF25Dr) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_6 )				
+				{
+					pageNumberPrefix="E-VI-VI/";
+					collectObjects( new GameRef(parts:0xF25Fr) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_7 )				
+				{
+					pageNumberPrefix="E-VI-VII/";
+					collectObjects( new GameRef(parts:0xF26Fr) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_8 )				
+				{
+					pageNumberPrefix="E-VI-VIII/";
+					collectObjects( new GameRef(parts:0xF282r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_9 )				
+				{
+					pageNumberPrefix="E-VI-IX/";
+					collectObjects( new GameRef(parts:0xF26Br) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_10 )				
+				{
+					pageNumberPrefix="E-VI-X/";
+					collectObjects( new GameRef(parts:0x0FB4r) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_11 )				
+				{
+					pageNumberPrefix="E-VI-XI/";
+					collectObjects( new GameRef(parts:0xF24Br) ); // Transmissions
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_12 )				
+				{
+					pageNumberPrefix="E-VI-XII/";
+					collectObjects( new GameRef(parts:0xFF3Cr) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_6_13 )				
+				{
+					pageNumberPrefix="E-VI-XIII/";
+					collectObjects( new GameRef(parts:0x0FBEr) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN1_7_1 && cmd < CMD_MAIN1_8_1 ) // V16 Type
+			{
+				changeGroup( parts1_7Group );
+
+				if( cmd == CMD_MAIN1_7_1 )			
+				{
+					pageNumberPrefix="E-VII-I/";
+					collectObjects( new GameRef(parts:0xA05Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_2 )				
+				{
+					pageNumberPrefix="E-VII-II/";
+					collectObjects( new GameRef(parts:0xA05Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_3 )				
+				{
+					pageNumberPrefix="E-VII-III/";
+					collectObjects( new GameRef(parts:0x0B7Er) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_4 )				
+				{
+					pageNumberPrefix="E-VII-IV/";
+					collectObjects( new GameRef(parts:0x00B6r) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_5 )				
+				{
+					pageNumberPrefix="E-VII-V/";
+					collectObjects( new GameRef(parts:0x025Dr) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_6 )				
+				{
+					pageNumberPrefix="E-VII-VI/";
+					collectObjects( new GameRef(parts:0x025Fr) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_7 )				
+				{
+					pageNumberPrefix="E-VII-VII/";
+					collectObjects( new GameRef(parts:0x026Fr) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_8 )				
+				{
+					pageNumberPrefix="E-VII-VIII/";
+					collectObjects( new GameRef(parts:0x0282r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_9 )				
+				{
+					pageNumberPrefix="E-VII-IX/";
+					collectObjects( new GameRef(parts:0x026Br) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_10 )				
+				{
+					pageNumberPrefix="E-VII-X/";
+					collectObjects( new GameRef(parts:0x00B4r) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_11 )				
+				{
+					pageNumberPrefix="E-VII-XI/";
+					collectObjects( new GameRef(parts:0x024Br) ); // Transmissions
+					filter = ENGINE_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_12 )				
+				{
+					pageNumberPrefix="E-VII-XII/";
+					collectObjects( new GameRef(parts:0x0F3Cr) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_7_13 )				
+				{
+					pageNumberPrefix="E-VII-XIII/";
+					collectObjects( new GameRef(parts:0x00BEr) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN1_8_1 && cmd < CMD_MAIN2_1 ) // Other
+			{
+				changeGroup( parts1_8Group );
+
+				if( cmd == CMD_MAIN1_8_1 )				
+				{
+					pageNumberPrefix="E-VIII-I/";
+					collectObjects( new GameRef(parts:0x025Cr) ); // Engine Blocks
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_2 )				
+				{
+					pageNumberPrefix="E-VIII-II/";
+					collectObjects( new GameRef(parts:0x025Er) ); // Crankshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_3 )				
+				{
+					pageNumberPrefix="E-VIII-III/";
+					collectObjects( new GameRef(parts:0x00B7r) ); // Connecting Rods
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_4 )
+				{
+					pageNumberPrefix="E-VIII-IV/";
+					collectObjects( new GameRef(parts:0x00BDr) ); // Pistons
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_5 )				
+				{
+					pageNumberPrefix="E-VIII-V/";
+					collectObjects( new GameRef(parts:0x0279r) ); // Cylinder Heads
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_6 )				
+				{
+					pageNumberPrefix="E-VIII-VI/";
+					collectObjects( new GameRef(parts:0x0281r) ); // Camshafts
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_7 )				
+				{
+					pageNumberPrefix="E-VIII-VII/";
+					collectObjects( new GameRef(parts:0x0255r) ); // Intake Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_8 )				
+				{
+					pageNumberPrefix="E-VIII-VIII/";
+					collectObjects( new GameRef(parts:0x0252r) ); // Exhaust Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_9 )				
+				{
+					pageNumberPrefix="E-VIII-IX/";
+					collectObjects( new GameRef(parts:0x0117r) ); // Fuel Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_10 )				
+				{
+					pageNumberPrefix="E-VIII-X/";
+					collectObjects( new GameRef(parts:0xF27Dr) ); // Performance Systems
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_11 )				
+				{
+					pageNumberPrefix="E-VIII-XI/";
+					collectObjects( new GameRef(parts:0x024Ar) ); // Transmissions
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_12 )				
+				{
+					pageNumberPrefix="E-VIII-XII/";
+					collectObjects( new GameRef(parts:0x0249r) ); // Clutch & Flywheels
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN1_8_13 )				
+				{
+					pageNumberPrefix="E-VIII-XIII/";
+					collectObjects( new GameRef(parts:0x0012r) ); // Misc
+					filter = NO_FILTER;
+				}
+			}
+			else
+			if( cmd >= CMD_MAIN2_1 && cmd < CMD_MAIN3_1 ) // body subs
 			{
 				changeGroup( parts2Group );
+
 				if( cmd == CMD_MAIN2_1 )					
 				{
 					pageNumberPrefix="B-I/";
@@ -1489,14 +2914,14 @@ public class Catalog extends GameType implements GameState
 				if( cmd == CMD_MAIN2_3 )					
 				{
 					pageNumberPrefix="B-III/";
-					collectObjects( new GameRef(parts:0xF24cr) ); // Lights & Windows
+					collectObjects( new GameRef(parts:0xF24Cr) ); // Lights & Windows
 					filter = NO_FILTER;
 				}
 				else
 				if( cmd == CMD_MAIN2_4 )				
 				{
 					pageNumberPrefix="B-IV/";
-					collectObjects( new GameRef(parts:0xF24Br) ); // Neon Lights
+					collectObjects( new GameRef(parts:0xF266r) ); // Neon Lights
 					filter = NO_FILTER;
 				}
 				else
@@ -1521,93 +2946,154 @@ public class Catalog extends GameType implements GameState
 					filter = NO_FILTER;
 				}
 			}
-			if( cmd >= CMD_MAIN3_1 && cmd < CMD_MAIN4_1 )
+			else
+			if( cmd >= CMD_MAIN3_1 && cmd < CMD_MAIN4_1 ) // running gear
 			{
 				changeGroup( parts3Group );
 
-				if( cmd >= CMD_MAIN3_9 && cmd <= CMD_MAIN3_18 )	//all Rims buttons
+				if( cmd >= CMD_MAIN3_5_1 && cmd <= CMD_MAIN3_5_10 )	// all rims buttons
 				{
+					changeGroup( parts7Group );
+
 					collectObjectsBegin();
-					collectObjects( new GameRef(parts:0xF235r) );
+					collectObjects( new GameRef(parts:0xF235r), new GameRef(parts:0xF23Dr) );
 					filter = RIMS_FILTER;
 
-					int buttonNumber;
+					// Info for RIMS_FILTER
+					if( cmd == CMD_MAIN3_5_1 ) rimSize = 13; // Smaller than 14"
+					if( cmd == CMD_MAIN3_5_2 ) rimSize = 14;
+					if( cmd == CMD_MAIN3_5_3 ) rimSize = 15;
+					if( cmd == CMD_MAIN3_5_4 ) rimSize = 16;
+					if( cmd == CMD_MAIN3_5_5 ) rimSize = 17;
+					if( cmd == CMD_MAIN3_5_6 ) rimSize = 18;
+					if( cmd == CMD_MAIN3_5_7 ) rimSize = 19;
+					if( cmd == CMD_MAIN3_5_8 ) rimSize = 20;
+					if( cmd == CMD_MAIN3_5_9 ) rimSize = 21;
+					if( cmd == CMD_MAIN3_5_10) rimSize = 22; // Bigger than 21"
 
-					if( cmd == CMD_MAIN3_9 ) buttonNumber = 14; // Smaller than 15"
-					if( cmd == CMD_MAIN3_10 ) buttonNumber = 15;
-					if( cmd == CMD_MAIN3_11 ) buttonNumber = 16;
-					if( cmd == CMD_MAIN3_12 ) buttonNumber = 17;
-					if( cmd == CMD_MAIN3_13 ) buttonNumber = 18;
-					if( cmd == CMD_MAIN3_14 ) buttonNumber = 19;
-					if( cmd == CMD_MAIN3_15 ) buttonNumber = 20;
-					if( cmd == CMD_MAIN3_16 ) buttonNumber = 21;
-					if( cmd == CMD_MAIN3_17 ) buttonNumber = 22;
-					if( cmd == CMD_MAIN3_18 ) buttonNumber = 23; // Bigger than 22"
-
-					Rim_size = buttonNumber; // Info for RIMS_FILTER
-					pageNumberPrefix="R-R"+buttonNumber+"''/";
+					pageNumberPrefix="R-XIII-"+rimSize+"/";
 				}
 				else
-				if( cmd == CMD_MAIN3_1 )	//running gear subsections
+				if( cmd >= CMD_MAIN3_6_1 && cmd <= CMD_MAIN3_6_10 )	//all Tyres buttons
 				{
-					pageNumberPrefix="R-I/";
-					collectObjects( new GameRef(parts:0xF229r), new GameRef(parts:0x0220r) ); // Suspension and anti-roll bars
+					changeGroup( parts8Group );
+
+					collectObjectsBegin();
+					collectObjects( new GameRef(parts:0xF23Er) );
+					filter = TYRES_FILTER;
+
+					// Info for TYRES_FILTER
+					if( cmd == CMD_MAIN3_6_1 ) tyreSize = 13; // Smaller than 14"
+					if( cmd == CMD_MAIN3_6_2 ) tyreSize = 14;
+					if( cmd == CMD_MAIN3_6_3 ) tyreSize = 15;
+					if( cmd == CMD_MAIN3_6_4 ) tyreSize = 16;
+					if( cmd == CMD_MAIN3_6_5 ) tyreSize = 17;
+					if( cmd == CMD_MAIN3_6_6 ) tyreSize = 18;
+					if( cmd == CMD_MAIN3_6_7 ) tyreSize = 19;
+					if( cmd == CMD_MAIN3_6_8 ) tyreSize = 20;
+					if( cmd == CMD_MAIN3_6_9 ) tyreSize = 21;
+					if( cmd == CMD_MAIN3_6_10) tyreSize = 22; // Bigger than 21"
+
+					pageNumberPrefix="R-XIV-"+tyreSize+"/";
+				}
+				else // running gear subsections
+				if( cmd == CMD_MAIN3_1 )
+				{
+					pageNumberPrefix="R-VIII/";
+					collectObjects( new GameRef(parts:0xF229r) ); // Suspension
 					filter = NO_FILTER;
 				}
 				else
 				if( cmd == CMD_MAIN3_2 )
 				{
-					pageNumberPrefix="R-II/";
-					collectObjects( new GameRef(parts:0x001Cr) ); // Shock Absorbers
+					pageNumberPrefix="R-IX/";
+					collectObjects( new GameRef(parts:0x001Cr)/*, new GameRef(parts:0xF22Br)*/ ); // Shock Absorbers
 					filter = NO_FILTER;
 				}
 				else
 				if( cmd == CMD_MAIN3_3 )
 				{
-					pageNumberPrefix="R-III/";
+					pageNumberPrefix="R-X/";
 					collectObjects( new GameRef(parts:0xF22Ar) ); // Springs
 					filter = NO_FILTER;
 				}
 				else
 				if( cmd == CMD_MAIN3_4 )
 				{
-					pageNumberPrefix="R-IV/";
+					pageNumberPrefix="R-XI/";
 					collectObjects( new GameRef(parts:0xF22Dr) ); // Brakes
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN3_5 )
-				{
-					pageNumberPrefix="R-V/";
-					collectObjects( new GameRef(parts:0xF23Er) ); // Tyres
-					filter = NO_FILTER;
-				}
-				else
-				if( cmd == CMD_MAIN3_6 )
-				{
-					pageNumberPrefix="R-VI/";
-					collectObjects( new GameRef(parts:0xD120r) ); // Others
 					filter = NO_FILTER;
 				}
 				else
 				if( cmd == CMD_MAIN3_7 )
 				{
-					pageNumberPrefix="R-VII/";
-					collectObjects( new GameRef(parts:0xD121r) ); // Pro tunning
+					pageNumberPrefix="R-XII/";
+					collectObjects( new GameRef(parts:0x021Fr) ); // Sway Bars
 					filter = NO_FILTER;
 				}
+				else
 				if( cmd == CMD_MAIN3_8 )
 				{
-					pageNumberPrefix="R-VIII/";
+					pageNumberPrefix="R-VI/";
+					collectObjects( new GameRef(parts:0xD120r), new GameRef(parts:0xD121r) ); // Others
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN3_9 )
+				{
+					pageNumberPrefix="R-VII/";
 					collectObjects( new GameRef(parts:0xF249r) ); // RG kits
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN3_10 )
+				{
+					pageNumberPrefix="R-I/";
+					collectObjects( new GameRef(parts:0x0329r) ); // Factory Suspension
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN3_11 )
+				{
+					pageNumberPrefix="R-II/";
+					collectObjects( new GameRef(parts:0x031Cr) ); // Factory Shock Absorbers
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN3_12 )
+				{
+					pageNumberPrefix="R-III/";
+					collectObjects( new GameRef(parts:0x032Ar) ); // Factory Springs
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN3_13 )
+				{
+					pageNumberPrefix="R-IV/";
+					collectObjects( new GameRef(parts:0x032Dr) ); // Factory Brakes
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN3_14 )
+				{
+					pageNumberPrefix="R-V/";
+					collectObjects( new GameRef(parts:0x031Fr) ); // Factory Sway Bars
+					filter = NO_FILTER;
+				}
+				else
+				if( cmd == CMD_MAIN3_15 )
+				{
+					pageNumberPrefix="R-XV/";
+					//collectObjects( new GameRef(parts:0x0000r) ); // UR Text Here
 					filter = NO_FILTER;
 				}
 			}
 			else
-			if( cmd >= CMD_MAIN4_1 && cmd < CMD_MAIN5_1 )
+			if( cmd >= CMD_MAIN4_1 && cmd < CMD_MAIN5_1 ) // interior subsection
 			{
 				changeGroup( parts4Group );
-				if( cmd == CMD_MAIN4_1 )						//interior subsection
+
+				if( cmd == CMD_MAIN4_1 )
 				{
 					pageNumberPrefix="I-I/";
 					collectObjects( new GameRef(parts:0xF243r) );	//steerwheels
@@ -1624,7 +3110,7 @@ public class Catalog extends GameType implements GameState
 				if( cmd == CMD_MAIN4_3 )
 				{
 					pageNumberPrefix="I-III/";
-					collectObjects( new GameRef(parts:0xF23fr) );	//gearknobs
+					collectObjects( new GameRef(parts:0xF23Fr) );	//gearknobs
 					filter = NO_FILTER;
 				}
 				else
@@ -1663,7 +3149,8 @@ public class Catalog extends GameType implements GameState
 					filter = NO_FILTER;
 				}
 			}
-			if( cmd >= CMD_MAIN5_1 && cmd < CMD_MAIN6_1 ) //audio subsection
+			else
+			if( cmd >= CMD_MAIN5_1 && cmd < CMD_MAIN6_1 ) // audio subsection
 			{
 				changeGroup( parts5Group );
 				if( cmd == CMD_MAIN5_1 )				
@@ -1698,7 +3185,7 @@ public class Catalog extends GameType implements GameState
 				{
 					pageNumberPrefix="A-V/";
 					collectObjects( new GameRef(parts:0x024Br) );	// Accesories
-					filter = NO_FILTER;
+					filter = AUDIO_FILTER;
 				}
 				else
 				if( cmd == CMD_MAIN5_6 )
@@ -1743,9 +3230,9 @@ public class CatalogInventory extends VisualInventory
 		stop = start + linesPerPage * partsPerLine;
 
 		//0..1 viewport coordinatarendszerben!
-		float	itemWidth=0.20, itemHeight=0.15;
+		float	itemWidth=0.20, itemHeight=0.15; //taile des objets 
 		float	hSpacing = (width-itemWidth*partsPerLine)/partsPerLine;
-		float	vSpacing = (height-itemHeight*linesPerPage)/(linesPerPage-1);
+		float	vSpacing = (height-itemHeight*linesPerPage)/(linesPerPage-1);	// OpenSLRR #545: the original layout
 		
 		//backObject = new RenderRef( misc.catalog:0x00000020r );
 		panels=new InventoryPanel[partsPerLine*linesPerPage];
@@ -1821,7 +3308,6 @@ public class CatalogInventory extends VisualInventory
 			if( price <= player.money )
 			{
 				Dialog d = new BuyCatalogItemDialog( player.controller, Dialog.DF_MODAL|Dialog.DF_DEFAULTBG|Dialog.DF_WIDE, item, price );
-
 				if( d.display() == 0 )
 				{
 					player.money-= price;
@@ -1965,9 +3451,23 @@ public class CatalogInventoryPanel extends InventoryPanel
 
 public class BuyCatalogItemDialog extends YesNoDialog
 {
+	//inventory panel part
+	Osd		panelosd;
+	RenderRef light;
+	Camera cam;
+	InventoryItem invItem;
+	Ypr		ypr = new Ypr( -2.5, -0.26, 0.0 );
+	final static int RID_INVENTORY_LIGHT = misc.garage:0x00000024r;
+	float staticYZ = 2.5;		//OLD CUSTOM VALUES - NO ZOOM
+	float sizeX, sizeY, sizeZ;
+
+	Thread			spinnerThread;
+
 	public BuyCatalogItemDialog( Controller ctrl, int myflags, InventoryItem item, int price )
-	{ 
-		super( ctrl, myflags, "BUY PART", genBody( item, price) ); 
+	{
+		super( ctrl, myflags, "BUY PART", genBody( item, price) );
+		panelosd = new Osd( new Viewport( 23, 0.5, 0.628, 0.7, 42.0/15.0, -0.5, -0.5) );
+		invItem = item;
 	}
 
 	public String genBody( InventoryItem item, int price )
@@ -1977,6 +3477,7 @@ public class BuyCatalogItemDialog extends YesNoDialog
 
 		if( item instanceof InventoryItem_Part )
 		{
+
 			if( !((InventoryItem_Part)item).compatibility )
 				body = body + "NOT compatible with you current car / parts bin!";
 			else
@@ -1996,5 +3497,85 @@ public class BuyCatalogItemDialog extends YesNoDialog
 		}
 
 		return body;
+	}
+	
+	public void show()
+	{
+		if (invItem instanceof InventoryItem_Folder)
+		{	
+			cam = new Camera( invItem.localroot, panelosd.getViewport(), 1, 75, 0.001, 10.0 );
+			Vector3 camPos = new Vector3( 0.0, staticYZ, staticYZ );
+			camPos.rotate( new Ypr( ypr.y, 0.0, 0.0 ) );
+			cam.setMatrix( camPos, ypr );
+		}
+		else
+		{
+			sizeZ = invItem.getPart().getInfo( GameType.GII_SIZE )/35.0; //-----------this was 40, might change later
+			sizeX = invItem.getPart().getInfo( GameType.GII_SIZE )/10000.0;
+			sizeY = invItem.getPart().getInfo( GameType.GII_SIZE )/250.0;
+			cam = new Camera( invItem.localroot, panelosd.getViewport(), 1, 75, 0.001, 10.0 );
+			Vector3 camPos = new Vector3( sizeX, sizeY, sizeZ );
+			camPos.rotate( new Ypr( ypr.y, 0.0, 0.0 ) );
+			cam.setMatrix( camPos, ypr );
+		}
+		light = new RenderRef( invItem.localroot, RID_INVENTORY_LIGHT, null );
+		panelosd.show();
+		spinnerThread = new Thread( this, "Mechanic inventory part spinner" );
+		spinnerThread.start();
+		super.show();
+	}
+
+	public void hide()
+	{
+		clearEventMask( EVENT_ANY );
+		
+		if( spinnerThread )
+		{
+			spinnerThread.stop();
+			spinnerThread=null;
+		}
+		
+		if( light )
+		{
+			light.destroy();
+			light = null;
+		}
+
+		if( cam )
+		{
+			cam.destroy();	//stop rendering right now
+			light = null;
+		}
+		
+		panelosd.hide();
+		
+		super.hide();
+	}
+
+
+	public void run()
+	{
+		for(;;)
+		{
+			if( cam )
+			{
+				if (invItem instanceof InventoryItem_Folder)
+				{	
+					ypr.y+=0.03;
+					Vector3 v = new Vector3( 0.0, 0.5, staticYZ );
+					v.rotate( new Ypr( ypr.y, 0.0, 0.0 ) );
+					cam.setMatrix( v, ypr );
+				}
+				else
+				{
+					ypr.y+=0.03;
+					//Vector3 v = new Vector3( 0.0, 0.5, zoom );	//OLD CUSTOM VALUES - NO ZOOM
+					Vector3 v = new Vector3( sizeX, sizeY, sizeZ );
+					v.rotate( new Ypr( ypr.y, 0.0, 0.0 ) );
+					cam.setMatrix( v, ypr );
+				}
+			}
+			spinnerThread.sleep(20);	//40:25fps  20:50fps
+		}
 	}
 }

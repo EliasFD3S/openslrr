@@ -584,6 +584,50 @@ city at night.
   cone instead), lens flares, reverse and indicator lights, native traffic
   cars without part records, not validated in game yet.
 
+## Exhaust backfire flames and their light (#528)
+
+- Each backfire throws jets of fire from the car's exhaust outlets
+  (`backfire_pop`, see the
+  [vehicle notes](../vehicles/notes.md#exhaust-backfires-and-flames-528)).
+  - `part_flame_jets` gives each burning jet anchored to its outlet: the root
+    follows the part's drawn matrix while it burns. It shoots out over the
+    first quarter of its life, then shortens by a third.
+  - Everything comes from the patch's `particles.rpk` (Elias: all in the
+    RPKs, no direct reads). Entry 0x32 `backfire_flames` is a texture: a
+    1024 x 512 grey atlas built by `scripts/build_flame_atlas.py` from
+    Kenney's Particle Pack (CC0). Its row 0 holds `muzzle_01`-`04`, row 1
+    `muzzle_05`, `fire_01`, `fire_02` and `flame_05`, in 256 px tiles. Entry
+    0x33 `backfire` is a cloud naming `particles/scripts/particle_clouds/backfire.cfg`
+    and that texture. `surface_backfire_cloud` loads it (a cloud named
+    backfire is a flame cloud), and `part_flame_texture` gives its texture.
+    Without the patched rpk there are no flames (the bang still plays).
+  - `draw_flame_jets` (first in `draw_particles`) draws each jet as a ribbon
+    from the outlet to the tip, turned about its axis to face the camera.
+    `fs_particle.sc` mode 6 samples two of the five muzzle tiles, base at
+    0.88 of the tile height, crossfading over the jet's life. A little noise
+    streaming outward bends it. It is coloured by the mask's brightness: red
+    at the edges, orange, a white-yellow core, and blue at the root.
+  - Seen down the pipe the ribbon thins to a line, so a round core fades in
+    as the jet turns end on (mode 7: a fire tile, turning): the short ball
+    of fire seen from behind.
+  - Embers are the cloud's particles (3-9 cm, from the cfg), drawn by
+    `draw_flame_particles` as short streaks (1.5 widths plus 4 ms of
+    travel), orange to dark red, procedural (mode 5).
+  - All of them are added to the scene (blend one, one), neither lit nor
+    sorted. Every boundary in modes 5 and 6 is a wide smooth ramp, and the
+    colour goes through a soft shoulder (1 - exp(-c)). Hard cut-offs and
+    clipping had made the first flames look stair-stepped and pixelated
+    (Elias); they also looked like balls of fire rather than flames.
+- Light: while a flame burns, `part_car_lights` adds one
+  `CarLightKind::Flame` per car at the mean of its outlets.
+  `update_car_lights` makes it an omnidirectional orange lamp (intensity 6,
+  range 7 m, quadratic 0.45). Its `power` is the pop's strength fading
+  over the flame's life. It shares the car-light budget, has no shadow, and
+  lights at any hour.
+- Checked on the Focer WRC (Tsukuba, 22:00, a temporary loop of pops): the
+  flame reads as an irregular tongue of fire, and the rear bumper and the
+  road take its orange light.
+
 ## Headlight beam shape: trees lit like day at night
 
 - Symptom (Elias, forest road at 04:55): trees and bushes up to 40–50 m
@@ -756,3 +800,39 @@ in game, including noon, late afternoon, sunset, night and car reflections.
 - Rebuild of the shipped class: `build/issue315-compile-root` (a game copy)
   reproduced the previous `patch/sl/Scripts/game/Garage.class` byte for byte
   before the edit; see scripting/compiler.md "Shipped patch classes (#235)".
+
+## Detailed tyre debris from sprite atlases (#568)
+
+- Grass, gravel, sand and snow throw debris drawn from sprite atlases, as the
+  backfire flames use theirs (#528). `scripts/build_debris_atlases.py`
+  draws them procedurally (no source art): 1024 x 1024 RGBA, a 4 x 4 grid of
+  256 px tiles drawn at twice the size and filtered down.
+  - grass: clippings (bundles of 3-7 blades), single blades, turf clods with
+    blades and roots, soil crumbs;
+  - gravel: single stones of six rocks (jittered polygons, bevelled by a
+    blurred height, lit from the top left) and small groups;
+  - sand: clumps, clumps with loose grains, sprays of grains;
+  - snow: chunks crumbly at the rim, lumps, powder.
+- The patch's particles.rpk names them (0x34 grass_debris, 0x35
+  gravel_debris, 0x36 sand_debris, 0x37 snow_debris, typeof 7 under the
+  particle texture folder). New clouds: 0x38 sand_grains, 0x39 snow (white
+  puffs that settle) and 0x3A snow_clumps (`scripts/build_patch_rpks.py`, on
+  the MWM particles.rpk, which the earlier entries reproduce byte for byte).
+- Two OpenSLRR cfg keys, both naming particles.rpk entries by alias
+  (everything from the RPKs): `atlas <alias> [cols rows]` on a type 1 cloud
+  replaces its sprite with that texture's grid (`surface_particle_cloud`
+  resolves it); `companion <alias>` throws that cloud with this one. The
+  patched grass.cfg and pebbles.cfg use their atlases; sand.cfg throws
+  sand_grains with its dust, snow.cfg snow_clumps. `emit_tyre_dust` gives
+  each wheel a second emitter for the companion, at the same rate.
+- `draw_particles` gives atlas debris mode 8 (v2 the tile, picked by the
+  particle's seed; u3 the grid). `fs_particle.sc` samples the tile, turned
+  with the quad, alpha from the sprite, lit by the sky, the lamps and the
+  sun (with its shadow) on a normal between the camera and up.
+  `vs_particle.sc` now gives mode 8 the lamp light and sun visibility (modes
+  2-7 still take neither). Atlas debris keeps 80 % of its own colour (tint
+  weight 0.2 toward the ground's dust colour, 0.5 for plain debris).
+- Checked on Flat Test (bench drives from rest at full throttle on each
+  surface, screenshots every 0.5 s): clods and blades off the grass,
+  stones off the gravel, grains with the sand dust, clumps with the white
+  snow dust. Not judged in game by Elias yet.

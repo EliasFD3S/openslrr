@@ -177,6 +177,13 @@ ParticleCloudConfig parse_particle_cloud(std::string_view text) {
     } else if (key == "move" && t.size() > 3 && number(t[2], value)) {
       out.move_velocity = value != 0;
       out.move_rotation = !number(t[3], value) || value != 0;
+    } else if (key == "atlas" && t.size() > 1) {
+      out.atlas = std::string(t[1]);
+      out.atlas_cols = out.atlas_rows = 4;
+      if (t.size() > 3 && number(t[2], value)) out.atlas_cols = std::clamp(static_cast<int>(value), 1, 8);
+      if (t.size() > 3 && number(t[3], value)) out.atlas_rows = std::clamp(static_cast<int>(value), 1, 8);
+    } else if (key == "companion" && t.size() > 1) {
+      out.companion = std::string(t[1]);
     } else if (key == "bounce" && t.size() > 4) {
       out.bounce = true;
       number(t[2], out.bounce_friction);
