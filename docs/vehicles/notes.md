@@ -4691,11 +4691,74 @@ Validation (crash bench #570, Duhen, Flat Test, `SLRR_CRASH_LOG=1`):
 
 In every case the car stayed upright.
 
+### Finer cages
+
+`DeformationCage` sizes its grid from its box: a chassis about one node
+every 0.3 m (at most 9 x 4 x 15), a panel every
+0.2 m, two layers across a thin side, instead of 5 x 2 x 7 for every part.
+Each beam's compliance is scaled by sqrt((nx-1)(nz-1)/24)(ny-1), so the
+cage keeps the stiffness it was tuned with. The chassis mounts stay a third
+and two thirds along and a quarter in from each side. Head-on at 60 km/h,
+the hood folds and the fenders crumple round the engine instead of a smooth
+bowl; physics took 4.2 ms per frame on average in the second of the hit.
+
+### The floor no longer dents a car on its rims
+
+The cage's floor projection pushed out every node below the floor. A car
+resting low on its rims had its lowest nodes under the floor at rest, so
+each cage step dented the shell up, which bent the wheels and sank the car
+further. A node may now stay as deep as its rest place already is; the
+floor only stops what the crush drives into it.
+
+### Glass cracks and shatters
+
+Windows and lights no longer fall off like a panel:
+
+- Each hit near the glass takes condition by its speed past 2 m/s (a light
+  is gone past about 6 m/s, a window past 8; hits add up). A windscreen is
+  laminated: it crazes but never falls out.
+- The first hit sets the crack's centre (`Record::glass_impact`) and a seed;
+  `show_glass` hands it to the render nodes (`GameRefState::glass_crack`, in
+  the uploaded mesh's space, and `glass_seed`).
+- `fs_vehicle.sc` (`glassCrack`) draws a spider web in the glass plane round
+  that point: radial cracks of random angle and length, broken rings between
+  them, a milky crazed spot at the hit, growing with the crack amount. It
+  applies to glass (0x33) and lens (ColorMixTex) groups; a light whose lens
+  is an opaque texture (no glass group, `glass_opaque`) cracks on its opaque
+  groups.
+- Once the condition is gone the glass shatters: glass groups are discarded
+  (a light keeps its housing, a window its frame), an opaque lens goes dark,
+  and the lamp goes out (`part_lamp_power`). `throw_glass` sheds 25 to 160
+  shards over the pane from the new glass cloud (particles.rpk 0x3B
+  glass_shards atlas, 0x3C glass.cfg; `scripts/build_debris_atlases.py`),
+  red from tail lights, amber from indicators. A crack sheds a few.
+- `SLRR_GLASS_TEST=<amount>` (0 to 1 cracked, 2 shattered) cracks the
+  bench car's windows and lights at the crash bench's launch.
+
+No mesh change was needed: the pattern comes from the fragment's world
+position, not from the glass UVs or normals.
+
+### Crash damage is saved
+
+Each part's damage goes in `<save>.damage` beside the save file, one line
+per base `Part.save` frame, in order (natives_io.cpp `save_frame_enter`),
+read back on the matching `Part.load` frames:
+
+- `cage <DeformationCage::serialize>`: grid, construction and each node's
+  offset; `restore` holds that shape as its plastic rest.
+- `glass crack shattered x y z seed`, `crush <member> <m> ...`,
+  `bend <offset toe camber mount strut> x4`.
+
+The stream the scripts read is unchanged. A part's damage is applied once
+it is drawn (`apply_pending_damage`, each physics frame), then the wheel
+bends are recomputed. A save of an undamaged car removes the file.
+`tests/test_crash_structure.cpp` checks the load path and the cage round
+trip (built by hand with cl; tests are not in CMake).
+
 Not fixed:
 
-- The members are boxes. The chassis cage is still the coarse 5 x 2 x 7
-  `DeformationCage`, so the dent is smooth, not the fine creases of
-  SLRR_rev; finer per-panel RorSoftBody cages are step 3b.
-- Dents are not saved (step 4).
-- A car resting on its rims after a big hit can keep feeding the cage from
-  the ground (seen once with the rear bend).
+- The members are boxes, and the cage is still a lattice, not SLRR_rev's
+  per-panel RorSoftBody beams.
+- Saving was checked by the round-trip test only, not through a career save
+  and reload in game.
+- Shards are particles; they do not collide with the car.
