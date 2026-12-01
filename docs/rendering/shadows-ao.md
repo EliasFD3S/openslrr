@@ -321,5 +321,12 @@ body shadowed itself through the fixed 3 cm push toward the lamp.
 `shaders/scene_shadow.sh:lampNormalOffset` moves the receiver one tile texel
 (measured through the tile projection at that point, at most 1 m) along the
 face normal, scaled by the sine of the light angle, in both the fast and the
-reference lamp paths. `scene_shadow_gpu` still passes (29); the fix awaits
-Elias's check at the pits.
+reference lamp paths. That alone did not remove the blotches: Elias found
+them gone with "Car lamp shadow tiles" off, and in Sharp they were
+scattered single texels. The car tile (`kCarShadowView`, a tight view onto
+the car where only vehicles cast) was drawn with conservative raster, which
+writes every touched texel with depth extrapolated off the triangle, nearer
+the lamp than the body; the body, caster and receiver there, shadowed itself
+in blocks. The car tile now draws without it (its texels are about 2 cm, so
+thin parts survive); the other shadow passes keep it for poles and fences.
+`scene_shadow_gpu` passes (29); Elias confirmed the body is clean at night.

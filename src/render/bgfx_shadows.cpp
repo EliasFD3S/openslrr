@@ -501,7 +501,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       bgfx::setViewTransform(kCarShadowView, identity, identity);
       // The tile draws are one job (#270): it may run on a worker encoder.
       const bool bottom_left = caps->originBottomLeft;
-      queue_or_run([this, cars, tile, half, conservative, bottom_left] {
+      queue_or_run([this, cars, tile, half, bottom_left] {
       enc()->touch(kCarShadowView);
       for (size_t k = 0; k < car_shadow_tiles_.size(); ++k) {
         const auto &tile_info = car_shadow_tiles_[k];
@@ -530,8 +530,11 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
             enc()->setVertexBuffer(0, part.vbh);
             enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
             enc()->setScissor(uint16_t(column * half), uint16_t(2 * tile + row * half), half, half);
-            enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
-                           (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
+            // No conservative raster here (#595): it writes every touched
+            // texel with depth extrapolated off the triangle, nearer the lamp
+            // than the body. The body is caster and receiver of this tight
+            // tile, so those texels shadowed it in scattered blocks at night.
+            enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
             submit_counted(kCarShadowView, static_shadow_program_);
           }
         }
