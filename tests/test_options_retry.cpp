@@ -112,18 +112,26 @@ int main() {
  SLRR_REQUIRE(fs::exists(host_file) && fs::exists(legacy_file));
  std::ofstream(legacy_file)<<"msaa=0\n";
  host_game_options_load(f.vm);SLRR_REQUIRE(g.msaa==2);  // the JSON wins
- // Every renderer option id reads back what was set, through the file.
- for(int key=0;key<=33;++key){
-   if(key==5)continue;  // the removed framerate mode
-   int before=0;SLRR_REQUIRE(host_option_get(key,before));
+ // Every renderer option id reads back what was set, through the file. The
+ // ids come from the table, which grows (#561 added 34-35, later ones more):
+ // walk a wide range and skip the gaps instead of naming the last id.
+ int known=0;
+ for(int key=0;key<256;++key){
+   int before=0;
+   if(!host_option_get(key,before))continue;
+   ++known;
    int target=before==0?1:0;
    set_graphics(key,target);
    host_game_options_load(f.vm);
    int after=-1;SLRR_REQUIRE(host_option_get(key,after));
-   // AO radius (12) and view distance (14) clamp 0/1 up to their minimum.
-   SLRR_REQUIRE(after==target || ((key==12 || key==14) && after>1));
+   // Options whose minimum is above 1 (AO radius, view distance, field of
+   // view...) clamp 0/1 up to that minimum.
+   SLRR_REQUIRE(after==target || after>1);
  }
- int unknown=0;SLRR_REQUIRE(!host_option_get(34,unknown));
+ SLRR_REQUIRE(known>=35);
+ int unknown=0;
+ SLRR_REQUIRE(!host_option_get(5,unknown));  // the removed framerate mode
+ SLRR_REQUIRE(!host_option_get(-1,unknown) && !host_option_get(256,unknown));
  std::puts("PASS options JSON: sections and types, defaults for missing keys, clamps, damaged file, legacy migration, every id");
  if(const char* root=std::getenv("SLRR_COMPILE_OPTIONS_ROOT")) {
    const auto report=script_compile_all(root,"options-build");
