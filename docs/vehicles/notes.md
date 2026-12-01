@@ -4899,3 +4899,42 @@ Validation: `vehicle_dynamics` 99/99 and `swaybars` 9/9
 Not fixed: massless wheels (`unsprung` 0, traffic's inline wheels) never
 store a travel rate in `WheelState::speed`, so since #564 a bar's damping
 does nothing on them; its stiffness still acts.
+
+## Dent cages on Rigs of Rods beams (#580)
+
+The dent cages (`DeformationCage`, chassis and panels) now step on
+`RorSoftBody::advance_ror`, the Rigs of Rods beam solver SLRR_rev runs its
+panels on (imported in #571), instead of the XPBD projection. What SLRR_rev
+does (read from `src/engine/deformable-panel.ts`, `vehicle-damage.ts`,
+`vehicle-3d.ts`, `ror-beam.ts` on its main branch):
+
+- Cages are boxes over the render samples, 3 x 3 x 2 per panel and 5 x 7 x 2
+  for the chassis, coarser than ours (#576: a node every 0.2 to 0.3 m); the
+  fluid look comes from the solver, not the grid.
+- Beams: in-plane neighbours and diagonals, 2-apart bending beams at 30 %,
+  and all 3 x 3 cross-layer links; stiffness 1.08 MN (chassis) or 240 kN
+  times min(1, m / 15) (panels), yield strain 0.016 / 0.04.
+- Mounts: four "central-four" mounts on the chassis, three per panel (two
+  at the slot +/- 0.32 width, one at the far edge), two nodes each; anchor
+  springs kMount = min(1e7, 0.4 m_node / 0.0005^2).
+- advance_ror: explicit beam forces with damping 0.1 sqrt(k m), plastic
+  yield moving the rest length, sub-steps of at most 0.5 ms bounded by each
+  node's stiffness, drag exp(-12 h), mounts released past their strength.
+
+OpenSLRR keeps its own grid, beams, mounts (grouped into at most four RoR
+mounts: the chassis' four corners, a panel's three anchors), yield strains
+and mount strengths, and the structured crash of #576 (the path's depth
+crushes the cage, flat for lengthwise pushes; hard parts are obstacles).
+Each cage step (120 Hz) hands nodes, velocities and beams to the solver
+with beam stiffness 1 / compliance, gravity 0 (the cage rides in the part's
+frame), the floor as one static contact plane per node held as deep as the
+node's rest place already is, then takes them back, applies the hood stops
+and keeps nodes out of the hard parts. A panel whose mounts the solver
+releases comes off as before. `SLRR_CAGE_XPBD=1` keeps the former solver.
+
+Crash bench (Duhen): the same depths and detached parts as XPBD (wall 60
+km/h, head on 120, T-bone 60), physics at most 12.5 ms per frame in the
+head-on second for both; head on at 120 km/h the hood now buckles up into a
+fold instead of moving back as a block. `tests/test_crash_structure.cpp`
+passes on it.
+
