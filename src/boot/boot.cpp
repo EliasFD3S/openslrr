@@ -177,6 +177,7 @@ void start_init(Jvm& jvm) {
 int boot_probe(Jvm& jvm, const BootOptions& opt) {
   jvm.set_game_root(opt.game_root);
   slrr_font_set_game_root(opt.game_root);
+  render_set_glass_crack_texture((std::filesystem::path(opt.game_root) / "parts" / "textures" / "glass_crack.png").string());
   video_fmv_set_game_root(opt.game_root);
   if (!jvm.bootstrap_classpath()) return 2;
 
@@ -232,6 +233,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   host_music_set_root(opt.game_root);
   host_cursor_set_search_roots(opt.game_root);
   slrr_font_set_game_root(opt.game_root);
+  render_set_glass_crack_texture((std::filesystem::path(opt.game_root) / "parts" / "textures" / "glass_crack.png").string());
   video_fmv_set_game_root(opt.game_root);
 
   RpkIndex rpk;

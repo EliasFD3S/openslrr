@@ -1215,6 +1215,11 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         if (bgfx::isValid(u_glass_crack_)) {
           enc()->setUniform(u_glass_crack_, crack);
           enc()->setUniform(u_glass_axis_, crack_axis);
+          if (crack[3] > 0) {
+            if (!parallel_window_) ensure_glass_crack_texture();
+            set_texture(15, s_glass_crack_, bgfx::isValid(glass_crack_tex_) ? glass_crack_tex_ : white_tex_,
+                        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+          }
         }
         // Paint replaces the slot, so the body keeps the texture color.
         // Tex / TexSpecular (tyre is 0x04) replace colour 0 with white:

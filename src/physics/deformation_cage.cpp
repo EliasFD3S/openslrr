@@ -167,10 +167,16 @@ void DeformationCage::set_obstacles(std::vector<std::pair<Vec3, Vec3>> boxes) {
 }
 
 void DeformationCage::keep_out_of_obstacles() {
+  const auto inside = [](const Vec3& p, const Vec3& lo, const Vec3& hi) {
+    return p.x > lo.x && p.x < hi.x && p.y > lo.y && p.y < hi.y && p.z > lo.z && p.z < hi.z;
+  };
   for (const auto& [lo, hi] : obstacles_)
     for (auto& n : nodes_) {
       Vec3& p = n.position;
-      if (p.x <= lo.x || p.x >= hi.x || p.y <= lo.y || p.y >= hi.y || p.z <= lo.z || p.z >= hi.z) continue;
+      // A node whose rest place is already inside (the cage is a box round
+      // the whole body; the engine and the wheels sit within it) is not
+      // pushed: an obstacle only stops what the dent drives into it.
+      if (!inside(p, lo, hi) || inside(n.rest, lo, hi)) continue;
       // Out by the nearest face, the side the node came in from.
       const double out[6] = {p.x - lo.x, hi.x - p.x, p.y - lo.y, hi.y - p.y, p.z - lo.z, hi.z - p.z};
       int face = 0;

@@ -623,8 +623,14 @@ class LibBgfxBackend final : public IRenderBackend {
   float fog_eye_[3] = {};
   bool outdoor_lighting_ = false;
   bgfx::UniformHandle u_local_light_ = BGFX_INVALID_HANDLE;
-  // Cracked glass (#577): impact (world, amount) and the part's axis (seed).
-  bgfx::UniformHandle u_glass_crack_ = BGFX_INVALID_HANDLE, u_glass_axis_ = BGFX_INVALID_HANDLE;
+  // Cracked glass (#577): impact (world, amount) and the part's axis (seed),
+  // and the impact decal (parts/textures/glass_crack.png, with mips), made
+  // on the host thread the first time cracked glass is drawn.
+  bgfx::UniformHandle u_glass_crack_ = BGFX_INVALID_HANDLE, u_glass_axis_ = BGFX_INVALID_HANDLE,
+                      s_glass_crack_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle glass_crack_tex_ = BGFX_INVALID_HANDLE;
+  bool glass_crack_tried_ = false;
+  void ensure_glass_crack_texture();
   std::array<float, 4> local_light_{};
   void update_local_light();
   void update_scenery_lights();

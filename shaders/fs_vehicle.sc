@@ -9,6 +9,7 @@ SAMPLER2DSHADOW(s_staticShadow, 5);
 SAMPLER2DSHADOW(s_interiorSun, 6);
 SAMPLER2DSHADOW(s_fixtureShadow, 7);
 SAMPLER2D(s_sunAperture, 8);
+SAMPLER2D(s_glassCrack, 15);
 #include "scene_shadow.sh"
 #include "ambient_occlusion.sh"
 uniform vec4 u_dynamicReflection; // x: reflection mode, y: two-sided material
@@ -33,9 +34,99 @@ uniform vec4 u_glassAxis;  // the part's x axis (world), pattern seed
 
 float crackHash(float x) { return fract(sin(x * 127.1 + 11.7) * 43758.5453); }
 
-// Spider-web cracks round a glass impact (#577), in the glass plane: radial
-// cracks of random angle and length, broken rings between them, and a milky
-// crazed spot at the hit. x: crack line, y: crazing.
+vec2 crackHash2(vec2 cell, float seed)
+{
+    return fract(sin(vec2(dot(cell, vec2(127.1, 311.7)) + seed,
+                          dot(cell, vec2(269.5, 183.3)) + seed * 1.3)) * 43758.5453);
+}
+
+// Smooth 1D noise for the cracks' wander.
+float crackNoise(float x)
+{
+    float i = floor(x);
+    float f = fract(x);
+    return mix(crackHash(i), crackHash(i + 1.0), f * f * (3.0 - 2.0 * f)) * 2.0 - 1.0;
+}
+
+// One impact (laminated glass): one of the eight impacts of the crack atlas
+// (parts/textures/glass_crack.png, scripts/build_glass_crack_atlas.py)
+// projected in the glass plane round `centre`, `size` across its radius,
+// turned and mirrored by its seed so no two look alike.
+// x: crack, y: the white burst at its centre.
+vec2 crackStar(vec2 p, vec2 centre, float size, float seed, float pixel)
+{
+    vec2 q = p - centre;
+    if (dot(q, q) > size * size) return vec2(0.0, 0.0);
+    float turn = crackHash(seed * 1.91) * 6.2831853;
+    float c = cos(turn);
+    float s = sin(turn);
+    q = vec2(c * q.x - s * q.y, s * q.x + c * q.y);
+    if (crackHash(seed * 3.7) > 0.5) q.x = -q.x;
+    // A little stretch: impacts are rarely round.
+    q *= vec2(1.0, 0.8 + 0.4 * crackHash(seed * 5.3));
+    // One of the atlas's 4 x 2 impacts, picked by the seed.
+    float tile = floor(crackHash(seed * 7.7) * 7.999);
+    vec2 uv = saturate(q / (2.0 * size) + 0.5);
+    uv = (vec2(mod(tile, 4.0), floor(tile / 4.0)) + uv) / vec2(4.0, 2.0);
+    float mask = texture2D(s_glassCrack, uv).r;
+    float burst = 1.0 - smoothstep(0.0, 0.004 + size * 0.04, length(q));
+    return vec2(saturate(mask * 1.5), burst);
+}
+
+// A wandering crack from `a` to `b`, the long lines that join two stars.
+float crackJoin(vec2 p, vec2 a, vec2 b, float seed, float pixel)
+{
+    vec2 ab = b - a;
+    float len = length(ab);
+    if (len < 1e-4) return 0.0;
+    vec2 dir = ab / len;
+    float along = dot(p - a, dir);
+    if (along < 0.0 || along > len) return 0.0;
+    float side = dot(p - a, vec2(-dir.y, dir.x));
+    float bend = 0.05 * len * crackNoise(along / len * 4.0 + seed) + 0.003 * crackNoise(along * 45.0 + seed);
+    float across = abs(side - bend);
+    float width = pixel * 0.75 + 0.0004;
+    return 1.0 - smoothstep(width * 0.5, width, across);
+}
+
+// Distance to the nearest edge between fragments (a Voronoi edge), and
+// whether that edge is kept (tempered glass does not show every crack).
+vec2 fragmentEdge(vec2 p, float seed)
+{
+    vec2 base = floor(p);
+    vec2 nearest = vec2(0.0, 0.0);
+    vec2 nearestCell = vec2(0.0, 0.0);
+    float best = 8.0;
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            vec2 cell = base + vec2(float(i), float(j));
+            vec2 to = cell + crackHash2(cell, seed) - p;
+            float d = dot(to, to);
+            if (d < best) { best = d; nearest = to; nearestCell = cell; }
+        }
+    float edge = 8.0;
+    float keep = 1.0;
+    for (int jj = -2; jj <= 2; ++jj)
+        for (int ii = -2; ii <= 2; ++ii) {
+            vec2 cell = base + vec2(float(ii), float(jj));
+            vec2 to = cell + crackHash2(cell, seed) - p;
+            vec2 gap = to - nearest;
+            if (dot(gap, gap) > 1e-5) {
+                float e = dot(0.5 * (nearest + to), normalize(gap));
+                if (e < edge) {
+                    edge = e;
+                    keep = crackHash(dot(cell + nearestCell, vec2(3.7, 11.3)) + seed);
+                }
+            }
+        }
+    return vec2(edge, keep);
+}
+
+// Broken glass round an impact (#577), in the glass plane. A windscreen
+// (laminated, a negative seed) shows one to eight impacts of uneven size
+// with long wandering cracks; tempered glass (side windows, lenses) a mesh of small
+// fragments of uneven size, with a few long cracks through it. x: crack
+// line, y: crazing.
 vec2 glassCrack(vec3 worldPos, vec3 worldNormal)
 {
     float amount = min(u_glassCrack.w, 1.0);
@@ -46,38 +137,41 @@ vec2 glassCrack(vec3 worldPos, vec3 worldNormal)
     t = normalize(t);
     vec3 b = cross(worldNormal, t);
     vec2 p = vec2(dot(d, t), dot(d, b));
-    float r = length(p);
-    float reach = 0.15 + 0.85 * amount;
-    if (r > reach) return vec2(0.0, 0.0);
-    float seed = u_glassAxis.w;
-    float pixel = max(fwidth(r), 0.0004);
-    float turn = atan2(p.y, p.x) / 6.2831853 + 0.5;
-    const float sectors = 13.0;
-    float cell = floor(turn * sectors);
-    float crackLine = 0.0;
-    for (int k = -1; k <= 1; ++k) {
-        float c = cell + float(k);
-        float wrapped = mod(c + sectors, sectors);
-        float angle = (c + 0.15 + 0.7 * crackHash(wrapped + seed)) / sectors;
-        angle += 0.006 * sin(r * 41.0 + wrapped * 3.0) + 0.004 * sin(r * 113.0 + wrapped);
-        float reachK = reach * (0.3 + 0.7 * crackHash(wrapped * 3.1 + seed * 1.7));
-        float across = abs(fract(turn - angle + 0.5) - 0.5) * 6.2831853 * r;
-        float width = pixel * 0.9 + 0.0012 * (1.0 - r / reachK);
-        crackLine = max(crackLine, (1.0 - smoothstep(width * 0.5, width, across)) * step(r, reachK));
+    float pixel = max(fwidth(length(p)), 0.0003);
+    float seed = abs(u_glassAxis.w);
+    if (u_glassAxis.w < 0.0) {
+        // Two to four impacts of uneven size scattered over the pane, each
+        // with long wandering cracks running off in random directions and
+        // crossing; the first hit is the largest.
+        float base = 0.2 + 0.35 * amount;
+        float count = 1.0 + floor(amount * 7.0);
+        vec2 result = vec2(0.0, 0.0);
+        for (int k = 0; k < 8; ++k) {
+            float fk = float(k);
+            if (fk >= count) break;
+            vec2 centre = k == 0 ? vec2(0.0, 0.0)
+                                 : (crackHash2(vec2(seed, fk), seed) - 0.5) * vec2(1.6, 0.7);
+            float size = base * (k == 0 ? 1.0 : 0.3 + 0.6 * crackHash(seed + fk * 5.1));
+            result = max(result, crackStar(p, centre, size, seed + fk * 17.0, pixel));
+            float heading = crackHash(seed + fk * 3.3) * 6.2831853;
+            float run = base * (0.8 + 1.6 * crackHash(seed + fk * 7.9));
+            vec2 end = centre + vec2(cos(heading), sin(heading) * 0.6) * run;
+            result.x = max(result.x, crackJoin(p, centre, end, seed + fk * 11.0, pixel) * 0.7);
+        }
+        return vec2(result.x, result.y * amount);
     }
-    // Rings, broken between the radial cracks, closer near the hit.
-    float wobble = r * (1.0 + 0.12 * sin(turn * 6.2831853 * 3.0 + seed));
-    float spacing = 0.035 + 0.04 * wobble;
-    float ring = wobble / spacing;
-    float ringIndex = floor(ring);
-    float gap = min(fract(ring), 1.0 - fract(ring)) * spacing;
-    float sector = mod(cell + sectors, sectors);
-    float kept = step(0.5, crackHash(ringIndex * 7.3 + sector * 1.7 + seed)) *
-                 step(ringIndex, 1.0 + amount * 6.0);
-    crackLine = max(crackLine, kept * (1.0 - smoothstep(pixel * 0.6, pixel * 1.4, gap)) * step(r, reach * 0.75));
-    crackLine *= 1.0 - 0.6 * smoothstep(reach * 0.6, reach, r);
-    float craze = (1.0 - smoothstep(0.0, 0.025 + 0.07 * amount, r)) * amount;
-    return vec2(crackLine, craze);
+    float r = length(p);
+    float reach = 0.12 + 0.9 * amount;
+    if (r > reach) return vec2(0.0, 0.0);
+    // Fragments from about 0.8 to 3 cm, uneven, smallest near the hit.
+    float size = (0.008 + 0.022 * saturate(r / reach)) * (0.75 + 0.5 * crackHash(floor(r * 40.0) + seed));
+    float zone = reach * (0.3 + 0.45 * amount) * (0.8 + 0.4 * crackNoise(atan2(p.y, p.x) * 3.0 + seed));
+    vec2 edge = fragmentEdge(p / size, seed);
+    float shown = step(0.25 + 0.5 * saturate(r / zone), edge.y);
+    float fragments = shown * (1.0 - smoothstep(pixel * 0.4, pixel * 1.2, edge.x * size)) *
+                      (1.0 - smoothstep(zone * 0.6, zone, r));
+    vec2 star = crackStar(p, vec2(0.0, 0.0), reach, seed, pixel);
+    return vec2(max(fragments, star.x * 0.8), star.y * amount);
 }
 uniform vec4 u_sunDir; // toward directional light; w>0 present, w=-1 positional interior
 vec2 channelUv(float channel, vec2 uv0, vec2 uv1, vec2 uv2)
@@ -222,7 +316,7 @@ void main()
         if (u_glassCrack.w > 0.0) {
             vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
             float white = max(crack.x, crack.y * 0.6);
-            vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunVisibility + 0.2;
+            vec3 shard = max(illum, vec3(0.45, 0.45, 0.45)) + u_vehicleSpec.rgb * spec * sunVisibility + 0.3;
             vec3 color = lit*alpha + shine;
             float cover = max(alpha, white * 0.9);
             gl_FragColor = vec4(mix(color, shard * cover, white), cover);
@@ -258,7 +352,7 @@ void main()
         vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
         if (u_glassCrack.w > 1.5) color *= 0.22;
         vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunVisibility + 0.2;
-        color = mix(color, shard, max(crack.x * 0.75, crack.y * 0.5));
+        color = mix(color, shard, max(crack.x * 0.55, crack.y * 0.5));
     }
     gl_FragColor = vec4(color, base.a*u_vehicleDiffuse.a);
 }

@@ -4715,28 +4715,72 @@ floor only stops what the crush drives into it.
 Windows and lights no longer fall off like a panel:
 
 - Each hit near the glass takes condition by its speed past 2 m/s (a light
-  is gone past about 6 m/s, a window past 8; hits add up). A windscreen is
-  laminated: it crazes but never falls out.
+  is gone past about 6 m/s, a window past 8; hits add up).
+- A pane also breaks when the body round it is bent out of shape: the
+  chassis cage's displacement spread across the pane's corners (its own
+  move taken out), from 1.5 cm, 9 cm being all of it; the crack starts at
+  the most bent corner.
+- The cabin's glass breaks when the cabin takes what the crash path leaves
+  (the pillars and the roof buckle): from 15 kJ, 215 kJ being all of it, the
+  windscreen fully, the other windows 60 %. Head on at 85 km/h the Duhens'
+  windscreens are half to fully cracked, fully at 120.
+- The windscreen (`glass_laminated`: "windshield", not `R_` or "rear") is
+  laminated: it crazes but never falls out. The rear window and the side
+  windows are tempered.
 - The first hit sets the crack's centre (`Record::glass_impact`) and a seed;
   `show_glass` hands it to the render nodes (`GameRefState::glass_crack`, in
-  the uploaded mesh's space, and `glass_seed`).
-- `fs_vehicle.sc` (`glassCrack`) draws a spider web in the glass plane round
-  that point: radial cracks of random angle and length, broken rings between
-  them, a milky crazed spot at the hit, growing with the crack amount. It
-  applies to glass (0x33) and lens (ColorMixTex) groups; a light whose lens
-  is an opaque texture (no glass group, `glass_opaque`) cracks on its opaque
-  groups.
-- Once the condition is gone the glass shatters: glass groups are discarded
-  (a light keeps its housing, a window its frame), an opaque lens goes dark,
-  and the lamp goes out (`part_lamp_power`). `throw_glass` sheds 25 to 160
-  shards over the pane from the new glass cloud (particles.rpk 0x3B
-  glass_shards atlas, 0x3C glass.cfg; `scripts/build_debris_atlases.py`),
-  red from tail lights, amber from indicators. A crack sheds a few.
-- `SLRR_GLASS_TEST=<amount>` (0 to 1 cracked, 2 shattered) cracks the
-  bench car's windows and lights at the crash bench's launch.
+  the uploaded mesh's space, and `glass_seed`, negative for laminated
+  glass).
 
-No mesh change was needed: the pattern comes from the fragment's world
-position, not from the glass UVs or normals.
+Drawing (`fs_vehicle.sc`, `glassCrack`), in the glass plane round the
+impact, from the fragment's world position: no glass UV or normal is used,
+so no car mesh needed changing.
+
+- Laminated glass: one to eight impacts as the damage grows, of uneven size,
+  scattered over the pane, each one of the eight impacts of the crack atlas
+  turned, mirrored and stretched by its seed, plus a long wandering crack
+  from each.
+- Tempered glass: a mesh of small fragments of uneven size (0.8 to 3 cm, a
+  Voronoi pattern with some edges hidden) round an atlas impact.
+- The atlas (`parts/textures/glass_crack.png`,
+  `scripts/build_glass_crack_atlas.py`) is procedural: 4 x 2 tiles of 512
+  px, each a chipped core and 25 to 45 straight radial cracks with sudden
+  kinks and branches, and a few broken arcs near the centre. The renderer
+  uploads it as an 8-bit mask whose mips keep mostly the brightest texel,
+  so a one-pixel crack does not vanish at a distance (stage 15,
+  `s_glassCrack`; `render_set_glass_crack_texture`). A CC0 texture
+  (TextureCan Imperfection 0001) was tried first; its mask is chips and
+  blobs, not cracks, and it is not used.
+- It applies to glass (0x33) and lens (ColorMixTex) groups; a light whose
+  lens is an opaque texture (no glass group, `glass_opaque`) cracks on its
+  opaque groups.
+
+Once the condition is gone tempered glass shatters: glass groups are
+discarded (a light keeps its housing, a window its frame), an opaque lens
+goes dark, and the lamp goes out (`part_lamp_power`). `throw_glass` sheds 60
+to 400 small shards (0.8 to 3 cm) over the pane from the glass cloud
+(particles.rpk 0x3B glass_shards atlas, 0x3C glass.cfg;
+`scripts/build_debris_atlases.py`), red from tail lights, amber from
+indicators. A crack sheds a few.
+
+`SLRR_GLASS_TEST=<amount>` (0 to 1 cracked, 2 shattered) cracks the bench
+car's windows and lights at the crash bench's launch. `SLRR_CRASH_LOG=2`
+prints each pane's frame spread.
+
+### Wheels stop the dent; the engine leaves only in the hardest hits
+
+Elias's test (120 km/h, a hatchback): the front arch crushed into the wheel,
+the body showing inside the rim. The wheels, where they are now (a bent one
+has moved) and 3 cm larger, are now obstacles of the chassis cage and of
+every panel cage, like the engine. A node whose rest place is already
+inside an obstacle is no longer pushed out (the cage is a box round the
+whole body, and the engine and the wheels sit inside it): an obstacle only
+stops what the dent drives into it.
+
+The path hands the engine all the energy left when the dent reaches it, and
+the cabin takes it too, so the engine mounts now feel half of it: the
+engine stayed in at 85 km/h into the wall and head on (it used to leave the
+car), and leaves one of the two cars head on at 120 km/h.
 
 ### Crash damage is saved
 
