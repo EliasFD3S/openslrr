@@ -4526,3 +4526,27 @@ per 1/240 s), stable, mounts held. The game does not use it yet: the
 existing `DeformationCage` (XPBD, adapted earlier from SLRR_rev's panel)
 still drives the dents. Wiring it in comes with the crash bench (#570) and
 the suspension bending.
+
+## Crash bench: two cars into each other (#570)
+
+`--bench-crash` (src/boot/boot.cpp, docs/platform/build-and-run.md) sets up
+a two-car crash at known speeds for the damage model work. At the drive's
+first frame it spawns the other car (`vehicle_spawn_stock`), parents it to
+the track's map and places it relative to the player's car (heading from the
+car's local -Z), with `setMatrix`'s tyre-contact convention: the track's
+`posStart` height, then `part_park_chassis` lifts it onto its wheels. Half a
+second later both are launched with `part_launch` (sets the body velocity
+and releases it without placing it again; `part_apply_state`, the
+`setState` path, places it again and dropped the cars 0.8 m).
+
+A driverless car with no engine drive was parked: its tyres held it, so the
+oncoming car braked from 50 to 6 km/h before the hit. `part_set_free_rolling`
+(DriveConfig::free_rolling) lets the bench's car roll; other parked cars are
+unchanged.
+
+Results (Duhen against Duhen, Flat Test, 50 km/h each): head-on, both at
+46 km/h at the hit, down to 3-7 km/h, two and one parts off (hoods open,
+bumpers off, sparks); offset (0.9 m), a corner hit that turns the other car;
+T-bone, the hit car spins away at 18 km/h, a door opens; rear, the parked
+car is pushed to 23 km/h. These are the reference runs for the suspension
+bending and impulse-driven crush that follow.

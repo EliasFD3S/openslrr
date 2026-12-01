@@ -378,6 +378,8 @@ struct Record {
   // start releases the body. Until then a chassis only settles onto a floor.
   // The catalog preview has none, so integrating gravity walks it out of frame.
   bool physics_released = false;
+  // Rolls without a driver (#570, part_set_free_rolling).
+  bool free_rolling = false;
   // Game clock (game_seconds) of the last coolant catch-up (#553); -1 before
   // the first one.
   double coolant_clock = -1;
@@ -3993,6 +3995,20 @@ bool script_pos(void *key, float *x, float *y, float *z) {
 }
 } // namespace
 void part_park_chassis(Object *car, bool shift) { park_chassis(car, shift); }
+bool part_launch(Object *car, const float *velocity) {
+  auto *rec = record(as_part(car));
+  if (!rec || !rec->physics_ready) return false;
+  rec->dynamics.body.velocity = {velocity[0], velocity[1], velocity[2]};
+  rec->physics_suspended = false;
+  rec->physics_released = true;
+  return true;
+}
+void part_set_free_rolling(Object *car, bool rolling) {
+  if (auto *rec = record(as_part(car))) {
+    rec->free_rolling = rolling;
+    rec->dynamics.drive.free_rolling = rolling;
+  }
+}
 void part_apply_state(Object *object, const float* velocity, const float* angular) {
   Object* chassis = as_part(object);
   auto* rec = record(chassis);
@@ -4252,6 +4268,7 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   rec.nitro_requested = false;
   clamp_nitro(chassis, rec);
   drive.native_traffic = false;
+  drive.free_rolling = rec.free_rolling;
   RaceDriveInput ai;
   const auto forward = rec.dynamics.body.orientation.rotate({0,0,-1});
   const auto position = rec.dynamics.body.position;

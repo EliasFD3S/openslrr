@@ -175,6 +175,10 @@ int main(int argc, char** argv) {
       continue;
     }
     if(std::strcmp(a,"--bench-realtime")==0){opt.bench_realtime=true;continue;}
+    if(std::strcmp(a,"--bench-crash")==0&&i+1<argc){opt.bench_crash=argv[++i];continue;}
+    if(std::strcmp(a,"--crash-kph")==0&&i+1<argc){opt.bench_crash_kph=static_cast<float>(std::atof(argv[++i]));continue;}
+    if(std::strcmp(a,"--crash-car")==0&&i+1<argc){opt.bench_crash_car=argv[++i];continue;}
+    if(std::strcmp(a,"--bench-shot-every")==0&&i+1<argc){opt.bench_shot_every=static_cast<float>(std::max(0.05,std::atof(argv[++i])));continue;}
     if (std::strcmp(a, "--physics-trace") == 0 && i + 1 < argc) {
       opt.physics_trace = argv[++i];
       continue;
