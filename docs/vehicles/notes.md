@@ -4550,3 +4550,49 @@ bumpers off, sparks); offset (0.9 m), a corner hit that turns the other car;
 T-bone, the hit car spins away at 18 km/h, a door opens; rear, the parked
 car is pushed to 23 km/h. These are the reference runs for the suspension
 bending and impulse-driven crush that follow.
+
+## Bent suspensions follow the dented body (#574)
+
+Problem (Elias): in a hit the body deformed but the suspension did not follow
+it; a crushed rear rose in the air on wheels that stayed on the ground, the
+springs, arms and discs drawn where they were, as if the suspension were
+apart from the shell during the impact.
+
+Cause: the chassis cage (`DeformationCage`) moved the body's render and
+collision meshes and the body parts, but nothing moved the wheel
+hardpoints: the physics hub, the spring's body point and the running gear
+drawn from `state_pose` stayed at their CFG places. Only the mount condition
+(wheel loss) read the cage.
+
+Fix:
+- `WheelConfig::bend_offset`, `bend_toe` and `bend_camber`, applied at the
+  end of `wheel_pose` (hub and arm origin moved, the hub turned about the
+  same axes as the camber and toe curves) and to the spring's body point in
+  `solve_linked` and the rigid path. The tyre contact, the spring and the
+  drawn hub, disc, arm and strut (`pose_wheels`) all follow.
+- `update_wheel_bend` (part_runtime.cpp), after every chassis cage step
+  (`advance_deformation`), not only once it settles: the cage's displacement
+  at the wheel centre moves the corner (at most 25 cm); the sideways
+  difference 20 cm ahead of and behind the hub gives its toe (at most 0.15
+  rad), 15 cm above and below its camber (0.2 rad). Each is measured from
+  the displacement when the wheel was fitted (`wheel_bend_base`).
+- A direct hit on a wheel (`damage_wheel_mounts`): past 4 kJ at the wheel
+  (0.5 m fall-off), each kJ pushes the hub 1 cm along the hit (at most 8 cm),
+  turns it toe-out when its front is pushed in, toe-in for its back, and its
+  top in (`wheel_bend_hit`).
+- A failing mount (below 10 % strength) leans the wheel in by up to 0.4 rad,
+  as SLRR_rev suspension-3d.ts deform (77b0fb6).
+- Refitting a wheel takes the current dent as its new baseline; repair
+  straightens everything. `SLRR_BEND_LOG` prints each corner's bend.
+
+Validation (crash bench #570, Duhen, Flat Test, `SLRR_BEND_LOG`): head-on at
+60 km/h the front-left wheel goes back 5 cm; T-bone at 60 km/h the hit rear
+wheel takes 0.7 degrees of toe; head-on at 100 km/h the rear corners rise
+5 cm with 1.2 degrees of toe and 0.4 of camber. The values are small because
+the current cage is coarse (5 x 2 x 7) and dents little round the wheels:
+step 3 replaces it with SLRR_rev's finer per-panel cages and impulse-driven
+crush (RorSoftBody, #571).
+
+Not fixed: the bend is not saved yet (step 4). Pre-existing, seen on the
+bench: head-on at 100 km/h the car-to-car contact throws one car up on its
+nose, with or without the bend.

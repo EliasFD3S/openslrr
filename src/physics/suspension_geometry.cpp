@@ -336,6 +336,28 @@ CornerFrames state_pose(const WheelConfig& wheel, const WheelState& state, doubl
   return pose;
 }
 
+namespace {
+// Crash damage (#574): the corner's mounts moved and twisted with the dented
+// body, about the hub (the same axes as the camber and toe curves).
+void apply_bend(const WheelConfig& wheel, CornerFrames& frames) {
+  if (wheel.bend_offset.finite()) {
+    frames.hub_origin += wheel.bend_offset;
+    frames.arm_origin += wheel.bend_offset;
+  }
+  const double side = outboard_side(wheel);
+  if (std::isfinite(wheel.bend_camber) && wheel.bend_camber != 0) {
+    const double angle = std::clamp(wheel.bend_camber, -.5, .5) * side;
+    const Quaternion roll{0, 0, std::sin(angle * .5), std::cos(angle * .5)};
+    frames.hub_rotation = (roll * frames.hub_rotation).normalized();
+  }
+  if (std::isfinite(wheel.bend_toe) && wheel.bend_toe != 0) {
+    const double angle = -std::clamp(wheel.bend_toe, -.5, .5) * side;
+    const Quaternion yaw{0, std::sin(angle * .5), 0, std::cos(angle * .5)};
+    frames.hub_rotation = (yaw * frames.hub_rotation).normalized();
+  }
+}
+}  // namespace
+
 CornerFrames wheel_pose(const WheelConfig& wheel, double length, bool* fitted, double steer) {
   const double travel = length - wheel.anchor_length();
   const Vec3 ray = wheel.center + wheel.down.normalized() * travel;
@@ -351,8 +373,11 @@ CornerFrames wheel_pose(const WheelConfig& wheel, double length, bool* fitted, d
       const Vec3 ground = kingpin_ground(wheel, frames);
       frames.hub_origin = ground + kingpin_turn(frames, steer).rotate(frames.hub_origin - ground);
     }
+    apply_bend(wheel, frames);
     return frames;
   }
-  return {ray, ray, {}, wheel.hub_alignment};
+  frames = {ray, ray, {}, wheel.hub_alignment};
+  apply_bend(wheel, frames);
+  return frames;
 }
 } // namespace slrr::physics
