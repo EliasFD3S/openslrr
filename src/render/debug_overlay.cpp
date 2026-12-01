@@ -402,6 +402,12 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::SameLine();
   ImGui::Checkbox("Tonemap (ACES)", &o.tonemap);
   ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
+  ImGui::Checkbox("Bloom", &o.bloom);
+  ImGui::SliderFloat("Bloom threshold", &o.bloom_threshold, 0.f, 4.f, "%.2f");
+  ImGui::SliderFloat("Bloom knee", &o.bloom_knee, 0.f, 2.f, "%.2f");
+  ImGui::SliderFloat("Bloom strength", &o.bloom_strength, 0.f, 1.f, "%.3f");
+  ImGui::SliderFloat("Bloom radius", &o.bloom_radius, .5f, 3.f, "%.2f");
+  ImGui::SliderFloat("Emissive gain (HDR)", &o.emissive_gain, 1.f, 16.f, "%.1f");
   for (int i = 0; i < 4; ++i) {
     char label[48];
     std::snprintf(label, sizeof(label), "Sun cascade %d", i);
@@ -515,6 +521,9 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   ImGui::SliderInt("AO radius (cm)",&enhanced.ao_radius,25,300);
   ImGui::Combo("Shadow quality",&enhanced.shadow_quality,"Low\0Medium\0High\0");
   ImGui::Combo("Shadow smoothing",&enhanced.shadow_smoothing,"Sharp\0Soft\0Very soft\0");
+  ImGui::Checkbox("Bloom", &enhanced.bloom);
+  ImGui::SameLine();
+  ImGui::SliderInt("Bloom intensity (%)", &enhanced.bloom_intensity, 0, 200);
   ImGui::Checkbox("Dynamic reflections", &enhanced.dynamic_reflections);
   ImGui::Text("Reflection capture: %s", reflection_status);
   ImGui::Checkbox("Volumetric clouds", &enhanced.volumetric_clouds);

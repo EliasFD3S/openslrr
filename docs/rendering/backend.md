@@ -263,3 +263,49 @@ re-implemented here rather than merged; that fork has no bloom.
   `render_programs_gpu` pass (they do not go through `flush`); a Tsukuba
   noon bench capture with and without the target differs only at those edge
   pixels. Next steps: bloom on this target, then linear lighting and ACES.
+
+## Bloom (#599)
+
+On the HDR scene target (#598); none in the LootDelivery/OpenSLR fork, so
+written here.
+
+- `shaders/fs_bloom.sc`, three passes through `vs_ao`: 0 prefilter + first
+  downsample (quadratic soft knee on the brightest channel, Karis-weighted
+  2x2 groups so one overbright texel cannot flicker), 1 13-tap downsample
+  (Jimenez, SIGGRAPH 2014), 2 3x3 tent upsample added onto the next larger
+  level (`BGFX_STATE_BLEND_ADD`).
+- `src/render/bgfx_lib_backend.cpp:update_bloom`, called by `present_scene`:
+  a chain of up to `kBloomLevels` (7) RGBA16F levels, level i the scene size
+  >> (i + 1), stopping near 8 texels; views `kBloomFirst` (160) onwards, 13
+  at most, inserted after every scene view and before `kPresentView` in both
+  view orders (`apply_base_view_order`, `draw_previews`). `fs_present.sc`
+  adds level 0 times the intensity before exposure and tonemap.
+- What blooms: before linear lighting the scenery reaches about 0.8. The
+  default threshold is 1.3 (Elias's pick in game) with a knee of 0.1; the
+  captures below used 1 (glow from 0.9). A knee of 0.5
+  veiled the sunlit road (mean +7.9 levels on a Tsukuba noon capture, now
+  +0.7). Lit lamp glass goes to `kLampEmissiveGain` (4) in the HDR target
+  (`u_lightmap.x` in `fs_vehicle.sc`); the present pass still clamps it to 1
+  without a tonemap, so only the bloom sees it, but a translucent lit lens
+  now blends from a brighter value. The sun disc was already 4x.
+- Options: host option 39 `bloom` (on) and 40 `bloom_intensity` (100 %),
+  both also under debug Options (saved); debug Passes: Bloom, threshold,
+  knee, strength (0.12 at 100 %), radius. The menu entry is in `OsdxOptions`
+  (GRAPHICS, WORLD: BLOOM; command `CMD_BLOOM` 1601), with SHADOW RESOLUTION
+  (host option 38, `CMD_SHADOW_RES` 1600) under LIGHTING AND SHADOWS: both
+  call `OptionsDialog.setRendererOption` themselves, since OptionsDialog is
+  no longer edited (Elias will remove it and rename OsdxOptions).
+- Validation: Release build; `scene_shadow_gpu` (29) and
+  `render_programs_gpu` pass; OsdxOptions recompiled after HEAD's sources
+  rebuilt the shipped OsdxOptions and OptionsDialog byte for byte. Noon and 21:00 Tsukuba captures
+  with and without bloom: no veil by day; the night view has no lit lamp, so
+  night glow is not validated by capture. Not done: lens dirt, bloom in
+  previews.
+- Map emitters: night facades (`u_alphaTest.y` 2) and self-lit fixtures
+  (now 1.25, still in the unlit class) multiply by `u_emissive.x` in
+  `fs_mesh.sc`, set right before each of their draws in `draw_instance` and
+  the instanced prop path; other draws never read it, so its stale value
+  elsewhere is harmless. The gain is `render_debug().emissive_gain` (4, debug
+  "Emissive gain (HDR)", shared with lit lamp glass) with the scene target,
+  1 without. Without a tonemap a mid-tone sign colour above 1 clamps paler;
+  the tonemap of step 3 is meant to bring it back.

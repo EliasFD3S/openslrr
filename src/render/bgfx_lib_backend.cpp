@@ -83,6 +83,8 @@
 #include "glsl/fs_ao.sc.bin.h"
 #include "dxbc/fs_present.sc.bin.h"
 #include "glsl/fs_present.sc.bin.h"
+#include "dxbc/fs_bloom.sc.bin.h"
+#include "glsl/fs_bloom.sc.bin.h"
 #include "glsl/fs_static_shadow.sc.bin.h"
 #include "dxbc/vs_particle.sc.bin.h"
 #include "glsl/vs_particle.sc.bin.h"
@@ -118,6 +120,8 @@ static const bgfx::EmbeddedShader k_ao[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_ao), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_present[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_present), BGFX_EMBEDDED_SHADER_END()};
+static const bgfx::EmbeddedShader k_bloom[] = {
+    BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_bloom), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_vehicle[] = {
     BGFX_EMBEDDED_SHADER(vs_vehicle), BGFX_EMBEDDED_SHADER(fs_vehicle),
     BGFX_EMBEDDED_SHADER_END()};
@@ -212,6 +216,11 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     present_program_=create_owned_program(bgfx::createEmbeddedShader(k_present,rt,"vs_ao"),bgfx::createEmbeddedShader(k_present,rt,"fs_present"));
     s_scene_color_=bgfx::createUniform("s_sceneColor",bgfx::UniformType::Sampler);
     u_present_params_=bgfx::createUniform("u_presentParams",bgfx::UniformType::Vec4);
+    s_bloom_=bgfx::createUniform("s_bloom",bgfx::UniformType::Sampler);
+    bloom_program_=create_owned_program(bgfx::createEmbeddedShader(k_bloom,rt,"vs_ao"),bgfx::createEmbeddedShader(k_bloom,rt,"fs_bloom"));
+    s_bloom_input_=bgfx::createUniform("s_bloomInput",bgfx::UniformType::Sampler);
+    u_bloom_params_=bgfx::createUniform("u_bloomParams",bgfx::UniformType::Vec4);
+    u_bloom_texel_=bgfx::createUniform("u_bloomTexel",bgfx::UniformType::Vec4);
     ao_skin_depth_program_=create_owned_program(bgfx::createEmbeddedShader(k_skin,rt,"vs_skin"),bgfx::createEmbeddedShader(k_fs,rt,"fs_static_shadow"));
     s_ao_depth_=bgfx::createUniform("s_aoDepth",bgfx::UniformType::Sampler);
     s_ao_input_=bgfx::createUniform("s_aoInput",bgfx::UniformType::Sampler);
@@ -325,7 +334,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     // behind these programs then switch themselves off silently.
     const std::pair<const char*, bgfx::ProgramHandle> programs[] = {
         {"mesh", program_}, {"osd_text", text_program_}, {"skin", skin_program_},
-        {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},
+        {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"inst_shadow", inst_shadow_program_}, {"vehicle", vehicle_program_},
         {"particle", particle_program_}};
@@ -356,6 +365,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     s_lightmap_ = bgfx::createUniform("s_lightmap", bgfx::UniformType::Sampler);
     s_mesh_mix_ = bgfx::createUniform("s_meshMix", bgfx::UniformType::Sampler);
     u_alpha_test_ = bgfx::createUniform("u_alphaTest", bgfx::UniformType::Vec4);
+    u_emissive_ = bgfx::createUniform("u_emissive", bgfx::UniformType::Vec4);
     u_color_ = bgfx::createUniform("u_color", bgfx::UniformType::Vec4);
     u_lightmap_ = bgfx::createUniform("u_lightmap", bgfx::UniformType::Vec4);
     u_lightmap_uv_ = bgfx::createUniform("u_lightmapUv", bgfx::UniformType::Vec4);
@@ -446,6 +456,8 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     if (bgfx::isValid(u_alpha_test_)) {
       bgfx::destroy(u_alpha_test_);
       u_alpha_test_ = BGFX_INVALID_HANDLE;
+      if (bgfx::isValid(u_emissive_)) bgfx::destroy(u_emissive_);
+      u_emissive_ = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(u_color_)) {
       bgfx::destroy(u_color_);
@@ -495,10 +507,11 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     car_depth_active_ = false;
     destroy_ao_targets();
     destroy_scene_target();
-    for(auto* program:{&ao_program_,&ao_skin_depth_program_,&present_program_}) {
+    destroy_bloom();
+    for(auto* program:{&ao_program_,&ao_skin_depth_program_,&present_program_,&bloom_program_}) {
       if(bgfx::isValid(*program)) bgfx::destroy(*program);*program=BGFX_INVALID_HANDLE;
     }
-    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_}) {
+    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
       if(bgfx::isValid(*uniform)) bgfx::destroy(*uniform);*uniform=BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(static_shadow_program_)) bgfx::destroy(static_shadow_program_);
@@ -1691,6 +1704,7 @@ bool LibBgfxBackend::ensure_scene_target(uint16_t width, uint16_t height, uint64
 }
 
 void LibBgfxBackend::destroy_scene_target() {
+  destroy_bloom();
   if (bgfx::isValid(scene_fb_)) bgfx::destroy(scene_fb_);
   scene_fb_ = BGFX_INVALID_HANDLE;
   scene_color_ = BGFX_INVALID_HANDLE;
@@ -1721,15 +1735,109 @@ void LibBgfxBackend::present_scene() {
   vertices[1] = {3, -1, 0, 0, 0, 1, 2, v0};
   vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
   const auto& overrides = render_debug();
+  const bool bloom = update_bloom();
+  const float intensity = bloom ? std::max(overrides.bloom_strength, 0.f) *
+      std::clamp(host_enhanced_graphics().bloom_intensity, 0, 200) * .01f : 0.f;
   const float params[4] = {std::clamp(overrides.exposure, .01f, 16.f), overrides.tonemap ? 1.f : 0.f,
-                           0.f, 0.f};
+                           intensity, 0.f};
   enc()->setUniform(u_present_params_, params);
   enc()->setTexture(0, s_scene_color_, scene_color_,
                    BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT |
                        BGFX_SAMPLER_MAG_POINT);
+  enc()->setTexture(1, s_bloom_, bloom ? bloom_tex_[0] : scene_color_,
+                   BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
   enc()->setVertexBuffer(0, &vb);
   enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
   submit_counted(kPresentView, present_program_);
+}
+
+float LibBgfxBackend::emissive_gain() const {
+  return scene_rt_frame_ ? std::clamp(render_debug().emissive_gain, 1.f, 16.f) : 1.f;
+}
+
+void LibBgfxBackend::destroy_bloom() {
+  for (uint16_t i = 0; i < bloom_levels_; ++i)
+    if (bgfx::isValid(bloom_fb_[i])) bgfx::destroy(bloom_fb_[i]);
+  bloom_levels_ = 0;
+  bloom_w_ = bloom_h_ = 0;
+}
+
+bool LibBgfxBackend::update_bloom() {
+  const auto& overrides = render_debug();
+  const auto& options = host_enhanced_graphics();
+  if (!overrides.bloom || !options.bloom || options.bloom_intensity <= 0 ||
+      !(overrides.bloom_strength > 0.f) || !bgfx::isValid(bloom_program_) ||
+      !bgfx::isValid(scene_color_)) {
+    destroy_bloom();
+    return false;
+  }
+  // The chain: level i is the scene size >> (i + 1), down to about 8 texels.
+  if (bloom_w_ != scene_w_ || bloom_h_ != scene_h_ || !bloom_levels_) {
+    destroy_bloom();
+    uint16_t levels = 0;
+    for (uint16_t i = 0; i < kBloomLevels; ++i) {
+      const uint16_t w = uint16_t(std::max(1, scene_w_ >> (i + 1)));
+      const uint16_t h = uint16_t(std::max(1, scene_h_ >> (i + 1)));
+      if (i > 1 && std::min(w, h) < 8) break;
+      const auto texture = bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::RGBA16F,
+          BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+      if (!bgfx::isValid(texture)) break;
+      const auto fb = bgfx::createFrameBuffer(1, &texture, true);
+      if (!bgfx::isValid(fb)) {
+        bgfx::destroy(texture);
+        break;
+      }
+      bloom_fb_[i] = fb;
+      bloom_tex_[i] = texture;
+      bloom_size_[i] = {w, h};
+      levels = uint16_t(i + 1);
+    }
+    bloom_levels_ = levels;
+    bloom_w_ = scene_w_;
+    bloom_h_ = scene_h_;
+  }
+  if (bloom_levels_ < 2) return false;
+  constexpr uint32_t linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+  const auto pass = [&](uint16_t view, uint16_t target, bgfx::TextureHandle source,
+                        uint16_t source_w, uint16_t source_h, float kind, bool add) {
+    if (bgfx::getAvailTransientVertexBuffer(3, layout_) < 3) return false;
+    const auto& size = bloom_size_[target];
+    bgfx::setViewFrameBuffer(view, bloom_fb_[target]);
+    bgfx::setViewRect(view, 0, 0, size[0], size[1]);
+    bgfx::setViewClear(view, BGFX_CLEAR_NONE);
+    bgfx::setViewTransform(view, nullptr, nullptr);
+    bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
+    bgfx::TransientVertexBuffer vb;
+    bgfx::allocTransientVertexBuffer(&vb, 3, layout_);
+    auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
+    const bool bottom_left = bgfx::getCaps()->originBottomLeft;
+    const float v0 = bottom_left ? 0.f : 1.f, v1 = bottom_left ? 2.f : -1.f;
+    vertices[0] = {-1, -1, 0, 0, 0, 1, 0, v0};
+    vertices[1] = {3, -1, 0, 0, 0, 1, 2, v0};
+    vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
+    const float params[4] = {kind, std::max(overrides.bloom_threshold, 0.f),
+                             std::max(overrides.bloom_knee, 0.f),
+                             std::clamp(overrides.bloom_radius, .25f, 4.f)};
+    const float texel[4] = {1.f / float(source_w), 1.f / float(source_h), 0.f, 0.f};
+    enc()->setUniform(u_bloom_params_, params);
+    enc()->setUniform(u_bloom_texel_, texel);
+    enc()->setTexture(0, s_bloom_input_, source, linear);
+    enc()->setVertexBuffer(0, &vb);
+    enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
+                    (add ? BGFX_STATE_BLEND_ADD : 0));
+    submit_counted(view, bloom_program_);
+    return true;
+  };
+  // Downsamples: scene -> 0 (prefilter), i-1 -> i. Upsamples: i -> i-1, added.
+  uint16_t view = kBloomFirst;
+  if (!pass(view++, 0, scene_color_, scene_w_, scene_h_, 0.f, false)) return false;
+  for (uint16_t i = 1; i < bloom_levels_; ++i)
+    if (!pass(view++, i, bloom_tex_[i - 1], bloom_size_[i - 1][0], bloom_size_[i - 1][1], 1.f, false))
+      return false;
+  for (uint16_t i = uint16_t(bloom_levels_ - 1); i > 0; --i)
+    if (!pass(view++, uint16_t(i - 1), bloom_tex_[i], bloom_size_[i][0], bloom_size_[i][1], 2.f, true))
+      return false;
+  return true;
 }
 
 void LibBgfxBackend::destroy_reflections() {
@@ -2242,7 +2350,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::apply_base_view_order()
 {
     // Reset each frame: closing the map must restore normal world/OSD order.
-    std::array<uint16_t, 151 + kWorldOpaqueViews> base_order{};
+    std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews> base_order{};
     size_t base_slot = 0;
     for (uint16_t i = 0; i < 64; ++i) {
       if (i == kWorldView) {
@@ -2257,6 +2365,8 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     }
     if (!point_shadow_active_)
       base_order[base_slot++] = 64;
+    // Bloom (#599) reads the finished scene target, before kPresentView (69).
+    for (uint16_t b = 0; b < kBloomViews; ++b) base_order[base_slot++] = uint16_t(kBloomFirst + b);
     for(uint16_t f=67;f<128;++f) base_order[base_slot++]=f;
     bgfx::setViewOrder(0, uint16_t(base_order.size()), base_order.data());
   }
@@ -2274,7 +2384,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
       });
-      std::array<uint16_t, 151 + kWorldOpaqueViews> order{};
+      std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews> order{};
       size_t slot = 0;
       for (uint16_t i = 0; i < kWorldView; ++i) order[slot++] = i;
       for(uint16_t f=128;f<151;++f) order[slot++]=f;
@@ -2292,6 +2402,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       for (uint16_t i = kPreview0 + uint16_t(views.size() - 1); i < 64; ++i) order[slot++] = i;
       if (!point_shadow_active_)
         order[slot++] = 64;
+      for (uint16_t b = 0; b < kBloomViews; ++b) order[slot++] = uint16_t(kBloomFirst + b);
       for(uint16_t f=67;f<128;++f) order[slot++]=f;
       bgfx::setViewOrder(0, uint16_t(order.size()), order.data());
     }

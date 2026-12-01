@@ -215,7 +215,10 @@ void main()
                     0.5 - ((0.5 - raw.y) - u_lightmapUv.w) * u_lightmapUv.y);
     vec3 bake = texture2D(s_vehicleBake, luv).rgb;
     float use = step(0.5, u_lightmap.x);
-    illum = mix(illum, vec3(1.0, 1.0, 1.0), use);
+    // A switched-on lamp is full bright; with the HDR scene target (#599) the
+    // CPU raises u_lightmap.x above 1 so the glass exceeds the bloom
+    // threshold. The present pass still clamps it to 1 without a tonemap.
+    illum = mix(illum, vec3(u_lightmap.x, u_lightmap.x, u_lightmap.x), use);
     bake = mix(vec3(1.0, 1.0, 1.0), bake, use);
     vec3 localRadiance=vec3(0.0,0.0,0.0),localDir=vec3(0.0,1.0,0.0);
     if (u_localLight.w > 0.0) {

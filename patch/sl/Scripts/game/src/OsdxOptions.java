@@ -41,6 +41,10 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 	final static int	CMD_FILE_LOAD	= 1520;
 	final static int	CMD_FILE_SAVE	= 1521;
 	final static int	CMD_FILE_NEW	= 1522;
+	// Renderer options set here directly, not through OptionsDialog:
+	// sun shadow resolution (host option 38) and bloom (39, #599).
+	final static int	CMD_SHADOW_RES	= 1600;
+	final static int	CMD_BLOOM		= 1601;
 
 	// Car keys per device class (#405): the keyboard page is SUB_CAR, the pad
 	// and wheel pages follow the files; then the force feedback page.
@@ -87,6 +91,8 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 	MultiChoice		vsync;
 	MultiChoice		prop;
 	MultiChoice		fog;
+	MultiChoice		shadowRes;
+	MultiChoice		bloom;
 	MultiChoice		carLights;
 	MultiChoice		headShadows;
 	MultiChoice		lamps;
@@ -319,6 +325,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		shadows = m.addToggle( "SHADOWS", OptionsDialog.CMD_ENHANCED_SHADOWS, shadowOn, "Sun shadows." );
 		sq = m.addItem( "SHADOW QUALITY", OptionsDialog.CMD_SHADOW_QUALITY, option(9), quality(), "Shadow map resolution." );
 		smooth = m.addItem( "SHADOW EDGES", OptionsDialog.CMD_SHADOW_SMOOTHING, option(10), list( "SHARP", "SOFT", "VERY SOFT", null, null ), "How soft shadow edges are." );
+		shadowRes = m.addItem( "SHADOW RESOLUTION", CMD_SHADOW_RES, option(38), list( "2K", "4K", null, null, null ), "Sun shadow map size. 4K is sharper and needs more video memory." );
 		m.addToggle( "MAP SUNLIGHT", OptionsDialog.CMD_RENDERER_FIRST+3, option(3), "Use each map's own sun colour and direction." );
 		m.addToggle( "LOCAL LIGHTS", OptionsDialog.CMD_RENDERER_FIRST+4, option(4), "Lights placed in the maps light the scene." );
 		aoStrength = m.addItem( "AO STRENGTH", OptionsDialog.CMD_AO_STRENGTH, option(11), 0.0, 200.0, 21, "Ambient occlusion strength in percent." );
@@ -330,6 +337,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		m = column( RIGHT, TOP + 0.04 );
 		prop = m.addItem( "PROP DETAIL", OptionsDialog.CMD_PROP_DETAIL, option(15), list( "LOW", "MEDIUM", "HIGH", "ULTRA", null ), "How far map props keep their detailed models." );
 		fog = m.addToggle( "FOG", OptionsDialog.CMD_FOG, option(16), "Distance fog." );
+		bloom = m.addToggle( "BLOOM", CMD_BLOOM, option(39), "Glow around lamps, headlights and bright highlights." );
 		carLights = m.addToggle( "CAR LIGHTS", OptionsDialog.CMD_CAR_LIGHTS, option(17), "Headlight beams and brake lights." );
 		headShadows = m.addToggle( "HEADLIGHT SHADOWS", OptionsDialog.CMD_HEADLIGHT_SHADOWS, option(18), "Headlights cast shadows." );
 		lamps = m.addToggle( "STREET LAMPS", OptionsDialog.CMD_STREET_LAMPS, option(19), "Street lamps light the city at night." );
@@ -1332,6 +1340,8 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		vsync.setValue( option(13) );
 		prop.setValue( option(15) );
 		fog.setValue( option(16) );
+		shadowRes.setValue( option(38) );
+		bloom.setValue( option(39) );
 		carLights.setValue( option(17) );
 		headShadows.setValue( option(18) );
 		lamps.setValue( option(19) );
@@ -1484,6 +1494,17 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		if( cmd >= CMD_FILE && cmd <= CMD_FILE_NEW )
 		{
 			fileCommand( cmd );
+			return;
+		}
+
+		if( cmd == CMD_SHADOW_RES || cmd == CMD_BLOOM )
+		{
+			int id = 38;
+			if( cmd == CMD_BLOOM )
+				id = 39;
+			OptionsDialog.setRendererOption( id, ((MultiChoice)e.gadget).value );
+			if( preset.value > 0 )
+				preset.setValue( 0 );	// a custom setup now
 			return;
 		}
 

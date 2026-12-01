@@ -26,6 +26,7 @@ uniform vec4 u_cloudWind;
 // z: 0 opaque, 1 texture alpha for blending, 2 alpha-to-coverage;
 //    plus 4 for an authored two-sided SCX4 surface (sun lights either face)
 uniform vec4 u_alphaTest;
+uniform vec4 u_emissive; // x: emitter gain in the HDR scene target (#599)
 // Text.changeColor modulate (ARGB → rgba 0..1). Default white.
 uniform vec4 u_color;
 // x: baked lightmap on. y: diffuse uv set. z: lightmap uv set.
@@ -301,6 +302,10 @@ void main()
 		shaded = tex.rgb * tint * placement * emission;
 	}
     if(u_alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
+	// Emitters (#599): night facades (y = 2) and self-lit fixtures (y = 1.25)
+	// carry their HDR gain in u_emissive, set right before each of their
+	// draws; every other draw ignores it, whatever value it last held.
+	if (u_alphaTest.y > 1.5 || abs(u_alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
 	// Sky and OSD set u_alphaTest.y. Their fragments stay sharp.
 	if (u_fogColor.a > 0.5 && u_alphaTest.y < 0.5) {
 		float span = max(u_fogRange.y - u_fogRange.x, 1.0);
