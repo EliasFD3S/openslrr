@@ -47,8 +47,8 @@ DIR = f"maps\\Addon_Maps\\{NAME}"
 # --- surfaces ---------------------------------------------------------------
 # (name, texture, metres per texture repeat, SCM lines). Particles and marks
 # are particles.rpk local ids (0xffff....): 0x102 grass, 0x103 pebbles,
-# 0x104 sand; 0x202 the churned-earth mark. Rolling drag is the SCM rollres,
-# x 0.05 in the host (ground_surface.cpp).
+# 0x104 sand, 0x39 the patch's snow (#568); 0x202 the churned-earth mark.
+# Rolling drag is the SCM rollres, x 0.05 in the host (ground_surface.cpp).
 ROAD, GRASS, GRAVEL, SAND, SNOW, KERB, CONCRETE = range(7)
 
 
@@ -93,7 +93,7 @@ SURFACES = [
      "friction 0.6\r\nrollres 3.0\r\nskid_PS 0xFFFF0104\r\nskid_SM 0xFFFF0202\r\n"
      "skid_SMcolor 0xFF8C7650\r\n"),
     ("Snow", "Flat_Test_Snow", lambda: noise_texture((146, 152, 162), 8, 31337), 4.0,
-     "friction 0.35\r\nrollres 1.0\r\nskid_PS 0xFFFF0104\r\nskid_SM 0xFFFF0202\r\n"
+     "friction 0.35\r\nrollres 1.0\r\nskid_PS 0xFFFF0039\r\nskid_SM 0xFFFF0202\r\n"
      "skid_SMcolor 0xFF6C7482\r\n"),
     ("Kerb", "Flat_Test_Kerb", lambda: noise_texture((170, 28, 28), 6, 55, stripes=(176, 176, 176)), 2.0,
      "friction 0.9\r\nrollres 0.0\r\n"),

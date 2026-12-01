@@ -292,6 +292,9 @@ struct Record {
   // when the wheel's ground names another cloud.
   std::array<ParticleSystem, 4> tyre_dust{};
   std::array<uint16_t, 4> tyre_cloud{0xffff, 0xffff, 0xffff, 0xffff};
+  // A dust's companion debris (#568, the cfg's `companion`).
+  std::array<ParticleSystem, 4> tyre_debris{};
+  std::array<uint16_t, 4> tyre_debris_cloud{0xffff, 0xffff, 0xffff, 0xffff};
   // Sparks from a rim on the road or a hit, and water spray (#454).
   ParticleSystem sparks{}, splash{};
   // Exhaust backfires (#528): how prone the engine is (1 stock, up to 5
@@ -5247,65 +5250,83 @@ void emit_tyre_dust(Record &rec, size_t i, const SkidWheelSample &sample,
     const double hot = std::clamp((s.tyre_temperature.surface - 80.0) / 120.0, 0.0, 1.0);
     rate = power / 20000.0 * (.1 + .9 * hot * hot * (3 - 2 * hot));
   }
-  // Tyre smoke density (option 33, percent): the part above 100 % shrinks
-  // for big long-lived clouds by their size squared times their lifetime
-  // against asphalt.cfg's (sand.cfg's 3-6 m puffs would bury the car).
-  const double density = std::clamp(host_enhanced_graphics().tyre_smoke_density, 0, 400) * .01;
-  const double share = std::min(
-      1.0, particle_cloud_coverage_reference() / std::max(particle_cloud_coverage(config), .01));
-  rate *= config.type == 1 ? 1.0 : std::max(0.0, 1 + (density - 1) * share);
-  emitter.set_freq(static_cast<float>(std::min(rate, 12.0)));
-  const int count = emitter.due(dt);
-  if (count <= 0) return;
-  static std::mt19937 rng(0x454u);
-  std::uniform_real_distribution<double> unit(0.0, 1.0);
-  const physics::Vec3 axle = body.orientation.rotate({1, 0, 0});
-  const physics::Vec3 forward = body.orientation.rotate({0, 0, -1});
-  const physics::Vec3 down = s.normal * -1.0;
-  // The tread leaves the patch backwards when it spins faster than the road
-  // (and forwards when it is held back): the side the smoke wraps round.
-  const double tread = s.spin * wheel.radius;  // tread speed at the hub's frame
-  const physics::Vec3 run = forward * (sample.slip_speed >= 0 ? -1.0 : 1.0);
-  // Outside of the car: the arch's open side.
-  const double side = (s.center - body.position).dot(axle) >= 0 ? 1.0 : -1.0;
-  const double half_width = wheel.half_width > 0 ? wheel.half_width : .1;
-  const double radius = std::max(.15, wheel.radius);
-  for (int n = 0; n < count; ++n) {
-    // Mostly at the patch, some up the back of the tyre to the arch.
-    const double angle = 1.7 * std::pow(unit(rng), 1.6);
-    const double across = (unit(rng) * 2 - 1) * half_width;
-    const physics::Vec3 at = s.center + down * (radius * std::cos(angle)) +
-                             run * (radius * 1.05 * std::sin(angle)) + axle * across;
-    // The tread surface's direction at that angle, and its speed (capped).
-    const physics::Vec3 along = run * std::cos(angle) - down * std::sin(angle);
-    const double surface = std::min(std::abs(sample.slip_speed), 18.0) * .3;
-    const physics::Vec3 v = body.velocity * .6 + along * surface +
-                            axle * (side * (.4 + unit(rng) * 1.4)) + s.normal * (.3 + unit(rng) * .5);
-    ParticleSpawn spawn;
-    spawn.position = {float(at.x), float(at.y), float(at.z)};
-    spawn.velocity = {float(v.x), float(v.y), float(v.z)};
-    spawn.ground = {float(s.patch.x), float(s.patch.y), float(s.patch.z)};
-    spawn.ground_normal = {float(s.normal.x), float(s.normal.y), float(s.normal.z)};
-    // Smoke and dust hang in the air; only debris keeps the cfg's gravity.
-    spawn.buoyancy = config.type == 1 ? 1.f : .15f;
-    if (soft && ground.dust_color) {
-      // The ground's own colour: Dead_Island's orange sand, a brown lawn.
-      spawn.tint = {float((ground.dust_color >> 16) & 255) / 255.f,
-                    float((ground.dust_color >> 8) & 255) / 255.f,
-                    float(ground.dust_color & 255) / 255.f};
-      spawn.tint_weight = config.type == 1 ? .5f : .8f;
-      spawn.min_size = config.type == 1 ? 0.f : static_cast<float>(radius * 1.2);
+  // Throws `config`'s particles from this wheel through `emitter` (#568:
+  // also a companion cloud, sand's grains with its dust).
+  const auto throw_cloud = [&](ParticleSystem &emitter, const ParticleCloudConfig &config,
+                               double rate) {
+    // Tyre smoke density (option 33, percent): the part above 100 % shrinks
+    // for big long-lived clouds by their size squared times their lifetime
+    // against asphalt.cfg's (sand.cfg's 3-6 m puffs would bury the car).
+    const double density = std::clamp(host_enhanced_graphics().tyre_smoke_density, 0, 400) * .01;
+    const double share = std::min(
+        1.0, particle_cloud_coverage_reference() / std::max(particle_cloud_coverage(config), .01));
+    rate *= config.type == 1 ? 1.0 : std::max(0.0, 1 + (density - 1) * share);
+    emitter.set_freq(static_cast<float>(std::min(rate, 12.0)));
+    const int count = emitter.due(dt);
+    if (count <= 0) return;
+    static std::mt19937 rng(0x454u);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    const physics::Vec3 axle = body.orientation.rotate({1, 0, 0});
+    const physics::Vec3 forward = body.orientation.rotate({0, 0, -1});
+    const physics::Vec3 down = s.normal * -1.0;
+    // The tread leaves the patch backwards when it spins faster than the road
+    // (and forwards when it is held back): the side the smoke wraps round.
+    const double tread = s.spin * wheel.radius;  // tread speed at the hub's frame
+    const physics::Vec3 run = forward * (sample.slip_speed >= 0 ? -1.0 : 1.0);
+    // Outside of the car: the arch's open side.
+    const double side = (s.center - body.position).dot(axle) >= 0 ? 1.0 : -1.0;
+    const double half_width = wheel.half_width > 0 ? wheel.half_width : .1;
+    const double radius = std::max(.15, wheel.radius);
+    for (int n = 0; n < count; ++n) {
+      // Mostly at the patch, some up the back of the tyre to the arch.
+      const double angle = 1.7 * std::pow(unit(rng), 1.6);
+      const double across = (unit(rng) * 2 - 1) * half_width;
+      const physics::Vec3 at = s.center + down * (radius * std::cos(angle)) +
+                               run * (radius * 1.05 * std::sin(angle)) + axle * across;
+      // The tread surface's direction at that angle, and its speed (capped).
+      const physics::Vec3 along = run * std::cos(angle) - down * std::sin(angle);
+      const double surface = std::min(std::abs(sample.slip_speed), 18.0) * .3;
+      const physics::Vec3 v = body.velocity * .6 + along * surface +
+                              axle * (side * (.4 + unit(rng) * 1.4)) + s.normal * (.3 + unit(rng) * .5);
+      ParticleSpawn spawn;
+      spawn.position = {float(at.x), float(at.y), float(at.z)};
+      spawn.velocity = {float(v.x), float(v.y), float(v.z)};
+      spawn.ground = {float(s.patch.x), float(s.patch.y), float(s.patch.z)};
+      spawn.ground_normal = {float(s.normal.x), float(s.normal.y), float(s.normal.z)};
+      // Smoke and dust hang in the air; only debris keeps the cfg's gravity.
+      spawn.buoyancy = config.type == 1 ? 1.f : .15f;
+      if (soft && ground.dust_color) {
+        // The ground's own colour: Dead_Island's orange sand, a brown lawn.
+        spawn.tint = {float((ground.dust_color >> 16) & 255) / 255.f,
+                      float((ground.dust_color >> 8) & 255) / 255.f,
+                      float(ground.dust_color & 255) / 255.f};
+        // A detailed sprite atlas (#568) keeps most of its own colours.
+      spawn.tint_weight = config.atlas_cols ? .2f : config.type == 1 ? .5f : .8f;
+        spawn.min_size = config.type == 1 ? 0.f : static_cast<float>(radius * 1.2);
+      }
+      if (!soft) {
+        // Turning with the tyre, about the axle through the hub.
+        spawn.swirl_center = {float(s.center.x), float(s.center.y), float(s.center.z)};
+        spawn.swirl_axis = {float(axle.x), float(axle.y), float(axle.z)};
+        spawn.swirl = static_cast<float>(std::clamp(-tread / radius * .12, -10.0, 10.0));
+        // Born as big as the tyre that makes it: thick at the wheel, not a
+        // spray of small balls.
+        spawn.min_size = static_cast<float>(radius * 1.6);
+      }
+      emitter.emit(spawn);
     }
-    if (!soft) {
-      // Turning with the tyre, about the axle through the hub.
-      spawn.swirl_center = {float(s.center.x), float(s.center.y), float(s.center.z)};
-      spawn.swirl_axis = {float(axle.x), float(axle.y), float(axle.z)};
-      spawn.swirl = static_cast<float>(std::clamp(-tread / radius * .12, -10.0, 10.0));
-      // Born as big as the tyre that makes it: thick at the wheel, not a
-      // spray of small balls.
-      spawn.min_size = static_cast<float>(radius * 1.6);
+  };
+  throw_cloud(emitter, particle_clouds()[cloud], rate);
+  // The companion cloud (#568): the debris thrown with a dust.
+  const uint16_t companion = particle_clouds()[cloud].companion_cloud;
+  if (companion != 0xffff && i < rec.tyre_debris.size()) {
+    auto &debris = rec.tyre_debris[i];
+    if (rec.tyre_debris_cloud[i] != companion) {
+      debris = ParticleSystem{};
+      debris.init(companion);
+      rec.tyre_debris_cloud[i] = companion;
     }
-    emitter.emit(spawn);
+    throw_cloud(debris, particle_clouds()[companion], rate);
   }
 }
 

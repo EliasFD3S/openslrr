@@ -65,6 +65,31 @@ PACKS = {
          "mesh 0x00000003\r\nflags 256.000\r\n"
          "particle particles\\scripts\\particle_clouds\\backfire.cfg\r\n"
          "texture 0x{backfire_flames:08X}\r\n"),
+        # The tyre debris atlases (#568, scripts/build_debris_atlases.py),
+        # picked by the debris cfgs' `atlas` key: 0x34-0x37.
+        (0x7, 7, 4, "grass_debris",
+         "sourcefile particles\\textures\\particle_clouds\\grass_debris.png\r\n"),
+        (0x7, 7, 4, "gravel_debris",
+         "sourcefile particles\\textures\\particle_clouds\\gravel_debris.png\r\n"),
+        (0x7, 7, 4, "sand_debris",
+         "sourcefile particles\\textures\\particle_clouds\\sand_debris.png\r\n"),
+        (0x7, 7, 4, "snow_debris",
+         "sourcefile particles\\textures\\particle_clouds\\snow_debris.png\r\n"),
+        # 0x38 sand's grains (sand.cfg's `companion`); 0x39 a snow dust whose
+        # companion is 0x3A, its clumps. The stock sand texture (0x0E)
+        # shapes the snow puffs.
+        (0x100, 14, 0, "sand_grains",
+         "mesh 0x00000003\r\nflags 256.000\r\n"
+         "particle particles\\scripts\\particle_clouds\\sand_grains.cfg\r\n"
+         "texture 0x{sand_debris:08X}\r\n"),
+        (0x100, 14, 0, "snow",
+         "mesh 0x00000003\r\nflags 256.000\r\n"
+         "particle particles\\scripts\\particle_clouds\\snow.cfg\r\n"
+         "texture 0x0000000E\r\n"),
+        (0x100, 14, 0, "snow_clumps",
+         "mesh 0x00000003\r\nflags 256.000\r\n"
+         "particle particles\\scripts\\particle_clouds\\snow_clumps.cfg\r\n"
+         "texture 0x{snow_debris:08X}\r\n"),
     ],
     os.path.join("parts", "engines", "Einvagen_Duhen_Ishima_Focer.rpk"): [
         # 0x149 (0x147 and 0x148 are taken above the pack's id counter)
