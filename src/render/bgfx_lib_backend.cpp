@@ -85,6 +85,8 @@
 #include "glsl/fs_present.sc.bin.h"
 #include "dxbc/fs_bloom.sc.bin.h"
 #include "glsl/fs_bloom.sc.bin.h"
+#include "dxbc/fs_exposure.sc.bin.h"
+#include "glsl/fs_exposure.sc.bin.h"
 #include "glsl/fs_static_shadow.sc.bin.h"
 #include "dxbc/vs_particle.sc.bin.h"
 #include "glsl/vs_particle.sc.bin.h"
@@ -92,6 +94,7 @@
 #include "glsl/fs_particle.sc.bin.h"
 
 #include "bgfx_lib_backend.hpp"
+#include <chrono>
 #include "reflection_capture.hpp"
 #include "bgfx_program.hpp"
 
@@ -122,6 +125,8 @@ static const bgfx::EmbeddedShader k_present[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_present), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_bloom[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_bloom), BGFX_EMBEDDED_SHADER_END()};
+static const bgfx::EmbeddedShader k_exposure[] = {
+    BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_exposure), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_vehicle[] = {
     BGFX_EMBEDDED_SHADER(vs_vehicle), BGFX_EMBEDDED_SHADER(fs_vehicle),
     BGFX_EMBEDDED_SHADER_END()};
@@ -218,6 +223,12 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     u_present_params_=bgfx::createUniform("u_presentParams",bgfx::UniformType::Vec4);
     u_grade_params_=bgfx::createUniform("u_gradeParams",bgfx::UniformType::Vec4);
     u_gt7_params_=bgfx::createUniform("u_gt7Params",bgfx::UniformType::Vec4);
+    exposure_program_=create_owned_program(bgfx::createEmbeddedShader(k_exposure,rt,"vs_ao"),bgfx::createEmbeddedShader(k_exposure,rt,"fs_exposure"));
+    s_exposure_input_=bgfx::createUniform("s_exposureInput",bgfx::UniformType::Sampler);
+    s_exposure_prev_=bgfx::createUniform("s_exposurePrev",bgfx::UniformType::Sampler);
+    s_exposure_=bgfx::createUniform("s_exposure",bgfx::UniformType::Sampler);
+    u_exposure_pass_=bgfx::createUniform("u_exposurePass",bgfx::UniformType::Vec4);
+    u_exposure_params_=bgfx::createUniform("u_exposureParams",bgfx::UniformType::Vec4);
     s_bloom_=bgfx::createUniform("s_bloom",bgfx::UniformType::Sampler);
     bloom_program_=create_owned_program(bgfx::createEmbeddedShader(k_bloom,rt,"vs_ao"),bgfx::createEmbeddedShader(k_bloom,rt,"fs_bloom"));
     s_bloom_input_=bgfx::createUniform("s_bloomInput",bgfx::UniformType::Sampler);
@@ -336,7 +347,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     // behind these programs then switch themselves off silently.
     const std::pair<const char*, bgfx::ProgramHandle> programs[] = {
         {"mesh", program_}, {"osd_text", text_program_}, {"skin", skin_program_},
-        {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},
+        {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"inst_shadow", inst_shadow_program_}, {"vehicle", vehicle_program_},
         {"particle", particle_program_}};
@@ -510,10 +521,11 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     destroy_ao_targets();
     destroy_scene_target();
     destroy_bloom();
-    for(auto* program:{&ao_program_,&ao_skin_depth_program_,&present_program_,&bloom_program_}) {
+    destroy_auto_exposure();
+    for(auto* program:{&ao_program_,&ao_skin_depth_program_,&present_program_,&bloom_program_,&exposure_program_}) {
       if(bgfx::isValid(*program)) bgfx::destroy(*program);*program=BGFX_INVALID_HANDLE;
     }
-    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&u_grade_params_,&u_gt7_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
+    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&u_grade_params_,&u_gt7_params_,&s_exposure_input_,&s_exposure_prev_,&s_exposure_,&u_exposure_pass_,&u_exposure_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
       if(bgfx::isValid(*uniform)) bgfx::destroy(*uniform);*uniform=BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(static_shadow_program_)) bgfx::destroy(static_shadow_program_);
@@ -1675,14 +1687,24 @@ void LibBgfxBackend::update_scenery_lights() {
     }
 }
 
+bgfx::TextureFormat::Enum LibBgfxBackend::hdr_format(uint64_t msaa) const {
+  const uint16_t caps = bgfx::getCaps()->formats[bgfx::TextureFormat::RG11B10F];
+  const bool compact = render_debug().hdr_compact_format &&
+      (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) &&
+      (!msaa || (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA));
+  return compact ? bgfx::TextureFormat::RG11B10F : bgfx::TextureFormat::RGBA16F;
+}
+
 bool LibBgfxBackend::ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa) {
-  if (bgfx::isValid(scene_fb_) && scene_w_ == width && scene_h_ == height && scene_msaa_ == msaa)
+  const auto format = hdr_format(msaa);
+  if (bgfx::isValid(scene_fb_) && scene_w_ == width && scene_h_ == height && scene_msaa_ == msaa &&
+      scene_format_ == format)
     return true;
   destroy_scene_target();
   if (!width || !height) return false;
   // The colour is sampled by the present pass (bgfx resolves the samples);
   // the depth only serves the world draws.
-  const auto color = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA16F,
+  const auto color = bgfx::createTexture2D(width, height, false, 1, format,
       BGFX_TEXTURE_RT | msaa | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
   const auto depth = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::D24S8,
       BGFX_TEXTURE_RT_WRITE_ONLY | msaa);
@@ -1702,6 +1724,7 @@ bool LibBgfxBackend::ensure_scene_target(uint16_t width, uint16_t height, uint64
   scene_w_ = width;
   scene_h_ = height;
   scene_msaa_ = msaa;
+  scene_format_ = format;
   return true;
 }
 
@@ -1738,6 +1761,7 @@ void LibBgfxBackend::present_scene() {
   vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
   const auto& overrides = render_debug();
   const bool bloom = update_bloom();
+  const bool auto_exposure = update_auto_exposure();
   const float intensity = bloom ? std::max(overrides.bloom_strength, 0.f) *
       std::clamp(host_enhanced_graphics().bloom_intensity, 0, 200) * .01f : 0.f;
   const float params[4] = {std::clamp(overrides.exposure, .01f, 16.f),
@@ -1749,6 +1773,14 @@ void LibBgfxBackend::present_scene() {
                           std::clamp(overrides.grade_contrast, .1f, 4.f),
                           std::clamp(overrides.grade_vignette, 0.f, .5f)};
   enc()->setUniform(u_grade_params_, grade);
+  const float exposure_params[4] = {auto_exposure ? 1.f : 0.f,
+      std::log2(std::max(overrides.auto_exposure_target, 1e-4f)),
+      std::clamp(overrides.auto_exposure_min, .01f, 1.f),
+      std::max(overrides.auto_exposure_max, 1.f)};
+  enc()->setUniform(u_exposure_params_, exposure_params);
+  enc()->setTexture(2, s_exposure_, auto_exposure ? exposure_adapt_tex_[exposure_write_] : scene_color_,
+                   BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT |
+                       BGFX_SAMPLER_MAG_POINT);
   const float gt7[4] = {std::clamp(overrides.gt7_blend, 0.f, 1.f),
                         std::clamp(overrides.gt7_fade_start, .01f, 4.f),
                         std::max(overrides.gt7_fade_end, overrides.gt7_fade_start + .01f),
@@ -1768,6 +1800,90 @@ float LibBgfxBackend::emissive_gain() const {
   return scene_rt_frame_ ? std::clamp(render_debug().emissive_gain, 1.f, 16.f) : 1.f;
 }
 
+void LibBgfxBackend::destroy_auto_exposure() {
+  if (exposure_ready_) {
+    for (auto& fb : exposure_fb_) if (bgfx::isValid(fb)) bgfx::destroy(fb);
+    for (auto& fb : exposure_adapt_fb_) if (bgfx::isValid(fb)) bgfx::destroy(fb);
+  }
+  exposure_ready_ = false;
+  exposure_primed_ = false;
+}
+
+bool LibBgfxBackend::update_auto_exposure() {
+  const auto& overrides = render_debug();
+  if (!overrides.auto_exposure || !bgfx::isValid(exposure_program_) || !bgfx::isValid(scene_color_)) {
+    destroy_auto_exposure();
+    return false;
+  }
+  if (!exposure_ready_) {
+    const uint64_t flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+    bool ok = true;
+    for (uint16_t i = 0; i < kExposureLevels; ++i) {
+      const uint16_t size = uint16_t(64 >> i);
+      exposure_tex_[i] = bgfx::createTexture2D(size, size, false, 1, bgfx::TextureFormat::R16F, flags);
+      exposure_fb_[i] = bgfx::isValid(exposure_tex_[i])
+          ? bgfx::createFrameBuffer(1, &exposure_tex_[i], true) : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE);
+      ok = ok && bgfx::isValid(exposure_fb_[i]);
+    }
+    for (auto i = 0; i < 2; ++i) {
+      exposure_adapt_tex_[i] = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::R16F, flags);
+      exposure_adapt_fb_[i] = bgfx::isValid(exposure_adapt_tex_[i])
+          ? bgfx::createFrameBuffer(1, &exposure_adapt_tex_[i], true) : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE);
+      ok = ok && bgfx::isValid(exposure_adapt_fb_[i]);
+    }
+    exposure_ready_ = true;
+    exposure_primed_ = false;
+    if (!ok) {
+      destroy_auto_exposure();
+      return false;
+    }
+  }
+  const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double seconds = exposure_last_tick_ ? double(now - exposure_last_tick_) * 1e-6 : 0.0;
+  exposure_last_tick_ = now;
+  const float rate = exposure_primed_
+      ? 1.f - std::exp(-float(std::clamp(seconds, 0.0, 0.25)) * std::max(overrides.auto_exposure_speed, .01f))
+      : 1.f;
+  const auto pass = [&](uint16_t view, bgfx::FrameBufferHandle target, uint16_t size,
+                        bgfx::TextureHandle source, bgfx::TextureHandle previous, float kind) {
+    if (bgfx::getAvailTransientVertexBuffer(3, layout_) < 3) return false;
+    bgfx::setViewFrameBuffer(view, target);
+    bgfx::setViewRect(view, 0, 0, size, size);
+    bgfx::setViewClear(view, BGFX_CLEAR_NONE);
+    bgfx::setViewTransform(view, nullptr, nullptr);
+    bgfx::TransientVertexBuffer vb;
+    bgfx::allocTransientVertexBuffer(&vb, 3, layout_);
+    auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
+    const bool bottom_left = bgfx::getCaps()->originBottomLeft;
+    const float v0 = bottom_left ? 0.f : 1.f, v1 = bottom_left ? 2.f : -1.f;
+    vertices[0] = {-1, -1, 0, 0, 0, 1, 0, v0};
+    vertices[1] = {3, -1, 0, 0, 0, 1, 2, v0};
+    vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
+    const float params[4] = {kind, rate, 1.f / float(size), 1.f / float(size)};
+    enc()->setUniform(u_exposure_pass_, params);
+    enc()->setTexture(0, s_exposure_input_, source, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    enc()->setTexture(1, s_exposure_prev_, previous,
+                     BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT);
+    enc()->setVertexBuffer(0, &vb);
+    enc()->setState(BGFX_STATE_WRITE_R);
+    submit_counted(view, exposure_program_);
+    return true;
+  };
+  uint16_t view = kExposureFirst;
+  if (!pass(view++, exposure_fb_[0], 64, scene_color_, exposure_tex_[0], 0.f)) return false;
+  for (uint16_t i = 1; i < kExposureLevels; ++i)
+    if (!pass(view++, exposure_fb_[i], uint16_t(64 >> i), exposure_tex_[i - 1], exposure_tex_[i - 1], 1.f))
+      return false;
+  const uint8_t previous = exposure_write_;
+  exposure_write_ ^= 1;
+  if (!pass(view++, exposure_adapt_fb_[exposure_write_], 1, exposure_tex_[kExposureLevels - 1],
+            exposure_adapt_tex_[previous], 2.f))
+    return false;
+  exposure_primed_ = true;
+  return true;
+}
+
 void LibBgfxBackend::destroy_bloom() {
   for (uint16_t i = 0; i < bloom_levels_; ++i)
     if (bgfx::isValid(bloom_fb_[i])) bgfx::destroy(bloom_fb_[i]);
@@ -1785,14 +1901,15 @@ bool LibBgfxBackend::update_bloom() {
     return false;
   }
   // The chain: level i is the scene size >> (i + 1), down to about 8 texels.
-  if (bloom_w_ != scene_w_ || bloom_h_ != scene_h_ || !bloom_levels_) {
+  if (bloom_w_ != scene_w_ || bloom_h_ != scene_h_ || !bloom_levels_ ||
+      bloom_format_ != hdr_format(0)) {
     destroy_bloom();
     uint16_t levels = 0;
     for (uint16_t i = 0; i < kBloomLevels; ++i) {
       const uint16_t w = uint16_t(std::max(1, scene_w_ >> (i + 1)));
       const uint16_t h = uint16_t(std::max(1, scene_h_ >> (i + 1)));
       if (i > 1 && std::min(w, h) < 8) break;
-      const auto texture = bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::RGBA16F,
+      const auto texture = bgfx::createTexture2D(w, h, false, 1, hdr_format(0),
           BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
       if (!bgfx::isValid(texture)) break;
       const auto fb = bgfx::createFrameBuffer(1, &texture, true);
@@ -1808,6 +1925,7 @@ bool LibBgfxBackend::update_bloom() {
     bloom_levels_ = levels;
     bloom_w_ = scene_w_;
     bloom_h_ = scene_h_;
+    bloom_format_ = hdr_format(0);
   }
   if (bloom_levels_ < 2) return false;
   constexpr uint32_t linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
@@ -2363,7 +2481,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::apply_base_view_order()
 {
     // Reset each frame: closing the map must restore normal world/OSD order.
-    std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews> base_order{};
+    std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
     size_t base_slot = 0;
     for (uint16_t i = 0; i < 64; ++i) {
       if (i == kWorldView) {
@@ -2379,7 +2497,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     if (!point_shadow_active_)
       base_order[base_slot++] = 64;
     // Bloom (#599) reads the finished scene target, before kPresentView (69).
-    for (uint16_t b = 0; b < kBloomViews; ++b) base_order[base_slot++] = uint16_t(kBloomFirst + b);
+    for (uint16_t b = 0; b < kBloomViews + kExposureViews; ++b) base_order[base_slot++] = uint16_t(kBloomFirst + b);
     for(uint16_t f=67;f<128;++f) base_order[base_slot++]=f;
     bgfx::setViewOrder(0, uint16_t(base_order.size()), base_order.data());
   }
@@ -2397,7 +2515,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
       });
-      std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews> order{};
+      std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
       size_t slot = 0;
       for (uint16_t i = 0; i < kWorldView; ++i) order[slot++] = i;
       for(uint16_t f=128;f<151;++f) order[slot++]=f;
@@ -2415,7 +2533,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       for (uint16_t i = kPreview0 + uint16_t(views.size() - 1); i < 64; ++i) order[slot++] = i;
       if (!point_shadow_active_)
         order[slot++] = 64;
-      for (uint16_t b = 0; b < kBloomViews; ++b) order[slot++] = uint16_t(kBloomFirst + b);
+      for (uint16_t b = 0; b < kBloomViews + kExposureViews; ++b) order[slot++] = uint16_t(kBloomFirst + b);
       for(uint16_t f=67;f<128;++f) order[slot++]=f;
       bgfx::setViewOrder(0, uint16_t(order.size()), order.data());
     }

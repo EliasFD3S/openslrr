@@ -73,6 +73,11 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr uint16_t kBloomFirst = 160;
   static constexpr uint16_t kBloomLevels = 7;
   static constexpr uint16_t kBloomViews = 2 * kBloomLevels - 1;
+  // Auto exposure (#605): 64x64 log luminance, halved down to 1x1, then the
+  // adaptation pass; ordered after the bloom views, before kPresentView.
+  static constexpr uint16_t kExposureFirst = kBloomFirst + kBloomViews;
+  static constexpr uint16_t kExposureLevels = 7;  // 64 .. 1
+  static constexpr uint16_t kExposureViews = kExposureLevels + 1;
   static constexpr uint16_t kOsdView = 70;
   // Opaque part of the world on worker encoders (#359): consecutive views
   // drawn just before kWorldView into the same target, in submission order.
@@ -659,17 +664,36 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::TextureHandle scene_color_=BGFX_INVALID_HANDLE;
   uint16_t scene_w_=0,scene_h_=0;
   uint64_t scene_msaa_=0;
+  bgfx::TextureFormat::Enum scene_format_=bgfx::TextureFormat::RGBA16F;
+  // RG11B10F when the override asks for it and the GPU can render (and, with
+  // msaa, multisample) it; RGBA16F otherwise (#605).
+  bgfx::TextureFormat::Enum hdr_format(uint64_t msaa) const;
   bool scene_rt_frame_=false;  // the world views draw into scene_fb_ this frame
   bgfx::ProgramHandle present_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_scene_color_=BGFX_INVALID_HANDLE,u_present_params_=BGFX_INVALID_HANDLE,
                       u_grade_params_=BGFX_INVALID_HANDLE,u_gt7_params_=BGFX_INVALID_HANDLE;
   // Bloom chain (#599): level i is the scene size >> (i + 1), RGBA16F.
   bool update_bloom();  // submits the chain; false when bloom is off this frame
+  bool update_auto_exposure();  // false when off this frame
+  void destroy_auto_exposure();
+  std::array<bgfx::FrameBufferHandle, kExposureLevels> exposure_fb_{};
+  std::array<bgfx::TextureHandle, kExposureLevels> exposure_tex_{};
+  std::array<bgfx::FrameBufferHandle, 2> exposure_adapt_fb_{};
+  std::array<bgfx::TextureHandle, 2> exposure_adapt_tex_{};
+  bool exposure_ready_=false;   // the chain exists
+  bool exposure_primed_=false;  // an adapted value exists (else jump to it)
+  uint8_t exposure_write_=0;
+  int64_t exposure_last_tick_=0;
+  bgfx::ProgramHandle exposure_program_=BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_exposure_input_=BGFX_INVALID_HANDLE,s_exposure_prev_=BGFX_INVALID_HANDLE,
+                      s_exposure_=BGFX_INVALID_HANDLE,u_exposure_pass_=BGFX_INVALID_HANDLE,
+                      u_exposure_params_=BGFX_INVALID_HANDLE;
   void destroy_bloom();
   std::array<bgfx::FrameBufferHandle, kBloomLevels> bloom_fb_{};
   std::array<bgfx::TextureHandle, kBloomLevels> bloom_tex_{};
   std::array<std::array<uint16_t, 2>, kBloomLevels> bloom_size_{};
   uint16_t bloom_levels_=0, bloom_w_=0, bloom_h_=0;
+  bgfx::TextureFormat::Enum bloom_format_=bgfx::TextureFormat::RGBA16F;
   bgfx::ProgramHandle bloom_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_bloom_input_=BGFX_INVALID_HANDLE,s_bloom_=BGFX_INVALID_HANDLE,
                       u_bloom_params_=BGFX_INVALID_HANDLE,u_bloom_texel_=BGFX_INVALID_HANDLE;

@@ -398,7 +398,9 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::TextDisabled("Debug overrides: not saved, reset on restart.");
   ImGui::Checkbox("Ambient occlusion pass", &o.ambient_occlusion);
   ImGui::Checkbox("Soft particles depth", &o.soft_particles);
-  ImGui::Checkbox("HDR scene target (RGBA16F, present pass)", &o.hdr_scene_target);
+  ImGui::Checkbox("HDR scene target (present pass)", &o.hdr_scene_target);
+  ImGui::SameLine();
+  ImGui::Checkbox("Compact RG11B10F", &o.hdr_compact_format);
   ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0GT7\0");
   if (o.tonemap == 3) {
     ImGui::SliderFloat("GT7 blend ratio", &o.gt7_blend, 0.f, 1.f, "%.2f");
@@ -408,6 +410,13 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   }
   ImGui::SliderFloat("Shoulder knee", &o.tonemap_knee, .5f, .99f, "%.2f");
   ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
+  ImGui::Checkbox("Auto exposure", &o.auto_exposure);
+  if (o.auto_exposure) {
+    ImGui::SliderFloat("AE target (avg luminance)", &o.auto_exposure_target, .005f, .5f, "%.3f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat("AE min gain", &o.auto_exposure_min, .1f, 1.f, "%.2f");
+    ImGui::SliderFloat("AE max gain", &o.auto_exposure_max, 1.f, 8.f, "%.2f");
+    ImGui::SliderFloat("AE speed (/s)", &o.auto_exposure_speed, .1f, 10.f, "%.2f");
+  }
   ImGui::SliderFloat("Gamma", &o.grade_gamma, .5f, 2.f, "%.2f");
   ImGui::SliderFloat("Saturation", &o.grade_saturation, 0.f, 2.f, "%.2f");
   ImGui::SliderFloat("Contrast", &o.grade_contrast, .5f, 1.5f, "%.2f");
