@@ -75,6 +75,8 @@ public class OptionsDialog extends Dialog
 	// Gamepad steering assist (#564): host options 36 and 37.
 	final static int CMD_PAD_COUNTERSTEER = 540;
 	final static int CMD_PAD_RANGE = 541;
+	// Sun shadow resolution, 2K or 4K cascade tiles: host option 38.
+	final static int CMD_SHADOW_RESOLUTION = 542;
 	public static native int getRendererOption(int option);
 
 	// The car control (ControlSet slot 0..9) of dead zone slider i:
@@ -180,7 +182,7 @@ public class OptionsDialog extends Dialog
 	int				mainGroup, optionsGroup, videoGroup, soundGroup, controlGroup, gameGroup, game2Group;
 	int				advVideoGroup;
 	// Video controls a preset updates (#377).
-	MultiChoice		presetMulti, optAA, optRefl, optClouds, optAniso, optAO, optAOQ, optShadows, optSQ, optSmooth;
+	MultiChoice		presetMulti, optAA, optRefl, optClouds, optAniso, optAO, optAOQ, optShadows, optSQ, optSmooth, optSRes;
 	MultiChoice		advVsync, advFog, advDetail, advCarLights, advHeadShadows, advLamps;
 	Slider			advView, advLampShadows, advTyreSmoke;
 	int				redefineSuspGroup, redefineGroup, redefine2Group, redefine3Group, axisCheckGroup;
@@ -472,6 +474,8 @@ public class OptionsDialog extends Dialog
 		occlusion[0] = "OFF"; occlusion[1] = "HBAO"; occlusion[2] = "GTAO";
 		String[] smoothing = new String[3];
 		smoothing[0] = "SHARP"; smoothing[1] = "SOFT"; smoothing[2] = "VERY SOFT";
+		String[] shadowRes = new String[2];
+		shadowRes[0] = "2K"; shadowRes[1] = "4K";
 		String[] presets = new String[5];
 		presets[0] = "CUSTOM"; presets[1] = "LOW"; presets[2] = "MEDIUM"; presets[3] = "HIGH"; presets[4] = "ULTRA";
 		// #377: a preset sets the controls below and the advanced page at once;
@@ -494,6 +498,7 @@ public class OptionsDialog extends Dialog
 		optShadows = m.addItem( "SHADOWS", CMD_ENHANCED_SHADOWS, shadowEnabled, detailTextOO, null );
 		optSQ = m.addItem( "SHADOW QUALITY", CMD_SHADOW_QUALITY, getRendererOption(9), quality, "Shadow-map resolution" );
 		optSmooth = m.addItem( "SHADOW EDGES", CMD_SHADOW_SMOOTHING, getRendererOption(10), smoothing, "Shadow edge filtering" );
+		optSRes = m.addItem( "SHADOW RESOLUTION", CMD_SHADOW_RESOLUTION, getRendererOption(38), shadowRes, "Sun shadow map size (4K needs more video memory)" );
 		m.addItem( "MAP SUNLIGHT", CMD_RENDERER_FIRST+3, getRendererOption(3), detailTextOO, null );
 		m.addItem( "LOCAL LIGHTS", CMD_RENDERER_FIRST+4, getRendererOption(4), detailTextOO, null );
 		m.addItem( "SUN FLARE", CMD_FLARES, Config.flares, detailTextOO, null );
@@ -1108,6 +1113,7 @@ public class OptionsDialog extends Dialog
 		else if (command == CMD_AO_QUALITY) { setRendererOption(8, osd.multiValue); customPreset(); }
 		else if (command == CMD_SHADOW_QUALITY) { setRendererOption(9, osd.multiValue); customPreset(); }
 		else if (command == CMD_SHADOW_SMOOTHING) { setRendererOption(10, osd.multiValue); customPreset(); }
+		else if (command == CMD_SHADOW_RESOLUTION) { setRendererOption(38, osd.multiValue); customPreset(); }
 		else if (command == CMD_AO_STRENGTH) setRendererOption(11, osd.sliderValue);
 		else if (command == CMD_STEER_SPEED) setRendererOption(21, osd.sliderValue);
 		else if (command == CMD_PAD_COUNTERSTEER) setRendererOption(36, osd.sliderValue);
@@ -1503,6 +1509,7 @@ public class OptionsDialog extends Dialog
 		int[] aoq = new int[4];     aoq[0]=0; aoq[1]=0; aoq[2]=1; aoq[3]=2;
 		int[] sq = new int[4];      sq[0]=0; sq[1]=1; sq[2]=2; sq[3]=2;
 		int[] edges = new int[4];   edges[0]=0; edges[1]=1; edges[2]=1; edges[3]=2;
+		int[] sres = new int[4];    sres[0]=0; sres[1]=0; sres[2]=0; sres[3]=1;
 		int[] view = new int[4];    view[0]=1500; view[1]=2000; view[2]=3000; view[3]=3000;
 		int[] detail = new int[4];  detail[0]=0; detail[1]=1; detail[2]=2; detail[3]=3;
 		int[] headSh = new int[4];  headSh[0]=0; headSh[1]=0; headSh[2]=1; headSh[3]=1;
@@ -1516,6 +1523,7 @@ public class OptionsDialog extends Dialog
 		setRendererOption(8, aoq[i]);      optAOQ.setValue(aoq[i]);
 		setRendererOption(9, sq[i]);       optSQ.setValue(sq[i]);
 		setRendererOption(10, edges[i]);   optSmooth.setValue(edges[i]);
+		setRendererOption(38, sres[i]);    optSRes.setValue(sres[i]);
 		setRendererOption(13, 1);          advVsync.setValue(1);
 		setRendererOption(14, view[i]);    advView.setValue(view[i]);
 		setRendererOption(15, detail[i]);  advDetail.setValue(detail[i]);

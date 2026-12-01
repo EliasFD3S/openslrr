@@ -347,7 +347,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       return true;
     };
     for (auto &instance : scene_instances_collect(&frustum, nullptr, false)) {
-      if (!instance.geometry || instance.sky || instance.vehicle_material ||
+      if (!instance.geometry || instance.sky || instance.vehicle_material || instance.occupant ||
           instance.gpu_skin || instance.light_flags || instance.emissive_overlay ||
           instance.geometry->ground_polygons || instance.opacity < .99f ||
           holds_lamp(*instance.geometry, instance.transform) ||
@@ -1430,8 +1430,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   const auto& casters=sun_casters->casters;
   const auto& outer_batches=*sun_casters->batches;
   for(const auto& instance:casters) {
-    if(!instance.geometry || instance.sky || instance.vehicle_material || instance.gpu_skin ||
-       instance.light_flags || instance.emissive_overlay) continue;
+    if(!instance.geometry || instance.sky || instance.vehicle_material || instance.occupant ||
+       instance.gpu_skin || instance.light_flags || instance.emissive_overlay) continue;
     shadow_meshes_.insert(instance.geometry.get());
     cache_scene_mesh(instance.geometry,nullptr,false);
   }
@@ -1473,7 +1473,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       stamps.push_back({geo.get(),geo->revision,part.vbh.idx,part.ibh.idx,matrix});
     };
     for(const auto& instance:casters)
-      if(instance.geometry && !instance.sky && !instance.vehicle_material && !instance.gpu_skin &&
+      if(instance.geometry && !instance.sky && !instance.vehicle_material && !instance.occupant && !instance.gpu_skin &&
          !instance.light_flags && !instance.emissive_overlay) stamp(instance.geometry,instance.transform);
     for(const auto& batch:outer_batches)
       for(const auto& instance:batch.instances) stamp(batch.geometry,instance.transform);
@@ -1541,7 +1541,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       // Ground POLY also contains buildings, stairs and track structures.
       // It must cast as well as receive; receiver-plane bias handles
       // self-shadow.
-      if (!instance.geometry || instance.sky || instance.vehicle_material ||
+      if (!instance.geometry || instance.sky || instance.vehicle_material || instance.occupant ||
           instance.gpu_skin || instance.light_flags ||
           instance.emissive_overlay)
         continue;

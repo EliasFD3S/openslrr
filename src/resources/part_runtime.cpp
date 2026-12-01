@@ -9284,6 +9284,7 @@ void pose_driver() {
   }
   if (node->parent != chassis) gameref_set_parent(seat.render, chassis);
   node->empty = false;
+  node->occupant = true;
   const PartMatrix seat_m = part_pose_matrix(rec->config->seat);
   std::copy(seat_m.begin(), seat_m.end(), node->local_matrix);
   node->matrix_override = true;

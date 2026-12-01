@@ -432,6 +432,8 @@ uniform mat4 u_shadowCascadesPrev[4];
 // x: weight of the previous sun direction's atlas while the shadows
 // crossfade after a sun step (#371); 0 outside a crossfade.
 uniform vec4 u_shadowBlend;
+// Receiver offset along its face normal, in cascade texels at a grazing sun.
+#define SHADOW_NORMAL_OFFSET 1.0
 #define SHADOW_ATLAS s_staticShadow
 #define SHADOW_CASCADES u_shadowCascades
 #define SHADOW_FIELD_TAP fieldReceiverTap
@@ -479,12 +481,18 @@ float sceneShadowVisibility(vec3 p,vec3 world)
     if(u_staticShadowParams.x<=0.0) return 1.0;
     if(u_pointShadowParams.x>0.5) return pointShadowVisibility(world);
     float distanceToEye=length(world-u_staticShadowEye.xyz);
+    // Face normal of the visible side (interpolated normals bend at smoothed
+    // edges); derivatives stay in uniform control flow.
+    vec3 face=cross(dFdx(world),dFdy(world));
+    float faceLength=length(face);
+    face=faceLength>1e-12?face/faceLength:vec3(0.0,0.0,0.0);
+    if(dot(face,u_staticShadowEye.xyz-world)<0.0) face=-face;
     if(u_shadowRanges.x>0.0) {
-        float visible=cascadeVisibility(world,distanceToEye);
+        float visible=cascadeVisibility(world,face,distanceToEye);
         // Crossfade from the previous sun direction (#371). A uniform branch:
         // the derivatives inside stay in uniform control flow.
         if(u_shadowBlend.x>0.0) {
-            float previous=cascadeVisibilityPrev(world,distanceToEye);
+            float previous=cascadeVisibilityPrev(world,face,distanceToEye);
             if(previous>=0.0) visible=mix(visible,previous,u_shadowBlend.x);
         }
         return mix(1.0,visible,u_staticShadowParams.x);

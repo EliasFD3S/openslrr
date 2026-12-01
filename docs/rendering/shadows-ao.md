@@ -272,3 +272,46 @@ contact darkening under them comes only from AO.
   GTAO 2,817 of 8,257 pixels darkened (reference 0), HBAO 7,439. After: 0
   for both; every case within 2 % of the reference. The house itself was not
   located in the harness; the synthetic wall reproduces the fault.
+
+## Sun shadow acne, the driver's shadow and 4K cascades (#595)
+
+Reported by Elias at Tsukuba and in Valo City: dashed shadows along wall
+tops, barriers and car sides; lines along the terrain triangles of grass
+banks that vanished up close (gone at cascade scale 0.25x, worse at 2x); a
+blocky dark patch on the car's roof and pillar. AO off changed nothing; map
+shadows off removed all three.
+
+- Acne: the cascades compared each receiver with a 2 cm depth bias plus the
+  receiver-plane gradient from `dFdx`/`dFdy`. Where a pixel quad straddles
+  two triangles that gradient is wrong, and a receiver at a grazing angle
+  to the sun spans more light depth per texel than either covers. The error
+  grows with the texel, hence the far-cascade lines.
+  `shaders/scene_shadow_cascade.sh` now samples each cascade one of its own
+  texels off the surface along the face normal (`SHADOW_NORMAL_OFFSET`,
+  defined in `shaders/scene_shadow.sh`), scaled by the sine of the sun angle,
+  so a receiver facing the sun is not moved. `sceneShadowVisibility` builds
+  the face normal from `cross(dFdx(world), dFdy(world))`, oriented towards
+  the eye; the receiver gradients still come from the unmoved position. The
+  offset reaches about 7 cm in the first cascade and 1 m in the last at 2K.
+- The driver: car bodies are not sun-cascade casters (the car depth map
+  draws their ground shadow), but the seated driver was an ordinary caster.
+  Nothing blocked its shadow, which landed on the car's roof, pillars and
+  doors. `SceneInstance::occupant` (`GameRefState::occupant`, set when
+  `part_runtime` seats a render, or a node aliased "driver") is left out of
+  every pass that leaves car bodies out: the sun collection, its caster
+  stamps, the cascade draw and the fixture lamp pass. The "Character shadow
+  casters" switch did not help because the driver is posed on the CPU, not a
+  `gpu_skin` instance.
+- Resolution: host option 38 `shadow_resolution` (0 = 2K, 1 = 4K) sets the
+  sun cascade tile and the car depth map (`scenery_shadow_resolution`); Low
+  shadow quality keeps 1K. 4K makes an 8192 atlas, 256 MB, twice that during
+  a sun-step crossfade. OptionsDialog shows it as SHADOW RESOLUTION; the
+  Ultra preset picks 4K.
+
+Validation: `scene_shadow_gpu` passes (29). Same-view Tsukuba captures
+(`--bench-map Tsukuba --bench-time 13 --bench-shots`, the start pose is not
+always the same, so compare only identical views): the roof patch stays with
+AO off, reflections off and gpu-skinned casters off, goes with sun shadows
+off and with occupants left out. 4K tiles ran without errors. Elias
+confirmed in game that the dashes and the terrain lines are gone in the city.
+Open: blotches on the car body at sunset (18:35), not yet explained.

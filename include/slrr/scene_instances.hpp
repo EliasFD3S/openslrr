@@ -29,6 +29,11 @@ struct SceneInstance {
   std::string paint_texture;
   std::vector<std::pair<size_t, std::string>> texture_replacements;
   bool vehicle_material = false;
+  // A character seated in a vehicle (GameRefState::occupant, or a render
+  // node with the alias "driver"). Shadow
+  // passes that leave car bodies out must leave it out too: nothing would
+  // block its shadow, which then lands on the outside of its own car.
+  bool occupant = false;
   bool ground_prop = false;  // a map placement (debug toggle, #243)
   uint32_t light_flags = 0;
   // Cracked or shattered glass (#577, GameRefState::glass_crack).
