@@ -4489,3 +4489,40 @@ speed creeping up; front and rear slip angles at each 0.1 g) were added.
 The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
 slow pad slalom with the assist: a neutral car with no bars gives up its
 rear in transients whatever the steering does.
+
+## SLRR_rev soft-body solver imported, project relicensed to GPL-3.0-only (#571)
+
+Decision (Elias): port SLRR_rev's damage solver, whose Rigs of Rods path is
+GPL-3.0-only, so OpenSLRR moves from MIT to GPL-3.0-only. `LICENSE` is the
+official GPL-3.0 text (gnu.org, md5 1ebbd3e3...), the MIT notice of the code
+written before stays in `LICENSES/MIT-before-GPL.txt`, and `NOTICE.md`
+credits SLRR_rev and Rigs of Rods.
+
+`src/physics/ror_soft_body.cpp` (`RorSoftBody`) is SLRR_rev
+`native/soft-body/solver.cpp` at 33fc65e099bfe96e2d51c94674ef82255403cca9,
+with the same equations. Its freestanding WebAssembly form (one global
+instance, `exp` and `box_contact` imported from the host) became one
+instance per panel with `std::exp` and a `box_contact` callback. Buffers keep
+SLRR_rev's layouts (beam: a, b, initial, plastic rest, lambda or stress,
+stiffness; mount: broken, force, overload time, node count, node indices;
+box: min, max, restitution, friction; contact plane per node).
+- XPBD path (SLRR_rev's own): `predict` (gravity, damping toward the anchor
+  velocity), `solve` per iteration (beams, mounts at compliance 1e-7, ground
+  and swept boxes), `release_mounts` (all mounts break after 2/240 s over
+  strength), `finish` (rest lengths creep past the yield strain at 120/s,
+  0.5-1.5 x the initial length).
+- Rigs of Rods path (`advance_ror`, from RoR `ActorForcesEuler.cpp` at
+  ebf31a21...): explicit beam forces with damping 0.1 sqrt(k m), plastic
+  yield moving the rest length (0.2-3 x), semi-implicit integration in
+  sub-steps of at most 0.5 ms bounded by each node's load, mounts as stiff
+  springs (k up to 1e7), ground and per-node contact planes, mounts released
+  on a sustained (0.04 s) or a 3 x peak overload.
+
+physics_lab `ror_panel` builds SLRR_rev's 7 x 9 two-layer panel (126 nodes,
+1075 beams, as its benchmark), 15 kg on three mounts, hits its middle at
+ROR_HIT m/s and runs 2 s at 240 Hz (ROR=0 for the XPBD path): dents of
+1 / 2 / 18 / 94 mm at 8 / 20 / 40 / 80 m/s with the RoR path (60 sub-steps
+per 1/240 s), stable, mounts held. The game does not use it yet: the
+existing `DeformationCage` (XPBD, adapted earlier from SLRR_rev's panel)
+still drives the dents. Wiring it in comes with the crash bench (#570) and
+the suspension bending.
