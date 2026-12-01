@@ -4446,8 +4446,9 @@ last step's travel.
 Validation (Duhen steady circle): at 0.73 g the front axle now moves 2.0 kN
 from the inner to the outer tyre (was 1.1 kN) and the rear 1.3 kN (was 1.1),
 and the front slips 0.6-0.8 degrees more than the rear. physics_lab prints
-the same figures (its car has no bars). `tests/test_vehicle_dynamics.cpp`
-still describes the body couple; it is built by no CMake target.
+the same figures (its car has no bars). The anti-roll tests in
+`tests/test_vehicle_dynamics.cpp` were rewritten for this model afterwards
+([stale tests](#stale-anti-roll-and-swaybar-tests-564-380)).
 
 Not fixed: roll damping is low. The dampers were softened for Mark's
 feedback (#512 x0.5, #518 x0.7): the Duhen's roll damping ratio is about
@@ -4550,3 +4551,41 @@ bumpers off, sparks); offset (0.9 m), a corner hit that turns the other car;
 T-bone, the hit car spins away at 18 km/h, a door opens; rear, the parked
 car is pushed to 23 km/h. These are the reference runs for the suspension
 bending and impulse-driven crush that follow.
+
+## Stale anti-roll and swaybar tests (#564, #380)
+
+Problem: on main (0847f9d, and PR #350 after merging it) `vehicle_dynamics`
+failed 5 of 99 tests and `swaybars` 4 of 9.
+
+Cause: both suites asserted behaviour that was changed on purpose.
+- `vehicle_dynamics` tests 93-95, 98 and 99 checked the bar as a body couple
+  added after the tyres (no tyre load changed, exact couple momentum in the
+  first step). #564 (7a138c7, PR #565) moved the bar into each corner's
+  suspension (`update_jacking`), from the last step's travel, so it now
+  moves tyre load. Tests 91, 92, 96 and 97 still passed, but only because a
+  fresh state has no contact and the bar never acted in their single step.
+- `swaybars` (`SwaybarFixture::advance` and the paired-car advance) expected
+  two solver substeps per 1/60 s host tick. #380 (5e76c8e, PR #382) moved
+  the solver to `SLRR_VEHICLE_PHYSICS_HZ` (1000 Hz by default) and updated
+  the nitrous and contact suites to `part_physics_steps_ahead`, not this one.
+
+Fix (tests only, no engine change):
+- The anti-roll tests seed one step (or settle a linked fixture and seed with
+  the bar off), then check the step under test: the left corner's `jacking`
+  rises and the right one's falls by exactly the bar force from the last
+  step's travel; on massless corners the tyre loads move by that force, the
+  axle total and the body's linear momentum stay the same and the body gets
+  their couple; damping on linked wheels loads the compressing tyre and takes
+  roll momentum out; front and rear stay independent; ineligible corners,
+  invalid coefficients and zero heave leave the car bit-identical; huge
+  coefficients stop at half the weight and stay finite, with the tyre's
+  no-pull floor; an engineless coasting car moves load on both axles.
+- `swaybars` counts the substeps of each tick with `part_physics_steps_ahead(1)`.
+
+Validation: `vehicle_dynamics` 99/99 and `swaybars` 9/9
+(`scripts/run_save_io_tests.ps1`). Against the pre-#564 `vehicle_dynamics.cpp`
+(`-BaselineRef 7a138c7~1`) the rewritten tests 91, 93-96, 98 and 99 fail.
+
+Not fixed: massless wheels (`unsprung` 0, traffic's inline wheels) never
+store a travel rate in `WheelState::speed`, so since #564 a bar's damping
+does nothing on them; its stiffness still acts.
