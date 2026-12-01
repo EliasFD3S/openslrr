@@ -4938,3 +4938,27 @@ head-on second for both; head on at 120 km/h the hood now buckles up into a
 fold instead of moving back as a block. `tests/test_crash_structure.cpp`
 passes on it.
 
+## Glass shards land on the car (#581)
+
+Shards (#576) were particles with no gravity at all (`throw_glass` set
+`buoyancy` 0, which scales the cloud's gravity), and their floor was a
+world height minus a local one, far below the road: they rose and drifted
+away, and were never seen on the car or the road. Now:
+
+- `buoyancy` 1: they fall with glass.cfg's gravity.
+- Their floor is the map's floor under the pane
+  (`scene_instances_sample_floor`), else the tyres' contact patches.
+- The car's top is a particle surface (`ParticleSurface`,
+  particle_cloud.hpp): when a car first sheds glass, `car_top_surface`
+  takes the highest render vertex of its installed parts (not its glass or
+  lights) over 8 cm cells in the chassis frame, fills gaps from three or
+  more filled neighbours, and registers it; `move_car_top_surface` moves it
+  with the body every frame. A debris particle crossing that top from above
+  lands on it: a quarter of its fall bounces back and it slides to rest.
+- glass.cfg: shards 1.5 to 5 cm (0.8 to 3 were not visible at a game
+  distance), lying 12 to 20 s.
+
+Crash bench (`SLRR_GLASS_TEST=2`, which now throws shards too): shards
+settle on the seats, the trunk lip and the road round the car.
+`SLRR_CRASH_LOG` prints `[glass-surface]` and `[glass-shards]`.
+
