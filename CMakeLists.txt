@@ -47,6 +47,13 @@ add_executable(physics_lab tools/physics_lab.cpp
 target_include_directories(physics_lab PRIVATE include)
 target_compile_options(physics_lab PRIVATE /utf-8)
 
+# Stock car normals (#593): rewrites the meshes shipped in patch/cars.
+add_executable(scx_smooth_normals tools/scx_smooth_normals.cpp
+  src/resources/scx_mesh.cpp src/platform/job_system.cpp)
+target_include_directories(scx_smooth_normals PRIVATE include)
+target_compile_features(scx_smooth_normals PRIVATE cxx_std_20)
+target_compile_options(scx_smooth_normals PRIVATE /utf-8)
+
 # The shipped camera.cfg (#561) is also built in, for a game without the file.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/patch/system/camera.cfg" SLRR_CAMERA_CFG)
 configure_file(src/resources/camera_config_default.hpp.in
@@ -432,6 +439,12 @@ if(BUILD_TESTING)
   target_compile_features(vehicle_hud_damage PRIVATE cxx_std_20)
   target_compile_options(vehicle_hud_damage PRIVATE /W3 /utf-8)
   add_test(NAME vehicle_hud_damage COMMAND vehicle_hud_damage)
+  add_executable(scx_smooth_normals_test tests/test_scx_smooth_normals.cpp
+    src/resources/scx_mesh.cpp src/platform/job_system.cpp)
+  target_include_directories(scx_smooth_normals_test PRIVATE include)
+  target_compile_features(scx_smooth_normals_test PRIVATE cxx_std_20)
+  target_compile_options(scx_smooth_normals_test PRIVATE /W3 /utf-8)
+  add_test(NAME scx_smooth_normals COMMAND scx_smooth_normals_test)
   add_executable(audio_recovery tests/test_audio_recovery.cpp
     src/platform/host_audio.cpp src/platform/audio_reverb.cpp src/platform/host_sfx.cpp src/platform/host_music.cpp)
   target_include_directories(audio_recovery PRIVATE include)

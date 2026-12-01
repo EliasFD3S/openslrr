@@ -2,9 +2,11 @@
 #include "slrr/job_system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <string_view>
+#include <unordered_map>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -40,7 +42,10 @@ void expand_bbox(ScxMeshInfo& info, float x, float y, float z, bool& init) {
   info.bbox_max[2] = std::max(info.bbox_max[2], z);
 }
 
-bool parse_v3(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo) {
+// normal_offsets, when given, receives each vertex's normal byte offset in buf
+// (UINT32_MAX for a vertex stored without one).
+bool parse_v3(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo,
+              std::vector<uint32_t>* normal_offsets = nullptr) {
   ScxMeshInfo& info = geo.info;
   size_t off = 8;
   bool bbox_init = false;
@@ -112,6 +117,7 @@ bool parse_v3(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo) 
         geo.positions.push_back(x);
         geo.positions.push_back(y);
         geo.positions.push_back(z);
+        if (normal_offsets) normal_offsets->push_back(uint32_t(v + 12 - buf.data()));
         geo.normals.push_back(rd_f32(v + 12));
         geo.normals.push_back(rd_f32(v + 16));
         geo.normals.push_back(rd_f32(v + 20));
@@ -189,7 +195,8 @@ size_t v4_vertex_stride(uint32_t flags) {
   return stride;
 }
 
-bool parse_v4(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo) {
+bool parse_v4(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo,
+              std::vector<uint32_t>* normal_offsets = nullptr) {
   ScxMeshInfo& info = geo.info;
   if (buf.size() < 12) {
     info.error = "v4 too small";
@@ -421,7 +428,9 @@ bool parse_v4(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo) 
           if (flags & 0x20) o += 4;
         }
         float nx = 0.f, ny = 1.f, nz = 0.f;
+        uint32_t normal_at = UINT32_MAX;
         if (flags & 0x40) {
+          normal_at = uint32_t(v + o - buf.data());
           nx = rd_f32(v + o);
           ny = rd_f32(v + o + 4);
           nz = rd_f32(v + o + 8);
@@ -447,6 +456,7 @@ bool parse_v4(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo) 
           geo.positions.push_back(x);
           geo.positions.push_back(y);
           geo.positions.push_back(z);
+          if (normal_offsets) normal_offsets->push_back(normal_at);
           geo.normals.push_back(nx);
           geo.normals.push_back(ny);
           geo.normals.push_back(nz);
@@ -590,6 +600,171 @@ void scx_resolve_baked_lightmaps(ScxGeometry& geometry) {
     group.lightmap_index = group.illumination_index;
     group.lightmap_map = group.illumination_map;
   }
+}
+
+void scx_smooth_normals(ScxGeometry& geometry, float crease_degrees) {
+  const size_t count = geometry.positions.size() / 3;
+  const size_t triangles = geometry.indices.size() / 3;
+  if (geometry.normals.size() < count * 3 || !triangles) return;
+  using V = std::array<double, 3>;
+  const auto at = [&](uint32_t i) {
+    return V{geometry.positions[size_t(i) * 3], geometry.positions[size_t(i) * 3 + 1],
+             geometry.positions[size_t(i) * 3 + 2]};
+  };
+  const auto sub = [](V a, V b) { return V{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+  const auto dot = [](V a, V b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+  const auto cross = [](V a, V b) {
+    return V{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+  };
+  const auto unit = [&](V a) {
+    const double length = std::sqrt(dot(a, a));
+    return length > 0 ? V{a[0] / length, a[1] / length, a[2] / length} : V{};
+  };
+
+  // Copies of one point share an id.
+  std::vector<uint32_t> point(count);
+  uint32_t points = 0;
+  {
+    struct Key {
+      uint32_t bits[3];
+      bool operator==(const Key& o) const { return std::memcmp(bits, o.bits, sizeof(bits)) == 0; }
+    };
+    struct Hash {
+      size_t operator()(const Key& k) const {
+        return size_t((uint64_t(k.bits[0]) * 0x9E3779B97F4A7C15ull) ^
+                      (uint64_t(k.bits[1]) * 0xC2B2AE3D27D4EB4Full) ^ k.bits[2]);
+      }
+    };
+    std::unordered_map<Key, uint32_t, Hash> ids;
+    ids.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      Key key;
+      std::memcpy(key.bits, &geometry.positions[i * 3], sizeof(key.bits));
+      point[i] = ids.try_emplace(key, points).first->second;
+      if (point[i] == points) ++points;
+    }
+  }
+
+  // Unit face normals; degenerate or out-of-range triangles take no part.
+  std::vector<V> face(triangles);
+  std::vector<uint8_t> valid(triangles, 0);
+  std::vector<uint32_t> start(size_t(points) + 1, 0);
+  for (size_t t = 0; t < triangles; ++t) {
+    const uint32_t* c = &geometry.indices[t * 3];
+    if (c[0] >= count || c[1] >= count || c[2] >= count) continue;
+    if (point[c[0]] == point[c[1]] || point[c[1]] == point[c[2]] || point[c[0]] == point[c[2]])
+      continue;
+    face[t] = unit(cross(sub(at(c[1]), at(c[0])), sub(at(c[2]), at(c[0]))));
+    if (dot(face[t], face[t]) < .5) continue;
+    valid[t] = 1;
+    for (int k = 0; k < 3; ++k) ++start[size_t(point[c[k]]) + 1];
+  }
+  for (size_t p = 0; p < points; ++p) start[p + 1] += start[p];
+  // The corners round each point: triangle * 3 + corner.
+  std::vector<uint32_t> corners(start[points]);
+  {
+    std::vector<uint32_t> fill(start.begin(), start.end() - 1);
+    for (size_t t = 0; t < triangles; ++t)
+      if (valid[t])
+        for (int k = 0; k < 3; ++k)
+          corners[fill[point[geometry.indices[t * 3 + k]]]++] = uint32_t(t * 3 + k);
+  }
+
+  const double crease = std::cos(double(crease_degrees) * 3.14159265358979 / 180.0);
+  std::vector<V> result(count);
+  std::vector<uint8_t> done(count, 0);
+  std::vector<uint32_t> group;
+  std::vector<V> sums;
+  for (uint32_t p = 0; p < points; ++p) {
+    const uint32_t first = start[p], n = start[p + 1] - first;
+    if (!n) continue;
+    // Union the corners whose triangles share an edge through this point and
+    // meet at less than the crease angle.
+    group.resize(n);
+    for (uint32_t a = 0; a < n; ++a) group[a] = a;
+    const auto root = [&](uint32_t a) {
+      while (group[a] != a) a = group[a] = group[group[a]];
+      return a;
+    };
+    for (uint32_t a = 0; a < n; ++a) {
+      const uint32_t ta = corners[first + a] / 3;
+      for (uint32_t b = a + 1; b < n; ++b) {
+        const uint32_t tb = corners[first + b] / 3;
+        if (dot(face[ta], face[tb]) < crease) continue;
+        int shared = 0;
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j)
+            shared += point[geometry.indices[ta * 3 + i]] == point[geometry.indices[tb * 3 + j]];
+        if (shared >= 2) group[root(a)] = root(b);
+      }
+    }
+    // Each group's normal, weighted by the angle its triangles make at the point.
+    sums.assign(n, V{});
+    for (uint32_t a = 0; a < n; ++a) {
+      const uint32_t corner = corners[first + a], t = corner / 3, k = corner % 3;
+      const V here = at(geometry.indices[t * 3 + k]);
+      const V e1 = unit(sub(at(geometry.indices[t * 3 + (k + 1) % 3]), here));
+      const V e2 = unit(sub(at(geometry.indices[t * 3 + (k + 2) % 3]), here));
+      const double angle = std::acos(std::clamp(dot(e1, e2), -1.0, 1.0));
+      V& sum = sums[root(a)];
+      for (int j = 0; j < 3; ++j) sum[j] += face[t][j] * angle;
+    }
+    // A vertex takes the groups of the triangles it is a corner of.
+    for (uint32_t a = 0; a < n; ++a) {
+      const uint32_t corner = corners[first + a];
+      const uint32_t v = geometry.indices[corner];
+      const uint32_t r = root(a);
+      bool seen = false;
+      for (uint32_t b = 0; b < a && !seen; ++b)
+        seen = geometry.indices[corners[first + b]] == v && root(b) == r;
+      if (seen) continue;
+      for (int j = 0; j < 3; ++j) result[v][j] += sums[r][j];
+      done[v] = 1;
+    }
+  }
+  for (size_t i = 0; i < count; ++i) {
+    if (!done[i]) continue;
+    const V smooth = unit(result[i]);
+    const V authored{geometry.normals[i * 3], geometry.normals[i * 3 + 1], geometry.normals[i * 3 + 2]};
+    if (dot(smooth, smooth) < .5 || dot(smooth, authored) <= 0) continue;
+    for (int j = 0; j < 3; ++j) geometry.normals[i * 3 + j] = float(smooth[j]);
+  }
+}
+
+bool scx_rewrite_smooth_normals(const std::string& input, const std::string& output,
+                                float crease_degrees, size_t* changed, std::string* error) {
+  if (changed) *changed = 0;
+  ScxGeometry geo;
+  std::vector<uint8_t> buf;
+  std::vector<uint32_t> offsets;
+  if (!load_bytes(input, buf, geo.info)) {
+    if (error) *error = geo.info.error;
+    return false;
+  }
+  if (geo.info.version == 3) parse_v3(buf, geo, true, &offsets);
+  else if (geo.info.version == 4) parse_v4(buf, geo, true, &offsets);
+  else geo.info.error = "unsupported version";
+  if (!geo.info.ok || offsets.size() * 3 != geo.normals.size()) {
+    if (error) *error = geo.info.error.empty() ? "normal offsets do not match" : geo.info.error;
+    return false;
+  }
+  const std::vector<float> before = geo.normals;
+  scx_smooth_normals(geo, crease_degrees);
+  size_t count = 0;
+  for (size_t i = 0; i < offsets.size(); ++i) {
+    if (offsets[i] == UINT32_MAX || offsets[i] + 12 > buf.size()) continue;
+    if (std::memcmp(&before[i * 3], &geo.normals[i * 3], 12) == 0) continue;
+    std::memcpy(buf.data() + offsets[i], &geo.normals[i * 3], 12);
+    ++count;
+  }
+  if (changed) *changed = count;
+  std::ofstream out(output, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(buf.data()), std::streamsize(buf.size()));
+  if (!out) {
+    if (error) *error = "cannot write " + output;
+    return false;
+  }
+  return true;
 }
 
 }  // namespace slrr

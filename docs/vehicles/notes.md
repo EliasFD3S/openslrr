@@ -5074,3 +5074,40 @@ again, at most four times a second, keeping where it is
 (`particle_surface_reshape`). In a roll at 90 km/h it was rebuilt five
 times.
 
+## Stock car bodies show their polygons (#593)
+
+Reported as a dented, faceted front wing on a damaged car in the garage.
+The damage model is not involved: the `Elias-1` Baiern CoupeSport has no
+saved crush cage, `publish_deformation` never runs during the garage load,
+and a freshly spawned Baiern (`--spawn-car cars/racers/Baiern.rpk:0x6`)
+shows the same "dent" (the stock fender flare) and the same facets.
+
+Cause: the stock SCX normals. Copies of a point (UV or material seams) carry
+split normals; on `Baiern_data/meshes/FL_quarterpanel.scx` all 75 duplicated
+points do, many of them 20 to 70 degrees apart inside the panel. The
+original game's vertex lighting hid these hard edges; the per-pixel
+environment reflection of `shaders/fs_vehicle.sc` shows each one as a break.
+
+Fix (stock assets, not a load-time change): `scx_smooth_normals`
+(`src/resources/scx_mesh.cpp`) welds the copies of each point by exact
+position and joins, round each point, the triangles that share an edge
+through it and meet at less than the crease angle. Each vertex takes the
+corner-angle weighted normal of the groups its own triangles belong to, so
+every copy in a group gets the same normal; a result facing away from the
+authored normal keeps the authored one. The crease is 60 degrees: door
+shuts, flanges, arch lips and the backs of double-sided panels stay sharp.
+`scx_rewrite_smooth_normals` rewrites only the normal bytes of a file, and
+`tools/scx_smooth_normals` (target `scx_smooth_normals`) runs it over a
+folder. The 604 meshes of the stock MWM `cars/racers`, `cars/traffic`,
+`cars/fake_racers` and `cars/misc` were rewritten into `patch/cars`:
+
+    scx_smooth_normals "<MWM>/cars/racers" patch/cars/racers
+
+(and the same for the other three folders). `cars/meshes` (dashboard LEDs,
+OSD quads, lamp glow) and the `_phys*` collision meshes are left alone.
+
+Validation: garage captures of the `Elias-1` Baiern at the same camera
+before and after. The reflection now runs continuously over the front wing
+and the door, and the crease above the wheel arch is gone. The edges of
+more than 60 degrees at the back of the arch stay sharp, as authored.
+Only the Baiern was checked in game.
