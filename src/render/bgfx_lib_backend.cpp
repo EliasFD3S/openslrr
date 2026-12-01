@@ -2733,7 +2733,7 @@ std::string map_texture_key(std::string path) {
       // modals, movies, loading plates or a section change.
       if (msg == WM_RBUTTONDOWN && self && gameref_world_camera_can_drag() &&
           !osd_has_modal() && !video_fmv_block_osd() && !loading_covers &&
-          !scene_transition_active()) {
+          !scene_transition_blocks_input()) {
         in.rmb_down = true;
         self->rmb_epoch_ = in.pointer_epoch;
         if (self->raw_mouse_) {
@@ -2771,7 +2771,7 @@ std::string map_texture_key(std::string path) {
                                           ? nullptr : osd_inventory_drag_source_at(x, y);
         self->inventory_dragging_ = false;
         if (slider_hit < 0 && !self->inventory_drag_source_ && !video_fmv_block_osd() &&
-            !osd_has_modal() && !in.rmb_down && !scene_transition_active()) {
+            !osd_has_modal() && !in.rmb_down && !scene_transition_blocks_input()) {
           in.world_button = true;
           in.world_press = true;
         }
@@ -2837,7 +2837,7 @@ std::string map_texture_key(std::string path) {
           host_sfx_play(HostSfx::MenuSelect);
           osd_fire_click_at(ox, oy);
         } else if (!video_fmv_block_osd() && !loading_covers && !clicked &&
-                   !osd_has_modal() && !scene_transition_active()) {
+                   !osd_has_modal() && !scene_transition_blocks_input()) {
           in.part_click = true;
           in.part_click_x = self->lmb_x_;
           in.part_click_y = self->lmb_y_;

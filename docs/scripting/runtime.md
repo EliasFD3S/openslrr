@@ -101,6 +101,10 @@ while their cooperative stacks are suspended. The last complete frame stays
 visible until the transition finishes; explicit loading overlays can still
 be presented. This prevents a destroyed CarLot camera from exposing the free
 camera and partially detached cars. The scope unwinds on cancellation as well.
+Once loading has finished the scene is presentable again, and pointer input
+(camera drag, world and part clicks) follows presentation rather than the
+whole scope: `enter()` may sleep in the live scene (TestTrack's intro texts
+run 14 s) without freezing the camera.
 
 ## Validation
 

@@ -315,7 +315,7 @@ void dispatch_mechanic_pointer(Jvm& jvm) {
   // The cursor handlers' gate, plus loading plates and section changes: a
   // click there must not remove a part from the garage that follows.
   if (g_mechanic_pointer_depth || video_fmv_block_osd() || osd_has_modal() ||
-      osd_loading_dialog() || !osd_loading_overlay().empty() || scene_transition_active()) {
+      osd_loading_dialog() || !osd_loading_overlay().empty() || scene_transition_blocks_input()) {
     in.part_click = false;
     return;
   }
