@@ -836,3 +836,23 @@ in game, including noon, late afternoon, sunset, night and car reflections.
   surface, screenshots every 0.5 s): clods and blades off the grass,
   stones off the gravel, grains with the sand dust, clumps with the white
   snow dust. Not judged in game by Elias yet.
+
+## White highlights on cars at night
+
+Reported by Elias at Tsukuba around 20:50: white patches on the lower rear
+bumper, the trunk and the mirrors. Street lamp lighting, car lights and
+dynamic reflections off changed nothing.
+
+- Cause: `shaders/fs_vehicle.sc` added the sun highlight as the material
+  specular times `spec + sheen*0.35`, never times the light's specular. The
+  day cycle (`scene_sun_apply_day_cycle_at`) zeroes the sun's specular after
+  sunset but keeps the light set, and the sun cascades stop below the
+  horizon, so the night sun from below lit downward-facing panels.
+- Fix: `sunHighlight` = `sunVisibility` times the light's specular
+  luminance x 4, saturated (a quarter of full luminance counts as full, so
+  daylight is unchanged; a light without specular keeps the old highlight).
+  It scales the paint, glass, cracked-glass and lamp-lens highlights only;
+  diffuse keeps `sunVisibility`. Chrome already multiplied by `u_sunSpec`.
+- Validation: `scene_shadow_gpu` passes (29) with unchanged colour sums
+  (vehicle lit 534); a Tsukuba 20:12 capture from the same view loses the
+  trunk patch and the white mirrors.

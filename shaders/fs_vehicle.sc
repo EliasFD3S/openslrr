@@ -195,8 +195,17 @@ void main()
     float shade = 0.45+0.55*ndl;
     float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos);
     // Tyre smoke's shadow (#454) dims the sun on the body too.
+    // The paint and glass highlights use the material specular only, not the
+    // light's: at night the day cycle zeroes the sun's specular
+    // (scene_sun_apply_day_cycle_at), but the set sun below the horizon still
+    // lit downward-facing panels (lower bumper, trunk, mirrors) in white
+    // patches. Follow the light's specular; a quarter of full luminance
+    // already counts as full, so daylight is unchanged.
+    float sunUp = u_sunSpec.a > 0.5
+        ? saturate(4.0 * dot(u_sunSpec.rgb, vec3(0.2126, 0.7152, 0.0722))) : 1.0;
     float sunVisibility = (u_staticShadowParams.w > 0.5 ? 1.0 : visibility) *
                           smokeShadowTransmit(v_worldPos);
+    float sunHighlight = sunVisibility * sunUp;
     float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
     vec3 illum = u_sunDir.w < -0.5 ? u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) : u_sunDiff.a > 0.5
         ? (u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb*ndl*sunVisibility)
@@ -241,7 +250,7 @@ void main()
                    *max(dot(n,solarDir),0.0)*solarRadiance;
     localSpecular+=u_vehicleSpec.rgb*fixtureHighlight;
     color += (u_sunDir.w < -0.5 ? vec3(0.0,0.0,0.0)
-              : u_vehicleSpec.rgb*(spec+sheen*0.35)*(1.0-use)*sunVisibility)+localSpecular;
+              : u_vehicleSpec.rgb*(spec+sheen*0.35)*(1.0-use)*sunHighlight)+localSpecular;
     vec2 envUv = channelUv(u_vehicleChannels.z, v_texcoord0, v_texcoord1, v_texcoord2);
     if (u_vehicleChannels.w > 0.5) {
         vec3 ray = reflect(normalize(v_viewPos), n);
@@ -286,11 +295,11 @@ void main()
         // A shattered lens is gone; the housing behind it stays.
         if (u_glassCrack.w > 1.5) discard;
         vec3 pane = mixed*illum*bake;
-        pane += (u_vehicleSpec.rgb*spec*sunVisibility+localSpecular);
+        pane += (u_vehicleSpec.rgb*spec*sunHighlight+localSpecular);
         if (u_vehicleLayers.w > 4.5) pane += environment*weight;
         if (u_glassCrack.w > 0.0) {
             vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
-            vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunVisibility + 0.2;
+            vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunHighlight + 0.2;
             pane = mix(pane, shard, max(crack.x, crack.y * 0.6));
             alpha = max(alpha, max(crack.x * 0.9, crack.y * 0.6));
         }
@@ -310,13 +319,13 @@ void main()
         // A headlight cover names an empty spheremap and borrows the sky.
         // Cabin glass keeps its strength, plus a graze, so it is not a hole.
         float envK = u_vehicleChannels.w > 1.5 ? 0.4 : (1.0+fres*0.5);
-        vec3 shine = (environment*weight*envK + (u_vehicleSpec.rgb*spec*sunVisibility+localSpecular))*faceWeight;
+        vec3 shine = (environment*weight*envK + (u_vehicleSpec.rgb*spec*sunHighlight+localSpecular))*faceWeight;
         // Shattered glass is gone; cracked glass shows its cracks (#577).
         if (u_glassCrack.w > 1.5) discard;
         if (u_glassCrack.w > 0.0) {
             vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
             float white = max(crack.x, crack.y * 0.6);
-            vec3 shard = max(illum, vec3(0.45, 0.45, 0.45)) + u_vehicleSpec.rgb * spec * sunVisibility + 0.3;
+            vec3 shard = max(illum, vec3(0.45, 0.45, 0.45)) + u_vehicleSpec.rgb * spec * sunHighlight + 0.3;
             vec3 color = lit*alpha + shine;
             float cover = max(alpha, white * 0.9);
             gl_FragColor = vec4(mix(color, shard * cover, white), cover);
@@ -351,7 +360,7 @@ void main()
     if (u_glassCrack.w > 0.0) {
         vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
         if (u_glassCrack.w > 1.5) color *= 0.22;
-        vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunVisibility + 0.2;
+        vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunHighlight + 0.2;
         color = mix(color, shard, max(crack.x * 0.55, crack.y * 0.5));
     }
     gl_FragColor = vec4(color, base.a*u_vehicleDiffuse.a);
