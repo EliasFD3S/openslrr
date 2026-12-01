@@ -216,6 +216,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     present_program_=create_owned_program(bgfx::createEmbeddedShader(k_present,rt,"vs_ao"),bgfx::createEmbeddedShader(k_present,rt,"fs_present"));
     s_scene_color_=bgfx::createUniform("s_sceneColor",bgfx::UniformType::Sampler);
     u_present_params_=bgfx::createUniform("u_presentParams",bgfx::UniformType::Vec4);
+    u_grade_params_=bgfx::createUniform("u_gradeParams",bgfx::UniformType::Vec4);
     s_bloom_=bgfx::createUniform("s_bloom",bgfx::UniformType::Sampler);
     bloom_program_=create_owned_program(bgfx::createEmbeddedShader(k_bloom,rt,"vs_ao"),bgfx::createEmbeddedShader(k_bloom,rt,"fs_bloom"));
     s_bloom_input_=bgfx::createUniform("s_bloomInput",bgfx::UniformType::Sampler);
@@ -511,7 +512,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     for(auto* program:{&ao_program_,&ao_skin_depth_program_,&present_program_,&bloom_program_}) {
       if(bgfx::isValid(*program)) bgfx::destroy(*program);*program=BGFX_INVALID_HANDLE;
     }
-    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
+    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&u_grade_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
       if(bgfx::isValid(*uniform)) bgfx::destroy(*uniform);*uniform=BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(static_shadow_program_)) bgfx::destroy(static_shadow_program_);
@@ -1742,6 +1743,11 @@ void LibBgfxBackend::present_scene() {
                            float(std::clamp(overrides.tonemap, 0, 2)), intensity,
                            std::clamp(overrides.tonemap_knee, .5f, .99f)};
   enc()->setUniform(u_present_params_, params);
+  const float grade[4] = {std::clamp(overrides.grade_gamma, .1f, 4.f),
+                          std::clamp(overrides.grade_saturation, 0.f, 4.f),
+                          std::clamp(overrides.grade_contrast, .1f, 4.f),
+                          std::clamp(overrides.grade_vignette, 0.f, .5f)};
+  enc()->setUniform(u_grade_params_, grade);
   enc()->setTexture(0, s_scene_color_, scene_color_,
                    BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT |
                        BGFX_SAMPLER_MAG_POINT);

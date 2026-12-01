@@ -402,6 +402,17 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0");
   ImGui::SliderFloat("Shoulder knee", &o.tonemap_knee, .5f, .99f, "%.2f");
   ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
+  ImGui::SliderFloat("Gamma", &o.grade_gamma, .5f, 2.f, "%.2f");
+  ImGui::SliderFloat("Saturation", &o.grade_saturation, 0.f, 2.f, "%.2f");
+  ImGui::SliderFloat("Contrast", &o.grade_contrast, .5f, 1.5f, "%.2f");
+  ImGui::SliderFloat("Vignette", &o.grade_vignette, 0.f, .25f, "%.3f");
+  // Values of Assetto Corsa's stock system/cfg/ppfilters default.ini and
+  // natural.ini (the parts that do not depend on its light scale).
+  if (ImGui::Button("Neutral")) { o.grade_gamma = 1.f; o.grade_saturation = 1.f; o.grade_contrast = 1.f; o.grade_vignette = 0.f; }
+  ImGui::SameLine();
+  if (ImGui::Button("AC default")) { o.grade_gamma = 1.2f; o.grade_saturation = 1.f; o.grade_contrast = 1.f; o.grade_vignette = .035f; }
+  ImGui::SameLine();
+  if (ImGui::Button("AC natural")) { o.grade_gamma = 1.3f; o.grade_saturation = .85f; o.grade_contrast = 1.f; o.grade_vignette = 0.f; }
   ImGui::Checkbox("Bloom", &o.bloom);
   ImGui::SliderFloat("Bloom threshold", &o.bloom_threshold, 0.f, 4.f, "%.2f");
   ImGui::SliderFloat("Bloom knee", &o.bloom_knee, 0.f, 2.f, "%.2f");

@@ -331,3 +331,25 @@ shifts contrast and colour of art authored for a clamped gamma display.
   round trip unchanged; only sums of lights (ambient + sun + lamps) and
   blending change, and the map and garage light colours were tuned in gamma,
   so a linear path would darken mid-tones until those are re-tuned.
+
+### Grading and Assetto Corsa's values (#600)
+
+Elias found ACES much too bright in game and liked the shoulder, and asked
+for Assetto Corsa's values. Its stock filters (Steam install,
+`system/cfg/ppfilters`): `default.ini` [TONEMAPPING] EXPOSURE 0.28, GAMMA 1.2,
+FUNCTION -1 (Yebis default), [AUTO_EXPOSURE] on, TARGET 0.32 (0.2-0.5),
+[GLARE] LUMINANCE 1.6, THRESHOLD 5, [VIGNETTING] STRENGTH 0.035;
+`natural.ini` GAMMA 1.30, [COLOR] SATURATION 0.85, CONTRAST and BRIGHTNESS 1,
+no vignette. Exposure, auto exposure and the glare threshold depend on
+Assetto Corsa's physical light scale (a sun of tens of units) and do not
+carry over to this gamma-space scene.
+
+- `fs_present.sc` grades after the tonemap with `u_gradeParams`: contrast
+  around 0.5, saturation around Rec. 709 luma, gamma (c^(1/gamma)), vignette
+  1 - 4 * strength * |uv - 0.5|^2 (1 - 2 * strength in the corners).
+  Debug Passes: Gamma, Saturation, Contrast, Vignette and the buttons
+  Neutral (default), AC default (gamma 1.2, vignette 0.035) and AC natural
+  (gamma 1.3, saturation 0.85).
+- Applied to a Tsukuba noon capture offline (same math), both AC presets
+  lift the mid-tones and read washed out: their gamma compensates an
+  exposure of 0.28 on a physical HDR scene. Hence Neutral by default.

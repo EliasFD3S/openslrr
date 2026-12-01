@@ -51,6 +51,12 @@ struct RenderDebugOverrides {
   // knee, hue-preserving roll-off above). ACES shifted the stock art.
   int tonemap = 2;
   float tonemap_knee = .9f;
+  // Grading after the tonemap, as an Assetto Corsa ppfilter's GAMMA,
+  // [COLOR] SATURATION/CONTRAST and [VIGNETTING] STRENGTH. Neutral defaults.
+  float grade_gamma = 1.f;
+  float grade_saturation = 1.f;
+  float grade_contrast = 1.f;
+  float grade_vignette = 0.f;
   float exposure = 1.f;            // multiplies the scene before the tonemap
   // Bloom (#599): the pass switch on top of the saved option, and its tuning.
   bool bloom = true;

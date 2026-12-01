@@ -11,6 +11,10 @@ $input v_texcoord0
 // x: exposure, y: tonemap (0 none, 1 ACES, 2 shoulder, #600), z: bloom
 // intensity (#599, 0 = none), w: shoulder knee.
 uniform vec4 u_presentParams;
+// Grading after the tonemap (#600), the parameters an Assetto Corsa ppfilter
+// exposes: x gamma (output = c^(1/gamma)), y saturation, z contrast around
+// 0.5, w vignette strength. Neutral: 1, 1, 1, 0.
+uniform vec4 u_gradeParams;
 
 SAMPLER2D(s_sceneColor, 0);
 SAMPLER2D(s_bloom, 1);
@@ -49,6 +53,16 @@ void main()
 	color *= u_presentParams.x;
 	if (u_presentParams.y > 1.5) color = shoulder(color, u_presentParams.w);
 	else if (u_presentParams.y > 0.5) color = aces(color);
+	color = clamp(color, 0.0, 1.0);
+	color = (color - 0.5) * u_gradeParams.z + 0.5;
+	float luma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+	color = mix(vec3(luma, luma, luma), color, u_gradeParams.y);
+	color = pow(clamp(color, 0.0, 1.0), vec3_splat(1.0 / max(u_gradeParams.x, 0.1)));
+	if (u_gradeParams.w > 0.0) {
+		vec2 d = v_texcoord0 - vec2(0.5, 0.5);
+		// 1 at the centre, 1 - 2*strength in the corners (d.d = 0.5).
+		color *= 1.0 - u_gradeParams.w * 4.0 * dot(d, d);
+	}
 	// The window alpha is used by the desktop compositor: keep it opaque.
 	gl_FragColor = vec4(color, 1.0);
 }
