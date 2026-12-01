@@ -53,9 +53,9 @@ struct RenderDebugOverrides {
   bool hdr_compact_format = true;
   // Present tonemap (#600): 0 none, 1 ACES, 2 shoulder (identity below the
   // knee, hue-preserving roll-off above). ACES shifted the stock art.
-  // 3: GT7 (Polyphony's operator, ICtCp), the default since Elias's in-game
-  // comparison with the shoulder.
-  int tonemap = 3;
+  // The tonemap mode, auto exposure on/off and the manual exposure are saved
+  // options since #609 (host_enhanced_graphics().tonemap, auto_exposure,
+  // exposure); their tuning stays here.
   float gt7_blend = .6f;           // GT7: per-channel vs chroma-faded mix
   float gt7_fade_start = .98f;     // GT7: chroma fade, x target luminance
   float gt7_fade_end = 1.16f;
@@ -67,11 +67,9 @@ struct RenderDebugOverrides {
   float grade_saturation = 1.f;
   float grade_contrast = 1.f;
   float grade_vignette = 0.f;
-  float exposure = 1.f;            // multiplies the scene before the tonemap
   // Auto exposure (#605): the linear gain target / average luminance, clamped,
   // adapted over time. Target: the Tsukuba noon average (log2 -3.42), so noon
   // stays at 1; min/max: Assetto Corsa's 0.2-0.5 around its 0.28 exposure.
-  bool auto_exposure = false;
   float auto_exposure_target = .093f;
   float auto_exposure_min = .7f;
   float auto_exposure_max = 1.8f;

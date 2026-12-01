@@ -401,17 +401,14 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("HDR scene target (present pass)", &o.hdr_scene_target);
   ImGui::SameLine();
   ImGui::Checkbox("Compact RG11B10F", &o.hdr_compact_format);
-  ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0GT7\0");
-  if (o.tonemap == 3) {
+  if (host_enhanced_graphics().tonemap == 3) {
     ImGui::SliderFloat("GT7 blend ratio", &o.gt7_blend, 0.f, 1.f, "%.2f");
     ImGui::SliderFloat("GT7 chroma fade start", &o.gt7_fade_start, .1f, 2.f, "%.2f");
     ImGui::SliderFloat("GT7 chroma fade end", &o.gt7_fade_end, .1f, 2.f, "%.2f");
     ImGui::SliderFloat("GT7 input scale", &o.gt7_input_scale, .5f, 5.f, "%.2f");
   }
   ImGui::SliderFloat("Shoulder knee", &o.tonemap_knee, .5f, .99f, "%.2f");
-  ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
-  ImGui::Checkbox("Auto exposure", &o.auto_exposure);
-  if (o.auto_exposure) {
+  if (host_enhanced_graphics().auto_exposure) {
     ImGui::SliderFloat("AE target (avg luminance)", &o.auto_exposure_target, .005f, .5f, "%.3f", ImGuiSliderFlags_Logarithmic);
     ImGui::SliderFloat("AE min gain", &o.auto_exposure_min, .1f, 1.f, "%.2f");
     ImGui::SliderFloat("AE max gain", &o.auto_exposure_max, 1.f, 8.f, "%.2f");
@@ -548,6 +545,9 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   ImGui::SliderInt("AO radius (cm)",&enhanced.ao_radius,25,300);
   ImGui::Combo("Shadow quality",&enhanced.shadow_quality,"Low\0Medium\0High\0");
   ImGui::Combo("Shadow smoothing",&enhanced.shadow_smoothing,"Sharp\0Soft\0Very soft\0");
+  ImGui::Combo("Tonemap", &enhanced.tonemap, "None\0ACES\0Shoulder\0GT7\0");
+  ImGui::SliderInt("Exposure (%)", &enhanced.exposure, 25, 400);
+  ImGui::Checkbox("Auto exposure", &enhanced.auto_exposure);
   ImGui::Checkbox("Bloom", &enhanced.bloom);
   ImGui::SameLine();
   ImGui::SliderInt("Bloom intensity (%)", &enhanced.bloom_intensity, 0, 200);

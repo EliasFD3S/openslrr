@@ -88,6 +88,10 @@ const HostOption kOptions[] = {
     // Bloom (#599).
     SLRR_GRAPHICS_BOOL(39, bloom),
     SLRR_GRAPHICS_INT(40, bloom_intensity, 0, 200),
+    // Image (#609).
+    SLRR_GRAPHICS_INT(41, tonemap, 0, 3),
+    SLRR_GRAPHICS_BOOL(42, auto_exposure),
+    SLRR_GRAPHICS_INT(43, exposure, 25, 400),
     // Spatial audio (#390).
     SLRR_AUDIO_BOOL(22, "audio_positioning", positioning),
     SLRR_AUDIO_BOOL(23, "audio_doppler", doppler),

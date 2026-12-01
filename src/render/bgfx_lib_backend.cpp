@@ -1820,8 +1820,9 @@ void LibBgfxBackend::present_scene() {
   const bool auto_exposure = update_auto_exposure();
   const float intensity = bloom ? std::max(overrides.bloom_strength, 0.f) *
       std::clamp(host_enhanced_graphics().bloom_intensity, 0, 200) * .01f : 0.f;
-  const float params[4] = {std::clamp(overrides.exposure, .01f, 16.f),
-                           float(std::clamp(overrides.tonemap, 0, 3)), intensity,
+  const auto& image = host_enhanced_graphics();
+  const float params[4] = {std::clamp(image.exposure, 25, 400) * .01f,
+                           float(std::clamp(image.tonemap, 0, 3)), intensity,
                            std::clamp(overrides.tonemap_knee, .5f, .99f)};
   enc()->setUniform(u_present_params_, params);
   const float grade[4] = {std::clamp(overrides.grade_gamma, .1f, 4.f),
@@ -1867,7 +1868,8 @@ void LibBgfxBackend::destroy_auto_exposure() {
 
 bool LibBgfxBackend::update_auto_exposure() {
   const auto& overrides = render_debug();
-  if (!overrides.auto_exposure || !bgfx::isValid(exposure_program_) || !bgfx::isValid(scene_color_)) {
+  if (!host_enhanced_graphics().auto_exposure || !bgfx::isValid(exposure_program_) ||
+      !bgfx::isValid(scene_color_)) {
     destroy_auto_exposure();
     return false;
   }

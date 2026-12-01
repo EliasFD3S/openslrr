@@ -45,6 +45,12 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 	// sun shadow resolution (host option 38) and bloom (39, #599).
 	final static int	CMD_SHADOW_RES	= 1600;
 	final static int	CMD_BLOOM		= 1601;
+	// Image settings (#609): bloom intensity (host option 40), tonemap (41),
+	// auto exposure (42), brightness = manual exposure in percent (43).
+	final static int	CMD_BLOOM_INTENSITY	= 1602;
+	final static int	CMD_TONEMAP		= 1603;
+	final static int	CMD_AUTO_EXPOSURE	= 1604;
+	final static int	CMD_BRIGHTNESS	= 1605;
 
 	// Car keys per device class (#405): the keyboard page is SUB_CAR, the pad
 	// and wheel pages follow the files; then the force feedback page.
@@ -93,6 +99,10 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 	MultiChoice		fog;
 	MultiChoice		shadowRes;
 	MultiChoice		bloom;
+	MultiChoice		tonemap;
+	MultiChoice		autoExposure;
+	Slider			brightness;
+	Slider			bloomIntensity;
 	MultiChoice		carLights;
 	MultiChoice		headShadows;
 	MultiChoice		lamps;
@@ -302,6 +312,13 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		m.addItem( "APPLY", CMD_APPLY_RES, "Switch to the resolution and display mode above" );
 		m.addSeparator();
 		vsync = m.addToggle( "VSYNC", OptionsDialog.CMD_VSYNC, option(13), "Wait for the display refresh: no tearing, frame rate capped at the refresh rate." );
+		m.addSeparator();
+		tonemap = m.addItem( "TONEMAP", CMD_TONEMAP, option(41), list( "NONE", "ACES", "SHOULDER", "GT7", null ), "How bright lights and highlights roll off to white. GT7 is Gran Turismo 7's operator." );
+		brightness = m.addItem( "BRIGHTNESS", CMD_BRIGHTNESS, option(43), 25.0, 400.0, 16, "Scene exposure in percent, before the tonemap. The interface is not affected." );
+		brightness.printValue( "%.0f" );
+		autoExposure = m.addToggle( "AUTO EXPOSURE", CMD_AUTO_EXPOSURE, option(42), "The eye adapts: dark scenes brighten a little, bright ones dim, over about a second." );
+		bloomIntensity = m.addItem( "BLOOM INTENSITY", CMD_BLOOM_INTENSITY, option(40), 0.0, 200.0, 21, "Strength of the glow around lamps and highlights, in percent." );
+		bloomIntensity.printValue( "%.0f" );
 
 		header = new SectionHeader( osd, "QUALITY", 0.08, TOP - 0.06, 0.82 );
 		m = column( RIGHT, TOP + 0.04 );
@@ -1342,6 +1359,10 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		fog.setValue( option(16) );
 		shadowRes.setValue( option(38) );
 		bloom.setValue( option(39) );
+		tonemap.setValue( option(41) );
+		autoExposure.setValue( option(42) );
+		brightness.setValue( option(43) );
+		bloomIntensity.setValue( option(40) );
 		carLights.setValue( option(17) );
 		headShadows.setValue( option(18) );
 		lamps.setValue( option(19) );
@@ -1497,12 +1518,23 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 			return;
 		}
 
-		if( cmd == CMD_SHADOW_RES || cmd == CMD_BLOOM )
+		if( cmd >= CMD_SHADOW_RES && cmd <= CMD_BRIGHTNESS )
 		{
 			int id = 38;
 			if( cmd == CMD_BLOOM )
 				id = 39;
-			OptionsDialog.setRendererOption( id, ((MultiChoice)e.gadget).value );
+			if( cmd == CMD_BLOOM_INTENSITY )
+				id = 40;
+			if( cmd == CMD_TONEMAP )
+				id = 41;
+			if( cmd == CMD_AUTO_EXPOSURE )
+				id = 42;
+			if( cmd == CMD_BRIGHTNESS )
+				id = 43;
+			if( e.gadget instanceof Slider )
+				OptionsDialog.setRendererOption( id, (int)((Slider)e.gadget).value );
+			else
+				OptionsDialog.setRendererOption( id, ((MultiChoice)e.gadget).value );
 			if( preset.value > 0 )
 				preset.setValue( 0 );	// a custom setup now
 			return;
