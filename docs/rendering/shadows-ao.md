@@ -314,4 +314,12 @@ always the same, so compare only identical views): the roof patch stays with
 AO off, reflections off and gpu-skinned casters off, goes with sun shadows
 off and with occupants left out. 4K tiles ran without errors. Elias
 confirmed in game that the dashes and the terrain lines are gone in the city.
-Open: blotches on the car body at sunset (18:35), not yet explained.
+Night blotches on the car body near the Tsukuba pits were the street lamp
+tiles (Elias: "Street lamp shadows" off removed them). A tile spans a
+150-degree cone in a few hundred texels and cars cast into it, so a curved
+body shadowed itself through the fixed 3 cm push toward the lamp.
+`shaders/scene_shadow.sh:lampNormalOffset` moves the receiver one tile texel
+(measured through the tile projection at that point, at most 1 m) along the
+face normal, scaled by the sine of the light angle, in both the fast and the
+reference lamp paths. `scene_shadow_gpu` still passes (29); the fix awaits
+Elias's check at the pits.
