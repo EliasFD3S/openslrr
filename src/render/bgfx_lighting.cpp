@@ -1278,8 +1278,10 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         float bake_u[4] = {0.f, static_cast<float>(group.base_map.channel), 1.f, 0.f};
         float bake_xf[4] = {1.f, 1.f, 0.f, 0.f};
         if (transparent && color_mix) bake_u[3] = 1.f;
-        // A switched-on lamp is the glow texture, not a surface in shade.
-        if (instance.light_flags) bake_u[0] = 1.f;
+        // A switched-on lamp is the glow texture, not a surface in shade. In
+        // the HDR scene target (#599) it is brighter than any lit surface,
+        // so bloom picks out the lamps and not the bright scenery.
+        if (instance.light_flags) bake_u[0] = scene_rt_frame_ ? kLampEmissiveGain : 1.f;
         set_uniform(u_lightmap_, bake_u);
         set_uniform(u_lightmap_uv_, bake_xf);
         set_texture(0,s_tex_,base,world_sampler());set_texture(1,s_mix_,mix,world_sampler());

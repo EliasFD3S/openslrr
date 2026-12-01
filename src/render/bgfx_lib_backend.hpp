@@ -68,6 +68,13 @@ class LibBgfxBackend final : public IRenderBackend {
   // Copies the HDR scene target to the window (#598), after the world and
   // the previews (views up to 63) and before kOsdView.
   static constexpr uint16_t kPresentView = 69;
+  // Bloom passes (#599): downsamples then upsamples, ordered after every
+  // view that draws into the scene target and before kPresentView.
+  static constexpr uint16_t kBloomFirst = 160;
+  static constexpr uint16_t kBloomLevels = 7;
+  static constexpr uint16_t kBloomViews = 2 * kBloomLevels - 1;
+  // Lit lamp glass in the HDR target (#599): above the bloom threshold.
+  static constexpr float kLampEmissiveGain = 4.f;
   static constexpr uint16_t kOsdView = 70;
   // Opaque part of the world on worker encoders (#359): consecutive views
   // drawn just before kWorldView into the same target, in submission order.
@@ -653,6 +660,16 @@ class LibBgfxBackend final : public IRenderBackend {
   bool scene_rt_frame_=false;  // the world views draw into scene_fb_ this frame
   bgfx::ProgramHandle present_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_scene_color_=BGFX_INVALID_HANDLE,u_present_params_=BGFX_INVALID_HANDLE;
+  // Bloom chain (#599): level i is the scene size >> (i + 1), RGBA16F.
+  bool update_bloom();  // submits the chain; false when bloom is off this frame
+  void destroy_bloom();
+  std::array<bgfx::FrameBufferHandle, kBloomLevels> bloom_fb_{};
+  std::array<bgfx::TextureHandle, kBloomLevels> bloom_tex_{};
+  std::array<std::array<uint16_t, 2>, kBloomLevels> bloom_size_{};
+  uint16_t bloom_levels_=0, bloom_w_=0, bloom_h_=0;
+  bgfx::ProgramHandle bloom_program_=BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_bloom_input_=BGFX_INVALID_HANDLE,s_bloom_=BGFX_INVALID_HANDLE,
+                      u_bloom_params_=BGFX_INVALID_HANDLE,u_bloom_texel_=BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle ao_program_=BGFX_INVALID_HANDLE,ao_skin_depth_program_=BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle ao_depth_fb_=BGFX_INVALID_HANDLE,ao_raw_fb_=BGFX_INVALID_HANDLE,ao_filter_fb_=BGFX_INVALID_HANDLE;
   bgfx::TextureHandle ao_depth_tex_=BGFX_INVALID_HANDLE,ao_raw_tex_=BGFX_INVALID_HANDLE,ao_filter_tex_=BGFX_INVALID_HANDLE;

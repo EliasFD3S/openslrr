@@ -31,6 +31,9 @@ struct EnhancedGraphics {
   // Tyre smoke and dust (#454), percent: scales how much smoke the tyres'
   // sliding power makes (emit_tyre_dust).
   int tyre_smoke_density = 100;
+  // Bloom on the HDR scene target (#599): on/off and strength in percent.
+  bool bloom = true;
+  int bloom_intensity = 100;
   bool operator==(const EnhancedGraphics&) const = default;
 };
 EnhancedGraphics& host_enhanced_graphics();

@@ -49,6 +49,14 @@ struct RenderDebugOverrides {
   bool hdr_scene_target = true;
   bool tonemap = false;            // ACES in the present pass (off: plain copy)
   float exposure = 1.f;            // multiplies the scene before the tonemap
+  // Bloom (#599): the pass switch on top of the saved option, and its tuning.
+  bool bloom = true;
+  float bloom_threshold = 1.3f;    // brightest channel where the glow starts (Elias's pick)
+  // Soft ramp either side of the threshold. 0.5 veiled the sunlit road
+  // (scenery reaches about 0.8 before HDR lighting); 0.1 starts at 0.9.
+  float bloom_knee = .1f;
+  float bloom_strength = .12f;     // scale at 100 % of the saved intensity
+  float bloom_radius = 1.f;        // upsample tent radius, in source texels
   bool anisotropic = true;         // with the saved anisotropic option
   bool map_props = true;           // ground placements (instanced and single)
   bool vehicles = true;            // vehicle parts (draw, shadows, AO)
