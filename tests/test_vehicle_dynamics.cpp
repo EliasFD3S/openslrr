@@ -112,8 +112,8 @@ const Terrain flat_ground = [](double, double, double, GroundHit& hit) {
 };
 
 // Extended, contacting massless suspensions with no current spring load. The
-// chassis and bump stops stay clear of the floor, isolating the added couple
-// from tyre/rest friction and from the existing spring/support solvers.
+// chassis and bump stops stay clear of the floor, isolating a bar from tyre
+// and rest friction and from the existing spring and support solvers.
 VehicleDynamics anti_roll_fixture() {
   VehicleDynamics car;
   car.body.configure(1200, {-.85, .4, -1.5}, {.85, 1.4, 1.5}, {0, .75, 0},
@@ -162,6 +162,72 @@ void require_same_body(const RigidBody& a, const RigidBody& b) {
   SLRR_REQUIRE(a.orientation.y == b.orientation.y);
   SLRR_REQUIRE(a.orientation.z == b.orientation.z);
   SLRR_REQUIRE(a.orientation.w == b.orientation.w);
+}
+
+// Frictionless flat ground: a corner's load acts only along the normal, with
+// no tyre or rest friction, so a bar's effect on the body is isolated.
+const Terrain slick_ground = [](double, double, double, GroundHit& hit) {
+  hit = {};
+  hit.surface.friction = 0;
+  return true;
+};
+
+// The anti_roll_fixture with its springs carrying the body: every corner is
+// compressed 5 cm (3 kN of a 11.8 kN car), so a bar can move load either way
+// between an axle's two tyres without lifting one. unsprung > 0 selects the
+// linked wheel (#469/#494) that player cars use, whose travel rate the bar's
+// damping reads.
+VehicleDynamics loaded_anti_roll_fixture(double unsprung = 0) {
+  auto car = anti_roll_fixture();
+  for (auto& w : car.wheels) {
+    w.rest = .45;
+    w.spring = 60000;
+    w.unsprung = unsprung;
+  }
+  return car;
+}
+
+// A linked fixture at rest: two seconds on the ground with dampers, so
+// every tyre carries its static load and every corner its contact.
+VehicleDynamics settled(VehicleDynamics car) {
+  for (auto& w : car.wheels) w.bump_damping = w.rebound_damping = 3000;
+  for (int i = 0; i < 2000; ++i) one_step(car);
+  for (const auto& s : car.state) SLRR_REQUIRE(s.contact && s.force > 1000 && std::abs(s.speed) < 1e-3);
+  SLRR_REQUIRE(car.body.velocity.length() < 1e-3 && car.body.omega().length() < 1e-3);
+  return car;
+}
+
+// The bar acts from the last step's travel (#564). A fresh state has no
+// contact, so the first step is identical with or without a bar; a settled
+// car is seeded with its bar still off. Either way the seed step leaves the
+// travel of the motion just imposed, and the next one is the step under test.
+void seed_anti_roll(VehicleDynamics& car, VehicleDynamics& baseline,
+                    const Terrain& terrain = flat_ground) {
+  one_step(baseline, terrain);
+  one_step(car, terrain);
+  require_same_body(car.body, baseline.body);
+}
+
+// The force update_jacking adds to the axle's left corner and takes off its
+// right one, from the state the last step left: stiffness on the right corner's
+// extension past its rest length minus the left's, damping on their travel
+// rates, capped at half the car's weight.
+double anti_roll_force(const VehicleDynamics& car, size_t axle) {
+  const size_t left = axle * 2, right = left + 1;
+  const double stiffness = car.anti_roll[axle].stiffness, damping = car.anti_roll[axle].damping;
+  const double deflection = (car.state[right].length - car.wheels[right].rest) -
+                            (car.state[left].length - car.wheels[left].rest);
+  const double rate = car.state[right].speed - car.state[left].speed;
+  const double limit = .5 * car.body.mass * 9.81;
+  return std::clamp(stiffness * deflection + damping * rate, -limit, limit);
+}
+
+void require_bar_jacking(const VehicleDynamics& car, const VehicleDynamics& baseline,
+                         size_t axle, double force) {
+  for (size_t i = 0; i < car.state.size(); ++i) {
+    const double expected = i / 2 != axle ? 0 : i % 2 ? -force : force;
+    SLRR_REQUIRE(std::abs(car.state[i].jacking - baseline.state[i].jacking - expected) < 1e-9);
+  }
 }
 
 }  // namespace
@@ -914,111 +980,174 @@ SLRR_TEST(default_anti_roll_is_identical_to_the_unforced_body) {
 }
 
 SLRR_TEST(anti_roll_has_no_symmetric_heave_force) {
-  for (double heave : {-1.0, 0.0, 1.0}) {
-    auto car = anti_roll_fixture(), baseline = car;
-    car.body.velocity = baseline.body.velocity = {3, heave, -12};
-    car.anti_roll = {{{20000, 1500}, {35000, 2200}}};
-    one_step(baseline);
-    one_step(car);
-    require_same_body(car.body, baseline.body);
+  const auto rest = settled(loaded_anti_roll_fixture(25));
+  for (bool linked : {false, true}) {
+    for (double heave : {-.2, 0.0, .2}) {
+      auto car = linked ? rest : loaded_anti_roll_fixture(), baseline = car;
+      car.body.velocity = baseline.body.velocity = {3, heave, -12};
+      const std::array<AntiRollConfig, 2> bars{{{20000, 1500}, {35000, 2200}}};
+      if (!linked) car.anti_roll = bars;
+      seed_anti_roll(car, baseline);
+      car.anti_roll = bars;
+      for (const auto& s : car.state) SLRR_REQUIRE(s.contact);
+      for (size_t axle : {size_t{0}, size_t{1}}) SLRR_REQUIRE(anti_roll_force(car, axle) == 0);
+      one_step(baseline);
+      one_step(car);
+      require_same_body(car.body, baseline.body);
+      for (size_t i = 0; i < car.state.size(); ++i)
+        SLRR_REQUIRE(car.state[i].force == baseline.state[i].force);
+    }
   }
 }
 
 SLRR_TEST(anti_roll_neutral_rest_offsets_do_not_preload_the_chassis) {
-  auto car = anti_roll_fixture(), baseline = car;
-  for (auto* v : {&car, &baseline}) {
+  for (bool linked : {false, true}) {
+    auto offset = loaded_anti_roll_fixture(linked ? 25 : 0);
     for (size_t corner : {size_t{1}, size_t{3}}) {
-      v->wheels[corner].center.y += .125;
-      v->wheels[corner].rest += .125;
+      offset.wheels[corner].center.y += .125;
+      offset.wheels[corner].rest += .125;
     }
-    v->body.velocity.y = -.4;
+    auto car = linked ? settled(offset) : offset, baseline = car;
+    car.body.velocity.y = baseline.body.velocity.y = -.2;
+    const std::array<AntiRollConfig, 2> bars{{{20000, 1500}, {35000, 2200}}};
+    if (!linked) car.anti_roll = bars;
+    seed_anti_roll(car, baseline);
+    car.anti_roll = bars;
+    for (const auto& s : car.state) SLRR_REQUIRE(s.contact);
+    for (size_t axle : {size_t{0}, size_t{1}}) SLRR_REQUIRE(std::abs(anti_roll_force(car, axle)) < 1e-6);
+    one_step(baseline);
+    one_step(car);
+    SLRR_REQUIRE((car.body.momentum - baseline.body.momentum).length() < 1e-9);
+    SLRR_REQUIRE((car.body.velocity - baseline.body.velocity).length() < 1e-12);
+    for (size_t i = 0; i < car.state.size(); ++i)
+      SLRR_REQUIRE(std::abs(car.state[i].force - baseline.state[i].force) < 1e-6);
   }
-  car.anti_roll = {{{20000, 1500}, {35000, 2200}}};
-  one_step(baseline);
-  one_step(car);
-  SLRR_REQUIRE((car.body.momentum - baseline.body.momentum).length() < 1e-9);
-  SLRR_REQUIRE((car.body.velocity - baseline.body.velocity).length() == 0);
 }
 
-SLRR_TEST(anti_roll_resists_roll_with_mirrored_equal_opposite_forces) {
-  const Terrain different_normals = [](double x, double, double, GroundHit& hit) {
-    hit = {};
-    hit.normal = {x < 0 ? .1 : -.2, 1, .05};
-    return true;
-  };
+SLRR_TEST(anti_roll_moves_load_to_the_compressed_tyre_with_mirrored_equal_opposite_forces) {
+  // #564: the bar acts in each corner's suspension, not as a body couple
+  // after the tyres. A rolled car's bar puts its force on the compressed
+  // corner's tyre and takes the same off the extended one: the axle's load is
+  // unchanged (no lift), the body gets the couple of the two loads, and
+  // nothing changes on the other axle.
   for (size_t axle : {size_t{0}, size_t{1}}) {
     Vec3 mirror_sum;
     for (double angle : {-.04, .04}) {
-      auto car = anti_roll_fixture();
+      auto car = loaded_anti_roll_fixture();
       set_roll(car, angle);
       auto baseline = car;
-      const auto before = car;
       car.anti_roll[axle].stiffness = 12000;
-      one_step(baseline, different_normals);
-      one_step(car, different_normals);
+      seed_anti_roll(car, baseline, slick_ground);
+      const auto before = car;
       const size_t left = axle * 2, right = left + 1;
-      SLRR_REQUIRE(car.state[left].contact && car.state[right].contact);
-      const double force = (car.state[right].length - car.state[left].length) * 12000;
+      const double force = anti_roll_force(car, axle);
+      // Rolled 0.04 rad on a 1.5 m track: 6 cm of deflection, 720 N.
+      SLRR_REQUIRE(std::abs(std::abs(force) - 720) < 20);
+      SLRR_REQUIRE((force > 0) == (before.state[left].length < before.state[right].length));
+      one_step(baseline, slick_ground);
+      one_step(car, slick_ground);
+      require_bar_jacking(car, baseline, axle, force);
+      for (size_t i = 0; i < car.state.size(); ++i) {
+        SLRR_REQUIRE(car.state[i].contact && baseline.state[i].contact);
+        SLRR_REQUIRE(car.state[i].length == baseline.state[i].length);
+        const double moved = i == left ? force : i == right ? -force : 0;
+        SLRR_REQUIRE(std::abs(car.state[i].force - baseline.state[i].force - moved) < 1e-6);
+      }
+      SLRR_REQUIRE(std::abs(car.state[left].force + car.state[right].force -
+                            baseline.state[left].force - baseline.state[right].force) < 1e-6);
       const Vec3 delta = car.body.momentum - baseline.body.momentum;
       SLRR_REQUIRE((delta - couple_momentum(before, axle, force)).length() < 1e-9);
       SLRR_REQUIRE(delta.z * angle < 0);
       SLRR_REQUIRE(std::abs(delta.x) < 1e-12 && std::abs(delta.y) < 1e-12);
-      SLRR_REQUIRE((car.body.velocity - baseline.body.velocity).length() == 0);
-      for (size_t i = 0; i < car.state.size(); ++i)
-        SLRR_REQUIRE(car.state[i].force == baseline.state[i].force);
+      SLRR_REQUIRE((car.body.velocity - baseline.body.velocity).length() < 1e-12);
       mirror_sum += delta;
     }
     SLRR_REQUIRE(mirror_sum.length() < 1e-9);
   }
 }
 
-SLRR_TEST(anti_roll_damping_dissipates_roll_without_net_lift) {
+SLRR_TEST(anti_roll_damping_resists_the_roll_rate_through_the_tyres) {
+  // The damping reads the corners' travel rates from the last step, which
+  // the linked (unsprung) wheels of player cars carry: it loads the
+  // compressing corner's tyre, unloads the extending one, and takes roll
+  // momentum out of the body without lifting it.
   for (double roll_speed : {-.3, .3}) {
-    auto car = anti_roll_fixture();
+    auto car = settled(loaded_anti_roll_fixture(25));
     car.body.set_omega({0, 0, roll_speed});
-    car.body.velocity = {3, -.2, -12};
+    car.body.velocity = {3, 0, -12};
     auto baseline = car;
-    const auto before = car;
+    // The tyres give at first: the wheels' travel takes a few steps to follow.
+    for (int i = 0; i < 10; ++i) seed_anti_roll(car, baseline, slick_ground);
     car.anti_roll[0].damping = 2000;
-    const double relative_speed = before.body.point_velocity(anti_roll_hardpoint(before, 0)).y -
-                                  before.body.point_velocity(anti_roll_hardpoint(before, 1)).y;
-    one_step(baseline);
-    one_step(car);
+    const auto before = car;
+    const double force = anti_roll_force(car, 0);
+    const double closing = before.state[1].speed - before.state[0].speed;
+    std::printf("ANTI-ROLL closing %.4f m/s%c", closing, 10);
+    // Up to the hard points' relative speed, 1.5 m x 0.3 rad/s.
+    SLRR_REQUIRE(closing * roll_speed > 0 && std::abs(closing) > .1 && std::abs(closing) < .46);
+    SLRR_REQUIRE(force == 2000 * closing);
+    one_step(baseline, slick_ground);
+    one_step(car, slick_ground);
+    require_bar_jacking(car, baseline, 0, force);
+    // The left corner compresses when the right one extends (closing > 0).
+    const double left_load = car.state[0].force - baseline.state[0].force;
+    const double right_load = car.state[1].force - baseline.state[1].force;
+    std::printf("ANTI-ROLL damping %.1f N: tyre loads %+.3f / %+.3f N, vy %.3g%c", force,
+                left_load, right_load, car.body.velocity.y - baseline.body.velocity.y, 10);
+    SLRR_REQUIRE(left_load * force > 0 && right_load * force < 0);
+    for (size_t i : {size_t{2}, size_t{3}})
+      SLRR_REQUIRE(car.state[i].force == baseline.state[i].force);
     const Vec3 delta = car.body.momentum - baseline.body.momentum;
-    SLRR_REQUIRE((delta - couple_momentum(before, 0, -2000 * relative_speed)).length() < 1e-9);
     SLRR_REQUIRE(delta.dot(before.body.omega()) < 0);
     SLRR_REQUIRE(car.body.momentum.length() < baseline.body.momentum.length());
-    SLRR_REQUIRE((car.body.velocity - baseline.body.velocity).length() == 0);
+    SLRR_REQUIRE(std::abs(car.body.velocity.y - baseline.body.velocity.y) <
+                 .01 * std::abs(force) * VehicleDynamics::timestep / car.body.mass);
   }
 }
 
 SLRR_TEST(front_and_rear_anti_roll_configs_are_independent) {
-  auto baseline = anti_roll_fixture();
+  auto baseline = loaded_anti_roll_fixture();
   baseline.wheels[1].center.y += .04;
   baseline.wheels[3].center.y -= .02;
   auto front = baseline, rear = baseline, both = baseline;
   front.anti_roll[0].stiffness = both.anti_roll[0].stiffness = 10000;
   rear.anti_roll[1].stiffness = both.anti_roll[1].stiffness = 30000;
+  for (auto* car : {&front, &rear}) {
+    auto seed = baseline;
+    seed_anti_roll(*car, seed, slick_ground);
+  }
+  seed_anti_roll(both, baseline, slick_ground);
   const auto before = baseline;
-  one_step(baseline);
-  one_step(front);
-  one_step(rear);
-  one_step(both);
+  const double front_force = anti_roll_force(front, 0), rear_force = anti_roll_force(rear, 1);
+  // The front right corner sits 4 cm longer, the rear right 2 cm shorter.
+  SLRR_REQUIRE(std::abs(front_force - 400) < 1e-6 && std::abs(rear_force + 600) < 1e-6);
+  SLRR_REQUIRE(anti_roll_force(both, 0) == front_force && anti_roll_force(both, 1) == rear_force);
+  one_step(baseline, slick_ground);
+  one_step(front, slick_ground);
+  one_step(rear, slick_ground);
+  one_step(both, slick_ground);
+  require_bar_jacking(front, baseline, 0, front_force);
+  require_bar_jacking(rear, baseline, 1, rear_force);
+  for (size_t i = 0; i < 4; ++i) {
+    // Each corner's load comes from its own axle's bar alone.
+    SLRR_REQUIRE(both.state[i].force == (i < 2 ? front : rear).state[i].force);
+    SLRR_REQUIRE((i < 2 ? rear : front).state[i].force == baseline.state[i].force);
+  }
   const Vec3 front_delta = front.body.momentum - baseline.body.momentum;
   const Vec3 rear_delta = rear.body.momentum - baseline.body.momentum;
   SLRR_REQUIRE(front_delta.z < 0 && rear_delta.z > 0);
-  const double front_force = (front.state[1].length - front.state[0].length) * 10000;
-  const double rear_force = (rear.state[3].length - rear.state[2].length) * 30000;
   SLRR_REQUIRE((front_delta - couple_momentum(before, 0, front_force)).length() < 1e-9);
   SLRR_REQUIRE((rear_delta - couple_momentum(before, 1, rear_force)).length() < 1e-9);
   SLRR_REQUIRE((both.body.momentum - baseline.body.momentum - front_delta - rear_delta).length() < 1e-9);
-  SLRR_REQUIRE((both.body.velocity - baseline.body.velocity).length() == 0);
+  SLRR_REQUIRE((both.body.velocity - baseline.body.velocity).length() < 1e-12);
 }
 
 SLRR_TEST(anti_roll_requires_two_enabled_contacting_nonrigid_corners) {
   for (size_t corner : {size_t{0}, size_t{1}}) {
-    for (int policy = 0; policy < 3; ++policy) {
-      auto baseline = anti_roll_fixture();
+    // policy 3 is the control: both corners qualify and the bar acts.
+    for (int policy = 0; policy < 4; ++policy) {
+      auto baseline = loaded_anti_roll_fixture();
+      if (policy == 3) set_roll(baseline, .04);
       baseline.body.set_omega({0, 0, .2});
       Terrain terrain = flat_ground;
       if (policy == 0) {
@@ -1028,8 +1157,7 @@ SLRR_TEST(anti_roll_requires_two_enabled_contacting_nonrigid_corners) {
         };
       } else if (policy == 1) {
         baseline.wheels[corner].enabled = false;
-        baseline.state[corner].contact = true; // stale state cannot keep a bar alive
-      } else {
+      } else if (policy == 2) {
         auto& w = baseline.wheels[corner];
         w.rigid_contact = true;
         w.minimum = w.maximum = w.rest = .41;
@@ -1037,9 +1165,23 @@ SLRR_TEST(anti_roll_requires_two_enabled_contacting_nonrigid_corners) {
       }
       auto car = baseline;
       car.anti_roll[0] = {20000, 2000};
+      seed_anti_roll(car, baseline, terrain);
+      // A stale contact flag cannot keep a disabled corner's bar alive.
+      if (policy == 1) car.state[corner].contact = baseline.state[corner].contact = true;
+      const double force = anti_roll_force(car, 0);
+      SLRR_REQUIRE(std::abs(force) > 100); // the bar would act if allowed
       one_step(baseline, terrain);
       one_step(car, terrain);
+      if (policy == 3) {
+        require_bar_jacking(car, baseline, 0, force);
+        SLRR_REQUIRE((car.body.momentum - baseline.body.momentum).length() > 1e-3);
+        continue;
+      }
       require_same_body(car.body, baseline.body);
+      for (size_t i = 0; i < car.state.size(); ++i) {
+        SLRR_REQUIRE(car.state[i].jacking == baseline.state[i].jacking);
+        SLRR_REQUIRE(car.state[i].force == baseline.state[i].force);
+      }
       if (policy == 2) {
         SLRR_REQUIRE(car.state[0].contact && car.state[1].contact);
       } else {
@@ -1055,10 +1197,12 @@ SLRR_TEST(invalid_anti_roll_coefficients_individually_act_as_zero) {
       -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
   for (double value : invalid) {
     for (int component = 0; component < 3; ++component) {
-      auto baseline = anti_roll_fixture();
+      static const auto rest = settled(loaded_anti_roll_fixture(25));
+      auto baseline = rest;
       set_roll(baseline, .04);
       baseline.body.set_omega({0, 0, .2});
       auto car = baseline;
+      for (int i = 0; i < 10; ++i) seed_anti_roll(car, baseline);
       if (component == 0) {
         car.anti_roll[0] = {value, value};
       } else if (component == 1) {
@@ -1068,39 +1212,60 @@ SLRR_TEST(invalid_anti_roll_coefficients_individually_act_as_zero) {
         baseline.anti_roll[0] = {12000, 0};
         car.anti_roll[0] = {12000, value};
       }
+      // The valid half of the pair still acts.
+      if (component) SLRR_REQUIRE(std::abs(anti_roll_force(baseline, 0)) > 50);
       one_step(baseline);
       one_step(car);
       require_same_body(car.body, baseline.body);
+      for (size_t i = 0; i < car.state.size(); ++i) {
+        SLRR_REQUIRE(car.state[i].jacking == baseline.state[i].jacking);
+        SLRR_REQUIRE(car.state[i].force == baseline.state[i].force);
+      }
     }
   }
 }
 
 SLRR_TEST(extreme_anti_roll_coefficients_stay_finite_at_the_paired_weight_cap) {
+  const double limit = .5 * 1200 * 9.81;
   for (double coefficient : {1e12, std::numeric_limits<double>::max()}) {
-    for (double roll_speed : {-2.0, 2.0}) {
-      auto car = anti_roll_fixture();
-      // Displacement=2m and speed=+/-3m/s make both DBL_MAX products
-      // overflow; opposing spring/damper terms must not become NaN.
+    for (double rate : {-3.0, 3.0}) {
+      auto car = loaded_anti_roll_fixture();
+      // A right corner 2 m longer than the left against travel rates of -/+6 m/s makes both
+      // DBL_MAX products overflow; opposing spring and damper terms must not
+      // become NaN. The rates are injected as the last step's travel.
       car.wheels[1].center.y += 2;
       car.wheels[1].maximum = 5;
-      car.body.set_omega({0, 0, roll_speed});
-      const auto before = car;
       auto baseline = car;
       car.anti_roll[0] = {coefficient, coefficient};
+      seed_anti_roll(car, baseline);
+      SLRR_REQUIRE(car.state[0].contact && car.state[1].contact);
+      for (auto* v : {&car, &baseline}) {
+        v->state[0].speed = -rate;
+        v->state[1].speed = rate;
+      }
+      const double deflection = car.state[1].length - car.state[0].length;
+      SLRR_REQUIRE(deflection > 1.9);
+      const double force = std::copysign(limit, deflection + 2 * rate);
       one_step(baseline);
       one_step(car);
-      SLRR_REQUIRE(car.state[0].contact && car.state[1].contact);
-      const double force = std::copysign(.5 * car.body.mass * 9.81, roll_speed);
-      const Vec3 delta = car.body.momentum - baseline.body.momentum;
-      SLRR_REQUIRE((delta - couple_momentum(before, 0, force)).length() < 1e-9);
-      SLRR_REQUIRE((car.body.velocity - baseline.body.velocity).length() == 0);
+      require_bar_jacking(car, baseline, 0, force);
+      for (size_t i = 0; i < car.state.size(); ++i) {
+        // The tyre cannot pull: an unloaded corner's share is lost.
+        const double moved = i == 0 ? force : i == 1 ? -force : 0;
+        const double expected = std::clamp(baseline.state[i].force + moved, 0.0, 3 * 1200 * 9.81);
+        SLRR_REQUIRE(std::isfinite(car.state[i].force));
+        SLRR_REQUIRE(std::abs(car.state[i].force - expected) < 1e-6);
+      }
       SLRR_REQUIRE(car.body.position.finite() && car.body.velocity.finite());
       SLRR_REQUIRE(car.body.momentum.finite() && car.body.omega().finite());
     }
   }
 }
 
-SLRR_TEST(anti_roll_on_an_engineless_coasting_car_does_not_rewrite_tyre_loads) {
+SLRR_TEST(anti_roll_on_an_engineless_coasting_car_moves_load_between_its_tyres) {
+  // Bars work without an engine or drive (passive and parked cars), through
+  // the same corner suspensions: the rolled car's compressed side gains tyre
+  // load on both axles.
   Car coasting;
   auto& before = coasting.dynamics;
   before.drive.torque = [](double) { return 0.0; };
@@ -1114,20 +1279,22 @@ SLRR_TEST(anti_roll_on_an_engineless_coasting_car_does_not_rewrite_tyre_loads) {
   for (auto& s : before.state) s.spin = 12 / .31;
   auto baseline = before, car = before;
   car.anti_roll = {{{20000, 500}, {30000, 800}}};
+  seed_anti_roll(car, baseline);
+  const double front = anti_roll_force(car, 0), rear = anti_roll_force(car, 1);
+  SLRR_REQUIRE(std::abs(front) > 100 && std::abs(rear) > 100);
   one_step(baseline);
   one_step(car);
   SLRR_REQUIRE(!car.engine_running && car.engine_omega == 0 && car.gear == 0);
-  SLRR_REQUIRE((car.body.momentum - baseline.body.momentum).length() > 1e-5);
-  SLRR_REQUIRE((car.body.velocity - baseline.body.velocity).length() < 1e-12);
   for (size_t i = 0; i < car.state.size(); ++i) {
-    const auto& a = car.state[i];
-    const auto& b = baseline.state[i];
-    SLRR_REQUIRE(a.contact && b.contact && a.force > 0);
-    SLRR_REQUIRE(a.force == b.force && a.length == b.length);
-    SLRR_REQUIRE(a.tire_force.longitudinal == b.tire_force.longitudinal);
-    SLRR_REQUIRE(a.tire_force.lateral == b.tire_force.lateral);
-    SLRR_REQUIRE(a.spin == b.spin);
+    const double force = i < 2 ? front : rear;
+    const double expected = i % 2 ? -force : force;
+    SLRR_REQUIRE(std::abs(car.state[i].jacking - baseline.state[i].jacking - expected) < 1e-9);
+    SLRR_REQUIRE(car.state[i].contact && baseline.state[i].contact && car.state[i].force > 0);
+    SLRR_REQUIRE((car.state[i].force - baseline.state[i].force) * expected > 0);
   }
+  // Rolled right side up (+0.04): the left corners are the compressed ones.
+  SLRR_REQUIRE(front > 0 && rear > 0);
+  SLRR_REQUIRE((car.body.momentum - baseline.body.momentum).length() > 1e-5);
 }
 
 // Force feedback (steering_feedback.cpp). One front tyre at slip angle a
@@ -3083,13 +3250,13 @@ int main() {
       default_anti_roll_is_identical_to_the_unforced_body,
       anti_roll_has_no_symmetric_heave_force,
       anti_roll_neutral_rest_offsets_do_not_preload_the_chassis,
-      anti_roll_resists_roll_with_mirrored_equal_opposite_forces,
-      anti_roll_damping_dissipates_roll_without_net_lift,
+      anti_roll_moves_load_to_the_compressed_tyre_with_mirrored_equal_opposite_forces,
+      anti_roll_damping_resists_the_roll_rate_through_the_tyres,
       front_and_rear_anti_roll_configs_are_independent,
       anti_roll_requires_two_enabled_contacting_nonrigid_corners,
       invalid_anti_roll_coefficients_individually_act_as_zero,
       extreme_anti_roll_coefficients_stay_finite_at_the_paired_weight_cap,
-      anti_roll_on_an_engineless_coasting_car_does_not_rewrite_tyre_loads,
+      anti_roll_on_an_engineless_coasting_car_moves_load_between_its_tyres,
   };
   return slrr::standalone::run("vehicle_dynamics", tests);
 }

@@ -40,6 +40,13 @@ bool part_command(Object *part, const std::string &command);
 void part_park_chassis(Object *car, bool shift = true);
 // setState supplies world-space linear/angular velocity after setting the pose.
 void part_apply_state(Object *car, const float* velocity, const float* angular_velocity);
+// A driverless car rolls instead of being held by its brakes (#570: the
+// crash bench's second car).
+void part_set_free_rolling(Object *car, bool rolling);
+// Gives a car standing on its wheels a velocity (script world m/s) and
+// releases it, without placing it again (#570). False before its physics
+// is ready.
+bool part_launch(Object *car, const float *velocity);
 // The point setMatrix consumed to produce the current pose: the midpoint of
 // the static tyre contacts. getPos of a car returns this, so a saved pose
 // placed again does not climb by the ride height.

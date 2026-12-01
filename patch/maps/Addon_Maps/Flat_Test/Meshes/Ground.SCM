@@ -23,7 +23,7 @@ skid_SMcolor 0xFF8C7650
 material 4 Snow
 friction 0.35
 rollres 1.0
-skid_PS 0xFFFF0104
+skid_PS 0xFFFF0039
 skid_SM 0xFFFF0202
 skid_SMcolor 0xFF6C7482
 material 5 Kerb

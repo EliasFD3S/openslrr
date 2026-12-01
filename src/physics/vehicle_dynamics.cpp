@@ -2560,7 +2560,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
       s.spin = speed / rolling_radius(wheels[i], s);
     }
   }
-  const bool parked = !drive.torque && !drive.native_traffic;
+  const bool parked = !drive.torque && !drive.native_traffic && !drive.free_rolling;
   for (size_t i = 0; i < wheels.size(); ++i) {
     const auto& s = state[i];
     const auto& cfg = drive.wheels[i];

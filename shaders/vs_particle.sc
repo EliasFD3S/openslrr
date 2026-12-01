@@ -169,7 +169,8 @@ void main() {
 	v_color0 = a_color0;
 	v_worldPos = a_position;
 	v_viewPos = mul(u_view, vec4(a_position, 1.0)).xyz;
-	bool mark = a_texcoord2.y > 1.5;
+	// Marks and the emissive modes (2-7) take neither; atlas debris (mode 8, #568) takes both.
+	bool mark = a_texcoord2.y > 1.5 && a_texcoord2.y < 7.5;
 	v_normal = mark ? vec3(0.0, 0.0, 0.0) : lampLight(a_position);
 	v_tint = vec4(mark ? 1.0 : sunVisibility(a_position), 0.0, 0.0, 1.0);
 }

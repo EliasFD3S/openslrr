@@ -374,6 +374,11 @@ How to migrate:
   documentation, as ENGINE_CONTRACT §18 requires for ported algorithms.
 - SLRR_rev has no license file; both READMEs state that the two projects
   exchange code. Keep attribution in the notes of each port.
+- Its soft-body solver (`native/soft-body/solver.cpp`) carries Rigs of Rods
+  code under GPL-3.0-only. Since #571 OpenSLRR is GPL-3.0-only (it was MIT;
+  see `NOTICE.md`), so that file was copied as `src/physics/ror_soft_body.cpp`
+  with its attribution. Other GPL-3.0 code can now be ported the same way;
+  code under licences incompatible with GPL-3.0 still cannot.
 
 Where OpenSLRR gaps already have an SLRR_rev implementation (revision
 `77b0fb6`):

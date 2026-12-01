@@ -389,6 +389,10 @@ struct DriveWheel {
 };
 struct DriveInput {
   bool native_traffic = false; // SLRR_rev TrafficVehicle tyre-force driver.
+  // A driverless car that rolls instead of standing on its brakes (#570,
+  // the crash bench's second car); without it a car with no engine drive
+  // is parked and its tyres hold it.
+  bool free_rolling = false;
   std::array<DriveWheel, 4> wheels{};
   std::array<double, 8> ratios{};
   int gears = 0, shift = 0;

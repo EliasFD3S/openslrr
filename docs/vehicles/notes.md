@@ -4446,8 +4446,9 @@ last step's travel.
 Validation (Duhen steady circle): at 0.73 g the front axle now moves 2.0 kN
 from the inner to the outer tyre (was 1.1 kN) and the rear 1.3 kN (was 1.1),
 and the front slips 0.6-0.8 degrees more than the rear. physics_lab prints
-the same figures (its car has no bars). `tests/test_vehicle_dynamics.cpp`
-still describes the body couple; it is built by no CMake target.
+the same figures (its car has no bars). The anti-roll tests in
+`tests/test_vehicle_dynamics.cpp` were rewritten for this model afterwards
+([stale tests](#stale-anti-roll-and-swaybar-tests-564-380)).
 
 Not fixed: roll damping is low. The dampers were softened for Mark's
 feedback (#512 x0.5, #518 x0.7): the Duhen's roll damping ratio is about
@@ -4489,3 +4490,102 @@ speed creeping up; front and rear slip angles at each 0.1 g) were added.
 The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
 slow pad slalom with the assist: a neutral car with no bars gives up its
 rear in transients whatever the steering does.
+
+## SLRR_rev soft-body solver imported, project relicensed to GPL-3.0-only (#571)
+
+Decision (Elias): port SLRR_rev's damage solver, whose Rigs of Rods path is
+GPL-3.0-only, so OpenSLRR moves from MIT to GPL-3.0-only. `LICENSE` is the
+official GPL-3.0 text (gnu.org, md5 1ebbd3e3...), the MIT notice of the code
+written before stays in `LICENSES/MIT-before-GPL.txt`, and `NOTICE.md`
+credits SLRR_rev and Rigs of Rods.
+
+`src/physics/ror_soft_body.cpp` (`RorSoftBody`) is SLRR_rev
+`native/soft-body/solver.cpp` at 33fc65e099bfe96e2d51c94674ef82255403cca9,
+with the same equations. Its freestanding WebAssembly form (one global
+instance, `exp` and `box_contact` imported from the host) became one
+instance per panel with `std::exp` and a `box_contact` callback. Buffers keep
+SLRR_rev's layouts (beam: a, b, initial, plastic rest, lambda or stress,
+stiffness; mount: broken, force, overload time, node count, node indices;
+box: min, max, restitution, friction; contact plane per node).
+- XPBD path (SLRR_rev's own): `predict` (gravity, damping toward the anchor
+  velocity), `solve` per iteration (beams, mounts at compliance 1e-7, ground
+  and swept boxes), `release_mounts` (all mounts break after 2/240 s over
+  strength), `finish` (rest lengths creep past the yield strain at 120/s,
+  0.5-1.5 x the initial length).
+- Rigs of Rods path (`advance_ror`, from RoR `ActorForcesEuler.cpp` at
+  ebf31a21...): explicit beam forces with damping 0.1 sqrt(k m), plastic
+  yield moving the rest length (0.2-3 x), semi-implicit integration in
+  sub-steps of at most 0.5 ms bounded by each node's load, mounts as stiff
+  springs (k up to 1e7), ground and per-node contact planes, mounts released
+  on a sustained (0.04 s) or a 3 x peak overload.
+
+physics_lab `ror_panel` builds SLRR_rev's 7 x 9 two-layer panel (126 nodes,
+1075 beams, as its benchmark), 15 kg on three mounts, hits its middle at
+ROR_HIT m/s and runs 2 s at 240 Hz (ROR=0 for the XPBD path): dents of
+1 / 2 / 18 / 94 mm at 8 / 20 / 40 / 80 m/s with the RoR path (60 sub-steps
+per 1/240 s), stable, mounts held. The game does not use it yet: the
+existing `DeformationCage` (XPBD, adapted earlier from SLRR_rev's panel)
+still drives the dents. Wiring it in comes with the crash bench (#570) and
+the suspension bending.
+
+## Crash bench: two cars into each other (#570)
+
+`--bench-crash` (src/boot/boot.cpp, docs/platform/build-and-run.md) sets up
+a two-car crash at known speeds for the damage model work. At the drive's
+first frame it spawns the other car (`vehicle_spawn_stock`), parents it to
+the track's map and places it relative to the player's car (heading from the
+car's local -Z), with `setMatrix`'s tyre-contact convention: the track's
+`posStart` height, then `part_park_chassis` lifts it onto its wheels. Half a
+second later both are launched with `part_launch` (sets the body velocity
+and releases it without placing it again; `part_apply_state`, the
+`setState` path, places it again and dropped the cars 0.8 m).
+
+A driverless car with no engine drive was parked: its tyres held it, so the
+oncoming car braked from 50 to 6 km/h before the hit. `part_set_free_rolling`
+(DriveConfig::free_rolling) lets the bench's car roll; other parked cars are
+unchanged.
+
+Results (Duhen against Duhen, Flat Test, 50 km/h each): head-on, both at
+46 km/h at the hit, down to 3-7 km/h, two and one parts off (hoods open,
+bumpers off, sparks); offset (0.9 m), a corner hit that turns the other car;
+T-bone, the hit car spins away at 18 km/h, a door opens; rear, the parked
+car is pushed to 23 km/h. These are the reference runs for the suspension
+bending and impulse-driven crush that follow.
+
+## Stale anti-roll and swaybar tests (#564, #380)
+
+Problem: on main (0847f9d, and PR #350 after merging it) `vehicle_dynamics`
+failed 5 of 99 tests and `swaybars` 4 of 9.
+
+Cause: both suites asserted behaviour that was changed on purpose.
+- `vehicle_dynamics` tests 93-95, 98 and 99 checked the bar as a body couple
+  added after the tyres (no tyre load changed, exact couple momentum in the
+  first step). #564 (7a138c7, PR #565) moved the bar into each corner's
+  suspension (`update_jacking`), from the last step's travel, so it now
+  moves tyre load. Tests 91, 92, 96 and 97 still passed, but only because a
+  fresh state has no contact and the bar never acted in their single step.
+- `swaybars` (`SwaybarFixture::advance` and the paired-car advance) expected
+  two solver substeps per 1/60 s host tick. #380 (5e76c8e, PR #382) moved
+  the solver to `SLRR_VEHICLE_PHYSICS_HZ` (1000 Hz by default) and updated
+  the nitrous and contact suites to `part_physics_steps_ahead`, not this one.
+
+Fix (tests only, no engine change):
+- The anti-roll tests seed one step (or settle a linked fixture and seed with
+  the bar off), then check the step under test: the left corner's `jacking`
+  rises and the right one's falls by exactly the bar force from the last
+  step's travel; on massless corners the tyre loads move by that force, the
+  axle total and the body's linear momentum stay the same and the body gets
+  their couple; damping on linked wheels loads the compressing tyre and takes
+  roll momentum out; front and rear stay independent; ineligible corners,
+  invalid coefficients and zero heave leave the car bit-identical; huge
+  coefficients stop at half the weight and stay finite, with the tyre's
+  no-pull floor; an engineless coasting car moves load on both axles.
+- `swaybars` counts the substeps of each tick with `part_physics_steps_ahead(1)`.
+
+Validation: `vehicle_dynamics` 99/99 and `swaybars` 9/9
+(`scripts/run_save_io_tests.ps1`). Against the pre-#564 `vehicle_dynamics.cpp`
+(`-BaselineRef 7a138c7~1`) the rewritten tests 91, 93-96, 98 and 99 fail.
+
+Not fixed: massless wheels (`unsprung` 0, traffic's inline wheels) never
+store a travel rate in `WheelState::speed`, so since #564 a bar's damping
+does nothing on them; its stiffness still acts.
