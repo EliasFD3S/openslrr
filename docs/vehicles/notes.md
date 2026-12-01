@@ -4813,6 +4813,18 @@ flattened back to the wheels.
 The glass impacts were also made bolder: two to eight impacts, 30 to 75 cm
 across, crack mask gain 2.4.
 
+### Front wheels come off in the hardest frontal hits
+
+Elias's test (wall, high speed): the front wheel was pushed into the arch
+but stayed on. The path followed a 0.3 m band round the push's line, so a
+frontal hit never reached the wheels (0.7 m to the side), and since the
+wheels stop the cage the hardpoint barely moved. Now a push along the car
+takes in every member across the face (path radius half the body's width),
+the wheels get a 400 kN push force like the engine's, and a wheel's strut
+feels 40 % of the energy the path hands it (against SLRR_rev's 55 kJ).
+Crash bench (Duhen): 60 km/h the wheels stay, 85 km/h they are bent (17 cm
+back, 2 degrees of toe), from 100 km/h both front wheels come off.
+
 ### Crash damage is saved
 
 Each part's damage goes in `<save>.damage` beside the save file, one line

@@ -6583,7 +6583,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     const auto& c = rec.config->wheels[corner].position;
     const double r = rec.dynamics.wheels[corner].radius > 0 ? rec.dynamics.wheels[corner].radius : .31;
     const double w = rec.dynamics.wheels[corner].half_width > 0 ? rec.dynamics.wheels[corner].half_width : .1;
-    add(CrashMember::Kind::Hard, {c[0] - w, c[1] - r, c[2] - r}, {c[0] + w, c[1] + r, c[2] + r}, 0, .2,
+    add(CrashMember::Kind::Hard, {c[0] - w, c[1] - r, c[2] - r}, {c[0] + w, c[1] + r, c[2] + r}, 400e3, .2,
         "wheel " + std::to_string(corner), -10 - int(corner));
   }
   for (size_t k = 0; k < seats.size(); ++k)
@@ -6606,13 +6606,23 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
   const double energy = deformation * (hit.normal_impulse >= 0
       ? hit.normal_impulse * hit.normal_impulse / (2 * body.mass)
       : physics::contact_impulse_energy(body, hit.point, hit.normal, hit.speed));
-  const auto path = physics::crash_load_path(members, local_hit, normal, energy);
+  // A push along the car (a wall, another car's front or back) loads its
+  // whole end, so the path takes in every member across that face (both
+  // rails, both fenders, both wheels); any other push a band 0.3 m round its
+  // line.
+  const bool lengthwise = std::abs(normal.normalized().z) > .8;
+  const double path_radius = lengthwise ? (body.maximum.x - body.minimum.x) * .5 : .3;
+  const auto path = physics::crash_load_path(members, local_hit, normal, energy, path_radius);
   for (const auto& member : members) rec.crash_crushed[member.name] = member.crushed;
   std::array<double, 4> at_wheel{};
   double at_engine = 0;
   for (const auto& share : path.shares) {
     const auto& member = members[share.member];
-    if (member.owner <= -10 && member.owner > -14) at_wheel[size_t(-10 - member.owner)] += share.energy * internal;
+    // A wheel's strut feels 40 % of what the path hands it (that is all the
+    // energy left when the dent reaches the wheel, which the cabin takes
+    // too): it is bent at 85 km/h into a wall and fails past about 100.
+    if (member.owner <= -10 && member.owner > -14)
+      at_wheel[size_t(-10 - member.owner)] += share.energy * .4 * internal;
     // The path hands the engine all the energy left when the dent reaches
     // it, which the cabin then takes too; its mounts feel half of it, so an
     // engine leaves the car only in the hardest hits (about 120 km/h head
@@ -6649,7 +6659,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     // A push along the car (a wall, another car's front or back) presses
     // its whole end in flat; a side or slanted hit dents round the point.
     const Vec3 push = normal.normalized();
-    if (std::abs(push.z) > .8)
+    if (lengthwise)
       rec.deformation->crush_flat(local_hit, push, path.depth, (body.maximum.x - body.minimum.x) * .3);
     else
       rec.deformation->crush(local_hit, normal, path.depth, std::clamp(.45 + path.depth, .5, 1.1));
