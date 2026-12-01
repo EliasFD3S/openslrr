@@ -5,9 +5,9 @@ $input v_texcoord0
 // Present pass (#598): copies the RGBA16F scene target to the window before
 // the OSD. Ported from LootDelivery/OpenSLR (openslrr/shaders/fs_present.sc,
 // MIT), which tonemaps its linear scene with exposure and ACES.
-// This renderer still lights in gamma space. The default tonemap is the
-// shoulder below (#600): below its knee the image matches the direct
-// backbuffer path; only HDR values above 1 (emitters, sun, bloom) roll off.
+// This renderer still lights in gamma space. The default tonemap is GT7
+// (#600, below); the shoulder keeps the image of the direct backbuffer path
+// below its knee and only rolls off HDR values above 1.
 // x: exposure, y: tonemap (0 none, 1 ACES, 2 shoulder, 3 GT7, #600), z: bloom
 // intensity (#599, 0 = none), w: shoulder knee.
 uniform vec4 u_presentParams;

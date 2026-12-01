@@ -49,7 +49,9 @@ struct RenderDebugOverrides {
   bool hdr_scene_target = true;
   // Present tonemap (#600): 0 none, 1 ACES, 2 shoulder (identity below the
   // knee, hue-preserving roll-off above). ACES shifted the stock art.
-  int tonemap = 2;                 // 3: GT7 (Polyphony's operator, ICtCp)
+  // 3: GT7 (Polyphony's operator, ICtCp), the default since Elias's in-game
+  // comparison with the shoulder.
+  int tonemap = 3;
   float gt7_blend = .6f;           // GT7: per-channel vs chroma-faded mix
   float gt7_fade_start = .98f;     // GT7: chroma fade, x target luminance
   float gt7_fade_end = 1.16f;

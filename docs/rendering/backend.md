@@ -381,7 +381,8 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
   0.4 -> 0.392, 0.6 -> 0.600, 0.8 -> 0.789, 1.0 -> 0.921, 1.3 and above ->
   1 (a toe deepens the shadows, mid-tones kept); a red sign at 4x the gain
   goes white, ordinary paint and sky colours do not move. Tsukuba noon:
-  mean -3.6 levels, from the darker shadows. The shoulder (mode 2) stays the
-  default; it keeps an overbright sign red.
+  mean -3.6 levels, from the darker shadows. Elias compared the two in game
+  and chose GT7 as the default (`render_debug().tonemap` 3); the shoulder
+  (mode 2) remains, and it keeps an overbright sign red.
 - Not ported: HDR output (PQ, peak 250-10000 cd/m2), Jzazbz, exposure
   (the sample has none).
