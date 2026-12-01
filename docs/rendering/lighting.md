@@ -800,3 +800,39 @@ in game, including noon, late afternoon, sunset, night and car reflections.
 - Rebuild of the shipped class: `build/issue315-compile-root` (a game copy)
   reproduced the previous `patch/sl/Scripts/game/Garage.class` byte for byte
   before the edit; see scripting/compiler.md "Shipped patch classes (#235)".
+
+## Detailed tyre debris from sprite atlases (#568)
+
+- Grass, gravel, sand and snow throw debris drawn from sprite atlases, as the
+  backfire flames use theirs (#528). `scripts/build_debris_atlases.py`
+  draws them procedurally (no source art): 1024 x 1024 RGBA, a 4 x 4 grid of
+  256 px tiles drawn at twice the size and filtered down.
+  - grass: clippings (bundles of 3-7 blades), single blades, turf clods with
+    blades and roots, soil crumbs;
+  - gravel: single stones of six rocks (jittered polygons, bevelled by a
+    blurred height, lit from the top left) and small groups;
+  - sand: clumps, clumps with loose grains, sprays of grains;
+  - snow: chunks crumbly at the rim, lumps, powder.
+- The patch's particles.rpk names them (0x34 grass_debris, 0x35
+  gravel_debris, 0x36 sand_debris, 0x37 snow_debris, typeof 7 under the
+  particle texture folder). New clouds: 0x38 sand_grains, 0x39 snow (white
+  puffs that settle) and 0x3A snow_clumps (`scripts/build_patch_rpks.py`, on
+  the MWM particles.rpk, which the earlier entries reproduce byte for byte).
+- Two OpenSLRR cfg keys, both naming particles.rpk entries by alias
+  (everything from the RPKs): `atlas <alias> [cols rows]` on a type 1 cloud
+  replaces its sprite with that texture's grid (`surface_particle_cloud`
+  resolves it); `companion <alias>` throws that cloud with this one. The
+  patched grass.cfg and pebbles.cfg use their atlases; sand.cfg throws
+  sand_grains with its dust, snow.cfg snow_clumps. `emit_tyre_dust` gives
+  each wheel a second emitter for the companion, at the same rate.
+- `draw_particles` gives atlas debris mode 8 (v2 the tile, picked by the
+  particle's seed; u3 the grid). `fs_particle.sc` samples the tile, turned
+  with the quad, alpha from the sprite, lit by the sky, the lamps and the
+  sun (with its shadow) on a normal between the camera and up.
+  `vs_particle.sc` now gives mode 8 the lamp light and sun visibility (modes
+  2-7 still take neither). Atlas debris keeps 80 % of its own colour (tint
+  weight 0.2 toward the ground's dust colour, 0.5 for plain debris).
+- Checked on Flat Test (bench drives from rest at full throttle on each
+  surface, screenshots every 0.5 s): clods and blades off the grass,
+  stones off the gravel, grains with the sand dust, clumps with the white
+  snow dust. Not judged in game by Elias yet.

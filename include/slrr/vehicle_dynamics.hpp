@@ -226,6 +226,12 @@ struct WheelConfig {
   // geometry's camber and toe (rad) and the camber gain the curve uses
   // (rad/m).
   double static_length = 0, reference_camber = 0, reference_toe = 0, reference_gain = 0;
+  // Crash damage (#574): the dented body carries the corner's mounts with it
+  // (`bend_offset`, metres in the body frame, added to the hub) and twists
+  // them (`bend_toe`, positive toe-in, and `bend_camber`, positive top
+  // outward, radians), on top of the geometry. wheel_pose applies them.
+  Vec3 bend_offset;
+  double bend_toe = 0, bend_camber = 0;
   bool linked() const { return unsprung > 0 || arm_length > 0; }
 };
 struct WheelState {
@@ -389,6 +395,10 @@ struct DriveWheel {
 };
 struct DriveInput {
   bool native_traffic = false; // SLRR_rev TrafficVehicle tyre-force driver.
+  // A driverless car that rolls instead of standing on its brakes (#570,
+  // the crash bench's second car); without it a car with no engine drive
+  // is parked and its tyres hold it.
+  bool free_rolling = false;
   std::array<DriveWheel, 4> wheels{};
   std::array<double, 8> ratios{};
   int gears = 0, shift = 0;

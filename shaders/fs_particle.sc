@@ -16,7 +16,9 @@ $input v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_worldPos, v_viewPos, v
 // vertex colour, for a multiply-over-alpha blend), 3 smoke shadow map,
 // 4 spark (emissive streak, additive), 5 exhaust flame ember (#528,
 // additive), 6 exhaust flame jet and 7 its core seen end on (#528, additive,
-// from the flame atlas).
+// from the flame atlas), 8 debris from a sprite atlas (#568: grass
+// clippings, stones, sand clumps, snow; v_texcoord1.y the tile, v_texcoord2.x
+// the grid as cols + rows / 16).
 #include <bgfx_shader.sh>
 
 SAMPLER2D(s_texColor, 0);
@@ -79,6 +81,27 @@ vec3 applyFog(vec3 colour, vec3 worldPos) {
 
 void main() {
 	float mode = v_texcoord2.y;
+	if (mode > 7.5) {
+		// Debris from a sprite atlas (#568): its tile, turned with the
+		// particle (the quad is), lit by the sun and the sky like a small
+		// object with a normal facing the camera and up.
+		vec2 ca = v_texcoord0;
+		float cols = floor(v_texcoord2.x);
+		float rows = max(1.0, floor(fract(v_texcoord2.x) * 16.0 + 0.5));
+		float tileA = floor(v_texcoord1.y);
+		vec2 cell = vec2(mod(tileA, cols), floor(tileA / cols));
+		vec2 uvA = (cell + vec2(ca.x * 0.5 + 0.5, 0.5 - ca.y * 0.5)) / vec2(cols, rows);
+		vec4 texA = texture2D(s_texColor, uvA);
+		float alphaA = texA.a * v_color0.a;
+		if (alphaA < 0.02) discard;
+		vec3 sunA = normalize(u_particleSun.xyz + vec3(0.0, 1e-4, 0.0));
+		vec3 nA = normalize(-u_particleCam[2].xyz + vec3(0.0, 0.8, 0.0));
+		vec3 lightA = u_particleAmbient.rgb + v_normal +
+		              u_particleSunColor.rgb * u_particleSun.w * v_tint.x * (0.45 + 0.55 * saturate(dot(nA, sunA)));
+		vec3 colourA = applyFog(texA.rgb * v_color0.rgb * lightA, v_worldPos);
+		gl_FragColor = vec4(colourA * alphaA, alphaA);
+		return;
+	}
 	if (mode > 6.5) {
 		// A backfire's core seen down the pipe (#528): one of the atlas's two
 		// fire tiles (5, 6), turning, coloured by its brightness.

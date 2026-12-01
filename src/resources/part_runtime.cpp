@@ -293,6 +293,9 @@ struct Record {
   // when the wheel's ground names another cloud.
   std::array<ParticleSystem, 4> tyre_dust{};
   std::array<uint16_t, 4> tyre_cloud{0xffff, 0xffff, 0xffff, 0xffff};
+  // A dust's companion debris (#568, the cfg's `companion`).
+  std::array<ParticleSystem, 4> tyre_debris{};
+  std::array<uint16_t, 4> tyre_debris_cloud{0xffff, 0xffff, 0xffff, 0xffff};
   // Sparks from a rim on the road or a hit, and water spray (#454).
   ParticleSystem sparks{}, splash{};
   // Exhaust backfires (#528): how prone the engine is (1 stock, up to 5
@@ -343,6 +346,17 @@ struct Record {
   // Settled cage displacement of each corner's hardpoints when its wheel was
   // fitted; only crush beyond it counts against the mount.
   std::array<double, 4> wheel_shift_base{};
+  // Bent corners (#574). The chassis cage's displacement at five points round
+  // each corner's wheel centre (centre, 20 cm ahead and behind, 15 cm above
+  // and below) when its wheel was fitted: only the dent since then moves it.
+  std::array<std::array<physics::Vec3, 5>, 4> wheel_bend_base{};
+  // A direct hit's bend on top of the cage's (damage_wheel_mounts), and the
+  // corner's whole bend as last applied to its WheelConfig.
+  struct WheelBend {
+    physics::Vec3 offset;
+    double toe = 0, camber = 0;
+  };
+  std::array<WheelBend, 4> wheel_bend_hit{}, wheel_bend{};
   // Chassis only (#461): each corner's tyre part (looked up again when its
   // rim or tyre changes) and how much of the corner's wear work
   // (WheelState::wear_work) has been charged to a tyre.
@@ -379,6 +393,8 @@ struct Record {
   // start releases the body. Until then a chassis only settles onto a floor.
   // The catalog preview has none, so integrating gravity walks it out of frame.
   bool physics_released = false;
+  // Rolls without a driver (#570, part_set_free_rolling).
+  bool free_rolling = false;
   // Game clock (game_seconds) of the last coolant catch-up (#553); -1 before
   // the first one.
   double coolant_clock = -1;
@@ -1869,6 +1885,59 @@ double corner_hardpoint_shift(const Record &rec, size_t corner) {
   return std::max(rec.deformation->displacement(center).length(),
                   rec.deformation->displacement(hardpoint).length());
 }
+// The five points round a corner's wheel centre whose cage displacement bends
+// it (#574): the centre, 20 cm ahead and behind, 15 cm above and below.
+std::array<physics::Vec3, 5> corner_bend_points(const Record &rec, size_t corner) {
+  const auto &position = rec.config->wheels[corner].position;
+  const physics::Vec3 c{position[0], position[1], position[2]};
+  return {c, c + physics::Vec3{0, 0, -.2}, c + physics::Vec3{0, 0, .2}, c + physics::Vec3{0, .15, 0},
+          c + physics::Vec3{0, -.15, 0}};
+}
+std::array<physics::Vec3, 5> corner_cage_displacement(const Record &rec, size_t corner) {
+  std::array<physics::Vec3, 5> out{};
+  if (!rec.deformation || corner >= rec.config->wheels.size()) return out;
+  const auto points = corner_bend_points(rec, corner);
+  for (size_t k = 0; k < points.size(); ++k) out[k] = rec.deformation->displacement(points[k]);
+  return out;
+}
+// Bent corners (#574). The dented body carries each corner's mounts: the
+// wheel centre moves with the cage (at most 25 cm), the difference between
+// the cage's sideways displacement ahead of and behind the hub turns its toe
+// (at most 0.15 rad), above and below it its camber (0.2 rad). A direct hit
+// adds its own bend, and a failing mount (below 10 % of its strength) lets
+// the wheel lean in by up to 0.4 rad (SLRR_rev suspension-3d.ts deform,
+// 77b0fb6). Before, the body dented while the wheels kept their places: a
+// crushed rear rose off the ground on wheels that stayed down (Elias). Each
+// corner's bend goes to its WheelConfig (wheel_pose applies it).
+void update_wheel_bend(Record &rec) {
+  for (size_t corner = 0; corner < 4 && corner < rec.config->wheels.size(); ++corner) {
+    const auto d = corner_cage_displacement(rec, corner);
+    std::array<physics::Vec3, 5> rel;
+    for (size_t k = 0; k < 5; ++k) rel[k] = d[k] - rec.wheel_bend_base[corner][k];
+    const double inward = rec.config->wheels[corner].position[0] < 0 ? 1.0 : -1.0;
+    auto &bend = rec.wheel_bend[corner];
+    bend.offset = rel[0];
+    const double length = bend.offset.length();
+    if (length > .25) bend.offset = bend.offset * (.25 / length);
+    bend.toe = std::clamp((rel[1].x - rel[2].x) * inward / .4, -.15, .15);
+    bend.camber = std::clamp((rel[3].x - rel[4].x) * -inward / .3, -.2, .2);
+    const auto &hit = rec.wheel_bend_hit[corner];
+    bend.offset += hit.offset;
+    bend.toe += hit.toe;
+    bend.camber += hit.camber;
+    const double health = std::min(rec.wheel_mount[corner], rec.wheel_strut[corner]);
+    bend.camber -= std::max(0.0, 1 - health / .1) * .4;
+    auto &cfg = rec.dynamics.wheels[corner];
+    const bool changed = (cfg.bend_offset - bend.offset).length() > .005 ||
+                         std::abs(cfg.bend_toe - bend.toe) > .002 || std::abs(cfg.bend_camber - bend.camber) > .002;
+    cfg.bend_offset = bend.offset;
+    cfg.bend_toe = bend.toe;
+    cfg.bend_camber = bend.camber;
+    if (changed && std::getenv("SLRR_BEND_LOG"))
+      std::fprintf(stderr, "[bend] corner %zu offset %.3f %.3f %.3f m, toe %.2f deg, camber %.2f deg\n", corner,
+                   bend.offset.x, bend.offset.y, bend.offset.z, bend.toe * 57.2958, bend.camber * 57.2958);
+  }
+}
 // The parts on a corner's wheel slots: the rim and any other wheel of the
 // corner (an outer dually wheel). Each subtree breaks off with its tyre.
 void corner_wheel_parts(const Record &rec, size_t corner, std::vector<Object *> &out) {
@@ -2369,6 +2438,9 @@ bool part_install(Object *child, Object *root, int own, int target,
     const auto corner = static_cast<size_t>(selected.mount->type - 101);
     p->wheel_mount[corner] = p->wheel_strut[corner] = 1.f;
     p->wheel_shift_base[corner] = corner_hardpoint_shift(*p, corner);
+    p->wheel_bend_base[corner] = corner_cage_displacement(*p, corner);
+    p->wheel_bend_hit[corner] = {};
+    update_wheel_bend(*p);
   }
   // An engine fitted again starts on a sound mount.
   if (p->config->native_kind == "car" && chassis_engine(*p) == child) {
@@ -3699,6 +3771,10 @@ void dynamics_wheels(Record &rec) {
     cfg.side_instant_center = finite_center(live.ic_offset[4], live.ic_offset[5]);
     cfg.side_center_offset = {0, live.ic_offset[4], live.ic_offset[5]};
     cfg.enabled = cfg.radius > 0;
+    // A bent corner keeps its bend through a refresh (#574).
+    cfg.bend_offset = rec.wheel_bend[i].offset;
+    cfg.bend_toe = rec.wheel_bend[i].toe;
+    cfg.bend_camber = rec.wheel_bend[i].camber;
     // SLRR_WHEEL_LOG=1 (#551): each corner's static camber and toe as the
     // geometry fit gives them, with the strut's top mount.
     if (std::getenv("SLRR_WHEEL_LOG") && cfg.enabled) {
@@ -4082,6 +4158,20 @@ bool script_pos(void *key, float *x, float *y, float *z) {
 }
 } // namespace
 void part_park_chassis(Object *car, bool shift) { park_chassis(car, shift); }
+bool part_launch(Object *car, const float *velocity) {
+  auto *rec = record(as_part(car));
+  if (!rec || !rec->physics_ready) return false;
+  rec->dynamics.body.velocity = {velocity[0], velocity[1], velocity[2]};
+  rec->physics_suspended = false;
+  rec->physics_released = true;
+  return true;
+}
+void part_set_free_rolling(Object *car, bool rolling) {
+  if (auto *rec = record(as_part(car))) {
+    rec->free_rolling = rolling;
+    rec->dynamics.drive.free_rolling = rolling;
+  }
+}
 void part_apply_state(Object *object, const float* velocity, const float* angular) {
   Object* chassis = as_part(object);
   auto* rec = record(chassis);
@@ -4341,6 +4431,7 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   rec.nitro_requested = false;
   clamp_nitro(chassis, rec);
   drive.native_traffic = false;
+  drive.free_rolling = rec.free_rolling;
   RaceDriveInput ai;
   const auto forward = rec.dynamics.body.orientation.rotate({0,0,-1});
   const auto position = rec.dynamics.body.position;
@@ -5339,65 +5430,83 @@ void emit_tyre_dust(Record &rec, size_t i, const SkidWheelSample &sample,
     const double hot = std::clamp((s.tyre_temperature.surface - 80.0) / 120.0, 0.0, 1.0);
     rate = power / 20000.0 * (.1 + .9 * hot * hot * (3 - 2 * hot));
   }
-  // Tyre smoke density (option 33, percent): the part above 100 % shrinks
-  // for big long-lived clouds by their size squared times their lifetime
-  // against asphalt.cfg's (sand.cfg's 3-6 m puffs would bury the car).
-  const double density = std::clamp(host_enhanced_graphics().tyre_smoke_density, 0, 400) * .01;
-  const double share = std::min(
-      1.0, particle_cloud_coverage_reference() / std::max(particle_cloud_coverage(config), .01));
-  rate *= config.type == 1 ? 1.0 : std::max(0.0, 1 + (density - 1) * share);
-  emitter.set_freq(static_cast<float>(std::min(rate, 12.0)));
-  const int count = emitter.due(dt);
-  if (count <= 0) return;
-  static std::mt19937 rng(0x454u);
-  std::uniform_real_distribution<double> unit(0.0, 1.0);
-  const physics::Vec3 axle = body.orientation.rotate({1, 0, 0});
-  const physics::Vec3 forward = body.orientation.rotate({0, 0, -1});
-  const physics::Vec3 down = s.normal * -1.0;
-  // The tread leaves the patch backwards when it spins faster than the road
-  // (and forwards when it is held back): the side the smoke wraps round.
-  const double tread = s.spin * wheel.radius;  // tread speed at the hub's frame
-  const physics::Vec3 run = forward * (sample.slip_speed >= 0 ? -1.0 : 1.0);
-  // Outside of the car: the arch's open side.
-  const double side = (s.center - body.position).dot(axle) >= 0 ? 1.0 : -1.0;
-  const double half_width = wheel.half_width > 0 ? wheel.half_width : .1;
-  const double radius = std::max(.15, wheel.radius);
-  for (int n = 0; n < count; ++n) {
-    // Mostly at the patch, some up the back of the tyre to the arch.
-    const double angle = 1.7 * std::pow(unit(rng), 1.6);
-    const double across = (unit(rng) * 2 - 1) * half_width;
-    const physics::Vec3 at = s.center + down * (radius * std::cos(angle)) +
-                             run * (radius * 1.05 * std::sin(angle)) + axle * across;
-    // The tread surface's direction at that angle, and its speed (capped).
-    const physics::Vec3 along = run * std::cos(angle) - down * std::sin(angle);
-    const double surface = std::min(std::abs(sample.slip_speed), 18.0) * .3;
-    const physics::Vec3 v = body.velocity * .6 + along * surface +
-                            axle * (side * (.4 + unit(rng) * 1.4)) + s.normal * (.3 + unit(rng) * .5);
-    ParticleSpawn spawn;
-    spawn.position = {float(at.x), float(at.y), float(at.z)};
-    spawn.velocity = {float(v.x), float(v.y), float(v.z)};
-    spawn.ground = {float(s.patch.x), float(s.patch.y), float(s.patch.z)};
-    spawn.ground_normal = {float(s.normal.x), float(s.normal.y), float(s.normal.z)};
-    // Smoke and dust hang in the air; only debris keeps the cfg's gravity.
-    spawn.buoyancy = config.type == 1 ? 1.f : .15f;
-    if (soft && ground.dust_color) {
-      // The ground's own colour: Dead_Island's orange sand, a brown lawn.
-      spawn.tint = {float((ground.dust_color >> 16) & 255) / 255.f,
-                    float((ground.dust_color >> 8) & 255) / 255.f,
-                    float(ground.dust_color & 255) / 255.f};
-      spawn.tint_weight = config.type == 1 ? .5f : .8f;
-      spawn.min_size = config.type == 1 ? 0.f : static_cast<float>(radius * 1.2);
+  // Throws `config`'s particles from this wheel through `emitter` (#568:
+  // also a companion cloud, sand's grains with its dust).
+  const auto throw_cloud = [&](ParticleSystem &emitter, const ParticleCloudConfig &config,
+                               double rate) {
+    // Tyre smoke density (option 33, percent): the part above 100 % shrinks
+    // for big long-lived clouds by their size squared times their lifetime
+    // against asphalt.cfg's (sand.cfg's 3-6 m puffs would bury the car).
+    const double density = std::clamp(host_enhanced_graphics().tyre_smoke_density, 0, 400) * .01;
+    const double share = std::min(
+        1.0, particle_cloud_coverage_reference() / std::max(particle_cloud_coverage(config), .01));
+    rate *= config.type == 1 ? 1.0 : std::max(0.0, 1 + (density - 1) * share);
+    emitter.set_freq(static_cast<float>(std::min(rate, 12.0)));
+    const int count = emitter.due(dt);
+    if (count <= 0) return;
+    static std::mt19937 rng(0x454u);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    const physics::Vec3 axle = body.orientation.rotate({1, 0, 0});
+    const physics::Vec3 forward = body.orientation.rotate({0, 0, -1});
+    const physics::Vec3 down = s.normal * -1.0;
+    // The tread leaves the patch backwards when it spins faster than the road
+    // (and forwards when it is held back): the side the smoke wraps round.
+    const double tread = s.spin * wheel.radius;  // tread speed at the hub's frame
+    const physics::Vec3 run = forward * (sample.slip_speed >= 0 ? -1.0 : 1.0);
+    // Outside of the car: the arch's open side.
+    const double side = (s.center - body.position).dot(axle) >= 0 ? 1.0 : -1.0;
+    const double half_width = wheel.half_width > 0 ? wheel.half_width : .1;
+    const double radius = std::max(.15, wheel.radius);
+    for (int n = 0; n < count; ++n) {
+      // Mostly at the patch, some up the back of the tyre to the arch.
+      const double angle = 1.7 * std::pow(unit(rng), 1.6);
+      const double across = (unit(rng) * 2 - 1) * half_width;
+      const physics::Vec3 at = s.center + down * (radius * std::cos(angle)) +
+                               run * (radius * 1.05 * std::sin(angle)) + axle * across;
+      // The tread surface's direction at that angle, and its speed (capped).
+      const physics::Vec3 along = run * std::cos(angle) - down * std::sin(angle);
+      const double surface = std::min(std::abs(sample.slip_speed), 18.0) * .3;
+      const physics::Vec3 v = body.velocity * .6 + along * surface +
+                              axle * (side * (.4 + unit(rng) * 1.4)) + s.normal * (.3 + unit(rng) * .5);
+      ParticleSpawn spawn;
+      spawn.position = {float(at.x), float(at.y), float(at.z)};
+      spawn.velocity = {float(v.x), float(v.y), float(v.z)};
+      spawn.ground = {float(s.patch.x), float(s.patch.y), float(s.patch.z)};
+      spawn.ground_normal = {float(s.normal.x), float(s.normal.y), float(s.normal.z)};
+      // Smoke and dust hang in the air; only debris keeps the cfg's gravity.
+      spawn.buoyancy = config.type == 1 ? 1.f : .15f;
+      if (soft && ground.dust_color) {
+        // The ground's own colour: Dead_Island's orange sand, a brown lawn.
+        spawn.tint = {float((ground.dust_color >> 16) & 255) / 255.f,
+                      float((ground.dust_color >> 8) & 255) / 255.f,
+                      float(ground.dust_color & 255) / 255.f};
+        // A detailed sprite atlas (#568) keeps most of its own colours.
+      spawn.tint_weight = config.atlas_cols ? .2f : config.type == 1 ? .5f : .8f;
+        spawn.min_size = config.type == 1 ? 0.f : static_cast<float>(radius * 1.2);
+      }
+      if (!soft) {
+        // Turning with the tyre, about the axle through the hub.
+        spawn.swirl_center = {float(s.center.x), float(s.center.y), float(s.center.z)};
+        spawn.swirl_axis = {float(axle.x), float(axle.y), float(axle.z)};
+        spawn.swirl = static_cast<float>(std::clamp(-tread / radius * .12, -10.0, 10.0));
+        // Born as big as the tyre that makes it: thick at the wheel, not a
+        // spray of small balls.
+        spawn.min_size = static_cast<float>(radius * 1.6);
+      }
+      emitter.emit(spawn);
     }
-    if (!soft) {
-      // Turning with the tyre, about the axle through the hub.
-      spawn.swirl_center = {float(s.center.x), float(s.center.y), float(s.center.z)};
-      spawn.swirl_axis = {float(axle.x), float(axle.y), float(axle.z)};
-      spawn.swirl = static_cast<float>(std::clamp(-tread / radius * .12, -10.0, 10.0));
-      // Born as big as the tyre that makes it: thick at the wheel, not a
-      // spray of small balls.
-      spawn.min_size = static_cast<float>(radius * 1.6);
+  };
+  throw_cloud(emitter, particle_clouds()[cloud], rate);
+  // The companion cloud (#568): the debris thrown with a dust.
+  const uint16_t companion = particle_clouds()[cloud].companion_cloud;
+  if (companion != 0xffff && i < rec.tyre_debris.size()) {
+    auto &debris = rec.tyre_debris[i];
+    if (rec.tyre_debris_cloud[i] != companion) {
+      debris = ParticleSystem{};
+      debris.init(companion);
+      rec.tyre_debris_cloud[i] = companion;
     }
-    emitter.emit(spawn);
+    throw_cloud(debris, particle_clouds()[companion], rate);
   }
 }
 
@@ -5702,6 +5811,16 @@ using WakeBox = std::array<float, 6>;  // lower and upper world corners
 // `probe_shift` is the crush cage's displacement of each probe point, taken
 // when the batch was prepared. Props to wake are queued for the host, with a
 // reach that covers `ticks` host ticks of travel before it can promote them.
+// Where a wall or another car stops the body (#574): the hit's point, but no
+// higher than the centre of mass when the push is mostly horizontal. A car's
+// crush load goes through its rails and bumper, about at that height; the
+// probes stand above the lowest 30 % of the body (so kerbs do not stop it),
+// and an instant stop applied there pitched the car onto its nose at 85 km/h
+// into a wall and threw it up in a head-on.
+physics::Vec3 crush_point(const physics::RigidBody &body, physics::Vec3 point, physics::Vec3 normal) {
+  if (std::abs(normal.normalized().y) < .5 && point.y > body.position.y) point.y = body.position.y;
+  return point;
+}
 physics::VehicleDynamics::Impact collide_chassis(physics::RigidBody& body,
                                                  const std::array<physics::Vec3, 4>& probe_shift,
                                                  physics::Vec3 before, unsigned ticks,
@@ -5829,7 +5948,7 @@ physics::VehicleDynamics::Impact collide_chassis(physics::RigidBody& body,
       body.position = before + delta * primitive_fraction +
                       normal * (primitive.penetration + standoff(speed));
     }
-    body.contact(point, normal, .12, .35);
+    body.contact(crush_point(body, point, normal), normal, .12, .35);
     return {point, normal, speed};
   }
   if (closest.fraction >= 1.f) return {};
@@ -5856,7 +5975,7 @@ physics::VehicleDynamics::Impact collide_chassis(physics::RigidBody& body,
     body.position = touch + normal * standoff(speed);
   }
   const Vec3 point = body.position + arm - normal * radius;
-  body.contact(point, normal, .12, .35);
+  body.contact(crush_point(body, point, normal), normal, .12, .35);
   return {point, normal, speed};
 }
 
@@ -6034,6 +6153,13 @@ void repair_part(Object* part, Record& rec) {
   rec.wheel_mount.fill(1.f);
   rec.wheel_strut.fill(1.f);
   rec.wheel_shift_base.fill(0.0);
+  rec.wheel_bend_base = {};
+  rec.wheel_bend_hit = {};
+  rec.wheel_bend = {};
+  for (auto &cfg : rec.dynamics.wheels) {
+    cfg.bend_offset = {};
+    cfg.bend_toe = cfg.bend_camber = 0;
+  }
   rec.engine_mount = 1.f;
   // Avoid relink_assembly here: stock repair can visit descendants before their
   // parents. Queue each affected part once and flush after the scripted walk.
@@ -6135,7 +6261,27 @@ void damage_wheel_mounts(Record& rec, const physics::RigidBody& body,
     condition = physics::wheel_mount_condition(
         condition, 0, energy, std::hypot(local_hit.x - center[0], local_hit.z - center[2]));
     if (condition <= 0) corner_wheel_parts(rec, corner, released);
+    // A hit on the wheel itself bends its arms (#574): past 4 kJ at the
+    // wheel (a narrow 0.5 m fall-off), each further kJ pushes the hub 1 cm
+    // along the hit (at most 8 cm) and turns it: toe out when the front of
+    // the wheel is pushed in, toe in for the back, and the top in.
+    const double distance = std::hypot(local_hit.x - center[0], local_hit.z - center[2]);
+    const double at_wheel = energy * std::exp(-(distance / .5) * (distance / .5));
+    if (at_wheel > 4000) {
+      const double excess = (at_wheel - 4000) / 1000;
+      const physics::Vec3 n = body.orientation.inverse_rotate(hit.normal);
+      const double inward = center[0] < 0 ? 1.0 : -1.0;
+      const double push = std::clamp(n.x * inward, -1.0, 1.0);
+      const double ahead = local_hit.z < center[2] ? 1.0 : -1.0;
+      auto &bend = rec.wheel_bend_hit[corner];
+      bend.offset += n * (.01 * excess);
+      const double length = bend.offset.length();
+      if (length > .08) bend.offset = bend.offset * (.08 / length);
+      bend.toe = std::clamp(bend.toe - ahead * push * excess * .004, -.15, .15);
+      bend.camber = std::clamp(bend.camber - push * excess * .003, -.2, .2);
+    }
   }
+  update_wheel_bend(rec);
 }
 
 // Hinge of a part mounted on a `flap` slot. Binds the state to the current
@@ -7102,6 +7248,9 @@ bool advance_deformation(Object* part, Record& rec, unsigned steps) {
   // wheel mounts against it. Detaching waits for the end of the records loop.
   if (advanced && !rec.deformation->active() && rec.config->native_kind == "car")
     settle_wheel_mounts(rec, settled_wheel_releases);
+  // The mounts follow the dent while it happens (#574), not only once the
+  // cage has settled.
+  if (advanced && rec.config->native_kind == "car") update_wheel_bend(rec);
   return advanced;
 }
 

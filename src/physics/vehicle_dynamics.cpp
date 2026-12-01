@@ -526,7 +526,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   // The tyre's vertical rate (#461): its pressure and a puncture's
   // deflation (step_drive sets it), or the stock 250 kN/m.
   const double tyre_rate = s.tyre_rate > 0 ? s.tyre_rate : kTyreRate;
-  const Vec3 hard = body_point(body, w.center - local_down * w.anchor_length());
+  const Vec3 hard = body_point(body, w.center + w.bend_offset - local_down * w.anchor_length());
   const bool fresh = !s.seeded;
   if (!s.seeded) {
     s.length = std::clamp(w.rest, w.minimum, w.maximum);
@@ -2497,7 +2497,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
     Vec3 hard =
         body.position +
         body.orientation.rotate(
-            w.center - w.down.normalized() * w.anchor_length() - body.center);
+            w.center + w.bend_offset - w.down.normalized() * w.anchor_length() - body.center);
     GroundHit hit;
     if (down.y >= -.05 ||
         !terrain(hard.x, hard.z, std::max(ceiling, hard.y), hit))
@@ -2560,7 +2560,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
       s.spin = speed / rolling_radius(wheels[i], s);
     }
   }
-  const bool parked = !drive.torque && !drive.native_traffic;
+  const bool parked = !drive.torque && !drive.native_traffic && !drive.free_rolling;
   for (size_t i = 0; i < wheels.size(); ++i) {
     const auto& s = state[i];
     const auto& cfg = drive.wheels[i];
