@@ -6583,6 +6583,8 @@ void damage_engine_mount(Object* chassis, Record& rec, const physics::RigidBody&
   released.push_back(engine);
 }
 
+// The share of a car's kinetic energy into a wall that crushes it (#582).
+constexpr double kWallCrushShare = .85;
 // The radiator's crush (#576): a light core, through in 12 cm.
 constexpr double kRadiatorForce = 20e3, kRadiatorTravel = .12;
 
@@ -6739,7 +6741,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     const auto& c = rec.config->wheels[corner].position;
     const double r = rec.dynamics.wheels[corner].radius > 0 ? rec.dynamics.wheels[corner].radius : .31;
     const double w = rec.dynamics.wheels[corner].half_width > 0 ? rec.dynamics.wheels[corner].half_width : .1;
-    add(CrashMember::Kind::Hard, {c[0] - w, c[1] - r, c[2] - r}, {c[0] + w, c[1] + r, c[2] + r}, 400e3, .2,
+    add(CrashMember::Kind::Hard, {c[0] - w, c[1] - r, c[2] - r}, {c[0] + w, c[1] + r, c[2] + r}, 400e3, .3,
         "wheel " + std::to_string(corner), -10 - int(corner));
   }
   for (size_t k = 0; k < seats.size(); ++k)
@@ -6759,9 +6761,14 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
 
   // The hit's energy, from its impulse when the contact gave one, along the
   // push into the car.
+  // Against another car, its impulse's energy (|J|^2 / 2m: the pair contact
+  // gives the actual impulse). Against the world (a wall, a pole) a share
+  // of the car's own kinetic energy along the push (#582): the reconstructed
+  // impulse put 40 to 74 % of it into the crush depending on where the
+  // contact fell, so cars of the same speed crushed 34 to 81 cm.
   const double energy = deformation * (hit.normal_impulse >= 0
       ? hit.normal_impulse * hit.normal_impulse / (2 * body.mass)
-      : physics::contact_impulse_energy(body, hit.point, hit.normal, hit.speed));
+      : kWallCrushShare * .5 * body.mass * hit.speed * hit.speed);
   // A push along the car (a wall, another car's front or back) loads its
   // whole end, so the path takes in every member across that face (both
   // rails, both fenders, both wheels); any other push a band 0.3 m round its
@@ -6792,8 +6799,8 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
                    member.maximum.x, member.maximum.y, member.maximum.z, member.force / 1000, member.travel,
                    member.crushed);
   if (std::getenv("SLRR_CRASH_LOG")) {
-    std::fprintf(stderr, "[crash-path] %.0f kJ at %.1f m/s at (%.2f %.2f %.2f) along (%.2f %.2f %.2f): depth %.0f mm, cabin %.1f kJ |",
-                 energy / 1000, hit.speed, local_hit.x, local_hit.y, local_hit.z, normal.x, normal.y, normal.z,
+    std::fprintf(stderr, "[crash-path] %.0f kg, %.0f kJ at %.1f m/s at (%.2f %.2f %.2f) along (%.2f %.2f %.2f): depth %.0f mm, cabin %.1f kJ |",
+                 body.mass, energy / 1000, hit.speed, local_hit.x, local_hit.y, local_hit.z, normal.x, normal.y, normal.z,
                  path.depth * 1000, path.cabin / 1000);
     for (const auto& share : path.shares)
       std::fprintf(stderr, " %s %.1f kJ %.0f mm @%.2f;", members[share.member].name.c_str(),

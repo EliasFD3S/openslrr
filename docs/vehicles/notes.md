@@ -4962,3 +4962,34 @@ Crash bench (`SLRR_GLASS_TEST=2`, which now throws shards too): shards
 settle on the seats, the trunk lip and the road round the car.
 `SLRR_CRASH_LOG` prints `[glass-surface]` and `[glass-shards]`.
 
+## Crash forces calibrated on six cars (#582)
+
+The structured crash (#576) was tuned on the Duhen only. On the crash bench
+(wall, `SLRR_CRASH_LOG=1`, which now prints the car's mass) five other cars
+crushed 34 to 81 cm at the same 85 km/h. The forces were not the cause
+(they scale with mass): the energy was. Into the world, the energy came
+from the reconstructed contact impulse (`contact_impulse_energy`), which
+put 40 to 74 % of the car's kinetic energy into the crush depending on
+where the contact fell. Now:
+
+- Against the world (no pair impulse), the crush takes
+  `kWallCrushShare` (0.85) of the car's kinetic energy along the push,
+  times the deformation option. Against another car the pair impulse's
+  |J|^2 / 2m stays.
+- The cabin's crush force is 1.2 MN (was 2 MN), and a wheel's free travel
+  0.3 m (was 0.2): at 120 km/h the front wheels capped the dent at the
+  same depth as at 85.
+
+| Wall | 60 km/h | 85 km/h | 120 km/h |
+| --- | --- | --- | --- |
+| Duhen (1228 kg) | 26 cm | 70 cm | 85 cm, front wheels off |
+| Einvagen (1331 kg) | 26 cm | 82 cm | 104 cm |
+| Focer (1482 kg) | 27 cm | 79 cm | 103 cm |
+| Baiern (1531 kg) | 22 cm | 75 cm | 94 cm, front wheels off |
+| MC (1910 kg) | 23 cm | 73 cm | 94 cm, one wheel off |
+| SuperDuty (2438 kg) | 25 cm | 80 cm | 103 cm, front wheels off |
+
+At 85 km/h every car loses its headlights and radiator; at 60 km/h the
+radiator is crushed (61 to 120 mm) and stays on. The T-bone is unchanged
+(car to car: the pair impulse).
+

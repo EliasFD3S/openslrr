@@ -65,6 +65,6 @@ inline constexpr double kBumperForce = 60e3, kBumperTravel = .10;
 inline constexpr double kPanelForce = 25e3, kPanelTravel = .25;
 inline constexpr double kRailForce = 300e3, kRailTravel = .55;
 inline constexpr double kSideForce = 180e3, kSideTravel = .25;
-inline constexpr double kCabinForce = 2e6;
+inline constexpr double kCabinForce = 1.2e6;
 
 }  // namespace slrr::physics
