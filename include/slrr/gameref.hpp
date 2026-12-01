@@ -203,6 +203,8 @@ struct GameRefState {
   // Per-instance makeTexture files, independent of temporary resource wrappers.
   std::vector<std::pair<uint32_t, std::string>> texture_file_replacements;
   bool vehicle_material = false;
+  // Seated in a vehicle (the player's driver, host or script render).
+  bool occupant = false;
   // Cfg light bits (1 brake, 2 reverse, 4 city, 16 indicator). Drawn only
   // while that light is on.
   uint32_t light_flags = 0;

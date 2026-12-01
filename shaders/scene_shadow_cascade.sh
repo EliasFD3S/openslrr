@@ -36,7 +36,7 @@ float SHADOW_TAP_FIELD(vec3 p,vec2 tile,float scale,float bias,vec2 gradient)
     return mix(mix(SHADOW_FIELD_TAP(a,p,uv,gradient,scale,bias),SHADOW_FIELD_TAP(b,p,uv,gradient,scale,bias),weight.x),
                mix(SHADOW_FIELD_TAP(c,p,uv,gradient,scale,bias),SHADOW_FIELD_TAP(d,p,uv,gradient,scale,bias),weight.x),weight.y);
 }
-float SHADOW_CASCADE_VISIBILITY(vec3 world, float distanceToEye)
+float SHADOW_CASCADE_VISIBILITY(vec3 world, vec3 normal, float distanceToEye)
 {
     // Evaluate coordinates outside distance branches to keep their derivatives coherent.
     vec4 w=vec4(world-u_shadowOrigin.xyz,1.0);
@@ -44,6 +44,25 @@ float SHADOW_CASCADE_VISIBILITY(vec3 world, float distanceToEye)
     vec3 p1=mul(SHADOW_CASCADES[1],w).xyz;
     vec3 p2=mul(SHADOW_CASCADES[2],w).xyz;
     vec3 p3=mul(SHADOW_CASCADES[3],w).xyz;
+    // Normal offset: a receiver at a grazing angle to the sun spans several
+    // light-depth units within one texel, more than the 2 cm bias and the
+    // screen-space receiver gradient can cover. That gradient is wrong where a
+    // pixel quad straddles two triangles, which drew acne lines along terrain
+    // edges in the coarse cascades and dashes on walls and car sides seen
+    // edge-on by the sun. Sample each cascade one of its texels off the
+    // surface, scaled by the sine of the sun angle (none facing the sun).
+    // The gradients above stay on the surface itself.
+    vec3 depthAxis=vec3(mul(SHADOW_CASCADES[0],vec4(1.0,0.0,0.0,0.0)).z,
+                        mul(SHADOW_CASCADES[0],vec4(0.0,1.0,0.0,0.0)).z,
+                        mul(SHADOW_CASCADES[0],vec4(0.0,0.0,1.0,0.0)).z);
+    float facing=abs(dot(normal,depthAxis*inversesqrt(max(dot(depthAxis,depthAxis),1e-20))));
+    float grazing=sqrt(saturate(1.0-facing*facing));
+    // Tile texel in world units: tile width 2*extent over 0.5/atlasTexel texels.
+    vec4 offset=u_shadowRanges*1.1*(4.0*u_staticShadowParams.y*SHADOW_NORMAL_OFFSET*grazing);
+    vec3 q0=mul(SHADOW_CASCADES[0],vec4(w.xyz+normal*offset.x,1.0)).xyz;
+    vec3 q1=mul(SHADOW_CASCADES[1],vec4(w.xyz+normal*offset.y,1.0)).xyz;
+    vec3 q2=mul(SHADOW_CASCADES[2],vec4(w.xyz+normal*offset.z,1.0)).xyz;
+    vec3 q3=mul(SHADOW_CASCADES[3],vec4(w.xyz+normal*offset.w,1.0)).xyz;
     // Bias represents 2 cm along the light depth, independent of cascade size.
     vec4 bias=vec4(.02,.02,.02,.02)/(2.0*(u_shadowRanges*1.1+vec4(768.0,768.0,768.0,768.0)));
     // Evaluate derivatives before radial selection and correct each texel's
@@ -63,9 +82,9 @@ float SHADOW_CASCADE_VISIBILITY(vec3 world, float distanceToEye)
     float s1=step(u_shadowRanges.x,distanceToEye);
     float s2=step(u_shadowRanges.y,distanceToEye);
     float s3=step(u_shadowRanges.z,distanceToEye);
-    vec3 primary=mix(p0,p1,s1);
-    primary=mix(primary,p2,s2);primary=mix(primary,p3,s3);
-    vec3 adjacent=mix(p1,p2,s1);adjacent=mix(adjacent,p3,s2);
+    vec3 primary=mix(q0,q1,s1);
+    primary=mix(primary,q2,s2);primary=mix(primary,q3,s3);
+    vec3 adjacent=mix(q1,q2,s1);adjacent=mix(adjacent,q3,s2);
     vec2 tile=mix(vec2(0.0,0.0),vec2(.5,0.0),s1);
     tile=mix(tile,vec2(0.0,.5),s2);tile=mix(tile,vec2(.5,.5),s3);
     vec2 nextTile=mix(vec2(.5,0.0),vec2(0.0,.5),s1);

@@ -74,6 +74,7 @@ const HostOption kOptions[] = {
     SLRR_GRAPHICS_INT(12, ao_radius, 25, 300),
     SLRR_GRAPHICS_INT(9, shadow_quality, 0, 2),
     SLRR_GRAPHICS_INT(10, shadow_smoothing, 0, 2),
+    SLRR_GRAPHICS_INT(38, shadow_resolution, 0, 1),
     // Advanced video page (#377).
     SLRR_GRAPHICS_BOOL(13, vsync),
     SLRR_GRAPHICS_INT(14, view_distance, 500, 3000),

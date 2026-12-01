@@ -10,6 +10,9 @@ struct EnhancedGraphics {
   int ao_quality = 1; // low / medium / high
   int ao_strength = 100, ao_radius = 100; // percent / centimetres
   int shadow_quality = 1, shadow_smoothing = 1;
+  // Sun cascade tile and car shadow map: 0 = 2048, 1 = 4096 (Low quality
+  // keeps 1024). 4K takes 256 MB per atlas, twice that during a crossfade.
+  int shadow_resolution = 0;
   bool anisotropic_filtering = true;
   bool dynamic_reflections = true;
   bool volumetric_clouds = true;

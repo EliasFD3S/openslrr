@@ -17,6 +17,8 @@ inline uint16_t sun_shadow_resolution() {
 inline uint16_t scenery_shadow_resolution() {
   if (const int size = render_debug().sun_shadow_size; size > 0)
     return uint16_t(std::clamp(size, 512, 4096));
-  return host_enhanced_graphics().shadow_quality == 0 ? 1024 : 2048;
+  const auto& graphics = host_enhanced_graphics();
+  if (graphics.shadow_quality == 0) return 1024;
+  return graphics.shadow_resolution > 0 ? 4096 : 2048;
 }
 } // namespace slrr

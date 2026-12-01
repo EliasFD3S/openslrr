@@ -2333,6 +2333,9 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
     instance.sky = n->key == g_sky;
     instance.color = n->color;
     instance.vehicle_material = n->vehicle_material;
+    // Script drivers of other cars ("driver" RenderRefs, TestTrack's police
+    // bot) and the player's seated render.
+    instance.occupant = n->occupant || n->alias == "driver";
     instance.light_flags = n->light_flags;
     instance.glass_crack = n->glass_crack;
     instance.glass_seed = n->glass_seed;

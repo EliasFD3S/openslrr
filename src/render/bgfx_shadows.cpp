@@ -347,7 +347,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       return true;
     };
     for (auto &instance : scene_instances_collect(&frustum, nullptr, false)) {
-      if (!instance.geometry || instance.sky || instance.vehicle_material ||
+      if (!instance.geometry || instance.sky || instance.vehicle_material || instance.occupant ||
           instance.gpu_skin || instance.light_flags || instance.emissive_overlay ||
           instance.geometry->ground_polygons || instance.opacity < .99f ||
           holds_lamp(*instance.geometry, instance.transform) ||
@@ -501,7 +501,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       bgfx::setViewTransform(kCarShadowView, identity, identity);
       // The tile draws are one job (#270): it may run on a worker encoder.
       const bool bottom_left = caps->originBottomLeft;
-      queue_or_run([this, cars, tile, half, conservative, bottom_left] {
+      queue_or_run([this, cars, tile, half, bottom_left] {
       enc()->touch(kCarShadowView);
       for (size_t k = 0; k < car_shadow_tiles_.size(); ++k) {
         const auto &tile_info = car_shadow_tiles_[k];
@@ -530,8 +530,11 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
             enc()->setVertexBuffer(0, part.vbh);
             enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
             enc()->setScissor(uint16_t(column * half), uint16_t(2 * tile + row * half), half, half);
-            enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
-                           (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
+            // No conservative raster here (#595): it writes every touched
+            // texel with depth extrapolated off the triangle, nearer the lamp
+            // than the body. The body is caster and receiver of this tight
+            // tile, so those texels shadowed it in scattered blocks at night.
+            enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
             submit_counted(kCarShadowView, static_shadow_program_);
           }
         }
@@ -1430,8 +1433,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   const auto& casters=sun_casters->casters;
   const auto& outer_batches=*sun_casters->batches;
   for(const auto& instance:casters) {
-    if(!instance.geometry || instance.sky || instance.vehicle_material || instance.gpu_skin ||
-       instance.light_flags || instance.emissive_overlay) continue;
+    if(!instance.geometry || instance.sky || instance.vehicle_material || instance.occupant ||
+       instance.gpu_skin || instance.light_flags || instance.emissive_overlay) continue;
     shadow_meshes_.insert(instance.geometry.get());
     cache_scene_mesh(instance.geometry,nullptr,false);
   }
@@ -1473,7 +1476,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       stamps.push_back({geo.get(),geo->revision,part.vbh.idx,part.ibh.idx,matrix});
     };
     for(const auto& instance:casters)
-      if(instance.geometry && !instance.sky && !instance.vehicle_material && !instance.gpu_skin &&
+      if(instance.geometry && !instance.sky && !instance.vehicle_material && !instance.occupant && !instance.gpu_skin &&
          !instance.light_flags && !instance.emissive_overlay) stamp(instance.geometry,instance.transform);
     for(const auto& batch:outer_batches)
       for(const auto& instance:batch.instances) stamp(batch.geometry,instance.transform);
@@ -1541,7 +1544,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       // Ground POLY also contains buildings, stairs and track structures.
       // It must cast as well as receive; receiver-plane bias handles
       // self-shadow.
-      if (!instance.geometry || instance.sky || instance.vehicle_material ||
+      if (!instance.geometry || instance.sky || instance.vehicle_material || instance.occupant ||
           instance.gpu_skin || instance.light_flags ||
           instance.emissive_overlay)
         continue;
