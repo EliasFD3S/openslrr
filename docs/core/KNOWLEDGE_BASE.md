@@ -238,7 +238,9 @@ Code that exists but is not used:
    loads options through the engine-owned `java.util.Config`
    (`src/platform/host_game_options.cpp:host_game_options_load`), scans every
    `.rpk` under the root (`src/resources/rpk_index.cpp:open_all`, which reads
-   the packs on the worker pool and numbers them in directory order), checks
+   the packs on the worker pool and numbers them in directory order; only
+   packs the game reaches, through `openLib`/`rpkScan`, a dependency, a
+   resource name or the game root, add children to the resource tree), checks
    the build number, opens the window and plays the intros.
 3. `src/boot/boot.cpp:start_init` runs `Init.<init>(I)` with halting on the
    first unbound native.

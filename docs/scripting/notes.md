@@ -393,3 +393,39 @@ Validation: the classes compiled with `compile_game_sources` in
 (TestTrack: same speeds as before, 30.8 / 55.3 km/h at 3 / 5 s; a career
 through `MainMenu`, the garage and Tsukuba) with no script message. Not
 exercised: `City`, `CarLot`, `ROCTrack`, the dealer.
+
+### Track selector repeats the last map picked
+
+Cause: `script_instance_for` (`src/natives/natives_gameref.cpp`) looked the
+track class up by the file name in the resource's `script` path.
+`Shutukou.rpk` names `Scripts\Shutukou.class`; the file is `shutukou.class`
+and its class `java.game.shutukou`. Windows loads the file, the
+case-sensitive lookup missed, and the MapBox entry stayed a blank GameRef with
+no `MapName`. TrackSelect reads `element.MapName` with the opcode that also
+reads its own statics, so a blank entry showed `TrackSelect.MapName`, which
+`Refresh()` sets to the map last picked (Tsukuba in the report). The addon
+ships a byte-identical copy of `Shutukou.rpk` under `Shutukou/Textures/`, so
+two slots were affected.
+
+Fix: `Jvm` records the classes each `.class` file defined;
+`find_class_in_file` returns the one whose name matches the file name without
+case (else the first). `script_instance_for` and `script_construct` use it.
+
+Second cause, the duplicate: `rpkScan` is not recursive, but `open_all`
+indexes every `.rpk` under the root, and `RpkIndex::children_of` used every
+indexed pack. The addon ships a byte-identical copy of `Shutukou.rpk` under
+`Shutukou/Textures/` that no pack depends on (a modder's leftover), and it
+added a second Shutokou C1 under `MAPS_ROOT`. A map can still span several
+packs through its dependencies.
+
+Fix: `RpkIndex` marks the packs the game reaches: `open_lib` (so `openLib` and
+`rpkScan`), `pack_by_name` (script resource names and dependency paths), the
+packs at the game root, and dependencies of reached packs. `children_of`
+builds the tree from those only and rebuilds when a pack is newly reached,
+so traffic packs, first named when the city spawns them, join then.
+
+Validation: compiled; startup in a copy of `game/` with the four extra addon
+maps lists 16 named tracks, Shutokou C1 once. Every other `getChildNodes`
+count at startup is unchanged. A Valo City bench drive ran; the traffic packs
+it named were reached. Not checked in game: the selector after Tsukuba, the
+dealer, the catalog and the car lot.

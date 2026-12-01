@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -129,8 +130,12 @@ class RpkIndex {
   std::vector<uint32_t> garage_render_ids(int32_t pack_id,
                                           int garage_index) const;
 
-  // Dependency-qualified children across all packs, in stable pack/TOC order.
-  // As with find_entry, only the first TOC entry for each local ID is visible.
+  // Dependency-qualified children across reached packs, in stable pack/TOC
+  // order. As with find_entry, only the first TOC entry for each local ID is
+  // visible. open_all indexes every .rpk under the root, but the game only
+  // loads what openLib/rpkScan, a dependency or a resource name asks for: a
+  // stray pack (a forgotten copy in an addon's Textures folder) must not add
+  // a second map to the track selector.
   std::vector<uint32_t> children_of(uint32_t parent) const;
 
   int32_t total_entries() const;
@@ -144,6 +149,14 @@ class RpkIndex {
   bool parse_rpak(const std::string& disk, RpkPack& pack) const;
 
   uint32_t canonical_id(uint32_t full_id) const;
+  // Packs the game asked for: openLib/rpkScan and name lookups mark them;
+  // root-level packs and dependencies of reached packs count too.
+  void mark_reached(int32_t pack_id) const;
+  std::vector<uint8_t> reachable_packs() const;
+  // Lock-free: pack_by_name runs for every resource name a script resolves.
+  mutable std::array<std::atomic<uint8_t>, kMaxPackId + 1> reached_{};
+  mutable std::atomic<uint64_t> reach_epoch_{0};
+  mutable uint64_t children_reach_epoch_ = 0;
   uint64_t generation_ = 0;
   mutable std::mutex payload_mutex_, rsd_mutex_, children_mutex_;
   mutable std::unordered_map<uint32_t, std::vector<uint8_t>> payload_cache_;

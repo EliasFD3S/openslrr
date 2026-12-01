@@ -112,13 +112,15 @@ Object* script_instance_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id) {
     std::printf("[track] class miss %s\n", disk.c_str());
     return nullptr;
   }
-  std::string simple = script;
-  const auto slash = simple.find_last_of('\\');
-  if (slash != std::string::npos) simple = simple.substr(slash + 1);
-  if (simple.size() > 6 && simple.compare(simple.size() - 6, 6, ".class") == 0)
-    simple.resize(simple.size() - 6);
-  const TufaClass* tc = jvm.find_class(simple);
-  if (!tc) return nullptr;
+  // The class the file defines: the `script` path's case can differ from
+  // the class name (Shutukou.rpk names Shutukou.class, which holds `shutukou`).
+  // A blank GameRef has no MapName, and TrackSelect then shows its own
+  // static MapName, the last map picked, in that slot.
+  const TufaClass* tc = jvm.find_class_in_file(disk);
+  if (!tc) {
+    std::printf("[track] no class in %s\n", disk.c_str());
+    return nullptr;
+  }
   Object* inst = jvm.new_object(tc->name());
   if (!inst) return nullptr;
   for (const auto& f : tc->static_fields) {
@@ -168,12 +170,8 @@ Object* script_construct(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id,
     std::printf("[vt] class miss %s\n", disk.c_str());
     return nullptr;
   }
-  std::string simple = script;
-  const auto slash = simple.find_last_of('\\');
-  if (slash != std::string::npos) simple = simple.substr(slash + 1);
-  if (simple.size() > 6 && simple.compare(simple.size() - 6, 6, ".class") == 0)
-    simple.resize(simple.size() - 6);
-  const TufaClass* tc = jvm.find_class(simple);
+  // As in script_instance_for: the class the file defines, whatever the case.
+  const TufaClass* tc = jvm.find_class_in_file(disk);
   if (!tc) return nullptr;
   Object* inst = jvm.new_object(tc->name());
   if (!inst) return nullptr;

@@ -304,7 +304,10 @@ int32_t RpkIndex::open_all() {
 int32_t RpkIndex::open_lib(const std::string& path) {
   const std::string key = norm_key(path);
   auto it = by_path_.find(key);
-  if (it != by_path_.end()) return it->second;
+  if (it != by_path_.end()) {
+    mark_reached(it->second);
+    return it->second;
+  }
   if (next_id_>kMaxPackId) {
     std::fprintf(stderr,"[rpk] RID range exhausted: cannot open %s (maximum %d)\n",
                  path.c_str(),kMaxPackId);
@@ -326,7 +329,40 @@ int32_t RpkIndex::open_lib(const std::string& path) {
   } else {
     std::printf("[rpk] openLib %s -> %d\n", path.c_str(), id);
   }
+  mark_reached(id);
   return id;
+}
+
+void RpkIndex::mark_reached(int32_t pack_id) const {
+  if (pack_id <= 0 || pack_id > kMaxPackId) return;
+  auto& flag = reached_[static_cast<size_t>(pack_id)];
+  if (!flag.load(std::memory_order_relaxed) && !flag.exchange(1))
+    reach_epoch_.fetch_add(1);
+}
+
+std::vector<uint8_t> RpkIndex::reachable_packs() const {
+  std::vector<uint8_t> live(packs_.size());
+  for (size_t i = 1; i < live.size() && i < reached_.size(); ++i)
+    live[i] = reached_[i].load();
+  // The engine itself loads the packs at the game root (system, frontend...).
+  for (size_t i = 1; i < packs_.size(); ++i)
+    if (packs_[i].path.find_first_of("\\/") == std::string::npos) live[i] = 1;
+  std::vector<int32_t> work;
+  for (size_t i = 1; i < live.size(); ++i)
+    if (live[i]) work.push_back(static_cast<int32_t>(i));
+  while (!work.empty()) {
+    const RpkPack* pack = pack_by_id(work.back());
+    work.pop_back();
+    if (!pack) continue;
+    for (const RpkDep& dep : pack->deps) {
+      const RpkPack* d = pack_by_name(dep.path);
+      if (d && !live[static_cast<size_t>(d->pack_id)]) {
+        live[static_cast<size_t>(d->pack_id)] = 1;
+        work.push_back(d->pack_id);
+      }
+    }
+  }
+  return live;
 }
 
 const RpkPack* RpkIndex::pack_by_id(int32_t id) const {
@@ -342,15 +378,20 @@ const RpkPack* RpkIndex::pack_by_path(const std::string& path) const {
 
 const RpkPack* RpkIndex::pack_by_name(const std::string& pack) const {
   if (pack.empty()) return nullptr;
-  if (const RpkPack* p = pack_by_path(pack)) return p;
+  // A pack named by a script resource or a dependency is one the game loads.
+  auto reached = [this](const RpkPack* p) {
+    if (p) mark_reached(p->pack_id);
+    return p;
+  };
+  if (const RpkPack* p = pack_by_path(pack)) return reached(p);
   std::string with_ext = pack;
   if (with_ext.size() < 4 ||
       with_ext.substr(with_ext.size() - 4) != ".rpk")
     with_ext += ".rpk";
-  if (const RpkPack* p = pack_by_path(with_ext)) return p;
+  if (const RpkPack* p = pack_by_path(with_ext)) return reached(p);
   const std::string want = norm_key(with_ext);
   const auto it = by_basename_.find(basename_key(want));
-  return it == by_basename_.end() ? nullptr : pack_by_id(it->second);
+  return it == by_basename_.end() ? nullptr : reached(pack_by_id(it->second));
 }
 
 namespace {
@@ -850,13 +891,16 @@ std::vector<uint32_t> RpkIndex::garage_render_ids(int32_t pack_id,
 std::vector<uint32_t> RpkIndex::children_of(uint32_t parent) const {
   if (!resolve(parent)) return {};
   std::lock_guard lock(children_mutex_);
-  if (children_generation_!=generation_) {
+  uint64_t epoch = reach_epoch_.load();
+  if (children_generation_!=generation_ || children_reach_epoch_!=epoch) {
     // A newly opened dependency can change parents in already indexed packs.
     // Rebuild once per generation, preserving canonical pack/TOC order.
+    const auto live = reachable_packs();
+    epoch = reach_epoch_.load();  // reachable_packs marks the dependencies it finds
     std::unordered_map<uint32_t,std::vector<uint32_t>> children;
     for (int32_t pi = 1; pi < pack_count(); ++pi) {
       const auto* pack = pack_by_id(pi);
-      if (!pack) continue;
+      if (!pack || !live[static_cast<size_t>(pi)]) continue;
       for (const auto& entry : pack->entries) {
         // A ResourceRef identifies the first entry for this local ID. A
         // shadowed duplicate cannot supply a different parent or sibling.
@@ -868,6 +912,7 @@ std::vector<uint32_t> RpkIndex::children_of(uint32_t parent) const {
     }
     children_=std::move(children);
     children_generation_=generation_;
+    children_reach_epoch_=epoch;
   }
   const auto found=children_.find(parent);
   return found==children_.end()?std::vector<uint32_t>{}:found->second;
