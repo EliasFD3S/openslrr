@@ -78,7 +78,6 @@ SLRR_TEST(a_saved_cage_restores_its_dent) {
   for (int k = 0; k < 120; ++k) cage.advance(1);
   const Vec3 probe{0, 0, -1.9};
   const Vec3 before = cage.displacement(probe);
-  std::printf("dent %.4f\n", before.length());
   SLRR_REQUIRE(before.length() > .005);
   const auto copy = DeformationCage::restore(cage.serialize());
   SLRR_REQUIRE(copy != nullptr);

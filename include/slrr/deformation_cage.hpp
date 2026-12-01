@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slrr/vehicle_dynamics.hpp"
+#include <array>
 #include <memory>
 #include <string>
 #include <utility>
@@ -11,8 +12,12 @@ namespace slrr::physics {
 // Attached volume cage, adapted from the SLRR_rev XPBD panel solver.
 class DeformationCage {
 public:
-  DeformationCage(Vec3 minimum, Vec3 maximum, double mass);
-  DeformationCage(Vec3 minimum, Vec3 maximum, double mass, Vec3 mount, bool hood);
+  // The node grid follows the box (#576): about one node every 0.3 m for a
+  // chassis, 0.2 m for a panel, two layers across a thin side; `grid`
+  // forces one (a restored cage).
+  DeformationCage(Vec3 minimum, Vec3 maximum, double mass, std::array<int, 3> grid = {});
+  DeformationCage(Vec3 minimum, Vec3 maximum, double mass, Vec3 mount, bool hood,
+                  std::array<int, 3> grid = {});
   void impact(Vec3 point, Vec3 normal, double speed, double radius);
   // A dent of a given depth at `point` along `normal` (#576: the depth the
   // crash load path gives), fading over `radius`, held plastic at once.
@@ -46,6 +51,9 @@ private:
   };
   struct Beam { int a, b; double original, rest, compliance, lambda = 0; };
   Vec3 minimum_, extent_;
+  int nx_ = 5, ny_ = 2, nz_ = 7;
+  int index(int x, int y, int z) const { return (z * ny_ + y) * nx_ + x; }
+  void build(std::array<int, 3> grid, double spacing);
   // Construction, for serialize: the panel form takes a mount and hood flag.
   double mass_ = 0;
   Vec3 mount_;

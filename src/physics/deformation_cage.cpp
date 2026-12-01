@@ -8,27 +8,50 @@
 
 namespace slrr::physics {
 namespace {
-constexpr int nx = 5, ny = 2, nz = 7;
-constexpr int index(int x, int y, int z) { return (z * ny + y) * nx + x; }
+// Nodes along an extent at about `spacing`, between 2 and `most`.
+int nodes_along(double extent, double spacing, int most) {
+  return std::clamp(static_cast<int>(std::lround(extent / spacing)) + 1, 2, most);
+}
+}  // namespace
 
+DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass, std::array<int, 3> grid)
+    : minimum_(minimum), extent_(maximum - minimum) {
+  mass_ = mass;
+  build(grid, .3);
+  inverse_mass_ = static_cast<double>(nodes_.size()) / std::max(15.0, mass);
+  // The chassis mounts: a third and two thirds along, a quarter in from
+  // each side (the 5 x 7 grid's x 1 and 3, z 2 and 4).
+  const int z0 = static_cast<int>(std::lround((nz_ - 1) / 3.0)),
+            z1 = static_cast<int>(std::lround(2 * (nz_ - 1) / 3.0));
+  const int x0 = static_cast<int>(std::lround((nx_ - 1) / 4.0)),
+            x1 = static_cast<int>(std::lround(3 * (nx_ - 1) / 4.0));
+  for (int z = 0; z < nz_; ++z)
+    for (int y = 0; y < ny_; ++y)
+      for (int x = 0; x < nx_; ++x)
+        nodes_[index(x, y, z)].fixed = (z == z0 || z == z1) && (x == x0 || x == x1);
 }
 
-DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass)
-    : minimum_(minimum), extent_(maximum - minimum),
-      inverse_mass_(nx * ny * nz / std::max(15.0, mass)) {
-  mass_ = mass;
+void DeformationCage::build(std::array<int, 3> grid, double spacing) {
   extent_.x = std::max(.02, extent_.x);
   extent_.y = std::max(.02, extent_.y);
   extent_.z = std::max(.02, extent_.z);
-  for (int z = 0; z < nz; ++z)
-    for (int y = 0; y < ny; ++y)
-      for (int x = 0; x < nx; ++x) {
-        const Vec3 point = minimum_ + Vec3{extent_.x * x / (nx - 1),
-                                         extent_.y * y / (ny - 1),
-                                         extent_.z * z / (nz - 1)};
-        const bool mount = (z == 2 || z == 4) && (x == 1 || x == 3);
-        nodes_.push_back({point, point, {}, {}, {}, mount, {}, {}});
+  nx_ = grid[0] >= 2 ? grid[0] : nodes_along(extent_.x, spacing, 9);
+  ny_ = grid[1] >= 2 ? grid[1] : nodes_along(extent_.y, spacing * 1.5, 4);
+  nz_ = grid[2] >= 2 ? grid[2] : nodes_along(extent_.z, spacing, 15);
+  nodes_.clear();
+  beams_.clear();
+  for (int z = 0; z < nz_; ++z)
+    for (int y = 0; y < ny_; ++y)
+      for (int x = 0; x < nx_; ++x) {
+        const Vec3 point = minimum_ + Vec3{extent_.x * x / (nx_ - 1),
+                                         extent_.y * y / (ny_ - 1),
+                                         extent_.z * z / (nz_ - 1)};
+        nodes_.push_back({point, point, {}, {}, {}, false, {}, {}});
       }
+  // A finer grid puts more beams side by side than end to end: soften each
+  // so the cage stays as stiff as the 5 x 2 x 7 one it was tuned on.
+  const double finer = std::sqrt((nx_ - 1) * (nz_ - 1) / 24.0) * (ny_ - 1);
+  const int nx = nx_, ny = ny_, nz = nz_;
   for (int z = 0; z < nz; ++z)
     for (int y = 0; y < ny; ++y)
       for (int x = 0; x < nx; ++x) {
@@ -40,21 +63,24 @@ DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass)
                   y + dy >= ny || z + dz >= nz) continue;
               const int b = index(x + dx, y + dy, z + dz);
               const double length = (nodes_[a].rest - nodes_[b].rest).length();
-              beams_.push_back({a, b, length, length, 1.0 / 900000});
+              beams_.push_back({a, b, length, length, finer / 900000});
             }
         // The longer flex beams in the upstream cage have 30% stiffness.
         for (const auto& [dx, dz] : {std::pair{2, 0}, std::pair{0, 2}}) {
           if (x + dx >= nx || z + dz >= nz) continue;
           const int b = index(x + dx, y, z + dz);
           const double length = (nodes_[a].rest - nodes_[b].rest).length();
-          beams_.push_back({a, b, length, length, 1.0 / (900000 * .3)});
+          beams_.push_back({a, b, length, length, finer / (900000 * .3)});
         }
       }
 }
 
 DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass,
-                                 Vec3 mount, bool hood)
-    : DeformationCage(minimum, maximum, mass) {
+                                 Vec3 mount, bool hood, std::array<int, 3> grid)
+    : minimum_(minimum), extent_(maximum - minimum) {
+  mass_ = mass;
+  build(grid, .2);
+  const int nx = nx_, ny = ny_, nz = nz_;
   mount_ = mount;
   panel_ = true;
   hood_ = hood;
@@ -249,7 +275,7 @@ std::string DeformationCage::serialize() const {
   std::ostringstream out;
   out.precision(6);
   const Vec3 maximum = minimum_ + extent_;
-  out << "cage1 " << (panel_ ? 1 : 0) << ' ' << (hood_ ? 1 : 0) << ' ' << mass_ << ' ' << minimum_.x << ' '
+  out << "cage2 " << nx_ << ' ' << ny_ << ' ' << nz_ << ' ' << (panel_ ? 1 : 0) << ' ' << (hood_ ? 1 : 0) << ' ' << mass_ << ' ' << minimum_.x << ' '
       << minimum_.y << ' ' << minimum_.z << ' ' << maximum.x << ' ' << maximum.y << ' ' << maximum.z << ' '
       << mount_.x << ' ' << mount_.y << ' ' << mount_.z << ' ' << nodes_.size();
   for (const auto& n : nodes_) {
@@ -262,16 +288,18 @@ std::string DeformationCage::serialize() const {
 std::unique_ptr<DeformationCage> DeformationCage::restore(const std::string& text) {
   std::istringstream in(text);
   std::string tag;
+  std::array<int, 3> grid{};
   int panel = 0, hood = 0;
   double mass = 0;
   Vec3 lo, hi, mount;
   size_t count = 0;
-  if (!(in >> tag >> panel >> hood >> mass >> lo.x >> lo.y >> lo.z >> hi.x >> hi.y >> hi.z >> mount.x >> mount.y >>
-        mount.z >> count) ||
-      tag != "cage1")
+  if (!(in >> tag) || tag != "cage2" || !(in >> grid[0] >> grid[1] >> grid[2]) || grid[0] < 2 || grid[1] < 2 ||
+      grid[2] < 2 || grid[0] > 32 || grid[1] > 32 || grid[2] > 32 ||
+      !(in >> panel >> hood >> mass >> lo.x >> lo.y >> lo.z >> hi.x >> hi.y >> hi.z >> mount.x >> mount.y >>
+        mount.z >> count))
     return nullptr;
-  auto cage = panel ? std::make_unique<DeformationCage>(lo, hi, mass, mount, hood != 0)
-                    : std::make_unique<DeformationCage>(lo, hi, mass);
+  auto cage = panel ? std::make_unique<DeformationCage>(lo, hi, mass, mount, hood != 0, grid)
+                    : std::make_unique<DeformationCage>(lo, hi, mass, grid);
   if (count != cage->nodes_.size()) return nullptr;
   for (auto& n : cage->nodes_) {
     Vec3 d;
@@ -322,16 +350,16 @@ Vec3 DeformationCage::displacement(Vec3 point) const {
   const auto coordinate = [](double t, int count) {
     return std::clamp(t * (count - 1), 0., double(count - 1));
   };
-  const double px = coordinate(relative.x / extent_.x, nx);
-  const double py = coordinate(relative.y / extent_.y, ny);
-  const double pz = coordinate(relative.z / extent_.z, nz);
-  const int x = std::min(int(px), nx - 2), z = std::min(int(pz), nz - 2);
+  const double px = coordinate(relative.x / extent_.x, nx_);
+  const double py = coordinate(relative.y / extent_.y, ny_);
+  const double pz = coordinate(relative.z / extent_.z, nz_);
+  const int x = std::min(int(px), nx_ - 2), y = std::min(int(py), ny_ - 2), z = std::min(int(pz), nz_ - 2);
   Vec3 sum;
   for (int dz = 0; dz <= 1; ++dz)
     for (int dy = 0; dy <= 1; ++dy)
       for (int dx = 0; dx <= 1; ++dx) {
-        const auto& node = nodes_[index(x + dx, dy, z + dz)];
-        const double weight = (dx ? px - x : 1 - px + x) * (dy ? py : 1 - py) *
+        const auto& node = nodes_[index(x + dx, y + dy, z + dz)];
+        const double weight = (dx ? px - x : 1 - px + x) * (dy ? py - y : 1 - py + y) *
                               (dz ? pz - z : 1 - pz + z);
         sum += (node.position - node.rest) * weight;
       }
