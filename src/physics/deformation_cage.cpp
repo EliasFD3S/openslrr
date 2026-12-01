@@ -199,9 +199,14 @@ double DeformationCage::step(const GroundContact& ground) {
         n.position.y = std::max(n.position.y, n.rest.y);
     }
     if (ground) {
+      // The floor stops a node the crush drives into it, but does not dent
+      // the shell by itself: a node whose rest place is already below the
+      // floor (a car sitting low on its rims) may stay that deep. Pushing it
+      // out fed the dent back into the wheel bend, which sank the car more.
       for (auto& n : nodes_) {
         const double depth = (n.floor_point - n.position).dot(n.floor_normal);
-        if (depth > 0) n.position += n.floor_normal * depth;
+        const double allowed = std::max(0.0, (n.floor_point - n.rest).dot(n.floor_normal));
+        if (depth > allowed) n.position += n.floor_normal * (depth - allowed);
       }
     }
     keep_out_of_obstacles();
