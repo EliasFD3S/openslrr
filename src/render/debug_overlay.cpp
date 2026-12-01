@@ -407,6 +407,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::SliderFloat("Bloom knee", &o.bloom_knee, 0.f, 2.f, "%.2f");
   ImGui::SliderFloat("Bloom strength", &o.bloom_strength, 0.f, 1.f, "%.3f");
   ImGui::SliderFloat("Bloom radius", &o.bloom_radius, .5f, 3.f, "%.2f");
+  ImGui::SliderFloat("Emissive gain (HDR)", &o.emissive_gain, 1.f, 16.f, "%.1f");
   for (int i = 0; i < 4; ++i) {
     char label[48];
     std::snprintf(label, sizeof(label), "Sun cascade %d", i);

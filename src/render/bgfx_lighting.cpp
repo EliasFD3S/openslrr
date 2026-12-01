@@ -1281,7 +1281,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         // A switched-on lamp is the glow texture, not a surface in shade. In
         // the HDR scene target (#599) it is brighter than any lit surface,
         // so bloom picks out the lamps and not the bright scenery.
-        if (instance.light_flags) bake_u[0] = scene_rt_frame_ ? kLampEmissiveGain : 1.f;
+        if (instance.light_flags) bake_u[0] = emissive_gain();
         set_uniform(u_lightmap_, bake_u);
         set_uniform(u_lightmap_uv_, bake_xf);
         set_texture(0,s_tex_,base,world_sampler());set_texture(1,s_mix_,mix,world_sampler());
@@ -1375,7 +1375,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const bool fixture_emitter=group && group->self_illuminated;
       // fs_mesh lets the sun light either face of an authored two-sided card.
       const float two_sided = authored_alpha && (flags & 0x02000000u) ? 4.f : 0.f;
-      const float settings[4] = {alpha_test, instance.emissive_overlay ? 2.f : instance.sky || blend || vertex_mix || fixture_emitter ? 1.f : preview ? .5f : 0.f,
+      const float settings[4] = {alpha_test, instance.emissive_overlay ? 2.f : fixture_emitter ? 1.25f : instance.sky || blend || vertex_mix ? 1.f : preview ? .5f : 0.f,
                                  two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f), material_mix ? -2.f : vertex_mix ? -1.f :
                                  baked_vertex_light(part.geo.ground_polygons && !preview) ? -3.f :
                                  !blend && preview && tex.idx != white_tex_.idx ? 1.f : 0.f};
@@ -1398,6 +1398,11 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       set_uniform(u_mesh_base_uv_, base_xf);
       set_uniform(u_mesh_mix_uv_, mix_xf);
       enc()->setUniform(u_alpha_test_,settings);enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
+      {
+        const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain() : 1.f;
+        const float emissive[4] = {gain, 0.f, 0.f, 0.f};
+        enc()->setUniform(u_emissive_, emissive);
+      }
       const bool skinned = instance.gpu_skin && bgfx::isValid(part.skin_vbh) &&
           bgfx::isValid(skin_program_) && instance.skin.size() >= 48u * 16u;
       if (skinned) enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
@@ -1520,7 +1525,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
     const bool fixture_emitter = group && group->self_illuminated;
     const float two_sided = authored_alpha && (flags & 0x02000000u) ? 4.f : 0.f;
     const float settings[4] = {alpha_test,
-                               emissive ? 2.f : blend || vertex_mix || fixture_emitter ? 1.f : 0.f,
+                               emissive ? 2.f : fixture_emitter ? 1.25f : blend || vertex_mix ? 1.f : 0.f,
                                two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f),
                                material_mix ? -2.f : vertex_mix ? -1.f :
                                baked_vertex_light(part.geo.ground_polygons) ? -3.f : 0.f};
@@ -1599,6 +1604,11 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       set_uniform(u_mesh_base_uv_, base_xf);
       set_uniform(u_mesh_mix_uv_, mix_xf);
       enc()->setUniform(u_alpha_test_, settings);
+      {
+        const float gain = emissive || fixture_emitter ? emissive_gain() : 1.f;
+        const float emissive_u[4] = {gain, 0.f, 0.f, 0.f};
+        enc()->setUniform(u_emissive_, emissive_u);
+      }
       enc()->setUniform(u_color_, color_uniform);
       enc()->setTransform(identity);
       enc()->setVertexBuffer(0, part.vbh);

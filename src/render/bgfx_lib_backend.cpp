@@ -365,6 +365,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     s_lightmap_ = bgfx::createUniform("s_lightmap", bgfx::UniformType::Sampler);
     s_mesh_mix_ = bgfx::createUniform("s_meshMix", bgfx::UniformType::Sampler);
     u_alpha_test_ = bgfx::createUniform("u_alphaTest", bgfx::UniformType::Vec4);
+    u_emissive_ = bgfx::createUniform("u_emissive", bgfx::UniformType::Vec4);
     u_color_ = bgfx::createUniform("u_color", bgfx::UniformType::Vec4);
     u_lightmap_ = bgfx::createUniform("u_lightmap", bgfx::UniformType::Vec4);
     u_lightmap_uv_ = bgfx::createUniform("u_lightmapUv", bgfx::UniformType::Vec4);
@@ -455,6 +456,8 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     if (bgfx::isValid(u_alpha_test_)) {
       bgfx::destroy(u_alpha_test_);
       u_alpha_test_ = BGFX_INVALID_HANDLE;
+      if (bgfx::isValid(u_emissive_)) bgfx::destroy(u_emissive_);
+      u_emissive_ = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(u_color_)) {
       bgfx::destroy(u_color_);
@@ -1746,6 +1749,10 @@ void LibBgfxBackend::present_scene() {
   enc()->setVertexBuffer(0, &vb);
   enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
   submit_counted(kPresentView, present_program_);
+}
+
+float LibBgfxBackend::emissive_gain() const {
+  return scene_rt_frame_ ? std::clamp(render_debug().emissive_gain, 1.f, 16.f) : 1.f;
 }
 
 void LibBgfxBackend::destroy_bloom() {

@@ -73,8 +73,6 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr uint16_t kBloomFirst = 160;
   static constexpr uint16_t kBloomLevels = 7;
   static constexpr uint16_t kBloomViews = 2 * kBloomLevels - 1;
-  // Lit lamp glass in the HDR target (#599): above the bloom threshold.
-  static constexpr float kLampEmissiveGain = 4.f;
   static constexpr uint16_t kOsdView = 70;
   // Opaque part of the world on worker encoders (#359): consecutive views
   // drawn just before kWorldView into the same target, in submission order.
@@ -581,6 +579,10 @@ class LibBgfxBackend final : public IRenderBackend {
   void release_paint_textures(bool all);
   std::unordered_map<std::string, bgfx::TextureHandle> font_tex_;
   bgfx::UniformHandle u_alpha_test_ = BGFX_INVALID_HANDLE;
+  // x: emitter gain (#599): lit glass and map emitters exceed 1 in the HDR
+  // target so bloom finds them; 1 elsewhere and on the direct path.
+  bgfx::UniformHandle u_emissive_ = BGFX_INVALID_HANDLE;
+  float emissive_gain() const;
   bgfx::UniformHandle u_color_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle vehicle_program_ = BGFX_INVALID_HANDLE;
   // Particles and textured skid marks (#454, vs/fs_particle.sc).

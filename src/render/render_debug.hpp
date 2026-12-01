@@ -57,6 +57,9 @@ struct RenderDebugOverrides {
   float bloom_knee = .1f;
   float bloom_strength = .12f;     // scale at 100 % of the saved intensity
   float bloom_radius = 1.f;        // upsample tent radius, in source texels
+  // Lit lamp glass, night facades and self-lit fixtures in the HDR target:
+  // above the bloom threshold, brought back by the tonemap.
+  float emissive_gain = 4.f;
   bool anisotropic = true;         // with the saved anisotropic option
   bool map_props = true;           // ground placements (instanced and single)
   bool vehicles = true;            // vehicle parts (draw, shadows, AO)

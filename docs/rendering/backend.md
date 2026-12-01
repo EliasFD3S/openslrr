@@ -299,5 +299,13 @@ written here.
   `render_programs_gpu` pass; OsdxOptions recompiled after HEAD's sources
   rebuilt the shipped OsdxOptions and OptionsDialog byte for byte. Noon and 21:00 Tsukuba captures
   with and without bloom: no veil by day; the night view has no lit lamp, so
-  night glow is not validated by capture. Not done: emission gain for map
-  emitters (night facades, street lamp bulbs), lens dirt, bloom in previews.
+  night glow is not validated by capture. Not done: lens dirt, bloom in
+  previews.
+- Map emitters: night facades (`u_alphaTest.y` 2) and self-lit fixtures
+  (now 1.25, still in the unlit class) multiply by `u_emissive.x` in
+  `fs_mesh.sc`, set right before each of their draws in `draw_instance` and
+  the instanced prop path; other draws never read it, so its stale value
+  elsewhere is harmless. The gain is `render_debug().emissive_gain` (4, debug
+  "Emissive gain (HDR)", shared with lit lamp glass) with the scene target,
+  1 without. Without a tonemap a mid-tone sign colour above 1 clamps paler;
+  the tonemap of step 3 is meant to bring it back.
