@@ -47,7 +47,22 @@ struct RenderDebugOverrides {
   // draw into an RGBA16F target that the present pass copies to the window
   // before the OSD. Off draws straight to the backbuffer, as before.
   bool hdr_scene_target = true;
-  bool tonemap = false;            // ACES in the present pass (off: plain copy)
+  // Present tonemap (#600): 0 none, 1 ACES, 2 shoulder (identity below the
+  // knee, hue-preserving roll-off above). ACES shifted the stock art.
+  // 3: GT7 (Polyphony's operator, ICtCp), the default since Elias's in-game
+  // comparison with the shoulder.
+  int tonemap = 3;
+  float gt7_blend = .6f;           // GT7: per-channel vs chroma-faded mix
+  float gt7_fade_start = .98f;     // GT7: chroma fade, x target luminance
+  float gt7_fade_end = 1.16f;
+  float gt7_input_scale = 2.5f;    // this scene's white = GT SDR paper white
+  float tonemap_knee = .9f;
+  // Grading after the tonemap, as an Assetto Corsa ppfilter's GAMMA,
+  // [COLOR] SATURATION/CONTRAST and [VIGNETTING] STRENGTH. Neutral defaults.
+  float grade_gamma = 1.f;
+  float grade_saturation = 1.f;
+  float grade_contrast = 1.f;
+  float grade_vignette = 0.f;
   float exposure = 1.f;            // multiplies the scene before the tonemap
   // Bloom (#599): the pass switch on top of the saved option, and its tuning.
   bool bloom = true;

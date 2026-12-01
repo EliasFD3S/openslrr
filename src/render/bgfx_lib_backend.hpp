@@ -661,7 +661,8 @@ class LibBgfxBackend final : public IRenderBackend {
   uint64_t scene_msaa_=0;
   bool scene_rt_frame_=false;  // the world views draw into scene_fb_ this frame
   bgfx::ProgramHandle present_program_=BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle s_scene_color_=BGFX_INVALID_HANDLE,u_present_params_=BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_scene_color_=BGFX_INVALID_HANDLE,u_present_params_=BGFX_INVALID_HANDLE,
+                      u_grade_params_=BGFX_INVALID_HANDLE,u_gt7_params_=BGFX_INVALID_HANDLE;
   // Bloom chain (#599): level i is the scene size >> (i + 1), RGBA16F.
   bool update_bloom();  // submits the chain; false when bloom is off this frame
   void destroy_bloom();

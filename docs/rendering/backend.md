@@ -309,3 +309,80 @@ written here.
   "Emissive gain (HDR)", shared with lit lamp glass) with the scene target,
   1 without. Without a tonemap a mid-tone sign colour above 1 clamps paler;
   the tonemap of step 3 is meant to bring it back.
+
+## Tonemapping (#600)
+
+ACES (`fs_present.sc`, ported in #598) looked badly calibrated in game: it
+shifts contrast and colour of art authored for a clamped gamma display.
+
+- `shaders/fs_present.sc:shoulder` is the default (`render_debug().tonemap`
+  2; debug Passes "Tonemap": None / ACES / Shoulder, "Shoulder knee" 0.9):
+  identity up to the knee, then the brightest channel rolls off as
+  `knee + (1 - knee) * (1 - exp(-(peak - knee) / (1 - knee)))`, C1 at the
+  knee, and the colour is scaled by mapped / peak, so an overbright red
+  sign stays red instead of clipping pale. A value of 1 maps to 0.963.
+- Tsukuba noon capture against no bloom and no tonemap: the only change is
+  about 7 % of the pixels above the knee (sky, whites) a little darker
+  (mean -1.2 levels), not visible side by side; 21:00 unchanged (no lit
+  lamp in view).
+- The under-world UI (`kOsdUnder`) is in the scene target too, so its
+  whites above the knee are tonemapped the same way.
+- Linear lighting is not done: texture x light products survive a linear
+  round trip unchanged; only sums of lights (ambient + sun + lamps) and
+  blending change, and the map and garage light colours were tuned in gamma,
+  so a linear path would darken mid-tones until those are re-tuned.
+
+### Grading and Assetto Corsa's values (#600)
+
+Elias found ACES much too bright in game and liked the shoulder, and asked
+for Assetto Corsa's values. Its stock filters (Steam install,
+`system/cfg/ppfilters`): `default.ini` [TONEMAPPING] EXPOSURE 0.28, GAMMA 1.2,
+FUNCTION -1 (Yebis default), [AUTO_EXPOSURE] on, TARGET 0.32 (0.2-0.5),
+[GLARE] LUMINANCE 1.6, THRESHOLD 5, [VIGNETTING] STRENGTH 0.035;
+`natural.ini` GAMMA 1.30, [COLOR] SATURATION 0.85, CONTRAST and BRIGHTNESS 1,
+no vignette. Exposure, auto exposure and the glare threshold depend on
+Assetto Corsa's physical light scale (a sun of tens of units) and do not
+carry over to this gamma-space scene.
+
+- `fs_present.sc` grades after the tonemap with `u_gradeParams`: contrast
+  around 0.5, saturation around Rec. 709 luma, gamma (c^(1/gamma)), vignette
+  1 - 4 * strength * |uv - 0.5|^2 (1 - 2 * strength in the corners).
+  Debug Passes: Gamma, Saturation, Contrast, Vignette and the buttons
+  Neutral (default), AC default (gamma 1.2, vignette 0.035) and AC natural
+  (gamma 1.3, saturation 0.85).
+- Applied to a Tsukuba noon capture offline (same math), both AC presets
+  lift the mid-tones and read washed out: their gamma compensates an
+  exposure of 0.28 on a physical HDR scene. Hence Neutral by default.
+
+### GT7 tone mapping (#600)
+
+Polyphony Digital published Gran Turismo 7's operator in the SIGGRAPH 2025
+Physically Based Shading course ("Driving Toward Reality: Physically Based
+Tone Mapping and Perceptual Fidelity in Gran Turismo 7", Yasutomi, Suzuki,
+Uchimura; sample `gt7_tone_mapping.cpp`, MIT, Copyright 2025 Polyphony
+Digital). `shaders/fs_present.sc:gt7ToneMap` ports its SDR path, by way of
+the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
+
+- Debug "Tonemap" GT7 (mode 3). The sample's units: linear Rec.2020, 1.0 =
+  100 cd/m2, SDR paper white 250 cd/m2. `gt7Present` decodes this scene's
+  gamma colour with 2.2, scales it by 2.5 (`gt7_input_scale`: this scene's
+  white is the paper white), converts Rec.709 to Rec.2020, applies the
+  operator, converts back and encodes with 1/2.2, so the round trip below
+  the curve is exact.
+- Operator: the "GT" curve with a convergent shoulder (peak 2.5, alpha 0.25,
+  mid point 0.538, linear section 0.444, toe 1.28) per channel; ICtCp
+  (ITU-T T.302, PQ) for chroma: the tone-mapped intensity of the per-channel
+  result with the original chroma, faded by 1 - smoothstep(0.98, 1.16, I /
+  I_target); blend 0.6 towards that; clamp to the peak and scale by 1/2.5.
+  The HLSL port kept the original intensity in that step; the C++ uses the
+  tone-mapped one, as here. Debug sliders: blend ratio, fade start and end,
+  input scale.
+- Measured on the same math in Python: greys 0.1 -> 0.064, 0.2 -> 0.158,
+  0.4 -> 0.392, 0.6 -> 0.600, 0.8 -> 0.789, 1.0 -> 0.921, 1.3 and above ->
+  1 (a toe deepens the shadows, mid-tones kept); a red sign at 4x the gain
+  goes white, ordinary paint and sky colours do not move. Tsukuba noon:
+  mean -3.6 levels, from the darker shadows. Elias compared the two in game
+  and chose GT7 as the default (`render_debug().tonemap` 3); the shoulder
+  (mode 2) remains, and it keeps an overbright sign red.
+- Not ported: HDR output (PQ, peak 250-10000 cd/m2), Jzazbz, exposure
+  (the sample has none).
