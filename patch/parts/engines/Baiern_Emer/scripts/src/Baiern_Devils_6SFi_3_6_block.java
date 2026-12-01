@@ -50,28 +50,32 @@ public class Baiern_Devils_6SFi_3_6_block extends Block_Inline_OHC
 
 		if (the_car)
 		{
+			// OpenSLRR #538: EngineSounds loops (scripts/gen_i6_v8_sound_tables.py).
 			the_car.starter_torque = 40.0;
 
 			SfxTable tab;
 			if (tab = the_car.getSfxTable(0))
 			{
 				tab.clear();
-				tab.addItem(new ResourceRef(parts.engines.Baiern_Emer:0x000000A2r), 3500.0,  500.0, 6500.0, 0.42, 0.42);
-				tab.addItem(new ResourceRef(parts.engines.Baiern_Emer:0x000000AAr), 5000.0, 3000.0,18000.0, 0.42, 0.42);
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E3r), 765.0, 0.0, 1377.0, 0.50, 0.12, 0.0, 1.0, 0);
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E4r), 5440.0, 918.0, RPM_limit+1000.0, 0.25, 0.95, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E7r), 4340.0, 918.0, RPM_limit+1000.0, 0.25, 0.95, 0.0, 1.0, 2);
 			}
 
 			if (tab = the_car.getSfxTable(1))
 			{
 				tab.clear();
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E3r), 765.0, 0.0, 1454.0, 0.55, 0.15, 0.0, 1.0, 0);
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E5r), 3430.0, 918.0, RPM_limit+1000.0, 0.20, 0.60, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E8r), 4340.0, 918.0, RPM_limit+1000.0, 0.20, 0.60, 0.0, 1.0, 2);
 			}
 
 			if (tab = the_car.getSfxTable(2))
 			{
 				tab.clear();
-				tab.addItem(new ResourceRef(parts.engines.Baiern_Emer:0x000000ABr), 1500.0,  750.0, 2500.0, 1.0, 1.0);
-				tab.addItem(new ResourceRef(parts.engines.Baiern_Emer:0x000000ADr), 3000.0, 1500.0, 6200.0, 1.0, 1.0);
-				tab.addItem(new ResourceRef(parts.engines.Baiern_Emer:0x000000B1r), 6200.0, 4000.0, 18000.0, 1.0, 0.7);
-				the_car.setSfxExhaustMinVol(0.6);
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E6r), 3930.0, 600.0, RPM_limit+1000.0, 0.35, 0.80, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.Baiern_Emer:0x000000E9r), 3950.0, 600.0, RPM_limit+1000.0, 0.35, 0.80, 0.0, 1.0, 2);
+				the_car.setSfxExhaustMinVol(0.5);
 			}
 		}
 	}

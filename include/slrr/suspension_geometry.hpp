@@ -44,4 +44,30 @@ double caster_trail(const WheelConfig& wheel, double length);
 // without a strut fit.
 inline constexpr double kTypicalScrubRadius = .01;
 double kingpin_lift_rate(const WheelConfig& wheel, double length, double steer);
+// Camber gain (#481). The wheel's camber against the body (rad, negative
+// with the top inboard) as its arms alone give it at `length`, without the
+// curve; NaN without an arm fit.
+double geometry_camber(const WheelConfig& wheel, double length);
+// Bump steer (#484): the wheel's toe against the body (rad, positive
+// toe-in) as its arms alone give it at `length`; NaN without an arm fit.
+double geometry_toe(const WheelConfig& wheel, double length);
+// Fits the wheel's camber and toe curves to its static ride height: `load`
+// is the static weight on the spring (N). The spring length there becomes
+// static_length, with the geometry's camber, toe and camber gain at that
+// length (a NaN camber_gain takes the geometry's, clamped to -1.5..-0.2
+// deg per 25 mm). Without either curve, a working spring or an arm fit,
+// static_length is 0 and wheel_pose keeps the geometry's camber and toe.
+void update_static_reference(WheelConfig& wheel, double load);
+// The curves' camber and toe changes from the static height (rad) at
+// `length`.
+double camber_curve_change(const WheelConfig& wheel, double length);
+double toe_curve_change(const WheelConfig& wheel, double length);
+// The wheel's pose with its state's share (#484, #490): the bushings' give
+// moves the hub and a live axle's beam tilts it. The steering the state
+// adds (compliance and axle steer) is in steer_total.
+CornerFrames state_pose(const WheelConfig& wheel, const WheelState& state, double length,
+                        double steer, bool* fitted = nullptr);
+inline double steer_total(const WheelState& state, double steer) {
+  return steer + state.compliance_steer + state.axle_steer;
+}
 } // namespace slrr::physics

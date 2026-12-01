@@ -3,6 +3,7 @@
 #include "slrr/light_resource.hpp"
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -70,7 +71,9 @@ bool part_tear_off(Object *part);
 // part reports nothing) and lit by part_lamp_lit with that group.
 // Positions and directions are render space (script Z flipped), the space
 // of the scenery lamps; the light resource values are as authored.
-enum class CarLightKind : int32_t { Headlight = 0, Brake = 1, Nitro = 2 };
+// Flame (#528): an exhaust backfire's light, omnidirectional (zero
+// direction), its `power` the flame's flicker 0..1.
+enum class CarLightKind : int32_t { Headlight = 0, Brake = 1, Nitro = 2, Flame = 3 };
 struct CarLight {
   Object *part = nullptr;  // owning part, the light's stable identity
   Object *car = nullptr;   // chassis it is installed on
@@ -85,6 +88,17 @@ struct CarLight {
 // Lights of every part with a light child, whether lit or not, when `lit_only`
 // is false (diagnostics and tests); else the lit ones only.
 std::vector<CarLight> part_car_lights(bool lit_only = true);
+// An exhaust backfire's jet of fire (#528), script world space: its root at
+// the outlet, its direction, its length now and half-width (m), its age
+// (0..1 of its life), seed and the pop's strength.
+struct FlameJetView {
+  std::array<float, 3> root{}, direction{};
+  float length = 0, width = 0, age = 0, seed = 0, strength = 0;
+};
+std::vector<FlameJetView> part_flame_jets();
+// The jets' flame atlas (#528): the texture of particles.rpk's backfire
+// cloud, as a disk path; empty with the stock particles.rpk.
+std::string part_flame_texture();
 // Render node or one of its parents, when that node is an installed part.
 Object *part_render_owner(void *key);
 // Part.getTexture and the cfg `texture` (the paint slot; 0 = unpaintable).
@@ -100,6 +114,17 @@ Object *part_showing_texture(uint32_t texture);
 // hangs on this point; `look` stays on the chassis origin.
 bool part_car_ground(void *key, float *y);
 bool part_camera_pose(void* car, int camera, float* matrix);
+// The car cfg's `ext_camera` (#529); false when the car has none.
+bool part_ext_camera(void* car, PartConfig::ExtCamera* camera);
+// What the driving camera (#561) places its views on: the bounding box of
+// the drawn chassis and body panels in the chassis frame (x right, y up,
+// -z ahead) and the cfg `camera` poses. False when `car` is not a car.
+struct PartCameraShape {
+  bool has_box = false;
+  float box_min[3] = {}, box_max[3] = {};
+  std::vector<PartPose> cameras;
+};
+bool part_car_camera_shape(void* car, PartCameraShape* shape);
 // World linear velocity of a car's chassis body, in m/s.
 bool part_car_velocity(void* car, float* velocity);
 // Chassis owning a render node, with its active-world script frame.
@@ -183,6 +208,12 @@ struct PartPhysicsState {
   std::array<bool, 4> brake_specified{}, tyre_specified{};
   bool abs_active = false, asr_active = false;
   double reference_speed = 0;
+  // In-game telemetry overlay (#557): live boost (bar), coolant temperature
+  // (deg C, when the coolant model runs) and the body's velocity in its own
+  // frame (x right, y up, z rear; m/s).
+  double boost = 0, coolant = 0;
+  bool cooling_model = false;
+  std::array<double, 3> local_velocity{};
 };
 // Solver statistics over the last second (#380): rate, steps actually run
 // per second and the physics thread's busy fraction (free-running mode).
@@ -234,6 +265,8 @@ struct VehicleHudState {
   double rpm = 0, speed = 0, mileage = 0;
   float unit_scale = 1.f;
   float nitro = 0, turbo = 0;
+  // Engine coolant temperature in deg C (#553); NaN without the coolant model.
+  float coolant = std::numeric_limits<float>::quiet_NaN();
   int gear = 0;
   bool handbrake = false;
   // ABS / ASR intervening this step (#446): the stock lamps light then.

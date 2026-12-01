@@ -1,3 +1,4 @@
+#include "slrr/camera_director.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
 #include "host_input_devices.hpp"
@@ -89,6 +90,9 @@ const HostOption kOptions[] = {
     SLRR_AUDIO_BOOL(24, "audio_reverb", reverb),
     // Controls (#383) and force feedback (#395, #399, #405).
     SLRR_INPUT_INT(21, steer_speed_sensitivity, 0, 100),
+    // Gamepad steering assist (#564).
+    SLRR_INPUT_INT(36, pad_countersteer, 0, 100),
+    SLRR_INPUT_INT(37, pad_range, 4, 12),
     HostOption{25, "input", "ffb_invert", 0, 1, true,
                +[] { return int(host_input_tuning().ffb_invert); },
                +[](int v) { host_input_tuning().ffb_invert = v != 0; }, {}},
@@ -102,6 +106,13 @@ const HostOption kOptions[] = {
     HostOption{32, "hud", "temperatures", 0, 1, true,
                +[] { return int(host_hud_tuning().temperatures); },
                +[](int v) { host_hud_tuning().temperatures = v != 0; }, {}},
+    // Driving camera (#561).
+    HostOption{34, "camera", "fov", 30, 90, false,
+               +[] { return host_camera_tuning().fov; },
+               +[](int v) { host_camera_tuning().fov = v; }, {}},
+    HostOption{35, "camera", "dynamic_fov", 0, 1, true,
+               +[] { return int(host_camera_tuning().dynamic_fov); },
+               +[](int v) { host_camera_tuning().dynamic_fov = v != 0; }, {}},
 };
 #undef SLRR_GRAPHICS_INT
 #undef SLRR_GRAPHICS_BOOL

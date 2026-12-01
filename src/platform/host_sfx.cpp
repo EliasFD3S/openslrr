@@ -1,5 +1,6 @@
 #include "slrr/host_sfx.hpp"
 #include "slrr/host_audio.hpp"
+#include <atomic>
 #include <SDL3/SDL.h>
 #include <SDL3_mixer/SDL_mixer.h>
 #include <algorithm>
@@ -28,6 +29,93 @@ std::unordered_map<std::string,CachedWave> wave_cache;
 size_t wave_cache_bytes=0;
 uint64_t wave_clock=0,wave_reads=0,wave_hits=0,rejected=0;
 constexpr size_t kVoiceLimit=32,kLoopLimit=24,kWaveCacheBytes=16*1024*1024,kWaveCacheEntries=64;
+// A voice's own effects (#532), run on the mixer thread by the track's cooked
+// callback: an echo (a delay line with feedback) and a small Schroeder reverb
+// (four combs and two allpasses per channel, its size scaling the delays
+// and the tail). The main thread only writes the atomics.
+struct VoiceFx {
+  std::atomic<float> reverb_mix{0.f}, reverb_size{.5f};
+  std::atomic<float> echo_delay{0.f}, echo_feedback{0.f}, echo_mix{0.f};
+  static constexpr int kChannels = 2, kCombs = 4, kAllpasses = 2;
+  std::vector<float> echo[kChannels];
+  size_t echo_pos = 0;
+  struct Line {
+    std::vector<float> buffer;
+    size_t pos = 0;
+    float memory = 0.f;
+  };
+  Line comb[kChannels][kCombs], allpass[kChannels][kAllpasses];
+  int rate = 0;
+  void prepare(int sample_rate) {
+    if (rate == sample_rate) return;
+    rate = sample_rate;
+    for (auto& line : echo) line.assign(static_cast<size_t>(rate / 2 + 1), 0.f);
+    // Freeverb's tunings (at 44.1 kHz), the right channel 23 samples longer.
+    static constexpr int kComb[kCombs] = {1116, 1188, 1277, 1356};
+    static constexpr int kAll[kAllpasses] = {556, 441};
+    for (int c = 0; c < kChannels; ++c) {
+      for (int k = 0; k < kCombs; ++k)
+        comb[c][k].buffer.assign(static_cast<size_t>((kComb[k] + 23 * c) * rate / 44100 + 1), 0.f);
+      for (int k = 0; k < kAllpasses; ++k)
+        allpass[c][k].buffer.assign(static_cast<size_t>((kAll[k] + 23 * c) * rate / 44100 + 1), 0.f);
+    }
+  }
+  void process(float* pcm, int frames, int channels, int sample_rate) {
+    if (channels < 1 || channels > kChannels || sample_rate <= 0) return;
+    prepare(sample_rate);
+    const float rmix = std::clamp(reverb_mix.load(), 0.f, 1.f);
+    const float size = std::clamp(reverb_size.load(), 0.f, 1.f);
+    const float emix = std::clamp(echo_mix.load(), 0.f, 1.f);
+    const float efeed = std::clamp(echo_feedback.load(), 0.f, .9f);
+    const size_t edelay = static_cast<size_t>(
+        std::clamp(echo_delay.load(), 0.f, .5f) * static_cast<float>(sample_rate));
+    // Room size: the combs use 40-100 % of their length and feed back
+    // 0.70-0.88 of their output, damped.
+    const float feedback = .7f + .18f * size, damp = .3f;
+    const float span = .4f + .6f * size;
+    for (int f = 0; f < frames; ++f) {
+      for (int c = 0; c < channels; ++c) {
+        float& sample = pcm[f * channels + c];
+        const float dry = sample;
+        float out = dry;
+        if (emix > 0.f && edelay > 0 && edelay < echo[c].size()) {
+          auto& line = echo[c];
+          const size_t read = (echo_pos + line.size() - edelay) % line.size();
+          const float delayed = line[read];
+          line[echo_pos] = dry + delayed * efeed;
+          out += delayed * emix;
+        }
+        if (rmix > 0.f) {
+          float wet = 0.f;
+          for (auto& line : comb[c]) {
+            const size_t length = std::max<size_t>(1, static_cast<size_t>(line.buffer.size() * span));
+            line.pos %= length;
+            const float y = line.buffer[line.pos];
+            line.memory = y * (1.f - damp) + line.memory * damp;
+            line.buffer[line.pos] = dry * .015f + line.memory * feedback;
+            line.pos = (line.pos + 1) % length;
+            wet += y;
+          }
+          for (auto& line : allpass[c]) {
+            const float y = line.buffer[line.pos];
+            line.buffer[line.pos] = wet + y * .5f;
+            line.pos = (line.pos + 1) % line.buffer.size();
+            wet = y - wet;
+          }
+          out = out * (1.f - .5f * rmix) + wet * rmix * 3.f;
+        }
+        sample = out;
+      }
+      if (!echo[0].empty()) echo_pos = (echo_pos + 1) % echo[0].size();
+    }
+  }
+};
+void SDLCALL voice_fx_callback(void* userdata, MIX_Track*, const SDL_AudioSpec* spec, float* pcm,
+                               int samples) {
+  if (!userdata || !spec || spec->channels <= 0) return;
+  static_cast<VoiceFx*>(userdata)->process(pcm, samples / spec->channels, spec->channels,
+                                           spec->freq);
+}
 struct Voice {
   int32_t id = 0;
   MIX_Track* source = nullptr;
@@ -44,6 +132,9 @@ struct Voice {
   bool loop = false;
   int menu = 0; // 1 hover, 2 select, 3 back
   std::chrono::steady_clock::time_point last_request;
+  // Destroyed after the track (the destructor's body runs first), so the
+  // mixer never calls back into freed effects.
+  std::unique_ptr<VoiceFx> fx;
   ~Voice() {
     if (source)
       MIX_DestroyTrack(source);
@@ -308,6 +399,31 @@ void host_sfx_stop(int32_t id) {
   audio.rebalance();
 #endif
 }
+void host_sfx_set_effects(int32_t id, const HostSfxEffects& effects) {
+#ifdef _WIN32
+  if (id <= 0) return;
+  for (const auto& voice : audio.voices) {
+    if (voice->id != id) continue;
+    if (!voice->fx) {
+      if (!effects.any()) return;
+      voice->fx = std::make_unique<VoiceFx>();
+      if (!MIX_SetTrackCookedCallback(voice->source, voice_fx_callback, voice->fx.get())) {
+        voice->fx.reset();
+        return;
+      }
+    }
+    voice->fx->reverb_mix = effects.reverb_mix;
+    voice->fx->reverb_size = effects.reverb_size;
+    voice->fx->echo_delay = effects.echo_delay;
+    voice->fx->echo_feedback = effects.echo_feedback;
+    voice->fx->echo_mix = effects.echo_mix;
+    return;
+  }
+#else
+  (void)id;
+  (void)effects;
+#endif
+}
 void host_sfx_pause_loop(int32_t id, bool paused) {
 #ifdef _WIN32
   if (id <= 0) return;
@@ -348,6 +464,13 @@ bool host_sfx_is_playing(int32_t id) {
 #endif
   return false;
 }
+namespace {
+std::atomic<float> engine_volume{1.f};
+}
+void host_sfx_set_engine_volume(float volume) {
+  engine_volume = std::isfinite(volume) ? std::clamp(volume, 0.f, 1.f) : 1.f;
+}
+float host_sfx_engine_volume() { return engine_volume; }
 void host_sfx_set_volume(float volume) {
 #ifdef _WIN32
   audio.volume = std::isfinite(volume) ? std::clamp(volume, 0.f, 1.f) : 1.f;

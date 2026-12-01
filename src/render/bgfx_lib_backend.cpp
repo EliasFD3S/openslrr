@@ -963,7 +963,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       draw_osd();
     if (!covered && !video_fmv_block_osd()) draw_previews();
 
-    if (show_debug) {
+    if (debug_overlay_.active()) {
       perf::Scope scope(perf::Zone::Osd);
       std::vector<Object*> vehicles;
       std::unordered_set<Object*> seen;
@@ -1559,6 +1559,13 @@ void LibBgfxBackend::update_car_lights() {
         lamp.above_axis_cut = 1.f - kHeadlightAboveAxis;
         lamp.cos_inner = std::cos(kHeadlightInnerDegrees * 3.14159265f / 180.f);
         lamp.cos_outer = std::cos(kHeadlightOuterDegrees * 3.14159265f / 180.f);
+      } else if (light.kind == CarLightKind::Flame) {
+        lamp.color = hue(light.diffuse, {1.f, .55f, .2f});
+        lamp.intensity = kFlameLightIntensity;
+        lamp.range = kFlameLightRange;
+        lamp.attenuation = {1.f, 0.f, kFlameLightQuadratic};
+        lamp.cos_inner = -1.f;
+        lamp.cos_outer = -2.f;
       } else {
         lamp.color = hue(light.diffuse, {1.f, 0.f, 0.f});
         lamp.intensity = kBrakeLightIntensity;

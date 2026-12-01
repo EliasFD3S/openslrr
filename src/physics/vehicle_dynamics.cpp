@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -227,18 +228,55 @@ Vec3 body_point(const RigidBody &body, Vec3 local) {
   return body.position + body.orientation.rotate(local - body.center);
 }
 
-double suspension_force(double length, double speed, double rest, double max,
-                        double k, double bump, double rebound) {
+namespace {
+// The spring and damper along the travel. Rebound fades out near the top
+// of the travel so the wheel tops out without a numerical clack when it
+// lifts off.
+double spring_damper(double length, double speed, double rest, double max, double k,
+                     double damper) {
   if (length >= max)
     return 0.0;
   const double spring_force = (rest - length) * k;
-  const double damping_coeff =
-      speed >= 0.0 ? (rebound > 0.0 ? rebound : 0.7 * bump) : bump;
-  // Atténuation progressive de la détente près de la butée haute (top-out)
-  // pour éviter un claquement numérique quand la roue décolle.
   const double travel_left = std::clamp((max - length) / std::max(0.02, max - rest), 0.0, 1.0);
-  const double effective_damping = speed >= 0.0 ? damping_coeff * travel_left : damping_coeff;
-  return std::max(0.0, spring_force - speed * effective_damping);
+  return std::max(0.0, spring_force + (speed >= 0.0 ? damper * travel_left : damper));
+}
+double rebound_coefficient(double bump, double rebound) {
+  return rebound > 0.0 ? rebound : 0.7 * bump;
+}
+} // namespace
+
+double suspension_force(double length, double speed, double rest, double max,
+                        double k, double bump, double rebound) {
+  const double c = speed >= 0.0 ? rebound_coefficient(bump, rebound) : bump;
+  return spring_damper(length, speed, rest, max, k, -c * speed);
+}
+
+DamperLine damper_line(const WheelConfig &w, double speed) {
+  // Up to the knee the coefficient; past it the force goes on from the
+  // knee's at `high` times that slope (#502). Continuous and rising, so the
+  // implicit solve below has one root.
+  const bool rebound = speed >= 0.0;
+  const double c = rebound ? rebound_coefficient(w.bump_damping, w.rebound_damping)
+                           : w.bump_damping;
+  const double knee = std::max(1e-3, rebound ? w.rebound_knee : w.bump_knee);
+  const double high = std::max(0.0, rebound ? w.rebound_high : w.bump_high);
+  if (std::abs(speed) <= knee)
+    return {c, 0.0};
+  return {high * c, (rebound ? 1.0 : -1.0) * (1.0 - high) * c * knee};
+}
+
+BumpStop bump_stop(const WheelConfig &w, double length) {
+  // F = k x (1 + x / L) over the stop's L: k as it touches, 3 k at full
+  // squash, k L 2 of force there.
+  if (w.bump_stop_length <= 0 || w.bump_stop_rate <= 0) return {};
+  const double x = std::clamp(w.minimum + w.bump_stop_length - length, 0.0, w.bump_stop_length);
+  const double k = w.bump_stop_rate, l = w.bump_stop_length;
+  return {k * x * (1 + x / l), x > 0 ? k * (1 + 2 * x / l) : 0.0};
+}
+
+double suspension_force(double length, double speed, const WheelConfig &w) {
+  return spring_damper(length, speed, w.rest, w.maximum, w.spring, damper_force(w, speed)) +
+         bump_stop(w, length).force;
 }
 
 namespace {
@@ -248,6 +286,17 @@ constexpr double frontal_fill = .85;       // frontal area / (width × height)
 constexpr double body_drag = .32;          // road-car Cd on the frontal area
 constexpr double body_cross_drag = 1.0;    // crossflow Cd of the side and plan
 constexpr double body_lift = .25;          // road-car CL on the frontal area
+// Body panels (#549): the pressure coefficient of a panel meeting the flow
+// at incidence c (cos of the angle between the flow and its normal) is
+// panel_stagnation c² there, panel_suction less where the flow runs along
+// it, panel_base behind; an underbody panel (facing the ground) has
+// panel_underbody of suction at the reference clearance, inversely with
+// its height over the ground (0.3 to 3 times). Fitted on five stock cars'
+// panels to a road car's Cd A 0.53-0.70 m² and CL A 0.25-0.52 m².
+constexpr double panel_stagnation = 1.0, panel_suction = .2, panel_base = .2;
+// The reference: the stock CoupeSport's underbody panel stands 0.31 m over
+// the ground at rest (the panel's centroid, not the floor).
+constexpr double panel_underbody = .15, panel_ground_reference = .30;
 constexpr double wing_lift_slope = 4.2;    // per radian, 2π·A/(A+2) at A = 4
 constexpr double wing_normal_limit = 1.5;  // stalled single-element wing
 constexpr double wing_profile_drag = .05;
@@ -290,9 +339,36 @@ void each_aero_force(const Aerodynamics &aero, const RigidBody &body, double dt,
             point);
     }
   }
+  // Body panels (#549): each pushes along its normal by its pressure
+  // coefficient times the dynamic pressure at it.
+  if (aero.body && !aero.panels.empty()) {
+    for (const auto &panel : aero.panels) {
+      const Vec3 point = body_point(body, panel.position);
+      const Vec3 normal = body.orientation.rotate(panel.normal);
+      const Vec3 velocity = body.point_velocity(point) - aero.wind;
+      const double square = velocity.dot(velocity);
+      if (!(square > 1)) continue;
+      const double incidence = velocity.dot(normal) / std::sqrt(square);
+      double cp;
+      if (panel.normal.y < -.5) {
+        double factor = .3;  // airborne: little suction left
+        if (aero.ground) {
+          const double height = (point - aero.ground_point).dot(aero.ground_normal);
+          factor = std::clamp(panel_ground_reference / std::max(height, .02), .3, 3.0);
+        }
+        cp = -panel_underbody * factor;
+      } else if (incidence > 0) {
+        cp = panel_stagnation * incidence * incidence - panel_suction * (1 - incidence * incidence);
+      } else {
+        cp = -panel_base * incidence * incidence - panel_suction * (1 - incidence * incidence);
+      }
+      apply(normal * -(cp * .5 * air_density * square * panel.area), point);
+    }
+  }
   // The body, from the air's velocity in the car's axes: drag along each
   // axis on the projected bounds, a side force at a quarter of the length
-  // from the leading end, and lift from the flow along the car.
+  // from the leading end, and lift from the flow along the car. With panels
+  // (#549) only the side force remains: the panels carry the rest.
   if (aero.body) {
     const Vec3 size = body.maximum - body.minimum;
     const Vec3 centre = (body.minimum + body.maximum) * .5;
@@ -311,9 +387,12 @@ void each_aero_force(const Aerodynamics &aero, const RigidBody &body, double dt,
                                        speed),
             point);
     };
-    axis_drag({0, 0, 1}, local.z, body_drag * frontal);
-    axis_drag({1, 0, 0}, local.x, body_cross_drag * side);
-    axis_drag({0, 1, 0}, local.y, body_cross_drag * plan);
+    const bool panels = !aero.panels.empty();
+    if (!panels) {
+      axis_drag({0, 0, 1}, local.z, body_drag * frontal);
+      axis_drag({1, 0, 0}, local.x, body_cross_drag * side);
+      axis_drag({0, 1, 0}, local.y, body_cross_drag * plan);
+    }
     // Slender-body side force: the side view as a wing of chord L and span
     // 2H, the ground mirroring it, so πAR/2 = πH/L per radian of yaw on the
     // side area, at the quarter chord.
@@ -331,9 +410,10 @@ void each_aero_force(const Aerodynamics &aero, const RigidBody &body, double dt,
                             local.x),
             at);
     }
-    apply(body.orientation.rotate({0, 1, 0}) *
-              (.5 * air_density * body_lift * frontal * local.z * local.z),
-          point);
+    if (!panels)
+      apply(body.orientation.rotate({0, 1, 0}) *
+                (.5 * air_density * body_lift * frontal * local.z * local.z),
+            point);
   }
   // Wings: the face meeting the air carries the normal force of the whole
   // element, rising with incidence until it stalls, plus its profile drag.
@@ -389,6 +469,21 @@ AeroLoad aero_load(const Aerodynamics &aero, const RigidBody &body, double dt) {
 }
 
 void VehicleDynamics::apply_aero() {
+  // The ground under the car (#549): the mean contact patch and normal of
+  // the wheels touching it.
+  Vec3 point, normal;
+  int touching = 0;
+  for (size_t i = 0; i < state.size(); ++i)
+    if (wheels[i].enabled && state[i].contact && state[i].patch.finite()) {
+      point += state[i].patch;
+      normal += state[i].normal;
+      ++touching;
+    }
+  aero.ground = touching > 0 && normal.length() > 1e-6;
+  if (aero.ground) {
+    aero.ground_point = point / touching;
+    aero.ground_normal = normal.normalized();
+  }
   each_aero_force(aero, body, dt_, [&](Vec3 force, Vec3 point) {
     if (force.finite()) body.add_force(force, point);
   });
@@ -403,6 +498,20 @@ constexpr double kTyreRate = 250000, kTyreDamping = 1500, kTyreDeflection = .06;
 // bears on the sidewall as a wall, at the carcass' lateral rate.
 constexpr double kSidewallBulge = .02, kWallHeight = .12;
 constexpr double kWallRate = 200000, kWallDamping = 2000;
+// A ground face steeper than 45 degrees, such as a kerb's chamfer, is a step
+// rather than a plane to ride on (#559): the tyre and the body's low points
+// meet it as the edge of a step, pushed up as on a square kerb. Taken as a
+// plane its nearly horizontal normal stood the tyre against it, and stopped
+// a car whose front lip touched it within one step (the MC on Valo City's
+// 12 cm kerbs, 5.6 m/s lost in 1/120 s).
+constexpr double kSteepFace = .7071;  // cos 45 deg
+Vec3 face_normal(Vec3 normal) {
+  normal = normal.normalized();
+  return normal.y < kSteepFace ? Vec3{0, 1, 0} : normal;
+}
+// A kerb face within 20 degrees of the wheel's heading bears on the sidewall
+// (#559); cos 20 deg.
+constexpr double kWallParallel = .9397;
 // Hanging engine hardware on the ground (#467): 20 kN/m over the first 3 cm
 // (rubber exhaust hangers, engine mounts), then 1 MN/m (the pipe or the pan
 // itself: the suspension, in series, then lifts the car), damped, sliding at
@@ -426,7 +535,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   }
   s.length = std::clamp(s.length, w.minimum, w.maximum);
   const auto project = [&](double length) {
-    return body_point(body, wheel_pose(w, length, nullptr, steer).hub_origin);
+    return body_point(body, state_pose(w, s, length, steer).hub_origin);
   };
   const auto sample = [&](Vec3 world, GroundHit &hit) {
     return down.y < -.05 &&
@@ -475,7 +584,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   };
   std::array<Wall, 2> walls{};
   const auto sample_footprint = [&](Vec3 hub) {
-    const auto pose = wheel_pose(w, s.length, nullptr, steer);
+    const auto pose = state_pose(w, s, s.length, steer);
     const Quaternion turn = body.orientation * pose.hub_rotation *
                             wheel_steering(pose.steer_axis, steer);
     Vec3 forward = turn.rotate({0, 0, -1}), across = turn.rotate({1, 0, 0});
@@ -497,7 +606,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
       f.valid = sample(point, hit);
       if (!f.valid) continue;
       f.ground = {point.x, hit.height, point.z};
-      f.normal = hit.normal.normalized();
+      f.normal = face_normal(hit.normal);
       f.reach = std::sqrt(std::max(0.0, w.radius * w.radius - along * along)) - points[k].drop;
       if (k < kTreadPoints) {
         if (k == 0 || !tread_samples) centre = hit.surface;
@@ -546,7 +655,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
               hi = mid;
               const double along = mid.along * w.radius;
               best.ground = ground;
-              best.normal = hit.normal.normalized();
+              best.normal = face_normal(hit.normal);
               best.reach =
                   std::sqrt(std::max(0.0, w.radius * w.radius - along * along)) - mid.drop;
             } else {
@@ -643,9 +752,11 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
         Vec3 inward = hub - wall.point;
         inward.y = 0;
         if (normal.dot(inward) < 0) normal = normal * -1.0;
-        // A face met more from ahead than from the side is rolled onto (the
-        // centre line climbs it), not a wall.
-        if (std::abs(normal.dot(across)) < .7071) {
+        // A face the wheel meets at more than 20 degrees is rolled onto (the
+        // tread climbs it, scrubbing), not a wall; only a nearly parallel
+        // face stands against the sidewall (#559: at 45 degrees no pavement
+        // could be climbed at an angle).
+        if (std::abs(normal.dot(across)) < kWallParallel) {
           wall.active = false;
           continue;
         }
@@ -743,35 +854,52 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     } else {
       p0 = -1;
     }
-    const double m = w.unsprung;
+    // A live axle's beam (#494): each end carries a third of it alone and
+    // feels a sixth through the other end's acceleration (a uniform beam:
+    // half each in heave, a sixth each in roll).
+    const double m = w.unsprung + (w.live_axle ? w.axle_mass / 3 : 0);
     // No gravity on the wheel: the body's mass already includes the wheels,
     // and their weight reaches the tyres through it. Counting it again added
     // 7 % of grip in the Lab.
     const double gravity = 0;
     const double spring = s.length < w.rest ? w.spring : 0;
+    const BumpStop stop = bump_stop(w, l0);
     // Solve m (v1 - v0) / dt = suspension(l1, v1) - tyre(l1, v1) g + m gravity
-    // with l1 = l0 + dt v1, the tyre active only while it penetrates.
-    const auto solve = [&](bool tyre, double damping) {
-      double lhs = m / dt + spring * dt + damping;
+    // with l1 = l0 + dt v1, the tyre active only while it penetrates. The
+    // damper is linear in each of its four pieces (#502: bump and rebound,
+    // below and above the knee) and rises overall, so exactly one piece
+    // holds its own root; take it.
+    const double bump_knee = std::max(1e-3, w.bump_knee);
+    const double rebound_knee = std::max(1e-3, w.rebound_knee);
+    const double inf = std::numeric_limits<double>::infinity();
+    const double piece_speed[4] = {-2 * bump_knee, -.5 * bump_knee, .5 * rebound_knee, 2 * rebound_knee};
+    const double low[4] = {-inf, -bump_knee, 0, rebound_knee};
+    const double high[4] = {-bump_knee, 0, rebound_knee, inf};
+    const auto solve = [&](bool tyre) {
+      // The bump stop (#502) linearised about this step's start, like the spring.
+      double lhs = m / dt + spring * dt + stop.rate * dt;
       // The arms' push (#469) acts with the spring between body and wheel.
-      double rhs = m * v0 / dt + spring * (w.rest - l0) + m * gravity + s.jacking;
+      double rhs = m * v0 / dt + spring * (w.rest - l0) + stop.force + m * gravity + s.jacking +
+                   s.axle_coupling;
       if (tyre) {
         lhs += g * (tyre_rate * g * dt + kTyreDamping * g);
         rhs -= g * (tyre_rate * (p0 + body_rate * dt) + kTyreDamping * body_rate);
       }
-      return rhs / lhs;
-    };
-    const auto damping_for = [&](double v) {
-      return v >= 0 ? (w.rebound_damping > 0 ? w.rebound_damping : .7 * w.bump_damping)
-                    : w.bump_damping;
+      double best = 0, miss = inf;
+      for (int piece = 0; piece < 4 && miss > 0; ++piece) {
+        const DamperLine line = damper_line(w, piece_speed[piece]);
+        const double v = (rhs - line.offset) / (lhs + line.slope);
+        const double off = std::max({0.0, low[piece] - v, v - high[piece]});
+        if (off < miss) miss = off, best = v;
+      }
+      return best;
     };
     bool tyre = p0 > 0;
-    double v1 = solve(tyre, damping_for(v0));
-    v1 = solve(tyre, damping_for(v1));
+    double v1 = solve(tyre);
     const auto penetration = [&](double v) { return p0 + (body_rate + g * v) * dt; };
     if (tyre != (penetration(v1) > 0)) {
       tyre = !tyre;
-      v1 = solve(tyre, damping_for(v1));
+      v1 = solve(tyre);
     }
     double l1 = l0 + v1 * dt;
     bool bottomed = false;
@@ -792,11 +920,12 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     // Squashed to the rim while closing fast: a rim strike, which pinches
     // the tyre (#461); the host decides the puncture.
     const bool rim = p1 >= kTyreDeflection;
-    if (rim && !s.on_rim && p_rate > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate))
+    if (rim && !s.on_rim && p_rate > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate)) {
       ++s.rim_strikes;
+      s.rim_strike_speed = p_rate;
+    }
     s.on_rim = rim;
-    double suspension = suspension_force(l1, v1, w.rest, w.maximum, w.spring, w.bump_damping,
-                                         w.rebound_damping) + s.jacking;
+    double suspension = suspension_force(l1, v1, w) + s.jacking;
     const bool contact = tyre_force > 0;
     if (contact) {
       // Through the bump stop the body takes the whole tyre force; otherwise
@@ -808,8 +937,9 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     } else if (suspension > 0) {
       body.add_force(axis_dir * -suspension, hard);
     }
-    const auto pose = wheel_pose(w, l1, nullptr, steer);
+    const auto pose = state_pose(w, s, l1, steer);
     s.length = l1;
+    s.travel_acceleration = (v1 - v0) / dt;
     s.speed = v1;
     s.contact = contact;
     s.force = tyre_force;
@@ -825,8 +955,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   double speed = 0;
   double free_length = w.maximum;
   if (w.unsprung > 0) {
-    const double hold = suspension_force(s.length, s.speed, w.rest, w.maximum,
-                                         w.spring, w.bump_damping, w.rebound_damping);
+    const double hold = suspension_force(s.length, s.speed, w);
     speed = s.speed + (hold - w.unsprung * 9.81 * down.y) / w.unsprung * dt;
     free_length = s.length + speed * dt;
   }
@@ -894,7 +1023,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
     if (w.unsprung > 0) travel = std::clamp((length - s.length) / dt, -10.0, 10.0);
     speed = 0;
   }
-  const auto pose = wheel_pose(w, length, nullptr, steer);
+  const auto pose = state_pose(w, s, length, steer);
   const Vec3 hub_w = body_point(body, pose.hub_origin);
   const Vec3 normal = contact_normal;
   // The damper works on the suspension's own travel rate. On the ground it
@@ -905,8 +1034,7 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   const double rate = contact && w.unsprung > 0 && s.contact
                           ? (length - s.length) / dt
                           : speed + body.point_velocity(hard).dot(normal);
-  double force = suspension_force(length, rate, w.rest, w.maximum, w.spring,
-                                  w.bump_damping, w.rebound_damping) + s.jacking;
+  double force = suspension_force(length, rate, w) + s.jacking;
   // Bottomed: the ground still pushes the wheel in, and the tyre takes it
   // as a radial spring (#380). Before, the remaining penetration went to the
   // rigid deep-penetration stop, so a kerb taller than the bump travel (7 cm
@@ -920,8 +1048,10 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
       const double closing = -body.point_velocity(hard).dot(normal);
       const double tyre = std::max(0.0, tyre_rate * squash + kTyreDamping * closing);
       const bool rim = squash >= kTyreDeflection - 1e-6;
-      if (rim && !s.on_rim && closing > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate))
+      if (rim && !s.on_rim && closing > kPinchSpeed * std::sqrt(tyre_rate / kTyreRate)) {
         ++s.rim_strikes;
+        s.rim_strike_speed = closing;
+      }
       s.on_rim = rim;
       force = std::max(force, tyre);
     }
@@ -1067,53 +1197,14 @@ void solve_rest_contacts(RigidBody& body, std::array<RestContact, 12>& contacts,
   }
 }
 
-// Host approximation following the bounded paired chassis couple in
-// SLRR_rev 77b0fb6, suspension-3d.ts (not recovered MWM physics). Reimplemented
-// mathematically, with per-corner rest offsets removed to avoid a static
-// preload from unequal spring rest lengths. Tyre loads have already been used.
-void solve_anti_roll(RigidBody& body, const std::array<WheelConfig, 4>& wheels,
-                     const std::array<WheelState, 4>& state,
-                     const std::array<AntiRollConfig, 2>& config) {
-  for (size_t axle = 0; axle < config.size(); ++axle) {
-    const auto coefficient = [](double value) {
-      return std::isfinite(value) && value > 0 ? value : 0.0;
-    };
-    const double stiffness = coefficient(config[axle].stiffness);
-    const double damping = coefficient(config[axle].damping);
-    const double scale = std::max(stiffness, damping);
-    if (!(scale > 0)) continue; // Preserve the unconfigured force path exactly.
-    const size_t left = axle * 2, right = left + 1;
-    if (!wheels[left].enabled || !wheels[right].enabled ||
-        wheels[left].rigid_contact || wheels[right].rigid_contact ||
-        !state[left].contact || !state[right].contact)
-      continue;
-    const auto hardpoint = [&](size_t corner) {
-      const auto& w = wheels[corner];
-      return body_point(body, w.center - w.down.normalized() * w.anchor_length());
-    };
-    const Vec3 a = hardpoint(left), b = hardpoint(right);
-    if (!a.finite() || !b.finite()) continue;
-    const double deflection = (state[right].length - wheels[right].rest) -
-                              (state[left].length - wheels[left].rest);
-    const double speed = body.point_velocity(a).y - body.point_velocity(b).y;
-    const double limit = body.mass * (.5 * 9.81);
-    if (!std::isfinite(deflection) || !std::isfinite(speed) ||
-        !std::isfinite(limit) || !(limit > 0))
-      continue;
-    // Scale before combining: even finite DBL_MAX coefficients must not
-    // overflow two products into an indeterminate infinity-minus-infinity.
-    const double response = (stiffness / scale) * deflection -
-                            (damping / scale) * speed;
-    if (response == 0) continue;
-    const double force = std::abs(response) >= limit / scale
-        ? std::copysign(limit, response) : response * scale;
-    body.add_force({0, force, 0}, a);
-    body.add_force({0, -force, 0}, b);
-  }
-}
-
 constexpr double rpm_per_rad = 9.54929658551372;
-constexpr double wheel_inertia = 1.6;
+// The wheel's spin inertia (kg m^2): WheelConfig::spin_inertia (#497,
+// from its rim, tyre and brake rotor), or the fixed 1.6 it replaces.
+constexpr double kWheelInertia = 1.6;
+// The longitudinal relaxation length as a share of the lateral one (#498):
+// a tyre's is about half (Pacejka, Tyre and Vehicle Dynamics, ch. 7-8).
+constexpr double kLongitudinalRelaxation = .5;
+double spin_inertia(const WheelConfig &w) { return w.spin_inertia > 0 ? w.spin_inertia : kWheelInertia; }
 
 // The tyre as it is now (#446, #452, #461): its grip at the tread
 // temperature, on the ground's material and at its wear; its stiffness,
@@ -1126,6 +1217,7 @@ TireParameters effective_tyre(const DriveWheel &cfg, const WheelState &s, double
                    s.surface.friction * tyre_wear_grip(cfg.tread_wear);
   tyre.stiffness *= pressure.stiffness * tyre_wear_stiffness(cfg.tread_wear);
   tyre.relaxation_length *= pressure.relaxation;
+  tyre.longitudinal_relaxation *= pressure.relaxation;
   if (pressure.nominal_load != 1)
     tyre.maximum_load = (tyre.maximum_load > 0 ? tyre.maximum_load : 8000) * pressure.nominal_load;
   // Flat (#461): the sidewall folds; the tyre grips and steers poorly and
@@ -1134,6 +1226,7 @@ TireParameters effective_tyre(const DriveWheel &cfg, const WheelState &s, double
   tyre.friction *= 1 - .55 * flat;
   tyre.stiffness *= 1 - .75 * flat;
   tyre.relaxation_length *= 1 + 2 * flat;
+  tyre.longitudinal_relaxation *= 1 + 2 * flat;
   tyre.radius = radius;
   if (pressure_out) *pressure_out = pressure;
   return tyre;
@@ -1213,9 +1306,10 @@ Vec3 wheel_forward(const RigidBody &body, double steer, Quaternion hub = {}) {
       (hub * wheel_steering(steer)).rotate({0, 0, -1}));
 }
 // The steered hub (#458): turned about its kingpin, so caster leans the
-// outer wheel's top into the turn.
+// outer wheel's top into the turn. The bushings' compliance steer (#484)
+// and a live axle's roll steer (#490) add to the driver's.
 Quaternion steered_hub(const WheelState &s, double steer) {
-  return (s.hub_rotation * wheel_steering(s.steer_axis, steer)).normalized();
+  return (s.hub_rotation * wheel_steering(s.steer_axis, steer_total(s, steer))).normalized();
 }
 Vec3 wheel_forward(const RigidBody &body, double steer, const WheelState &s) {
   return body.orientation.rotate(steered_hub(s, steer).rotate({0, 0, -1}));
@@ -1229,32 +1323,162 @@ double limiter_factor(double rpm, double previous, double limit) {
 }
 } // namespace
 
+double gearbox_shift_time(const Gearbox &box, bool upshift) {
+  // A synchro box's are the old auto-box times. A dog ring has no cone to
+  // spin up, so it engages as soon as the selector has moved (60-120 ms on
+  // an H dog box); a sequential barrel turns in 40-70 ms.
+  const double own = upshift ? box.upshift_time : box.downshift_time;
+  if (std::isfinite(own) && own > 0)
+    return std::min(own, 1.0);
+  switch (box.type) {
+  case Gearbox::Type::Dog:
+    return upshift ? .08 : .11;
+  case Gearbox::Type::Sequential:
+    return upshift ? .05 : .07;
+  case Gearbox::Type::Synchro:
+    break;
+  }
+  return upshift ? .12 : .22;
+}
+
+double clutch_pack_lock(double ramp_degrees) {
+  // A ramp at angle a turns the input torque into a separating force
+  // T / (r tan a) on the clutch pack, whose plates then hold a torque
+  // proportional to it: a lock of k / tan(a). k 0.5 (friction 0.12 to 0.15,
+  // 8 to 10 faces, plate radius about half the ramp's) puts 45 deg near the
+  // 40-55 % commonly quoted for road and club LSDs.
+  if (!std::isfinite(ramp_degrees) || ramp_degrees >= 89.9)
+    return 0;
+  const double angle = std::clamp(ramp_degrees, 10.0, 89.9) * std::numbers::pi / 180;
+  return std::clamp(.5 / std::tan(angle), 0.0, 1.0);
+}
+
+double differential_transfer(const Differential &diff, double delta, double inertia,
+                             double input, bool power, double dt) {
+  // The impulse that evens the two sides; a differential never moves more
+  // (it would reverse the slip). A locking torque T lets the two sides'
+  // torques differ by T, so it moves at most T dt / 2.
+  const double even = delta * inertia;
+  const double input_torque = std::abs(input) / std::max(dt, 1e-9);
+  double locking = std::max(0.0, diff.preload);
+  switch (diff.type) {
+  case Differential::Type::Open:
+    return 0;
+  case Differential::Type::Locked:
+    return even;
+  case Differential::Type::ClutchPack:
+    locking += input_torque * std::clamp(power ? diff.power : diff.coast, 0.0, 1.0);
+    break;
+  case Differential::Type::Viscous: {
+    // Implicit over the step: the fluid's torque c * delta falls as the
+    // sides close up, so even a stiff coupling never overshoots.
+    const double c = std::max(0.0, diff.viscous) * dt;
+    return std::clamp(even * c / (c + inertia) + std::copysign(diff.preload * dt / 2, delta),
+                      std::min(0.0, even), std::max(0.0, even));
+  }
+  case Differential::Type::Torsen: {
+    const double bias = std::max(1.0, power ? diff.power : diff.coast);
+    locking += input_torque * (bias - 1) / (bias + 1);
+    break;
+  }
+  }
+  const double limit = locking * dt / 2;
+  return std::clamp(even, -limit, limit);
+}
+
 void VehicleDynamics::update_gear(double rpm, double shaft,
                                   double road_shaft) {
   const bool shift_pressed = drive.shift && drive.shift != previous_shift_;
   previous_shift_ = drive.shift;
+  const bool reverse_pressed = drive.reverse && !previous_reverse_;
+  previous_reverse_ = drive.reverse;
   if (!drive.engaged || drive.gears <= 0) {
     gear = 0;
     shift_time_ = 0;
     forced_reverse_ = false;
+    pending_shift_ = 0;
+    upshifting_ = blipping_ = cutting_ = false;
     return;
   }
 
   shift_time_ = std::max(0.0, shift_time_ - dt_);
+  if (shift_time_ == 0)
+    blipping_ = cutting_ = false;
   if (gear != 7 && gear > drive.gears)
     gear = drive.gears;
+  // The gearbox (#526). The auto clutch opens itself for every shift; the
+  // driver with the clutch pedal changes gear freely only with it pressed.
+  const bool declutched = drive.auto_clutch || drive.clutch < .5;
+  const auto begin_shift = [&](int next) {
+    const int current = gear == 7 ? -1 : gear;
+    upshifting_ = next > current;
+    // A downshift into a forward gear is blipped by the auto clutch or a
+    // box with an auto-blip. An upshift with the throttle held is a flat
+    // shift under the box's ignition cut, with the auto clutch too (a
+    // sequential rally box is shifted flat out without the clutch); only
+    // the pedal driver who presses the clutch shifts without the cut.
+    blipping_ = !upshifting_ && next > 0 && (drive.auto_clutch || drive.gearbox.auto_blip);
+    cutting_ = upshifting_ && next > 1 && drive.gearbox.ignition_cut && drive.throttle >= .2 &&
+               (drive.auto_clutch || drive.clutch >= .5);
+    if (cutting_)
+      ++ignition_cuts;
+    gear = next < 0 ? 7 : next;
+    shift_time_ = gearbox_shift_time(drive.gearbox, upshifting_);
+  };
   if (drive.reverse && !forced_reverse_ && drive.ratios[7] < 0) {
-    forced_reverse_ = true;
-    gear = 7;
-    shift_time_ = 0;
+    // Reverse has no synchro on most boxes, and a dog box's cannot be
+    // engaged under load: the pedal driver needs the clutch.
+    if (declutched) {
+      forced_reverse_ = true;
+      gear = 7;
+      shift_time_ = 0;
+      pending_shift_ = 0;
+    } else if (reverse_pressed) {
+      ++shift_grinds;
+    }
   } else if (!drive.reverse && forced_reverse_) {
     forced_reverse_ = false;
     gear = drive.automatic_shift || drive.automatic_first ? 1 : 0;
-  } else if (shift_pressed && shift_time_ == 0 && !forced_reverse_) {
-    const int next = std::clamp((gear == 7 ? -1 : gear) + drive.shift,
-                                drive.ratios[7] < 0 ? -1 : 0, drive.gears);
-    gear = next < 0 ? 7 : next;
-    shift_time_ = .22;
+  }
+  if (shift_pressed && !forced_reverse_) {
+    // A press made during a shift, or while the dogs are loaded, waits
+    // (#526): two quick presses go down two gears instead of one.
+    if (pending_shift_ * drive.shift < 0)
+      pending_shift_ = 0;
+    pending_shift_ = std::clamp(pending_shift_ + drive.shift, -3, 3);
+    pending_time_ = .4;
+  }
+  if (pending_shift_ && !forced_reverse_) {
+    pending_time_ -= dt_;
+    const int current = gear == 7 ? -1 : gear;
+    const int step = pending_shift_ > 0 ? 1 : -1;
+    const int next = std::clamp(current + step, drive.ratios[7] < 0 ? -1 : 0, drive.gears);
+    if (next == current) {
+      pending_shift_ = 0;
+    } else if (shift_time_ == 0) {
+      // Without the clutch: a synchro's cones cannot match the speeds
+      // against the engine, so the box grinds and stays in gear. A dog
+      // box changes between forward gears (or out to neutral) once the
+      // dogs are unloaded, the throttle lifted, or under the ignition
+      // cut on an upshift; it cannot engage a gear from neutral or
+      // reverse while the input shaft turns with the engine.
+      bool allowed = declutched, grind = false;
+      if (!allowed) {
+        if (drive.gearbox.type == Gearbox::Type::Synchro || current < 1 || next < 0)
+          grind = true;
+        else
+          allowed = drive.throttle < .2 || (next > current && drive.gearbox.ignition_cut);
+      }
+      if (allowed) {
+        begin_shift(next);
+        pending_shift_ -= step;
+      } else if (grind) {
+        ++shift_grinds;
+        pending_shift_ = 0;
+      }
+    }
+    if (pending_time_ <= 0)
+      pending_shift_ = 0;
   }
 
   if ((!drive.automatic_shift && !drive.automatic_first) || !engine_running ||
@@ -1283,12 +1507,10 @@ void VehicleDynamics::update_gear(double rpm, double shaft,
     if (gear > 1 && drive.ratios[gear - 1] > 0 &&
         road_rpm(gear) < drive.idle * 1.6 &&
         road_rpm(gear - 1) < drive.limit * .42) {
-      --gear;
-      shift_time_ = .22;
+      begin_shift(gear - 1);
     } else if (gear < drive.gears && drive.ratios[gear + 1] > 0 &&
                rpm > drive.limit * .88 && road_rpm(gear) > drive.limit * .7) {
-      ++gear;
-      shift_time_ = .12;
+      begin_shift(gear + 1);
     }
     return;
   }
@@ -1297,13 +1519,11 @@ void VehicleDynamics::update_gear(double rpm, double shaft,
   const double coupled_rpm = std::abs(road_shaft * ratio) * rpm_per_rad;
   if (gear < drive.gears && rpm > drive.limit * .88 &&
       coupled_rpm > drive.limit * .7 && drive.ratios[gear + 1] > 0) {
-    ++gear;
-    shift_time_ = .12;
+    begin_shift(gear + 1);
   } else if (gear > 1 &&
              rpm < std::max(drive.idle * 1.45, drive.limit * .42) &&
              shaft * ratio * rpm_per_rad < drive.limit * .65) {
-    --gear;
-    shift_time_ = .22;
+    begin_shift(gear - 1);
   }
 }
 
@@ -1313,6 +1533,8 @@ double VehicleDynamics::engine_limit_fraction() const {
 
 void VehicleDynamics::step_drive() {
   const double rpm = engine_omega * rpm_per_rad;
+  // square_weights: the sum of weight^2 / spin inertia, for the driven
+  // wheels' inertia seen at the shaft (weights^2 / it; #497).
   double weights = 0, shaft = 0, road_shaft = 0, square_weights = 0;
   for (size_t i = 0; i < wheels.size(); ++i) {
     if (!wheels[i].enabled)
@@ -1322,7 +1544,7 @@ void VehicleDynamics::step_drive() {
     const double w = cfg.weight;
     weights += w;
     shaft += w * s.spin;
-    square_weights += w * w;
+    square_weights += w * w / spin_inertia(wheels[i]);
     if (s.contact && wheels[i].radius > 0) {
       const Vec3 forward = wheel_forward(body, cfg.steer, s);
       const Vec3 tangent =
@@ -1342,14 +1564,46 @@ void VehicleDynamics::step_drive() {
   // moving against it never applies the brakes. The old direction brake
   // locked every wheel whenever the car slid backwards in a forward gear,
   // so a spin could not be caught.
-  const bool automatic_shift = drive.automatic_shift && shift_time_ > 0;
+  // A shift with the auto clutch is a robot's (#526): the throttle is cut
+  // and the engine matched to the new gear, in every auto-clutch mode (only
+  // the automatic box did before; a manual shift with the auto clutch let
+  // the engine flare on the open throttle). A flat shift under the ignition
+  // cut cuts the spark too.
+  const bool robot_shift = drive.auto_clutch && shift_time_ > 0;
+  ignition_cutting = cutting_ && shift_time_ > 0;
+  const bool spark_cut = robot_shift || ignition_cutting;
   const bool accelerator = drive.throttle > .1;
-  if (!engine_running && accelerator && !accelerator_down_)
+  if (drive.auto_start && !engine_running && accelerator && !accelerator_down_)
     starter_remaining_ = 2;
+  if (!drive.auto_start)
+    starter_remaining_ = 0;
   accelerator_down_ = accelerator;
-  const bool starting = !engine_running && drive.starter > 0 &&
-                        (accelerator || starter_remaining_ > 0);
+  // Switching the ignition off cuts the fuel and the spark (#504); the
+  // engine then spins down on its friction. The starter turns it with the
+  // ignition off too, but it only fires with the ignition on.
+  if (!drive.ignition)
+    engine_running = false;
+  const bool starting =
+      !engine_running && drive.starter > 0 &&
+      (drive.cranking || (drive.auto_start && (accelerator || starter_remaining_ > 0)));
   starter_remaining_ = std::max(0.0, starter_remaining_ - dt_);
+  starter_turning = starting;
+  // The starter's torque falls with its speed (#504), so it turns the
+  // engine at about crank_rpm. With the ignition on the cylinders catch
+  // after crank_time of cranking: combustion then runs at full strength
+  // from cranking speed and pulls the engine up to the firing rpm.
+  const double crank_limit =
+      drive.crank_rpm > 0 ? std::clamp(1 - rpm / drive.crank_rpm, 0.0, 1.0) : 1.0;
+  if (starting && drive.ignition && rpm > .3 * drive.crank_rpm)
+    crank_timer_ += dt_;
+  else if (!starting)
+    crank_timer_ = 0;
+  // An engine an overheat stalled (#553) will not fire until its coolant is
+  // back under 105 C.
+  if (drive.cooling_model && coolant_ < -100) coolant_ = drive.ambient;
+  if (overheated_ && coolant_ < 105) overheated_ = false;
+  const bool catching = starting && drive.ignition && drive.crank_time > 0 &&
+                        crank_timer_ >= drive.crank_time && !overheated_;
   service_brake_ = std::lerp(service_brake_, drive.brake,
                              -std::expm1(-dt_ / .08));
   const double friction = engine_friction_torque(rpm);
@@ -1404,7 +1658,7 @@ void VehicleDynamics::step_drive() {
   // speed, while the driver accelerates and does not brake.
   const bool asr_allowed = engine_running && gear != 0 && drive.clutch >= .5 &&
                            drive.brake < .05 && drive.handbrake < .2 && gas > .05 &&
-                           !automatic_shift;
+                           !robot_shift;
   gas *= asr_.update(dt_, drive.asr_strength, asr_allowed, reference, wheel_speed, driven,
                      contact);
   // Hard braking with the auto clutch declutches, as a driver does for a
@@ -1423,73 +1677,179 @@ void VehicleDynamics::step_drive() {
   braking_clutch_ = std::lerp(
       braking_clutch_, braking_target,
       -std::expm1(-dt_ / (braking_target > braking_clutch_ ? .04 : .25)));
+  // Turbo lag (#547). The turbo spools toward the boost the exhaust drives,
+  // the static full-throttle boost times the throttle: slower at low rpm
+  // (less exhaust flow) and for a bigger turbo (a band starting higher),
+  // 0.3 s at 3,500 rpm for a turbo whose band starts at 2,500. A closed
+  // throttle dumps the boost through the blow-off valve in about 0.1 s; a
+  // partly closed one bleeds it through the wastegate in 0.25 s. Torque
+  // blends the naturally aspirated curve toward the boosted one by the
+  // share of the static boost the turbo holds.
+  double full_torque = 0;
+  if (drive.torque && drive.torque_na && drive.boost_target && engine_running) {
+    boost_full_ = std::max(0.0, drive.boost_target(rpm));
+    const double target = boost_full_ * gas;
+    double tau;
+    if (target > boost_) {
+      const double size = std::max(.4, drive.turbo_spool_rpm / 2500.0);
+      tau = std::clamp(.3 * size * 3500.0 / std::max(rpm, 800.0), .08, 2.5);
+    } else {
+      tau = gas < .2 ? .1 : .25;
+    }
+    boost_ += (target - boost_) * -std::expm1(-dt_ / tau);
+    const double share = boost_full_ > .01 ? std::clamp(boost_ / boost_full_, 0.0, 1.0) : 0.0;
+    const double na = drive.torque_na(rpm);
+    full_torque = na + (drive.torque(rpm) - na) * share;
+  } else {
+    boost_ += (0 - boost_) * -std::expm1(-dt_ / .1);
+    boost_full_ = drive.boost_target ? std::max(0.0, drive.boost_target(rpm)) : 0;
+    // Cranking or catching: no boost yet.
+    if (drive.torque) full_torque = drive.torque_na ? drive.torque_na(rpm) : drive.torque(rpm);
+  }
   double combustion_torque = 0;
-  if (engine_running && rpm < drive.limit && !automatic_shift) {
+  if ((engine_running || catching) && rpm < drive.limit && !spark_cut) {
     const double limiter = engine_limit_fraction();
     // Dyno banks are net torque: recover indicated torque before scaling.
-    double torque = (drive.torque(rpm) + friction) * gas * limiter;
+    // Overheating (#553): past 108 C the engine loses 3 % per degree (the
+    // ECU retards the spark, the charge is hot), down to half.
+    const double heat_loss =
+        drive.cooling_model && coolant_ > 108 ? std::max(.5, 1 - .03 * (coolant_ - 108)) : 1.0;
+    double torque = (full_torque + friction) * gas * limiter * heat_loss;
     // MWM 454A15: blend the limited dry output toward the wet bank; the
     // nitrous input is independent of the accelerator (unlike visual flames).
     if (drive.nitro > 0 && drive.nitro_torque)
       torque = std::lerp(torque, drive.nitro_torque(rpm) + friction,
                          std::clamp(drive.nitro, 0.0, 1.0) * limiter);
-    combustion_torque = (torque + idle_torque * limiter) * combustion;
+    combustion_torque = (torque + idle_torque * limiter) * (catching ? 1.0 : combustion);
+  }
+  // Coolant (#553). In: about the brake power at load (a petrol engine's
+  // coolant takes about as much as its crank) plus 5 kW running, so an
+  // idling engine warms up in about 12 minutes. Out: the radiator, by its
+  // cooling times the airflow (the road speed over 100 km/h, or the
+  // electric fan's 0.35 above 95 C) times the thermostat's
+  // opening (82 to 92 C), and the block's own 30 W/K. Past 125 C the engine
+  // stalls.
+  if (drive.cooling_model && coolant_ > -100) {
+    const bool burning = engine_running || catching;
+    const double heat = burning ? .9 * std::max(0.0, combustion_torque * engine_omega) + 5000 : 0;
+    double airflow = std::min(1.8, kph / 100);
+    if (burning && coolant_ > 95) airflow = std::max(airflow, .35);
+    const double thermostat = std::clamp((coolant_ - 82) / 10, 0.0, 1.0);
+    const double over = coolant_ - drive.ambient;
+    const double out = drive.radiator_cooling * 1000 * airflow * thermostat * over + 30 * over;
+    coolant_ += (heat - out) * dt_ / (std::max(10.0, drive.heat_capacity) * 1000);
+    if (engine_running && coolant_ > 125) {
+      engine_running = false;
+      overheated_ = true;
+    }
   }
   previous_rpm_ = rpm;
   // The dyno supplies net WOT torque. Recover its indicated contribution
   // before scaling combustion, then apply the shared mechanical loss once.
   // The existing drag curve is incremental closed-throttle pumping, not a
   // second WOT friction loss. Fuel cut leaves mechanical friction active.
-  const double net = combustion_torque + (starting ? 4 * drive.starter : 0) -
-                     friction - pumping * (1 - gas);
+  // With the ignition off (#504) the pumping and compression losses stay
+  // whatever the pedal: an open throttle no longer lets a dead engine spin
+  // on with nothing but the small friction term to slow it.
+  const double net = combustion_torque + (starting ? 4 * drive.starter * crank_limit : 0) -
+                     friction - pumping * (drive.ignition ? 1 - gas : 1);
   engine_omega = std::max(0.0, engine_omega + net * dt_ / drive.inertia);
 
   double drive_impulse = 0;
   if (weights > 0 && ratio != 0 && shift_time_ == 0 &&
       (engine_running || !drive.auto_clutch)) {
-    const double transmission =
-        wheel_inertia * weights * weights / square_weights;
+    // The clutch and the driveline (#508). `transmission` is the driven
+    // wheels' inertia seen at the shaft, `reflected` the same at the clutch.
+    // The torque a holding clutch passes this step is solved implicitly:
+    // with a driveline spring (stiffness k, damping c, wound up by phi at
+    // the clutch) it is k phi + (k dt + c) times the end-of-step speed
+    // difference; with no spring it is the impulse that evens the engine
+    // and the wheels in one step, the old rigid exchange (0.999 of it).
+    // The clutch then passes that torque up to its capacity and slips
+    // beyond it.
+    const double transmission = weights * weights / square_weights;
     const double reflected = transmission / (ratio * ratio);
-    const double mix = reflected / (drive.inertia + reflected);
-    const double mismatch = shaft * ratio - engine_omega;
+    const double inverse_mass = 1 / drive.inertia + 1 / reflected;
+    const double slip = engine_omega - shaft * ratio;
+    const bool compliant = drive.driveline_stiffness > 0;
+    const double stiffness = compliant ? drive.driveline_stiffness / (ratio * ratio) : 0;
+    const double damping =
+        compliant ? 2 * std::max(.01, drive.driveline_damping) *
+                        std::sqrt(stiffness / inverse_mass)
+                  : 0;
+    const double windup = driveline_windup_ * ratio;
     constexpr double exchange_rate = .9990000128746033;
-    const double closed_delta = mismatch * mix * exchange_rate;
-    double grip = drive.clutch;
+    const double gain = stiffness * dt_ + damping;
+    const double locked =
+        compliant ? (stiffness * windup + gain * slip) / (1 + gain * dt_ * inverse_mass)
+                  : exchange_rate * slip / (dt_ * inverse_mass);
+    // Capacity: the clutch's (Nm) times the pedal's bite, or without one
+    // the pedal's share of the locked torque (the old grip).
+    double capacity;
+    if (drive.clutch_capacity > 0) {
+      const double bite = std::clamp((drive.clutch - .15) / .7, 0.0, 1.0);
+      capacity = drive.clutch_capacity * bite * bite * (3 - 2 * bite);
+    } else {
+      capacity = std::abs(locked) * std::clamp(drive.clutch, 0.0, 1.0);
+    }
     const double stall_risk = std::clamp(
         (drive.idle * 1.5 -
          std::min(rpm, std::abs(shaft * ratio) * rpm_per_rad)) /
             std::max(1.0, drive.idle * .5),
         0.0, 1.0);
-    if (drive.auto_clutch && closed_delta < 0) {
+    if (drive.auto_clutch && locked > 0) {
+      // The auto clutch never lets the wheels pull the engine below its
+      // engagement rpm (raised for a launch in first or reverse).
       double engagement_rpm = drive.idle * .85;
       if (drive.automatic_shift && (gear == 1 || gear == 7) &&
           drive.brake < .05 && drive.handbrake < .05 && pedal > 0) {
         engagement_rpm = std::lerp(
             engagement_rpm, std::max(engagement_rpm, drive.limit * .4), pedal);
       }
-      grip = std::min(grip,
-                      std::max(0.0, engine_omega - engagement_rpm / rpm_per_rad) /
-                          -closed_delta);
+      capacity = std::min(capacity, std::max(0.0, engine_omega - engagement_rpm / rpm_per_rad) *
+                                        drive.inertia / dt_);
     }
     if (drive.auto_clutch && pedal <= .05) {
       const double low_speed = std::clamp((12 - kph) / 10, 0.0, 1.0);
-      grip *= 1 - stall_risk * low_speed;
+      capacity *= 1 - stall_risk * low_speed;
     }
-    grip *= 1 - braking_clutch_;
-    engine_omega = std::max(0.0, engine_omega + closed_delta * grip);
-    drive_impulse =
-        -mismatch * (1 - mix) * grip * exchange_rate / ratio * transmission;
+    capacity *= 1 - braking_clutch_;
+    const double torque = std::clamp(locked, -capacity, capacity);
+    clutch_slipping = std::abs(locked) > capacity + 1e-9;
+    if (compliant) {
+      if (!clutch_slipping) {
+        // The spring follows the two sides' end-of-step speeds.
+        driveline_windup_ = (windup + dt_ * (slip - torque * dt_ * inverse_mass)) / ratio;
+      } else {
+        // A slipping clutch passes its capacity: the spring carries that
+        // torque and relaxes toward it through its damper.
+        driveline_windup_ =
+            (windup + dt_ * torque / damping) / (1 + dt_ * stiffness / damping) / ratio;
+      }
+    }
+    engine_omega = std::max(0.0, engine_omega - torque * dt_ / drive.inertia);
+    drive_impulse = torque * ratio * dt_;
     for (size_t i = 0; i < wheels.size(); ++i)
       if (wheels[i].enabled)
         state[i].spin +=
-            drive_impulse * drive.wheels[i].weight / (weights * wheel_inertia);
-  } else if (automatic_shift && engine_running) {
+            drive_impulse * drive.wheels[i].weight / (weights * spin_inertia(wheels[i]));
+  } else {
+    // Clutch open or no gear: the driveline unwinds.
+    clutch_slipping = false;
+    driveline_windup_ *= std::exp(-dt_ / .02);
+  }
+  if ((robot_shift || blipping_) && engine_running && shift_time_ > 0) {
+    // The engine is matched to the new gear's road speed over the shift:
+    // the robot's clutch on every shift, a blip on a downshift. It settles
+    // in a third of the shift's time (at most 70 ms) so the short dog and
+    // sequential shifts are matched too.
     const double target =
         std::max(drive.idle, std::abs(road_shaft * ratio) * rpm_per_rad);
+    const double settle = std::min(.07, gearbox_shift_time(drive.gearbox, upshifting_) / 3);
     engine_omega = std::lerp(engine_omega, target / rpm_per_rad,
-                             -std::expm1(-dt_ / .07));
+                             -std::expm1(-dt_ / settle));
   }
-  if (braking_clutch_ > 0 && engine_running && ratio != 0 && !automatic_shift) {
+  if (braking_clutch_ > 0 && engine_running && ratio != 0 && !robot_shift) {
     // While declutched for a hard stop the engine follows the road speed in
     // the gear (#448), as the shift blip does: the clutch takes up again
     // without a jolt when the brake is released at speed, and the engine
@@ -1500,40 +1860,59 @@ void VehicleDynamics::step_drive() {
                              -std::expm1(-dt_ / .07) * braking_clutch_);
   }
 
-  // Différentiel autobloquant (LSD 1.5-way avec précharge minimale)
-  if (drive.differential_lock > 0 && weights > 0) {
-    const double lock_ratio = std::clamp(drive.differential_lock, 0.0, 1.0);
-    for (size_t left = 0; left < wheels.size(); left += 2) {
+  // Differentials (#506): the drive impulse above is split by the wheels'
+  // drive weights, an open differential everywhere (and an open centre on
+  // an AWD car). Each differential then moves part of the impulse from its
+  // faster side to its slower one, up to its locking torque. The centre
+  // works on the two axles' mean spins; each axle then on its two wheels.
+  // "Power" is the engine driving the wheels in the gear's direction.
+  if (weights > 0) {
+    const bool power = drive_impulse * ratio > 0;
+    const auto driven_axle = [&](size_t left) {
       const size_t right = left + 1;
-      if (right >= wheels.size())
-        break;
-      const double left_weight = drive.wheels[left].weight;
-      const double right_weight = drive.wheels[right].weight;
-      if (!wheels[left].enabled || !wheels[right].enabled ||
-          left_weight <= 0 || right_weight <= 0)
+      return right < wheels.size() && wheels[left].enabled && wheels[right].enabled &&
+             drive.wheels[left].weight > 0 && drive.wheels[right].weight > 0;
+    };
+    const auto axle_weight = [&](size_t left) {
+      return drive.wheels[left].weight + drive.wheels[left + 1].weight;
+    };
+    if (driven_axle(0) && driven_axle(2) &&
+        drive.center_differential.type != Differential::Type::Open) {
+      double inertia[2]{}, spin[2]{};
+      for (size_t axle = 0; axle < 2; ++axle)
+        for (size_t i = axle * 2; i < axle * 2 + 2; ++i) {
+          const double it = spin_inertia(wheels[i]);
+          inertia[axle] += it;
+          spin[axle] += it * state[i].spin;
+        }
+      spin[0] /= inertia[0];
+      spin[1] /= inertia[1];
+      const double transfer = differential_transfer(
+          drive.center_differential, spin[0] - spin[1],
+          inertia[0] * inertia[1] / (inertia[0] + inertia[1]), drive_impulse, power, dt_);
+      for (size_t i = 0; i < 4; ++i)
+        state[i].spin += (i < 2 ? -transfer / inertia[0] : transfer / inertia[1]);
+    }
+    for (size_t left = 0; left < wheels.size(); left += 2) {
+      if (!driven_axle(left))
         continue;
-
-      double transfer =
-          (state[left].spin - state[right].spin) * wheel_inertia * 0.5;
-      if (lock_ratio < 1.0) {
-        const double axle_share = (left_weight + right_weight) / weights;
-        const double preload = 35.0 * lock_ratio * dt_;
-        // Plein verrouillage sous couple positif, ~40% en décélération (1.5-way)
-        const double ramp = drive_impulse >= 0.0 ? 1.0 : 0.4;
-        const double limit =
-            preload +
-            std::abs(drive_impulse) * axle_share * lock_ratio * ramp;
-        transfer = std::clamp(transfer, -limit, limit);
-      }
-      state[left].spin -= transfer / wheel_inertia;
-      state[right].spin += transfer / wheel_inertia;
+      const size_t right = left + 1;
+      const double left_inertia = spin_inertia(wheels[left]),
+                   right_inertia = spin_inertia(wheels[right]);
+      const double transfer = differential_transfer(
+          drive.axle_differential[left / 2], state[left].spin - state[right].spin,
+          left_inertia * right_inertia / (left_inertia + right_inertia),
+          drive_impulse * axle_weight(left) / weights, power, dt_);
+      state[left].spin -= transfer / left_inertia;
+      state[right].spin += transfer / right_inertia;
     }
   }
 
   const double next_rpm = engine_omega * rpm_per_rad;
   if (engine_running && next_rpm < std::max(250.0, drive.idle * .35))
     engine_running = false;
-  else if (!engine_running && next_rpm >= std::max(500.0, drive.idle * .65) &&
+  else if (drive.ignition && !engine_running && !overheated_ &&
+           next_rpm >= std::max(500.0, drive.idle * .65) &&
            (starting || (!drive.auto_clutch && gas > 0))) {
     engine_running = true;
     starter_remaining_ = 0;
@@ -1549,6 +1928,7 @@ void VehicleDynamics::step_drive() {
     auto &s = state[i];
     if (!wheel.enabled)
       continue;
+    const double wheel_inertia = spin_inertia(wheel);
     const auto brake = [](double speed, double amount) {
       return std::copysign(std::max(0.0, std::abs(speed) - amount), speed);
     };
@@ -1556,7 +1936,8 @@ void VehicleDynamics::step_drive() {
     const Vec3 forward =
         (heading - s.normal * heading.dot(s.normal)).normalized();
     const Vec3 side = forward.cross(s.normal);
-    const Vec3 speed = body.point_velocity(s.patch);
+    // An axle winding up (#494) carries the patch with it.
+    const Vec3 speed = body.point_velocity(s.patch) + body.orientation.rotate(s.wrap_velocity);
     const double road = speed.dot(forward), lateral = speed.dot(side);
 
     // Consume one brake-impulse budget, before traction sees the driven spin.
@@ -1606,7 +1987,7 @@ void VehicleDynamics::step_drive() {
 
     if (!s.contact || s.force <= 0) {
       s.spin *= 1 - .25 * dt_ / wheel_inertia;
-      s.slip_angle = 0;
+      s.slip_angle = s.slip_ratio = 0;
     } else {
       s.slip_speed = s.spin * radius - road;
       s.lateral_speed = lateral;
@@ -1615,10 +1996,28 @@ void VehicleDynamics::step_drive() {
       // for the 0.3 m of a tyre at its optimal pressure). The patched Tyre
       // script lengthens it as the pressure falls.
       const double reference = std::max(1.5, std::abs(road));
-      const double relaxation = std::clamp(tyre.relaxation_length, .05, 2.0);
+      // Both lengths grow with the load as the cornering stiffness does
+      // (#498): a light wheel's tyre follows its slip sooner.
+      const double load_factor = relaxation_load_factor(s.force, tyre);
+      const double relaxation = std::clamp(tyre.relaxation_length * load_factor, .05, 2.0);
       s.slip_angle = (relaxation * s.slip_angle + lateral * dt_) /
                      (relaxation + reference * dt_);
       const double relaxed_lateral = s.slip_angle * reference;
+      // Longitudinal relaxation (#498): the tread's fore-and-aft deflection
+      // builds the same way, over the tyre's scripted longitudinal length
+      // or kLongitudinalRelaxation of the lateral one, both following the
+      // pressure, temperature and load. Faded out from 5 m/s down to walking
+      // pace, where a lagged force would push a stopping car back and forth
+      // (#426).
+      const double longitudinal_length =
+          tyre.longitudinal_relaxation > 0
+              ? std::clamp(tyre.longitudinal_relaxation * load_factor, .02, 1.0)
+              : kLongitudinalRelaxation * relaxation;
+      const double longitudinal_relaxation =
+          longitudinal_length * std::clamp((std::abs(road) - 1) / 4, 0.0, 1.0);
+      s.slip_ratio = (longitudinal_relaxation * s.slip_ratio + s.slip_speed * dt_) /
+                     (longitudinal_relaxation + reference * dt_);
+      const double relaxed_slip = s.slip_ratio * reference;
       // Camber against the road (#418): the hub's down axis leaning along the
       // tyre's lateral axis; positive when the tyre's top leans to +side.
       const Vec3 hub_down = body.orientation.rotate(steered_hub(s, cfg.steer).rotate({0, -1, 0}));
@@ -1630,8 +2029,8 @@ void VehicleDynamics::step_drive() {
         const double factor = slip > 1e-9 ? .4 * s.surface.friction * s.force / slip : 0;
         force = {s.slip_speed * factor, -lateral * factor};
       } else {
-        force = tire_forces(s.force, 1, s.spin * radius, road, relaxed_lateral,
-                            tyre, camber, lateral);
+        force = tire_forces(s.force, 1, road + relaxed_slip, road, relaxed_lateral,
+                            tyre, camber, lateral, s.slip_speed);
       }
 
       const Vec3 arm = s.patch - body.position;
@@ -1650,6 +2049,12 @@ void VehicleDynamics::step_drive() {
       // hysteresis as it rolls (not the soft ground's drag, which works the
       // ground).
       sliding_power = std::abs(force.longitudinal * s.slip_speed) + std::abs(force.lateral * lateral);
+      // On loose ground (grass, gravel, sand: a surface with rolling drag) the
+      // slip shears the soil under a tread that barely slides on it, so the
+      // rubber takes a small share of that work (#559: five minutes of
+      // wheelspin on a lawn took a sport tyre's tread to 400 deg C and wore
+      // it through).
+      sliding_power /= 1 + 100 * std::max(0.0, double(s.surface.rolling));
       rolling_power = s.force * (rolling_resistance > 0 ? rolling_resistance : .01) *
                       std::abs(road);
       body.add_force(forward * force.longitudinal + side * force.lateral,
@@ -1726,23 +2131,283 @@ void VehicleDynamics::update_jacking() {
   const double front_split =
       front_brake + rear_brake > 0 ? std::clamp(front_brake / (front_brake + rear_brake), .3, .9)
                                    : .7;
+  // Roll centre push per wheel, kept to combine a live axle's pair below.
+  std::array<double, 4> rc_inboard{}, rc_slope{};
+  std::array<bool, 4> rc_set{};
+  std::array<int, 4> rc_partner{-1, -1, -1, -1};
   for (size_t i = 0; i < wheels.size(); ++i) {
     auto &s = state[i];
     s.jacking = 0;
     const auto &w = wheels[i];
-    if (!w.enabled || !s.contact || !(base > .5) || !(height > 0)) continue;
-    const double force = s.tire_force.longitudinal;
-    const bool braking = force * (s.spin != 0 ? s.spin : 1) < 0;
+    if (!w.enabled || !s.contact) continue;
     const bool is_front = w.center.z < body.center.z;
-    const double share = braking ? w.anti_brake : w.anti_drive;
-    const double split = braking ? (is_front ? front_split : 1 - front_split) : drive_split;
-    s.jacking = (is_front ? -1 : 1) * std::clamp(share, 0.0, 1.5) / split * force * height / base;
+    if (base > .5 && height > 0) {
+      const double force = s.tire_force.longitudinal;
+      const bool braking = force * (s.spin != 0 ? s.spin : 1) < 0;
+      const double share = braking ? w.anti_brake : w.anti_drive;
+      const double split = braking ? (is_front ? front_split : 1 - front_split) : drive_split;
+      s.jacking = (is_front ? -1 : 1) * std::clamp(share, 0.0, 1.5) / split * force * height / base;
+    }
+    // Roll centre (#490): the arms take the cornering force into the body
+    // at the roll centre's height, not at the ground. Their slope from the
+    // patch to it, height over half the track, turns the force into a push:
+    // a force towards the car's middle (the outer wheel's) lifts the body,
+    // one away from it (the inner wheel's) pulls it down, so that much of
+    // the roll moment no longer goes through the springs.
+    if (w.roll_center_height > 0) {
+      double across = 0;
+      int partners = 0;
+      for (size_t j = 0; j < wheels.size(); ++j)
+        if (j != i && wheels[j].enabled && (wheels[j].center.z < body.center.z) == is_front &&
+            (wheels[j].center.x < 0) != (w.center.x < 0)) {
+          across += wheels[j].center.x;
+          ++partners;
+          rc_partner[i] = static_cast<int>(j);
+        }
+      const double half_track = partners ? std::abs(w.center.x - across / partners) / 2
+                                          : std::abs(w.center.x - body.center.x);
+      if (half_track > .3) {
+        const double toward_middle = w.center.x < 0 ? 1 : -1;
+        const double inboard = s.tire_force.lateral * toward_middle;
+        double slope = w.roll_center_height / half_track;
+        // Migration (#496): the arms swing about a front-view instant centre
+        // fixed in the body, on the static force line (patch to roll centre)
+        // at -half_track / migration from the patch: inboard when the
+        // centre drops in bump, outboard when it rises. The force line runs
+        // from the patch as it is now to that point, so the centre moves
+        // with the corner's travel and with the body's roll, and the two
+        // wheels' centres part in a turn.
+        if (w.roll_center_migration != 0 && w.static_length > 0) {
+          const double reach =
+              std::clamp(-half_track / w.roll_center_migration, -20.0, 20.0);
+          const Vec3 rest_patch = wheel_pose(w, w.static_length).hub_origin - Vec3{0, w.radius, 0};
+          const Vec3 centre = body_point(
+              body, rest_patch + Vec3{toward_middle * reach, w.roll_center_height * reach / half_track, 0});
+          const Vec3 across_body = body.orientation.rotate({toward_middle, 0, 0});
+          const Vec3 inward = Vec3{across_body.x, 0, across_body.z}.normalized();
+          const Vec3 line = centre - s.patch;
+          const double run = line.dot(inward);
+          if (std::abs(run) > .05) slope = line.y / run;
+        }
+        rc_inboard[i] = inboard;
+        rc_slope[i] = std::clamp(slope, -.6 / half_track, .6 / half_track);
+        rc_set[i] = true;
+      }
+    }
+  }
+  // An independent corner's arm pushes on its own (#490): the outer wheel's
+  // larger force lifts the body more than the inner one pulls it down, the
+  // jacking of a high roll centre. A live axle (#524) is one beam located
+  // sideways by its Panhard rod or links: the roll centre moves load from
+  // the inner wheel to the outer one with the same anti-roll moment, but no
+  // net lift. Each of its wheels takes half the pair's push, in opposite
+  // directions, on the pair's mean slope. Applied per wheel, it lifted the
+  // MC GT's rear in a turn (about 1.3 kN at 1 g with its 0.36 m centre)
+  // instead of letting the body roll.
+  for (size_t i = 0; i < wheels.size(); ++i) {
+    if (!rc_set[i]) continue;
+    const int j = rc_partner[i];
+    if (wheels[i].live_axle && j >= 0 && rc_set[j] && wheels[j].live_axle)
+      state[i].jacking += .5 * (rc_slope[i] + rc_slope[j]) * .5 * (rc_inboard[i] - rc_inboard[j]);
+    else
+      state[i].jacking += rc_inboard[i] * rc_slope[i];
+  }
+  // Anti-roll bars (#564): the bar twists between an axle's two wheels and
+  // pushes each end on its corner, so it acts like a spring in each corner's
+  // suspension: the compressed side's body is pushed up and its wheel down
+  // onto the tyre, the other side the reverse. Its force moves load from the
+  // inner tyre to the outer one, the axle's share of the roll moment, as a
+  // real bar does. It was a couple on the body alone (after SLRR_rev
+  // 77b0fb6): the body rolled less but no tyre load changed, so a stiff
+  // front bar never made a car understeer (the Duhen, 13.2 kN/m front and
+  // 3.4 rear, was neutral and lifted its inner rear in every slalom).
+  // From the last step's travel: the deflection is the right corner's
+  // extension past its rest length minus the left's, the damping on its
+  // rate; capped at half the car's weight. Both corners must touch, be
+  // enabled and not rigid.
+  for (size_t axle = 0; axle < anti_roll.size(); ++axle) {
+    const auto coefficient = [](double value) { return std::isfinite(value) && value > 0 ? value : 0.0; };
+    const double stiffness = coefficient(anti_roll[axle].stiffness);
+    const double damping = coefficient(anti_roll[axle].damping);
+    const size_t left = axle * 2, right = left + 1;
+    if (!(stiffness > 0 || damping > 0) || right >= wheels.size()) continue;
+    if (!wheels[left].enabled || !wheels[right].enabled || wheels[left].rigid_contact ||
+        wheels[right].rigid_contact || !state[left].contact || !state[right].contact)
+      continue;
+    const double deflection = (state[right].length - wheels[right].rest) -
+                              (state[left].length - wheels[left].rest);
+    const double rate = state[right].speed - state[left].speed;
+    const double limit = body.mass * (.5 * 9.81);
+    if (!std::isfinite(deflection) || !std::isfinite(rate) || !(limit > 0)) continue;
+    // Scaled before combining, so huge finite coefficients cannot overflow.
+    const double scale = std::max(stiffness, damping);
+    const double response = (stiffness / scale) * deflection + (damping / scale) * rate;
+    if (response == 0) continue;
+    const double force = std::abs(response) >= limit / scale ? std::copysign(limit, response)
+                                                             : response * scale;
+    state[left].jacking += force;
+    state[right].jacking -= force;
+  }
+}
+
+// Camber gain (#481) and bump steer (#484): each wheel's curves are centred on its static ride
+// height, the spring length under its share of the car's weight. The
+// shares follow the centre of mass between the axles and, on each axle,
+// between its wheels.
+void VehicleDynamics::update_static_references() {
+  double front_z = 0, rear_z = 0;
+  int fronts = 0, rears = 0;
+  for (const auto &w : wheels) {
+    if (!w.enabled) continue;
+    (w.center.z < body.center.z ? front_z : rear_z) += w.center.z;
+    ++(w.center.z < body.center.z ? fronts : rears);
+  }
+  if (!fronts || !rears) {
+    for (auto &w : wheels) w.static_length = 0;
+    return;
+  }
+  front_z /= fronts;
+  rear_z /= rears;
+  const double front_share = std::clamp((rear_z - body.center.z) / (rear_z - front_z), 0.0, 1.0);
+  for (auto &w : wheels) {
+    if (!w.enabled || !w.needs_static_length()) {
+      w.static_length = 0;
+      continue;
+    }
+    const bool is_front = w.center.z < body.center.z;
+    // The wheels across this axle, for the side split.
+    double across = 0;
+    int partners = 0;
+    for (const auto &o : wheels)
+      if (&o != &w && o.enabled && (o.center.z < body.center.z) == is_front &&
+          (o.center.x < 0) != (w.center.x < 0)) {
+        across += o.center.x;
+        ++partners;
+      }
+    double side_share = 1;
+    if (partners) {
+      across /= partners;
+      side_share = std::abs(w.center.x - across) > 1e-3
+                       ? std::clamp((across - body.center.x) / (across - w.center.x), 0.0, 1.0)
+                       : .5;
+    }
+    // The springs carry the whole car: the wheels have no weight of their
+    // own here (the body's mass includes them, see solve_linked).
+    const double load = body.mass * 9.81 * (is_front ? front_share : 1 - front_share) * side_share;
+    update_static_reference(w, std::max(0.0, load));
+  }
+}
+
+// Compliance steer (#484): the bushings let the tyre's forces steer and
+// move the wheel. A cornering force pushing the patch inboard and a braking force
+// each toe it in by their compliance (a road front's negative values toe
+// it out: understeer); driving reverses the braking part. From the last
+// step's forces, settling over 30 ms so the toe does not chase the slip it
+// changes.
+void VehicleDynamics::update_compliance_steer() {
+  const double settle = 1 - std::exp(-dt_ / .03);
+  for (size_t i = 0; i < wheels.size(); ++i) {
+    auto &s = state[i];
+    const auto &w = wheels[i];
+    double target = 0;
+    Vec3 offset;
+    if (w.enabled && s.contact) {
+      const double left = w.center.x < 0 ? 1 : -1;
+      const double inboard = s.tire_force.lateral * left;
+      const double braking = -s.tire_force.longitudinal * (s.spin < 0 ? -1 : 1);
+      const double toe_in = std::clamp(w.compliance_lateral * inboard + w.compliance_braking * braking,
+                                       -.035, .035);
+      // Toe-in turns a left wheel to the right: a negative steering angle.
+      target = -toe_in * left;
+      // The hub gives along the forces, on the steered wheel's own axes in
+      // the body's frame (its heading, and the side the lateral force acts
+      // along), at most 15 mm each way.
+      const double steer = i < drive.wheels.size() ? drive.wheels[i].steer : 0;
+      const Vec3 heading = steered_hub(s, steer).rotate({0, 0, -1});
+      const Vec3 ahead = Vec3{heading.x, 0, heading.z}.normalized();
+      const Vec3 across{-ahead.z, 0, ahead.x};
+      offset = across * std::clamp(w.bushing_lateral * s.tire_force.lateral, -.015, .015) +
+               ahead * std::clamp(w.bushing_longitudinal * s.tire_force.longitudinal, -.015, .015);
+    }
+    s.compliance_steer += (target - s.compliance_steer) * settle;
+    s.compliance_offset += (offset - s.compliance_offset) * settle;
+    // Axle wrap (#494): a live axle winds up fore and aft on its leaf springs
+    // or links under the tyre's longitudinal force, a lightly damped mode of
+    // the beam's end (half its parts, a quarter of the beam) on the wrap
+    // rate, integrated implicitly. Its velocity moves the patch, so it feeds
+    // back into the slip: a launch at the grip's peak can hop.
+    if (w.enabled && w.live_axle && w.axle_wrap_rate > 0) {
+      const double steer = i < drive.wheels.size() ? drive.wheels[i].steer : 0;
+      const Vec3 heading = steered_hub(s, steer).rotate({0, 0, -1});
+      const Vec3 ahead = Vec3{heading.x, 0, heading.z}.normalized();
+      const double mass = std::max(5.0, .5 * w.unsprung + w.axle_mass / 4);
+      const double k = w.axle_wrap_rate;
+      const double c = 2 * std::clamp(w.axle_wrap_damping, .02, 1.0) * std::sqrt(k * mass);
+      const double force = s.contact ? s.tire_force.longitudinal : 0;
+      double x = s.wrap, v = s.wrap_rate;
+      v = (v + dt_ * (force - k * x) / mass) / (1 + dt_ * c / mass + dt_ * dt_ * k / mass);
+      x = std::clamp(x + dt_ * v, -.04, .04);
+      s.wrap = x;
+      s.wrap_rate = v;
+      s.wrap_offset = ahead * x;
+      s.wrap_velocity = ahead * v;
+    } else {
+      s.wrap = s.wrap_rate = 0;
+      s.wrap_offset = s.wrap_velocity = {};
+    }
+  }
+}
+
+// Live axle (#490): both wheels sit square to the beam joining their hubs.
+// The beam tilts against the body by atan(length difference / track): the
+// wheel on the longer (drooping) spring is lower, so both lean towards its
+// side, positive camber on it and negative on the other. In roll the beam
+// stays near the road's slope, so the wheels stay near upright on the road.
+// The beam also yaws by roll_steer times that tilt, towards the turn for a
+// rear axle (roll understeer), away from it for a front one. From the last
+// step's lengths.
+void VehicleDynamics::update_live_axles() {
+  for (size_t i = 0; i < wheels.size(); ++i) {
+    auto &s = state[i];
+    s.axle_camber = s.axle_steer = s.axle_coupling = 0;
+    s.axle_shift = {};
+    const auto &w = wheels[i];
+    if (!w.enabled || !w.live_axle) continue;
+    const bool is_front = w.center.z < body.center.z;
+    for (size_t j = 0; j < wheels.size(); ++j) {
+      const auto &o = wheels[j];
+      if (j == i || !o.enabled || !o.live_axle || (o.center.z < body.center.z) != is_front ||
+          (o.center.x < 0) == (w.center.x < 0))
+        continue;
+      const bool left = w.center.x < 0;
+      const double track = std::abs(w.center.x - o.center.x);
+      if (!(track > .5)) break;
+      const double left_length = left ? s.length : state[j].length;
+      const double right_length = left ? state[j].length : s.length;
+      const double tilt = std::atan2(left_length - right_length, track);
+      s.axle_camber = left ? tilt : -tilt;
+      s.axle_steer = std::clamp(w.roll_steer, -1.0, 1.0) * tilt * (is_front ? -1 : 1);
+      // The beam's shared mass (#494), from the other end's last motion.
+      s.axle_coupling = -w.axle_mass / 6 * state[j].travel_acceleration;
+      // Panhard rod (#496): level at the static height, the rod's axle end
+      // swings on its arc as the body moves over the axle, pulling the axle
+      // towards the rod's body end by bump^2 / (2 L), the same for both ends.
+      if (w.panhard_length > .2 && w.static_length > 0 && o.static_length > 0) {
+        const double bump = .5 * ((w.static_length - s.length) + (o.static_length - state[j].length));
+        const double shift = std::min(bump * bump / (2 * w.panhard_length), .02);
+        s.axle_shift = {(w.panhard_side < 0 ? -1.0 : 1.0) * shift, 0, 0};
+      }
+      break;
+    }
   }
 }
 
 void VehicleDynamics::step(const Terrain &terrain) {
   apply_aero();
   update_jacking();
+  update_static_references();
+  update_compliance_steer();
+  update_live_axles();
   double ceiling = body.position.y;
   for (Vec3 p : body.corners())
     ceiling = std::max(ceiling, p.y);
@@ -1753,9 +2418,8 @@ void VehicleDynamics::step(const Terrain &terrain) {
   for (size_t i = 0; i < std::min(body_support_count, body_supports.size()); ++i) {
     const Vec3 point = body_point(body, body_supports[i]);
     GroundHit hit;
-    if (!terrain(point.x, point.z, ceiling, hit)) continue;
-    const Vec3 normal = hit.normal.normalized();
-    if (normal.y <= .05) continue;
+    if (!terrain(point.x, point.z, ceiling, hit) || hit.normal.normalized().y <= .05) continue;
+    const Vec3 normal = face_normal(hit.normal);
     const double depth = (hit.height - point.y) * normal.y;
     if (depth < 0) continue;
     const Vec3 surface = point + normal * depth;
@@ -1766,9 +2430,8 @@ void VehicleDynamics::step(const Terrain &terrain) {
   for (size_t i = 0; i < std::min(scrape_count, scrape_points.size()); ++i) {
     const Vec3 point = body_point(body, scrape_points[i] + Vec3{0, scrape_lift[i], 0});
     GroundHit hit;
-    if (!terrain(point.x, point.z, ceiling, hit)) continue;
-    const Vec3 normal = hit.normal.normalized();
-    if (normal.y <= .05) continue;
+    if (!terrain(point.x, point.z, ceiling, hit) || hit.normal.normalized().y <= .05) continue;
+    const Vec3 normal = face_normal(hit.normal);
     const double depth = (hit.height - point.y) * normal.y;
     if (depth <= 0) continue;
     const Vec3 velocity = body.point_velocity(point);
@@ -1801,7 +2464,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
       s.length = w.minimum;
       s.speed = 0;
       s.seeded = true;
-      const auto pose = wheel_pose(w, s.length, nullptr, drive.wheels[i].steer);
+      const auto pose = state_pose(w, s, s.length, drive.wheels[i].steer);
       const Vec3 hub = body_point(body, pose.hub_origin);
       GroundHit hit;
       if (terrain(hub.x, hub.z, ceiling, hit)) {
@@ -1812,8 +2475,10 @@ void VehicleDynamics::step(const Terrain &terrain) {
         s.contact = depth >= 0;
         if (s.contact) s.patch += s.normal * depth;
         const double speed = body.point_velocity(s.patch).dot(s.normal);
-        const double damper = speed >= 0 ?
-            (w.rebound_damping > 0 ? w.rebound_damping : .7 * w.bump_damping) : w.bump_damping;
+        // The damper's secant coefficient at this speed (#502), for the
+        // joint solve's linear damping.
+        const double damper = std::abs(speed) > 1e-6 ? -damper_force(w, speed) / speed
+                                                     : damper_line(w, speed).slope;
         s.hub_rotation = pose.hub_rotation;
         s.steer_axis = pose.steer_axis;
         if (s.contact)
@@ -1846,15 +2511,13 @@ void VehicleDynamics::step(const Terrain &terrain) {
       continue;
     s.normal = hit.normal.normalized();
     s.surface = hit.surface;
-    double force = suspension_force(
-        length, body.point_velocity(hard).dot(s.normal), w.rest, w.maximum,
-        w.spring, w.bump_damping, w.rebound_damping);
+    double force = suspension_force(length, body.point_velocity(hard).dot(s.normal), w);
     force += std::max(0.0, w.minimum - length) * w.spring * 8 + s.jacking;
     s.force = std::clamp(force, 0.0, body.mass * 9.81 * 3);
     body.add_force(s.normal * s.force, hard);
 
     const Vec3 point =
-        body_point(body, wheel_pose(w, s.length, nullptr, drive.wheels[i].steer).hub_origin) -
+        body_point(body, state_pose(w, s, s.length, drive.wheels[i].steer).hub_origin) -
         s.normal * w.radius;
     s.patch = point;
   }
@@ -1897,9 +2560,6 @@ void VehicleDynamics::step(const Terrain &terrain) {
       s.spin = speed / rolling_radius(wheels[i], s);
     }
   }
-  // Bars also work without an engine/drive, and never feed back into the tyre
-  // forces already evaluated above. Always apply both sides as one couple.
-  solve_anti_roll(body, wheels, state, anti_roll);
   const bool parked = !drive.torque && !drive.native_traffic;
   for (size_t i = 0; i < wheels.size(); ++i) {
     const auto& s = state[i];
@@ -1954,6 +2614,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
       double overlap = ground.height - point.y - allowance;
       if (overlap <= 0)
         return false;
+      ground.normal = face_normal(ground.normal);
       if (chassis && iteration == 0) {
         const double speed = -body.point_velocity(point).dot(ground.normal);
         if (speed > ground_impact.speed)
@@ -2014,7 +2675,7 @@ void VehicleDynamics::sync_wheels() {
   for (size_t i = 0; i < wheels.size(); ++i) {
     const auto &w = wheels[i];
     auto &s = state[i];
-    const auto pose = wheel_pose(w, s.length, nullptr, drive.wheels[i].steer);
+    const auto pose = state_pose(w, s, s.length, drive.wheels[i].steer);
     s.hub = pose.hub_origin;
     s.hub_rotation = pose.hub_rotation;
     s.steer_axis = pose.steer_axis;
@@ -2071,12 +2732,16 @@ void VehicleDynamics::reset_clock() {
 
 void VehicleDynamics::reset_drive() {
   engine_omega = previous_rpm_ = shift_time_ = 0;
-  starter_remaining_ = service_brake_ = 0;
-  gear = previous_shift_ = 0;
+  starter_remaining_ = service_brake_ = crank_timer_ = driveline_windup_ = 0;
+  clutch_slipping = false;
+  gear = previous_shift_ = pending_shift_ = 0;
+  pending_time_ = 0;
+  upshifting_ = blipping_ = cutting_ = previous_reverse_ = ignition_cutting = false;
+  boost_ = boost_full_ = 0;
   abs_.reset();
   asr_.reset();
   sensors_seeded_ = false;
-  accelerator_down_ = engine_running = forced_reverse_ = false;
+  accelerator_down_ = engine_running = forced_reverse_ = starter_turning = false;
 }
 
 void VehicleDynamics::release_wheels() {

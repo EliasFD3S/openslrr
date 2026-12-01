@@ -166,10 +166,28 @@ const Terrain flat = [](double, double, double, GroundHit& hit) {
 // A kerb: the ground steps up by kerb_height past a line kerb_z ahead of
 // the start (the car drives towards -z), turned by kerb_angle (radians) about
 // the vertical. kerb_height 0 is the flat plane.
-double kerb_height = 0, kerb_z = -12, kerb_angle = 0;
+// kerb_chamfer (m) bevels the edge over that run, as Valo City's kerbs: a
+// 67 degree face for 5 cm on a 12 cm kerb.
+double kerb_height = 0, kerb_z = -12, kerb_angle = 0, kerb_chamfer = 0;
 const Terrain kerb = [](double x, double z, double, GroundHit& hit) {
   hit = {};
-  if (z * std::cos(kerb_angle) + x * std::sin(kerb_angle) < kerb_z) hit.height = kerb_height;
+  const double along = z * std::cos(kerb_angle) + x * std::sin(kerb_angle);
+  if (along < kerb_z - kerb_chamfer) {
+    hit.height = kerb_height;
+  } else if (along < kerb_z) {
+    const double slope = kerb_height / kerb_chamfer;  // rise per metre towards -along
+    hit.height = (kerb_z - along) * slope;
+    hit.normal = Vec3{slope * std::sin(kerb_angle), 1, slope * std::cos(kerb_angle)}.normalized();
+  }
+  return true;
+};
+
+// A lawn (#559): the stock grass guess of ground_surface_for_name.
+bool on_grass = false;
+const Terrain grass = [](double, double, double, GroundHit& hit) {
+  hit = {};
+  hit.surface.friction = .65f;
+  hit.surface.rolling = .08f;
   return true;
 };
 
@@ -205,7 +223,7 @@ class Run {
     if (in.front_brake_only > 0)
       for (int i = 2; i < 4; ++i) drive.wheels[i].brake = 0;
     const Vec3 v0 = d.body.velocity;
-    d.advance(VehicleDynamics::timestep, kerb_height > 0 ? kerb : flat);
+    d.advance(VehicleDynamics::timestep, kerb_height > 0 ? kerb : on_grass ? grass : flat);
     t += VehicleDynamics::timestep;
     const Vec3 accel = (d.body.velocity - v0) / VehicleDynamics::timestep;
     const Vec3 right = d.body.orientation.rotate({1, 0, 0});
@@ -496,7 +514,7 @@ std::string kerb_case(const char* name, const std::string& csv, double kph, doub
         d.body_supports[d.body_support_count++] = {x, clearance[k] - d.body.position.y + d.body.center.y, zs[k]};
   }
   // The kerb line 6 m ahead of the front wheels.
-  kerb_height = .15;
+  kerb_height = kerb_chamfer > 0 ? .12 : .15;
   kerb_angle = degrees * 3.141592653589793 / 180;
   kerb_z = (d.body.position.z - 1.3 - 6) * std::cos(kerb_angle) +
            d.body.position.x * std::sin(kerb_angle);
@@ -545,6 +563,55 @@ std::string curb(const std::string& csv) { return kerb_case("curb", csv, 8, 0); 
 std::string curb_fast(const std::string& csv) { return kerb_case("curb_fast", csv, 30, 0); }
 std::string curb_angle(const std::string& csv) { return kerb_case("curb_angle", csv, 20, 20); }
 std::string curb_side(const std::string& csv) { return kerb_case("curb_side", csv, 20, 8); }
+// The kerb met at a slant (#559): 30 and 15 degrees between the heading and the kerb line.
+std::string curb_slant(const std::string& csv) { return kerb_case("curb_slant", csv, 20, 60); }
+std::string curb_graze(const std::string& csv) { return kerb_case("curb_graze", csv, 20, 75); }
+
+// Creeping up a kerb from rest (#559): the front wheels 30 cm from a square
+// kerb, the throttle eased up to `throttle` over two seconds, for twelve
+// seconds. Reports whether each axle got onto it, the front wheels' highest
+// rise and the rear wheelspin. CREEP_HEIGHT (cm) overrides the 15 cm kerb.
+std::string creep_case(const char* name, const std::string& csv, double height, double throttle) {
+  Run run(name);
+  while (run.t < 3) run.step({0, 1, 0});
+  auto& d = run.car.dynamics;
+  if (const char* h = std::getenv("CREEP_HEIGHT")) height = std::atof(h) / 100;
+  kerb_height = height;
+  kerb_angle = 0;
+  kerb_z = d.body.position.z - 1.3 - .3 - d.wheels[0].radius;
+  const double t0 = run.t, y0 = d.body.position.y;
+  double rise = 0, spin = 0, front_at = -1, rear_at = -1;
+  while (run.t < t0 + 12) {
+    run.step({throttle * std::min(1.0, (run.t - t0) / 2), 0, 0});
+    rise = std::max(rise, d.body.position.y - y0);
+    const auto& s = run.samples.back();
+    spin = std::max(spin, (s.spin[2] + s.spin[3]) * .5 - s.speed);
+    if (front_at < 0 && d.body.position.z - 1.3 < kerb_z - .3) front_at = run.t - t0;
+    if (rear_at < 0 && d.body.position.z + 1.35 < kerb_z - .3) rear_at = run.t - t0;
+  }
+  run.write_csv(csv, VehicleDynamics::frequency);
+  kerb_height = 0;
+  char out[200];
+  std::snprintf(out, sizeof out, "%.0f cm kerb, throttle %.0f %%: front %s %.1f s, rear %s %.1f s, body rise %.0f mm, rear spin %.1f m/s",
+                height * 100, throttle * 100, front_at >= 0 ? "on at" : "STUCK", front_at,
+                rear_at >= 0 ? "on at" : "STUCK", rear_at, rise * 1000, spin);
+  return out;
+}
+// A chamfered 12 cm kerb (#559), as Valo City's: the 5 cm bevel is steeper
+// than 45 degrees, and a lowered coupe's lips (12 cm) reach it before the
+// tyres. Before #559 the tyre and the lip took the bevel for a plane and
+// the car stopped dead against it.
+std::string curb_chamfer(const std::string& csv) {
+  kerb_chamfer = .05;
+  const bool lowered = sport_suspension;
+  sport_suspension = true;
+  std::string out = kerb_case("curb_chamfer", csv, 20, 0);
+  sport_suspension = lowered;
+  kerb_chamfer = 0;
+  return out;
+}
+std::string curb_creep(const std::string& csv) { return creep_case("curb_creep", csv, .15, .3); }
+std::string curb_creep_full(const std::string& csv) { return creep_case("curb_creep_full", csv, .15, 1); }
 
 // The steady-state tyre curves of the Lab tyre at 3500 N and 20 m/s: peak
 // lateral friction and its slip angle, what is left at 20 degrees, peak
@@ -623,6 +690,111 @@ std::string power_oversteer(const std::string& csv) {
   return out;
 }
 
+// A gamepad slalom (#565): the stick thrown full left and right every
+// PAD_HALF seconds (0.6) at PAD_KPH (90), through the host's analog
+// steering: the lock window lerped by PAD_SENS (0.5, the default option)
+// towards what 1.2 g plus 8 degrees needs, at PAD_RATE rad/s (6). Max lock
+// 0.6 rad, wheelbase 2.6 m. Reports the largest rear slip angle and the
+// heading change; a spin is a rear past 45 degrees.
+std::string pad_slalom(const std::string& csv) {
+  Run run("pad_slalom");
+  const auto env = [](const char* name, double fallback) {
+    const char* v = std::getenv(name);
+    return v ? std::atof(v) : fallback;
+  };
+  const double kph = env("PAD_KPH", 90), sens = env("PAD_SENS", .5), rate = env("PAD_RATE", 6),
+               half = env("PAD_HALF", .6), lock = .6, wheelbase = 2.6;
+  reach(run, kph);
+  hold(run, kph, 2);
+  const double t0 = run.t;
+  double rear = 0, wheel = 0, peak_wheel = 0;
+  bool spun = false;
+  while (run.t < t0 + 6 * half) {
+    const double stick = std::fmod(run.t - t0, 2 * half) < half ? 1 : -1;
+    const double v = run.speed();
+    const double limit = std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .14;
+    const double window = std::lerp(lock, std::min(lock, limit), sens);
+    if (env("PAD_ASSIST", 1) > 0) {
+      // The host's pad_steering (#564): centred on the front axle's travel.
+      const auto& b = run.car.dynamics.body;
+      const Vec3 lv = b.orientation.inverse_rotate(b.velocity);
+      const Vec3 ls = b.orientation.inverse_rotate(b.omega());
+      const Vec3 front = lv + ls.cross(Vec3{0, 0, -.5 * wheelbase});
+      const double travel = -front.z > 1 ? std::clamp(-std::atan2(front.x, -front.z), -lock, lock) : 0;
+      const double centre = travel * std::clamp((v - 3) / 5, 0., 1.);
+      const double fade = std::clamp((v - 3) / 5, 0., 1.);
+      const double reach = std::lerp(std::min(lock, std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .12), env("PAD_SLIP", .13), fade);
+      const double target = std::clamp(centre + stick * std::min(lock, reach), -lock, lock);
+      const bool returning = std::abs(target - centre) < std::abs(wheel - centre);
+      const double n = v / 20;
+      const double r = returning ? 8. : std::max(2., 6. / (1 + n * n));
+      const double step = r * VehicleDynamics::timestep;
+      wheel += std::clamp(target - wheel, -step, step);
+    } else {
+      const double target = stick * window;
+      const double step = rate * VehicleDynamics::timestep;
+      wheel += std::clamp(target - wheel, -step, step);
+    }
+    peak_wheel = std::max(peak_wheel, std::abs(wheel));
+    Inputs in;
+    in.throttle = env("PAD_THROTTLE", .3);
+    in.steer = wheel;
+    run.step(in);
+    const auto& d = run.car.dynamics;
+    for (int i : {2, 3}) {
+      const Vec3 pv = d.body.point_velocity(d.state[i].patch);
+      const Vec3 fwd = d.body.orientation.rotate({0, 0, -1});
+      const Vec3 right = d.body.orientation.rotate({1, 0, 0});
+      rear = std::max(rear, std::abs(std::atan2(pv.dot(right), std::abs(pv.dot(fwd)))) * 57.29578);
+    }
+    spun = spun || rear > 45;
+  }
+  run.write_csv(csv, VehicleDynamics::frequency);
+  char out[240];
+  std::snprintf(out, sizeof out, "%.0f km/h sens %.2f rate %.1f: wheel %.1f deg, rear slip max %.1f deg%s, end %.0f km/h",
+                kph, sens, rate, peak_wheel * 57.29578, rear, spun ? " (SPUN)" : "", run.speed() * kKph);
+  return out;
+}
+
+// Steady-state balance (#564): a constant 2-degree wheel angle while the
+// speed creeps up from 40 km/h at 0.25 km/h per second, so the lateral
+// acceleration rises through the tyres' range. Prints, at each 0.1 g, the
+// mean front and rear slip angles: rear above front is oversteer.
+std::string balance(const std::string& csv) {
+  Run run("balance");
+  reach(run, 40);
+  double next = .1, kph = 40;
+  std::string out;
+  while (run.t < 400 && next < 1.3) {
+    kph += .25 * VehicleDynamics::timestep;
+    SpeedHold control{kph / kKph};
+    run.step(control(run.speed(), std::getenv("BAL_STEER") ? std::atof(std::getenv("BAL_STEER")) : .035));
+    const auto& d = run.car.dynamics;
+    const Vec3 fwd = d.body.orientation.rotate({0, 0, -1});
+    const Vec3 right = d.body.orientation.rotate({1, 0, 0});
+    double slip[4];
+    for (int i = 0; i < 4; ++i) {
+      const Vec3 pv = d.body.point_velocity(d.state[i].patch);
+      const Vec3 f = d.body.orientation.rotate(Vec3{0, 0, -1});
+      double heading = 0;
+      if (i < 2) heading = d.drive.wheels[i].steer;
+      slip[i] = (std::atan2(pv.dot(right), pv.dot(fwd)) + heading) * 57.29578;
+      (void)f;
+    }
+    const double lat = std::abs(run.samples.back().lateral_g);
+    if (lat >= next) {
+      char line[160];
+      std::snprintf(line, sizeof line, "%s%.1fg %.0fkm/h F %.1f/%.1f R %.1f/%.1f", out.empty() ? "" : " | ", next,
+                    run.speed() * kKph, slip[0], slip[1], slip[2], slip[3]);
+      out += line;
+      next += .1;
+    }
+    if (std::abs(slip[2]) > 30) { out += " | SPUN"; break; }
+  }
+  run.write_csv(csv, VehicleDynamics::frequency);
+  return out;
+}
+
 std::string burnout(const std::string& csv) {
   Run run("burnout");
   double spin = 0, moved = 0;
@@ -639,6 +811,36 @@ std::string burnout(const std::string& csv) {
   char out[200];
   std::snprintf(out, sizeof out, "rear wheel speed max %.2f m/s, car moved %.3f m, rear tread %.0f C",
                 spin, moved, run.car.dynamics.state[2].tyre_temperature.surface);
+  return out;
+}
+
+// Five minutes of hooning on a lawn (#559): six seconds of full throttle
+// weaving, three of hard braking, repeated. Reports the hottest carcass, each
+// tyre's sliding work against a 150 MJ sport tyre and the deepest flat spot:
+// the three ways update_punctures blows a tyre.
+std::string grass_hoon(const std::string& csv) {
+  Run run("grass_hoon");
+  on_grass = true;
+  double carcass = 0, tread = 0;
+  while (run.t < 300) {
+    const double phase = std::fmod(run.t, 9);
+    Inputs in{phase < 6 ? 1. : 0., phase < 6 ? 0. : 1., .25 * std::sin(run.t * 1.3)};
+    run.step(in);
+    for (const auto& s : run.car.dynamics.state) {
+      carcass = std::max(carcass, s.tyre_temperature.carcass);
+      tread = std::max(tread, s.tyre_temperature.surface);
+    }
+  }
+  on_grass = false;
+  run.write_csv(csv, VehicleDynamics::frequency);
+  const auto& st = run.car.dynamics.state;
+  double spot = 0;
+  for (const auto& s : st) spot = std::max(spot, s.flat_spot);
+  char out[300];
+  std::snprintf(out, sizeof out,
+                "carcass max %.0f C, tread max %.0f C, wear %.0f/%.0f/%.0f/%.0f %% of 150 MJ, flat spot %.1f mm",
+                carcass, tread, st[0].wear_work / 1.5e6, st[1].wear_work / 1.5e6,
+                st[2].wear_work / 1.5e6, st[3].wear_work / 1.5e6, spot * 1000);
   return out;
 }
 
@@ -683,10 +885,10 @@ int main(int argc, char** argv) {
   const Scenario scenarios[] = {{"launch", launch}, {"brake", brake}, {"coast", coast}, {"skidpad", skidpad},
                                 {"step_steer", step_steer}, {"burnout", burnout},
                                 {"curb", curb}, {"curb_fast", curb_fast},
-                                {"curb_angle", curb_angle}, {"curb_side", curb_side},
+                                {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze}, {"curb_chamfer", curb_chamfer}, {"curb_creep", curb_creep}, {"curb_creep_full", curb_creep_full},
                                 {"tyre_curve", tyre_curve},
                                 {"power_oversteer", power_oversteer}, {"fade", fade},
-                                {"split_mu", split_mu}, {"cruise", cruise}};
+                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}, {"pad_slalom", pad_slalom}, {"balance", balance}};
   for (const auto& s : scenarios) {
     if (only != "all" && only != s.name) continue;
     for (unsigned hz : rates) {

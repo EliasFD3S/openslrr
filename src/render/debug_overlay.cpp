@@ -785,6 +785,44 @@ void draw_vehicle(const PartPhysicsState& state) {
   ImGui::EndTable();
 }
 
+// In-game telemetry overlay (#557): the driven car's state, compact, over
+// the game. One sample per frame; the g values come from the body velocity in
+// its own frame (longitudinal: its change; lateral: its change plus yaw rate
+// times speed), smoothed over about 0.1 s.
+struct OverlayTrace {
+  static constexpr int kSize = 360;
+  float speed[kSize]{}, rpm[kSize]{}, throttle[kSize]{}, brake[kSize]{}, clutch[kSize]{};
+  int next = 0;
+  double last_long = 0, last_lat = 0, g_long = 0, g_lat = 0;
+  bool primed = false;
+  void push(const PartPhysicsState& s, float dt) {
+    speed[next] = static_cast<float>(s.speed_kph);
+    rpm[next] = static_cast<float>(s.rpm);
+    throttle[next] = static_cast<float>(s.throttle);
+    brake[next] = static_cast<float>(s.brake);
+    clutch[next] = static_cast<float>(s.clutch);
+    next = (next + 1) % kSize;
+    const double forward = -s.local_velocity[2], side = s.local_velocity[0];
+    if (primed && dt > 1e-4f) {
+      const double a_long = (forward - last_long) / dt;
+      const double a_lat = (side - last_lat) / dt + s.yaw_rate * forward;
+      const double k = std::min(1.0, dt / .1);
+      g_long += (a_long / 9.81 - g_long) * k;
+      g_lat += (a_lat / 9.81 - g_lat) * k;
+    }
+    last_long = forward;
+    last_lat = side;
+    primed = true;
+  }
+};
+
+ImVec4 heat_colour(double celsius, double cold, double hot) {
+  if (celsius < cold) return ImVec4(.45f, .65f, 1.f, 1.f);
+  if (celsius < hot) return ImVec4(.45f, 1.f, .5f, 1.f);
+  if (celsius < hot * 1.3) return ImVec4(1.f, .85f, .3f, 1.f);
+  return ImVec4(1.f, .35f, .3f, 1.f);
+}
+
 void draw_input() {
   const auto& input = host_input();
   constexpr const char* kinds[] = {"none", "keyboard", "mouse", "pad", "wheel"};
@@ -834,15 +872,127 @@ void DebugOverlay::draw_vehicle_tab(std::span<Object* const> vehicles) {
     ImGui::EndCombo();
   }
   ImGui::Checkbox("Freeze telemetry", &freeze_vehicle_);
+  ImGui::SameLine();
+  ImGui::Checkbox("In-game telemetry overlay", &telemetry_);
   if (!freeze_vehicle_)
     have_vehicle_ = selected != vehicles.end() && part_physics_state(*selected, vehicle_);
   if (have_vehicle_) draw_vehicle(vehicle_);
   else ImGui::TextUnformatted("No vehicle in this section.");
 }
 
+void DebugOverlay::draw_telemetry(uint16_t width, uint16_t height) {
+  static OverlayTrace trace;
+  static PartPhysicsState state;
+  Object* car = part_controlled_chassis();
+  if (!car || !part_physics_state(car, state) || !state.active) return;
+  trace.push(state, ImGui::GetIO().DeltaTime);
+  ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
+  if (!open_) flags |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoTitleBar;
+  ImGui::SetNextWindowPos(ImVec2(width - 330.f, 60.f), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(.55f);
+  if (!ImGui::Begin("Telemetry", &telemetry_, flags)) {
+    ImGui::End();
+    return;
+  }
+  const char* gear = state.gear < 0 ? "R" : state.gear == 0 ? "N" : nullptr;
+  if (gear) ImGui::Text("%5.1f km/h  %5.0f rpm  %s", state.speed_kph, state.rpm, gear);
+  else ImGui::Text("%5.1f km/h  %5.0f rpm  %d", state.speed_kph, state.rpm, state.gear);
+  const auto bar = [](const char* label, double value, ImVec4 colour) {
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, colour);
+    char text[32];
+    std::snprintf(text, sizeof text, "%s %3.0f%%", label, value * 100.);
+    ImGui::ProgressBar(static_cast<float>(std::clamp(value, 0., 1.)), ImVec2(96, 0), text);
+    ImGui::PopStyleColor();
+  };
+  bar("Thr", state.throttle, ImVec4(.3f, .85f, .35f, 1));
+  ImGui::SameLine();
+  bar("Brk", state.brake, ImVec4(.9f, .25f, .2f, 1));
+  ImGui::SameLine();
+  bar("Clu", state.clutch, ImVec4(.3f, .55f, 1, 1));
+  ImGui::Text("Steer %+5.1f deg | Lat %+.2f g | Long %+.2f g",
+              state.steering_angle * kDegrees, trace.g_lat, trace.g_long);
+  ImGui::Text("Boost %.2f bar", state.boost);
+  if (state.cooling_model) {
+    ImGui::SameLine();
+    ImGui::TextUnformatted("| Water");
+    ImGui::SameLine(0, 4);
+    ImGui::TextColored(heat_colour(state.coolant, 70, 100), "%.0f C", state.coolant);
+  }
+  if (state.abs_active || state.asr_active) {
+    ImGui::SameLine();
+    ImGui::TextColored(ImVec4(1, .7f, .2f, 1), "%s%s", state.abs_active ? " ABS" : "",
+                       state.asr_active ? " ASR" : "");
+  }
+  // Friction circle: the combined g, 1.5 g at the rim.
+  {
+    const float r = 34.f;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 c(at.x + r + 2, at.y + r + 2);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddCircle(c, r, IM_COL32(200, 200, 200, 120), 32);
+    draw->AddCircle(c, r * 2 / 3, IM_COL32(200, 200, 200, 60), 32);
+    draw->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), IM_COL32(200, 200, 200, 50));
+    draw->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), IM_COL32(200, 200, 200, 50));
+    const float x = static_cast<float>(std::clamp(trace.g_lat / 1.5, -1., 1.)) * r;
+    const float y = static_cast<float>(std::clamp(-trace.g_long / 1.5, -1., 1.)) * r;
+    draw->AddCircleFilled(ImVec2(c.x + x, c.y + y), 4.f, IM_COL32(255, 210, 60, 255));
+    ImGui::Dummy(ImVec2(2 * r + 4, 2 * r + 4));
+  }
+  ImGui::SameLine();
+  // One cell per wheel, laid out as on the car: load, slip ratio and angle,
+  // tread and brake temperatures.
+  if (ImGui::BeginTable("telemetry-wheels", 2, ImGuiTableFlags_BordersInnerV)) {
+    const char* names[] = {"FL", "FR", "RL", "RR"};
+    for (size_t i = 0; i < 4; ++i) {
+      if (i % 2 == 0) ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      const auto& tire = state.tires[i];
+      const double road = std::max(1.5, std::abs(tire.wheel_speed - tire.slip_speed));
+      ImGui::Text("%s %4.1f kN%s", names[i], state.force[i] / 1000.,
+                  state.contact[i] ? "" : " air");
+      ImGui::Text("SR %+.2f SA %+5.1f", tire.slip_speed / road,
+                  std::atan2(tire.lateral_speed, road) * kDegrees);
+      if (state.tyre_specified[i]) {
+        ImGui::TextColored(heat_colour(state.tyre_surface[i], 60, 100), "T %3.0f", state.tyre_surface[i]);
+        ImGui::SameLine();
+      }
+      if (state.brake_specified[i])
+        ImGui::TextColored(heat_colour(state.brake_temperature[i], 150, 500), "B %3.0f",
+                           state.brake_temperature[i]);
+      else
+        ImGui::NewLine();
+    }
+    ImGui::EndTable();
+  }
+  // Traces over the last six seconds.
+  const ImVec2 size(300, 34);
+  char label[32];
+  std::snprintf(label, sizeof label, "%.0f km/h", state.speed_kph);
+  ImGui::PlotLines("##speed", trace.speed, OverlayTrace::kSize, trace.next, label, 0, FLT_MAX, size);
+  std::snprintf(label, sizeof label, "%.0f rpm", state.rpm);
+  ImGui::PlotLines("##rpm", trace.rpm, OverlayTrace::kSize, trace.next, label, 0, FLT_MAX, size);
+  // The three pedals over each other.
+  const ImVec2 at = ImGui::GetCursorPos();
+  const std::pair<const float*, ImVec4> pedals[] = {
+      {trace.throttle, ImVec4(.3f, .85f, .35f, 1)},
+      {trace.brake, ImVec4(.9f, .25f, .2f, 1)},
+      {trace.clutch, ImVec4(.3f, .55f, 1, 1)}};
+  for (size_t i = 0; i < 3; ++i) {
+    ImGui::SetCursorPos(at);
+    ImGui::PushStyleColor(ImGuiCol_PlotLines, pedals[i].second);
+    if (i) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushID(static_cast<int>(i));
+    ImGui::PlotLines("##pedal", pedals[i].first, OverlayTrace::kSize, trace.next,
+                     i ? nullptr : "pedals", 0, 1, size);
+    ImGui::PopID();
+    ImGui::PopStyleColor(i ? 2 : 1);
+  }
+  ImGui::End();
+}
+
 void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* reflection_status,
                         std::span<Object* const> vehicles) {
-  if (!open_) return;
+  if (!open_ && !telemetry_) return;
   if(!perf::enabled())perf::enable("");
   if (!initialized_) {
     imguiCreate();
@@ -865,6 +1015,11 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
     point = {-1, -1};
   imguiBeginFrame(point.x, point.y, mouse_buttons_, 0, width, height, -1, kDebugView);
   bgfx::setViewName(kDebugView, "OpenSLRR debug overlay");
+  if (telemetry_) draw_telemetry(width, height);
+  if (!open_) {
+    imguiEndFrame();
+    return;
+  }
   ImGui::SetNextWindowSize(ImVec2(std::min(640.f, width * .9f),
                                  std::min(380.f, height * .7f)), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowPos(ImVec2(20, 100), ImGuiCond_FirstUseEver);

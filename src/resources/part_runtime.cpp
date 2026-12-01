@@ -1,6 +1,7 @@
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/gc_roots.hpp"
+#include "slrr/camera_director.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/pedestrian_lines.hpp"
 #include "slrr/dyno_model.hpp"
@@ -41,12 +42,14 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numbers>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <random>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -71,9 +74,17 @@ struct WheelPhys {
   float friction = 1.49f, frictn_x = 1, sliction = 1.4f, stiffness = 15.2f;
   float roll_res = 0.001f, bearing = 20, max_load = 8000, load_smooth = .4f;
   float relaxation = .3f;  // setRelaxation (patched Tyre), metres
+  float relaxation_longitudinal = 0;  // setLongitudinalRelaxation (#498); 0 half the lateral
   float pacejka[17] = {1.4f, 0, 1.49f,  0,   15.2f,  0,    0, 0, -1.f,
                        0,    0, 8000.f, 1.f, 0.015f, 0.4f, 0, 0};
   float force = 0, damp_bound = 0, damp_rebound = 0;
+  // setDampingCurve (patched WheelRef, #502): knee shaft speeds (m/s) and
+  // the slope past them as a fraction of setDamping's; no curve when not set.
+  bool has_damping_curve = false;
+  float damp_knee_bound = 0, damp_high_bound = 1, damp_knee_rebound = 0, damp_high_rebound = 1;
+  // setBumpStop (patched WheelRef, #502): the stop's length (m) and its
+  // rate as it touches (N/mm); 0 none.
+  float bump_stop_length = 0, bump_stop_rate = 0;
   float rest = 0, min_len = 0, max_len = 0;
   float ic[6]{};
   // Raw setInstantCenter arguments: offsets from the wheel centre. 10000 is
@@ -89,6 +100,46 @@ struct WheelPhys {
   // setAnti (patched suspensions, #469): the share of the axle's load
   // transfer the arms carry, braking and driving; -1 when not set.
   float anti_brake = -1, anti_drive = -1;
+  // setMotionRatio (patched WheelRef, #512): the wheel's travel per unit of
+  // spring and damper travel, inverted; -1 when not set.
+  float motion_ratio = -1;
+  // setDifferential / setCenterDifferential (patched WheelRef, #506): the
+  // axle's and the centre's differential; type -1 when not set (the host
+  // then uses the stock diff_lock).
+  struct Diff {
+    int type = -1;
+    float preload = 0, power = 0, coast = 0, viscous = 0;
+  };
+  Diff diff, center_diff;
+  // setCamberGain (patched suspensions, #481): degrees per 25 mm of bump at
+  // the static height and its change per 25 mm.
+  bool has_camber_gain = false;
+  float camber_gain = 0, camber_progression = 0;
+  // setBumpSteer (patched suspensions, #484): degrees of toe-in per 25 mm
+  // of bump at the static height and its change per 25 mm.
+  bool has_bump_steer = false;
+  float bump_steer = 0, bump_steer_progression = 0;
+  // setComplianceSteer (patched suspensions, #484): degrees of toe-in per
+  // kN of inboard cornering force and per kN of braking force.
+  bool has_compliance = false;
+  float compliance_lateral = 0, compliance_braking = 0;
+  // setBushingCompliance (patched suspensions, #484): the hub's give in mm
+  // per kN of cornering and of longitudinal force.
+  bool has_bushing = false;
+  float bushing_lateral = 0, bushing_longitudinal = 0;
+  // setLiveAxle (patched suspensions, #490): degrees of axle steer per
+  // degree of axle roll; NaN when not set.
+  float roll_steer = std::numeric_limits<float>::quiet_NaN();
+  // setRollCenterHeight (patched suspensions, #490): metres above the
+  // ground; -1 when not set.
+  float roll_center_height = -1;
+  // setUnsprungMass, setAxleMass and setAxleWrap (patched suspensions,
+  // #494): kg; kg; kN per mm and damping ratio. -1 when not set.
+  float unsprung_mass = -1, axle_mass = -1, axle_wrap_rate = -1, axle_wrap_damping = -1;
+  // setRollCenterMigration and setPanhardRod (patched suspensions, #496):
+  // m per m of bump (NaN not set); the rod's length (m, 0 none) and side.
+  float roll_center_migration = std::numeric_limits<float>::quiet_NaN();
+  float panhard_length = 0, panhard_side = 0;
   int opp = -1;
   float arm[7]{}, hub[10]{};
   bool authored_position = false;
@@ -98,6 +149,13 @@ struct SfxItem {
   std::string path;
   int32_t voice = 0;
   float pitch = 1, pmin = 0, pmax = 0, vmin = 0, vmax = 0;
+  // SfxTable.addItemLoad (#532): the throttle window it is heard in and its
+  // variant (0 any engine, 1 stock only, 2 prepped only).
+  float load_min = 0, load_max = 1;
+  int variant = 0;
+  bool same_layer(const SfxItem &o) const {
+    return load_min == o.load_min && load_max == o.load_max && variant == o.variant;
+  }
 };
 struct Record {
   bool external_motion = false;
@@ -134,6 +192,34 @@ struct Record {
   physics::Vec3 cockpit_offset;
   bool horn_down = false;
   int horn_slot = 0;
+  // Ignition and starter (#504). The player's car starts with the ignition
+  // off. `engine_auto` (driverless cars, the benchmark, the `engine`
+  // command's auto mode) keeps the ignition on and cranks on the
+  // accelerator. `starter_command` is the time left of a crank asked by the
+  // `engine` command.
+  bool ignition = false, ignition_down = false, engine_auto = false;
+  double starter_command = 0;
+  int starter_voice = 0, starter_sfx = 0;
+  // The gearbox (#526): the stock box's type (stock_gearbox), the box's
+  // straight-cut gears (their whine), the whine loop and the grinds already
+  // heard.
+  const struct StockGearbox *stock_box = nullptr;
+  bool straight_cut = false;
+  // The `gearbox` command's box, replacing the part's while set.
+  std::optional<physics::Gearbox> box_override;
+  bool box_override_straight = false;
+  int whine_voice = 0, whine_dec_voice = 0;
+  // backfires_heard: the ignition cuts already banged (#528).
+  unsigned grinds_heard = 0, backfires_heard = 0;
+  // The corners' parked spring lengths at the scripts' rates (#512,
+  // apply_wheel_rates); 0 until the car is parked.
+  std::array<float, 4> rate_parked{};
+  // The stock transmission's and centre extension's differentials (#506,
+  // stock_diff), found by dynamics_wheels; null for other parts.
+  const struct StockDiff *stock_axle_diff = nullptr, *stock_center_diff = nullptr;
+  // The stock clutch's grip (#508): Clutch.maxF / 500 times the flywheel's
+  // surface_roughness, found by dynamics_wheels; 1 without them.
+  float clutch_grip = 1;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -208,6 +294,26 @@ struct Record {
   std::array<uint16_t, 4> tyre_cloud{0xffff, 0xffff, 0xffff, 0xffff};
   // Sparks from a rim on the road or a hit, and water spray (#454).
   ParticleSystem sparks{}, splash{};
+  // Exhaust backfires (#528): how prone the engine is (1 stock, up to 5
+  // tuned; configure_drive), the exhaust's heat (0..1), the time since the
+  // throttle was last open, whether this lift was judged, pops still to fire
+  // (delay s, strength), their flames and the flash of light they cast (s
+  // left, its length, strength, script world position).
+  float backfire_tune = 1, exhaust_heat = 0, backfire_open_age = 9;
+  bool lift_seen = false;
+  std::vector<std::pair<float, float>> pending_pops;
+  // The jets of fire burning at the outlets (part_flame_jets): each follows
+  // its outlet (part and child pose), with its full length (m), half-width,
+  // age and life (s; a negative age waits), seed and the pop's strength.
+  struct FlameJet {
+    Object *part = nullptr;
+    PartMatrix pose{};
+    float length = 0, width = 0, age = 0, life = 0, seed = 0, strength = 0;
+  };
+  std::vector<FlameJet> flame_jets;
+  ParticleSystem flames{};
+  float flame_light = 0, flame_light_duration = 0, flame_light_strength = 0;
+  std::array<float, 3> flame_light_position{};
   std::chrono::steady_clock::time_point last_impact_sound{};
   // MWM keeps a native aggregate, initially empty; `reload` fills it.
   // Canister.actual is script save data, not the engine's consumption owner.
@@ -269,6 +375,9 @@ struct Record {
   // start releases the body. Until then a chassis only settles onto a floor.
   // The catalog preview has none, so integrating gravity walks it out of frame.
   bool physics_released = false;
+  // Game clock (game_seconds) of the last coolant catch-up (#553); -1 before
+  // the first one.
+  double coolant_clock = -1;
   unsigned physics_quiet_ticks = 0;
   std::array<PartMatrix, 4> travel_frame{}, steered_frame{}, rolling_frame{};
   std::array<bool, 4> geometry_solved{};
@@ -285,7 +394,16 @@ struct Record {
   physics::Vec3 render_from_position;
   physics::Quaternion render_from_orientation;
   PartMatrix render_parent{};
-  std::array<Object *, 3> sfx{};
+  // SfxTables (#532): 0 the engine under load, 1 off load (when it has
+  // items; the stock blocks leave it empty), 2 the exhaust; 3 the backfire
+  // pops and 4 the ignition cut's bang, both overriding the defaults.
+  std::array<Object *, 5> sfx{};
+  // The smoothed throttle the engine loops' load windows follow (#532).
+  float sound_load = 0;
+  // Turbo sounds (#547): the turbo's peak static boost (bar), the blow-off's
+  // level after a lift (the share of that boost dumped) and the last frame's
+  // boost share.
+  float boost_peak = 0, blowoff_level = 0, boost_share = 0;
   // Host engine loop of a native (script-less) car: one voice per diesel
   // sample, cross-faded by a speed-modelled RPM. See update_traffic_engine_audio.
   std::array<int32_t, 3> traffic_voice{};
@@ -294,6 +412,8 @@ struct Record {
   uint32_t traffic_audio_epoch = 0;
 };
 std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
+// SfxTable.setReverb / setEcho (#532), by table.
+std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
 // Pedal travel above which brake lamps light (#279).
 constexpr float kBrakeLampMin = .05f;
@@ -525,12 +645,13 @@ PartMatrix world_matrix(Object *obj) {
     w = part_matrix_multiply(w, *it);
   return w;
 }
+bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &matrix);
 bool slot_world(Object *parent, const PartSlot &slot, float out[3]) {
   auto *p = record(parent);
   if (!p)
     return false;
   PartMatrix local;
-  if (!part_slot_matrix(*p->config, slot, local))
+  if (!mount_matrix(*p->config, slot, local))
     return false;
   const PartMatrix world = part_matrix_multiply(world_matrix(parent), local);
   out[0] = world[12];
@@ -987,6 +1108,12 @@ Object *add_part(Jvm &jvm, Object *parent, uint32_t resource,
 void release_side(Record &rec) {
   host_sfx_stop(rec.nitro_voice);
   rec.nitro_voice = 0;
+  host_sfx_stop(rec.starter_voice);
+  rec.starter_voice = 0;
+  host_sfx_stop(rec.whine_voice);
+  rec.whine_voice = 0;
+  host_sfx_stop(rec.whine_dec_voice);
+  rec.whine_dec_voice = 0;
   for (auto &voice : rec.traffic_voice) {
     host_sfx_stop(voice);
     voice = 0;
@@ -1001,6 +1128,7 @@ void release_side(Record &rec) {
     if (table == sfx_items.end()) continue;
     for (auto &item : table->second) host_sfx_stop(item.voice);
     sfx_items.erase(table);
+    sfx_effects.erase(tab);
   }
 }
 float comp(Object *o, const char *name) {
@@ -1154,7 +1282,7 @@ bool linked_frame(Object *part, int base, PartMatrix &out,
       continue;
     }
     PartMatrix frame;
-    if (!part_slot_matrix(*rec->config, posed_slot(*rec, *slot), frame))
+    if (!mount_matrix(*rec->config, posed_slot(*rec, *slot), frame))
       return false;
     const int type = slot->type;
     if (rec->dynamic_frames && corner_gear(type)) {
@@ -1348,7 +1476,9 @@ double chassis_steering_angle(const Record& rec) {
 // steer between host ticks without reading the record (#203).
 struct SteeringGeometry {
   float max_steer = 0, ackermann = 0, ackermann_length = 0, help = 0;
-  float speed_sensitivity = .5f;  // analog lock narrowing with speed, 0-1
+  float speed_sensitivity = .5f;  // wheel lock narrowing with speed, 0-1
+  float pad_countersteer = 1.f;   // gamepad: share of the travel followed, 0-1 (#564)
+  float pad_range = .122f;        // gamepad: front slip angle at full stick (rad)
   std::array<double, 4> factor{}, center_x{};
 };
 SteeringGeometry steering_geometry(const Record& rec) {
@@ -1358,6 +1488,8 @@ SteeringGeometry steering_geometry(const Record& rec) {
   out.ackermann_length = rec.config->ackermann_length;
   out.help = rec.steering_help;
   out.speed_sensitivity = std::clamp(host_input_tuning().steer_speed_sensitivity, 0, 100) / 100.f;
+  out.pad_countersteer = std::clamp(host_input_tuning().pad_countersteer, 0, 100) / 100.f;
+  out.pad_range = std::clamp(host_input_tuning().pad_range, 4, 12) * .0174533f;
   for (size_t corner = 0; corner < 4; ++corner) {
     const auto& wheel = rec.wheels[corner];
     out.factor[corner] = wheel.steer_set ? wheel.steer
@@ -1429,7 +1561,7 @@ void place_child(Object *parent, int slot_id, bool refresh_links = true) {
   if (!mount || !mate)
     return;
   PartMatrix parent_frame, child_frame;
-  if (!part_slot_matrix(*p->config, posed_slot(*p, *mount), parent_frame) ||
+  if (!mount_matrix(*p->config, posed_slot(*p, *mount), parent_frame) ||
       !part_slot_matrix(*c->config, posed_slot(*c, *mate), child_frame))
     return;
   auto transform = part_matrix_multiply(parent_frame,
@@ -1585,6 +1717,43 @@ physics::MassProperties body_mass_properties(const PartBody &body) {
     shape = physics::point_mass(body.mass, {});
   return physics::transformed(shape, part_pose_matrix(body.pose));
 }
+// A slot as a parent mounts a child on it (#555). After loading a part the
+// executable re-expresses its slots against its main body (0x0046E400) and
+// places children with them (0x00472E80). Measured in the original game with
+// pose dumps on the MC's grill frame B at body pitches 0, -0.262 and -0.524
+// (resources/notes.md): its children turn by twice the main body's rotation,
+// in the body's sense, about the main body's centre (its position plus its
+// shape's centre, the body's own rotation left out), within about 1.5 cm.
+// Only that frame has a tilted main body and children in the game.
+bool mount_matrix(const PartConfig &config, const PartSlot &slot, PartMatrix &matrix) {
+  if (!part_slot_matrix(config, slot, matrix))
+    return false;
+  if (config.main_body < 0 || static_cast<size_t>(config.main_body) >= config.bodies.size())
+    return true;
+  const PartBody &body = config.bodies[static_cast<size_t>(config.main_body)];
+  const auto &r = body.pose.rotation;
+  if (r[0] == 0.f && r[1] == 0.f && r[2] == 0.f)
+    return true;
+  if (!config.mount_turn_ready) {
+    PartPose spin;
+    spin.rotation = r;
+    PartBody upright = body;
+    upright.pose.rotation = {};
+    const physics::Vec3 centre = body_mass_properties(upright).center;
+    PartPose to;
+    to.position = {static_cast<float>(centre.x), static_cast<float>(centre.y),
+                   static_cast<float>(centre.z)};
+    PartPose back;
+    back.position = {-to.position[0], -to.position[1], -to.position[2]};
+    const PartMatrix turn = part_pose_matrix(spin);
+    config.mount_turn = part_matrix_multiply(
+        part_pose_matrix(to),
+        part_matrix_multiply(part_matrix_multiply(turn, turn), part_pose_matrix(back)));
+    config.mount_turn_ready = true;
+  }
+  matrix = part_matrix_multiply(config.mount_turn, matrix);
+  return true;
+}
 // A part's own mass distribution in its frame, from its bodies only. Cached
 // per configuration; the entry keeps the configuration alive so its address
 // cannot be reused by another one.
@@ -1739,7 +1908,18 @@ void update_punctures(Record &rec, double dt) {
     rec.flat_distance[i] = 0;
     const bool blowout = p->state.wear <= 0 || s.tyre_temperature.carcass > 160 ||
                          s.flat_spot >= physics::kFlatSpotCords;
-    if (!blowout && !struck) continue;
+    // A rim strike pinches the tyre only sometimes (#559): no chance below
+    // 4.5 m/s of closing (a 15 cm kerb at about 20 km/h), certain from 9 m/s
+    // (about 40 km/h); before, every strike above 2.5 m/s punctured it.
+    bool pinched = false;
+    if (struck) {
+      const double chance = std::clamp((s.rim_strike_speed - 4.5) / 4.5, 0.0, 1.0);
+      static std::minstd_rand pinch_dice(5559);
+      pinched = std::uniform_real_distribution<double>(0, 1)(pinch_dice) < chance;
+      std::fprintf(stderr, "[tyre] corner %zu rim strike at %.1f m/s, pinch chance %.0f%%%s\n", i,
+                   s.rim_strike_speed, chance * 100, pinched ? ": pinched" : "");
+    }
+    if (!blowout && !pinched) continue;
     p->state.tear = .05f;
     rec.puncture[i] = blowout ? 2 : 1;
     std::fprintf(stderr, "[tyre] corner %zu %s\n", i,
@@ -1825,6 +2005,10 @@ void refresh_chassis(Object *chassis) {
   for (auto& wheel : rec->wheels) {
     wheel.force = wheel.rest = wheel.min_len = wheel.max_len = 0.f;
     wheel.damp_bound = wheel.damp_rebound = 0.f;
+    wheel.has_damping_curve = false;
+    wheel.bump_stop_length = wheel.bump_stop_rate = 0.f;
+    wheel.diff = wheel.center_diff = {};
+    wheel.motion_ratio = -1;
   }
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
@@ -1887,9 +2071,56 @@ bool part_tear_off(Object *part) {
   return !rec->state.parent;
 }
 
+namespace {
+bool outlet_pose(Object *part, const PartMatrix &l, const physics::Vec3 &centre,
+                 physics::Vec3 &p, physics::Vec3 &d);
+}  // namespace
+std::string part_flame_texture() {
+  const uint16_t cloud = index ? surface_backfire_cloud(*index) : uint16_t(0xffff);
+  return cloud != 0xffff ? particle_clouds()[cloud].texture : std::string{};
+}
+std::vector<FlameJetView> part_flame_jets() {
+  std::vector<FlameJetView> out;
+  for (auto &[key, rec] : records)
+    for (const auto &jet : rec.flame_jets) {
+      if (jet.age < 0 || !(jet.life > 0)) continue;
+      physics::Vec3 p, d;
+      if (!outlet_pose(jet.part, jet.pose, rec.dynamics.body.position, p, d)) continue;
+      const float t = std::clamp(jet.age / jet.life, 0.f, 1.f);
+      // It shoots out in the first quarter of its life, then shortens by a
+      // third as it goes out.
+      const float grow = std::clamp(t / .25f, 0.f, 1.f);
+      const float shrink = 1.f - .35f * std::clamp((t - .5f) / .5f, 0.f, 1.f);
+      FlameJetView view;
+      view.root = {float(p.x), float(p.y), float(p.z)};
+      view.direction = {float(d.x), float(d.y), float(d.z)};
+      view.length = jet.length * (.3f + .7f * grow * (2.f - grow)) * shrink;
+      view.width = jet.width;
+      view.age = t;
+      view.seed = jet.seed;
+      view.strength = jet.strength;
+      out.push_back(view);
+    }
+  return out;
+}
+
 std::vector<CarLight> part_car_lights(bool lit_only) {
   std::vector<CarLight> out;
   for (auto &[part, rec] : records) {
+    // A backfire's flash (#528): one omnidirectional light per car at its
+    // outlets, fading over the flame's life.
+    if (rec.flame_light > 0 && rec.flame_light_duration > 0) {
+      CarLight light;
+      light.part = light.car = part;
+      light.kind = CarLightKind::Flame;
+      light.position = {rec.flame_light_position[0], rec.flame_light_position[1],
+                        -rec.flame_light_position[2]};
+      light.direction = {0, 0, 0};
+      light.diffuse = {1.f, .55f, .2f};
+      light.power = std::clamp(rec.flame_light_strength, 0.f, 1.25f) *
+                    std::clamp(rec.flame_light / rec.flame_light_duration, 0.f, 1.f);
+      out.push_back(light);
+    }
     if (rec.lamps.empty())
       continue;
     Object *chassis = car(part);
@@ -2023,6 +2254,8 @@ Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
   rec.native_vehicle = script.empty() && cfg->native_kind == "car";
   if (cfg->native_kind == "car")
     rec.nitro_sfx = RpkIndex::make_full_id(resources.open_lib("sound.rpk"), 0x25);
+  if (cfg->native_kind == "car")
+    rec.starter_sfx = RpkIndex::make_full_id(resources.open_lib("sound.rpk"), 0x0A);
   // PE copies the cfg `texture` line onto the part at create. Catalog
   // shows that id on the color chip: cars:0x0025 is default_white.
   rec.state.texture = cfg->texture;
@@ -2090,7 +2323,7 @@ bool part_install(Object *child, Object *root, int own, int target,
   }
   auto *p = record(selected.parent);
   PartMatrix parent_frame, child_frame;
-  if (!part_slot_matrix(*p->config, *selected.mount, parent_frame) ||
+  if (!mount_matrix(*p->config, *selected.mount, parent_frame) ||
       !part_slot_matrix(*c->config, *selected.mate, child_frame)) {
     std::fprintf(
         stderr,
@@ -2179,6 +2412,11 @@ static void apply_driving_options(Record& rec) {
   rec.driving_options_revision = host_driving_options_revision();
 }
 
+namespace {
+void play_ignition_key();
+} // namespace
+
+namespace { void settle_coolant(Record &rec); }
 bool part_command(Object *part, const std::string &command) {
   if (Object* body = as_part(part)) part = body;
   else part = canonical(part);
@@ -2229,6 +2467,7 @@ bool part_command(Object *part, const std::string &command) {
       // A map with a ground shell is driveable. The garage engine test
       // attaches the same controller to a car on the lift.
       if (car && parent && static_cast<Object*>(parent->key)->fields.contains("_ground_shell")) {
+        settle_coolant(*car);  // the time it stood parked, before it drives
         car->physics_suspended = false;
         car->physics_released = true;
       }
@@ -2291,6 +2530,56 @@ bool part_command(Object *part, const std::string &command) {
     int mode;
     if (!rec || !(input >> mode)) return false;
     rec->transmission = mode;
+    return true;
+  }
+  if (verb == "engine") {
+    // Engine state (#504): "off", "ignition", "starter", "start" (ignition
+    // + starter) or "auto" (ignition on, cranks on the accelerator, as the
+    // driverless cars), or the numbers 0-4 in that order. Every mode but
+    // auto gives the car back to the IGNITION and STARTER controls.
+    auto* rec = record(as_part(part));
+    std::string mode;
+    if (!rec || !(input >> mode)) return false;
+    static constexpr const char* modes[] = {"off", "ignition", "starter", "start", "auto"};
+    int index = -1;
+    for (int i = 0; i < 5; ++i)
+      if (mode == modes[i] || mode == std::to_string(i)) index = i;
+    if (index < 0) return false;
+    rec->engine_auto = index == 4;
+    if (index != 2 && rec->ignition != (index != 0)) {
+      rec->ignition = index != 0;
+      if (index != 4) play_ignition_key();
+    }
+    // A crank lasts until the engine fires, at most 3 s.
+    rec->starter_command = index == 2 || index == 3 ? 3.0 : 0.0;
+    return true;
+  }
+  if (verb == "gearbox") {
+    // Gearbox (#526): "synchro", "dog" or "sequential", then any of "cut"
+    // (ignition cut), "blip" (auto-blip) and "straight" (straight-cut
+    // whine); "part" gives the car back its part's box.
+    auto* rec = record(as_part(part));
+    std::string type;
+    if (!rec || !(input >> type)) return false;
+    if (type == "part") {
+      rec->box_override.reset();
+      return true;
+    }
+    using T = physics::Gearbox::Type;
+    physics::Gearbox box;
+    if (type == "synchro") box.type = T::Synchro;
+    else if (type == "dog") box.type = T::Dog;
+    else if (type == "sequential") box.type = T::Sequential;
+    else return false;
+    bool straight = false;
+    for (std::string flag; input >> flag;) {
+      if (flag == "cut") box.ignition_cut = true;
+      else if (flag == "blip") box.auto_blip = true;
+      else if (flag == "straight") straight = true;
+      else return false;
+    }
+    rec->box_override = box;
+    rec->box_override_straight = straight;
     return true;
   }
   if (verb == "damage_multiplier") {
@@ -2691,6 +2980,7 @@ double wind_clock = 0;
 void rebuild_aerodynamics(Object* chassis, Record& rec) {
   auto& aero = rec.dynamics.aero;
   aero.wings.clear();
+  aero.panels.clear();
   aero.body = !rec.native_vehicle;
   if (rec.native_vehicle) return;
   const auto to_chassis = part_matrix_inverse_rigid(world_matrix(chassis));
@@ -2699,7 +2989,11 @@ void rebuild_aerodynamics(Object* chassis, Record& rec) {
     if (!part || !part->config || part->config->wings.empty()) continue;
     const auto m = part_matrix_multiply(to_chassis, world_matrix(item.object));
     for (const auto& line : part->config->wings) {
-      if (!part_wing_is_airfoil(line)) continue;
+      // A body surface line (#549): the Invictus Aero calculator's panels,
+      // type 4 with exponent 0.666, each a face of the installed body.
+      const bool panel = !part_wing_is_airfoil(line) && line.type == 4 &&
+                         std::abs(line.exponent - .666f) < .002f;
+      if (!part_wing_is_airfoil(line) && !panel) continue;
       const auto& p = line.position;
       const auto& n = line.normal;
       physics::AeroWing wing;
@@ -2710,8 +3004,12 @@ void rebuild_aerodynamics(Object* chassis, Record& rec) {
                                   m[1] * n[0] + m[5] * n[1] + m[9] * n[2],
                                   m[2] * n[0] + m[6] * n[1] + m[10] * n[2]}.normalized();
       wing.area = part_wing_area(line);
-      if (wing.position.finite() && wing.normal.length() > .5 &&
-          std::isfinite(wing.area) && wing.area > 0)
+      if (!(wing.position.finite() && wing.normal.length() > .5 &&
+            std::isfinite(wing.area) && wing.area > (panel ? .005 : 0)))
+        continue;
+      if (panel)
+        aero.panels.push_back({wing.position, wing.normal, wing.area});
+      else
         aero.wings.push_back(wing);
     }
   }
@@ -2838,7 +3136,7 @@ double corner_hardware_reach(Record &rec, size_t corner) {
       if (own.id == hub->state.own_slot)
         mate = &own;
     PartMatrix mount_frame, mate_frame;
-    if (!mate || !part_slot_matrix(*rec.config, posed_slot(rec, slot), mount_frame) ||
+    if (!mate || !mount_matrix(*rec.config, posed_slot(rec, slot), mount_frame) ||
         !part_slot_matrix(*hub->config, posed_slot(*hub, *mate), mate_frame))
       continue;
     // The same rest transform place_child applies before the hub motion.
@@ -2870,7 +3168,131 @@ double corner_hardware_reach(Record &rec, size_t corner) {
   }
   return reach;
 }
+// Stock differentials (#506, #513). A stock road car understeers: every
+// stock box with a fixed lock rate (no tuning slider) has open axle
+// differentials, as most of the real road cars had. The race and sport
+// boxes whose "Limited slip differential lock rate" slider moves have a
+// 1.5-way clutch pack on their driven axles, its power locking the slider's
+// value (diff_lock) and its coast half of it (`slider`). The AWD boxes'
+// centre extensions keep a viscous centre. Values are typical figures, not
+// data from the game.
+struct StockAxleDiff {
+  physics::Differential::Type type = physics::Differential::Type::Open;
+  double preload = 0, power = 0, coast = 0, viscous = 0;
+  bool slider = false;
+  // A race box's slider spans race locking (#519): power = base + (1 -
+  // base) x slider.
+  double base = 0;
+};
+struct StockDiff {
+  const char *transmission;
+  StockAxleDiff front, rear, center;
+  bool has_center = false;
+};
+const StockDiff *stock_diff(const std::string &class_name) {
+  using T = physics::Differential::Type;
+  constexpr StockAxleDiff open{};
+  // A 1.5-way clutch pack on the slider, with its preload (Nm).
+  constexpr auto slider = [](double preload) {
+    return StockAxleDiff{T::ClutchPack, preload, 0, .5, 0, true};
+  };
+  // The race boxes' (#519, Mark: the GT III, a full-grip GT car, spun its
+  // wheels): their slider's default is its minimum (the RaceMan6's 0.10),
+  // which left the pack nearly open; it now spans 0.35 to 1 under power.
+  constexpr auto race = [](double preload) {
+    return StockAxleDiff{T::ClutchPack, preload, 0, .5, 0, true, .35};
+  };
+  static const StockDiff table[] = {
+      // Street boxes: open.
+      {"Baiern_Tourist_transmission", open, open},
+      {"Baiern_Devils_Tourist6_transmission", open, open},
+      {"Emer_StreetGT_transmission", open, open},
+      {"Duhen_D15V_transmission", open, open},
+      {"Duhen_D20CV_transmission", open, open},
+      {"Duhen_D22V_transmission", open, open},
+      {"Einvagen_110_GT_transmission", open, open},
+      {"Einvagen_110_GTK_transmission", open, open},
+      {"Shimutshibu_RC_T5600R1_transmission", open, open},
+      {"MC_GT_transmission", open, open},
+      {"MC_GTLE_transmission", open, open},
+      {"SuperDuty_500_transmission", open, open},
+      {"SuperDuty_Extra_750_transmission", open, open},
+      // Race and sport boxes: the slider's clutch pack.
+      {"Baiern_Devils_RaceMan6_transmission", open, race(80)},
+      {"Emer_MotorSport_GT2_transmission", open, race(100)},
+      {"Einvagen_PerPro_GTA_transmission", slider(30), open},
+      {"MC_Prime_SuperDuty_transmission", open, slider(60)},
+      {"Faktun_Group_Tran6_transmission", open, slider(40)},
+      // Centre extensions of the AWD boxes: a viscous centre; the rear they
+      // drive keeps the main box's unit (a slider box's on the slider).
+      {"Duhen_D20CV_transmission_RWD_extension", open, open, {T::Viscous, 0, 0, 0, 30}, true},
+      {"Einvagen_PerPro_GTA_transmission_RWD_extension", open, open, {T::Viscous, 0, 0, 0, 25},
+       true},
+      {"Faktun_Group_Tran6_transmission_RWD_extension", open, slider(40),
+       {T::Viscous, 0, 0, 0, 35}, true},
+      {"Shimutshibu_RC_X8550SR5_transmission_RWD_extension", open, open,
+       {T::Viscous, 0, 0, 0, 30}, true},
+  };
+  const auto dot = class_name.rfind('.');
+  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  for (const auto &entry : table)
+    if (name == entry.transmission) return &entry;
+  return nullptr;
+}
+
+// Stock gearboxes (#526). Every stock box is a synchromesh box but the race
+// ones: the RaceMan6's straight-cut gears (its description) make a dog H
+// box, the Emer GT2 a sequential with ignition cut and auto-blip (a GT
+// car's), the Faktun Group Tran6 (the Enula WR SuperTurizmo's) a rally
+// sequential with ignition cut. Typical figures, not data from the game.
+struct StockGearbox {
+  const char *transmission;
+  physics::Gearbox gearbox;
+  bool straight_cut = false;
+};
+const StockGearbox *stock_gearbox(const std::string &class_name) {
+  using T = physics::Gearbox::Type;
+  static const StockGearbox table[] = {
+      {"Baiern_Devils_RaceMan6_transmission", {T::Dog, 0, 0, false, false}, true},
+      {"Emer_MotorSport_GT2_transmission", {T::Sequential, 0, 0, true, true}, true},
+      {"Faktun_Group_Tran6_transmission", {T::Sequential, 0, 0, true, false}, true},
+  };
+  const auto dot = class_name.rfind('.');
+  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  for (const auto &entry : table)
+    if (name == entry.transmission) return &entry;
+  return nullptr;
+}
+
 void dynamics_wheels(Record &rec) {
+  // The stock transmission and centre extension (#506), for their
+  // differentials; parts only change while the car is parked.
+  rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+  rec.stock_box = nullptr;
+  rec.clutch_grip = 1;
+  if (runtime && rec.state.object) {
+    float clutch = 1, flywheel = 1;
+    constexpr const char *kEngineParts = "java.game.parts.enginepart.slidingenginepart."
+                                         "reciprocatingenginepart.";
+    for (const auto &installed : part_installed_tree(rec.state.object)) {
+      if (runtime->tree_instance_of(installed.object, std::string(kEngineParts) + "Clutch")) {
+        const float force = comp(installed.object, "maxF");
+        if (force > 0) clutch = force / 500;
+      } else if (runtime->tree_instance_of(installed.object,
+                                           std::string(kEngineParts) + "Flywheel")) {
+        const float roughness = comp(installed.object, "surface_roughness");
+        if (roughness > 0) flywheel = roughness;
+      }
+    }
+    rec.clutch_grip = std::clamp(clutch * flywheel, .2f, 5.f);
+  }
+  if (runtime && rec.state.object)
+    for (const auto &installed : part_installed_tree(rec.state.object)) {
+      if (const auto *spec = stock_diff(installed.object->class_name))
+        (spec->has_center ? rec.stock_center_diff : rec.stock_axle_diff) = spec;
+      if (const auto *box = stock_gearbox(installed.object->class_name))
+        rec.stock_box = box;
+    }
   for (size_t i = 0; i < 4; ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     const auto &live = rec.wheels[i];
@@ -2955,6 +3377,110 @@ void dynamics_wheels(Record &rec) {
       cfg.anti_brake = front ? .15 : .30;
       cfg.anti_drive = front ? .10 : live_axle ? .80 : .40;
     }
+    // Camber gain (#481): the curve the suspension's script sets with
+    // WheelRef.setCamberGain (the patched stock corners give their real
+    // car's); otherwise typical by suspension type: a front strut fit
+    // -0.5 deg per 25 mm, fading by 0.1 per 25 mm of bump; other front arms
+    // and the independent rear arms their geometry's gain (clamped to
+    // -1.5..-0.2), fronts growing by 0.1 per 25 mm of bump. Live axles (the
+    // #456 25 m arm) and corners without arms keep their geometry.
+    {
+      constexpr double per_25mm = std::numbers::pi / 180 / .025;
+      const bool front = i < 2;
+      cfg.camber_curve = false;
+      if (live.has_camber_gain) {
+        cfg.camber_curve = true;
+        cfg.camber_gain = live.camber_gain * per_25mm;
+        cfg.camber_progression = live.camber_progression * per_25mm / .025;
+      } else if (cfg.arm_length > 0 && cfg.arm_length < 20) {
+        const bool strut_fit = cfg.has_hub && cfg.hub[0] == 0;
+        cfg.camber_curve = true;
+        cfg.camber_gain = front && strut_fit ? -.5 * per_25mm : std::numeric_limits<double>::quiet_NaN();
+        cfg.camber_progression = (front ? strut_fit ? .1 : -.1 : 0) * per_25mm / .025;
+      }
+      // Bump steer (#484): WheelRef.setBumpSteer, or typical values: linked
+      // fronts toe out by 0.05 deg per 25 mm of bump (the track rod a little
+      // off the arm's line), independent rear arms toe in by 0.1 (laid out
+      // for understeer as the outer wheel compresses). Live axles and
+      // corners without arms keep their geometry.
+      cfg.toe_curve = false;
+      if (live.has_bump_steer) {
+        cfg.toe_curve = true;
+        cfg.bump_steer = live.bump_steer * per_25mm;
+        cfg.bump_steer_progression = live.bump_steer_progression * per_25mm / .025;
+      } else if (cfg.arm_length > 0 && cfg.arm_length < 20) {
+        cfg.toe_curve = true;
+        cfg.bump_steer = (front ? -.05 : .1) * per_25mm;
+        cfg.bump_steer_progression = 0;
+      }
+      if (!cfg.camber_curve && !cfg.toe_curve) cfg.static_length = 0;
+      // Compliance steer (#484): WheelRef.setComplianceSteer, or typical
+      // rubber bushings: linked fronts toe out by 0.10 deg per kN of
+      // cornering force and 0.03 per kN of braking (understeer, and a pull
+      // against a split), independent rear arms toe in by 0.03 and 0.05.
+      // Live axles and corners without arms stay rigid.
+      constexpr double per_kn = std::numbers::pi / 180 / 1000;
+      if (live.has_compliance) {
+        cfg.compliance_lateral = live.compliance_lateral * per_kn;
+        cfg.compliance_braking = live.compliance_braking * per_kn;
+      } else if (cfg.arm_length > 0 && cfg.arm_length < 20) {
+        cfg.compliance_lateral = (front ? -.10 : .03) * per_kn;
+        cfg.compliance_braking = (front ? -.03 : .05) * per_kn;
+      } else {
+        cfg.compliance_lateral = cfg.compliance_braking = 0;
+      }
+      // The bushings' give (#484): WheelRef.setBushingCompliance, or typical
+      // rubber: linked fronts 0.3 mm per kN sideways and 1.0 fore and aft
+      // (soft for the ride), independent rear arms 0.2 and 0.8. Live axles
+      // and corners without arms stay rigid.
+      constexpr double mm_per_kn = 1e-6;
+      if (live.has_bushing) {
+        cfg.bushing_lateral = live.bushing_lateral * mm_per_kn;
+        cfg.bushing_longitudinal = live.bushing_longitudinal * mm_per_kn;
+      } else if (cfg.arm_length > 0 && cfg.arm_length < 20) {
+        cfg.bushing_lateral = (front ? .3 : .2) * mm_per_kn;
+        cfg.bushing_longitudinal = (front ? 1.0 : .8) * mm_per_kn;
+      } else {
+        cfg.bushing_lateral = cfg.bushing_longitudinal = 0;
+      }
+      // Live axle (#490): WheelRef.setLiveAxle marks the corner as one end
+      // of a rigid beam and gives its roll steer; otherwise the #456 25 m
+      // arm corners are one, with 0.08 deg of roll understeer per degree.
+      if (std::isfinite(live.roll_steer)) {
+        cfg.live_axle = true;
+        cfg.roll_steer = live.roll_steer;
+      } else {
+        cfg.live_axle = cfg.arm_length >= 20;
+        cfg.roll_steer = cfg.live_axle ? .08 : 0;
+      }
+      // Roll centre (#490): WheelRef.setRollCenterHeight, or typical: linked
+      // fronts 7 cm, independent rear arms 10 cm, live axles 38 cm (a
+      // Panhard rod or the leaf springs' axle seats). Corners without arms:
+      // at the ground, as before.
+      if (live.roll_center_height >= 0)
+        cfg.roll_center_height = live.roll_center_height;
+      else if (cfg.live_axle)
+        cfg.roll_center_height = .38;
+      else if (cfg.arm_length > 0)
+        cfg.roll_center_height = front ? .07 : .10;
+      else
+        cfg.roll_center_height = 0;
+      // Its migration (#496): WheelRef.setRollCenterMigration, or typical: a
+      // front strut fit drops 2 m per metre of bump, other front arms 1,
+      // independent rear arms 1.5, a live axle 0.5 (a Panhard rod's centre
+      // halfway between body and axle). A Panhard rod only from
+      // WheelRef.setPanhardRod.
+      if (std::isfinite(live.roll_center_migration))
+        cfg.roll_center_migration = live.roll_center_migration;
+      else if (cfg.live_axle)
+        cfg.roll_center_migration = -.5;
+      else if (cfg.arm_length > 0)
+        cfg.roll_center_migration = front ? (cfg.has_hub && cfg.hub[0] == 0 ? -2.0 : -1.0) : -1.5;
+      else
+        cfg.roll_center_migration = 0;
+      cfg.panhard_length = cfg.live_axle ? live.panhard_length : 0;
+      cfg.panhard_side = live.panhard_side;
+    }
     // WheelRef.setWidth: the tyre width in metres (Tyre.java), stored halved.
     cfg.half_width = cfg.metal_contact ? 0. : std::clamp(double(live.width), 0., .25);
     cfg.rest = live.rest;
@@ -2964,7 +3490,85 @@ void dynamics_wheels(Record &rec) {
     cfg.spring = live.force;
     cfg.bump_damping = live.damp_bound;
     cfg.rebound_damping = live.damp_rebound;
+    // Damper curve (#502): WheelRef.setDampingCurve, or a typical digressive
+    // valving for the corner's shock absorber: a gas monotube (every stock
+    // shock) bends to 0.45 of its slope past 0.10 m/s in bump and to 0.55
+    // past 0.13 m/s in rebound; an oil twin-tube less (0.6 / 0.7 past 0.15 /
+    // 0.18 m/s), a gas-oil one more (0.4 / 0.5). Body motions stay below the
+    // knees, so the stock coefficient keeps controlling roll and pitch.
+    // Bump stop (#502): WheelRef.setBumpStop, or none.
+    cfg.bump_stop_length = live.bump_stop_length;
+    cfg.bump_stop_rate = live.bump_stop_rate * 1000.0;
+    if (live.has_damping_curve) {
+      cfg.bump_knee = live.damp_knee_bound;
+      cfg.bump_high = live.damp_high_bound;
+      cfg.rebound_knee = live.damp_knee_rebound;
+      cfg.rebound_high = live.damp_high_rebound;
+    } else {
+      int inside = 0;  // ShockAbsorber.WI_GAS
+      for (int base : {301, 311})
+        if (const auto shock = rec.children.find(base + static_cast<int>(i));
+            shock != rec.children.end() && runtime &&
+            runtime->tree_instance_of(shock->second, "java.game.parts.rgearpart.ShockAbsorber")) {
+          inside = static_cast<int>(comp(shock->second, "whats_inside"));
+          break;
+        }
+      if (inside == 1) cfg.bump_knee = .15, cfg.bump_high = .6, cfg.rebound_knee = .18, cfg.rebound_high = .7;
+      else if (inside == 2) cfg.bump_knee = .10, cfg.bump_high = .4, cfg.rebound_knee = .13, cfg.rebound_high = .5;
+      else cfg.bump_knee = .10, cfg.bump_high = .45, cfg.rebound_knee = .13, cfg.rebound_high = .55;
+    }
+    // Unsprung mass (#494): WheelRef.setUnsprungMass, or the parts on the
+    // corner: the wheels (rim and tyre) and the brake whole, the arms and
+    // upright (the suspension part) six tenths (a live axle's half all of
+    // it), the damper, spring and lower arm half. The CFG's `type` mass (10
+    // kg on every stock car) only when the corner has none of them; zero
+    // stays the massless ray.
     cfg.unsprung = fallback.mass;
+    if (cfg.unsprung > 0) {
+      double parts = 0;
+      std::vector<Object *> rims;
+      corner_wheel_parts(rec, i, rims);
+      for (Object *rim : rims) parts += subtree_mass_properties(rim).mass;
+      const int corner = static_cast<int>(i);
+      const auto part_mass = [&](int id) {
+        const auto child = rec.children.find(id + corner);
+        return child != rec.children.end() ? subtree_mass_properties(child->second).mass : 0.0;
+      };
+      parts += part_mass(111) + (cfg.live_axle ? 1.0 : .6) * (part_mass(121) + part_mass(131)) +
+               .5 * (part_mass(301) + part_mass(311) + part_mass(351));
+      if (live.unsprung_mass > 0) cfg.unsprung = live.unsprung_mass;
+      else if (parts > 1) cfg.unsprung = parts;
+    }
+    // Spin inertia (#497): the tyre an annulus from the bead (taken at 0.65
+    // of its radius) to the tread, the rim's mass near the bead, the brake
+    // rotor (six tenths of the brake, a disc of the patched spec's diameter,
+    // 28 cm without it) and 0.03 for the hub. A 205/55 R16 on a 8 kg rim:
+    // about 0.9 kg m^2. Without a rim the generic 1.6.
+    cfg.spin_inertia = 0;
+    {
+      std::vector<Object *> rims;
+      corner_wheel_parts(rec, i, rims);
+      double total = 0;
+      for (Object *rim : rims) total += subtree_mass_properties(rim).mass;
+      Object *tyre = corner_tyre(rec, i);
+      const double tyre_mass = tyre ? std::min(total, subtree_mass_properties(tyre).mass) : 0.0;
+      const double outer = cfg.radius > .1 ? cfg.radius : .3, bead = .65 * outer;
+      if (total > 1) {
+        const auto brake = rec.children.find(111 + static_cast<int>(i));
+        const double brake_mass =
+            brake != rec.children.end() ? subtree_mass_properties(brake->second).mass : 0.0;
+        const double rotor = .5 * (live.brake_diameter > .1 ? live.brake_diameter : .28);
+        cfg.spin_inertia = .95 * tyre_mass * (outer * outer + bead * bead) / 2 +
+                           .55 * (total - tyre_mass) * bead * bead +
+                           .6 * (.6 * brake_mass) * rotor * rotor + .03;
+      }
+    }
+    // A live axle's beam (#494): WheelRef.setAxleMass, or a typical 50 kg
+    // housing and differential; its wrap on the springs or links,
+    // WheelRef.setAxleWrap, or a typical 0.4 kN per mm at 15 % damping.
+    cfg.axle_mass = cfg.live_axle ? (live.axle_mass >= 0 ? live.axle_mass : 50.0) : 0.0;
+    cfg.axle_wrap_rate = cfg.live_axle ? (live.axle_wrap_rate >= 0 ? live.axle_wrap_rate : .4) * 1e6 : 0.0;
+    cfg.axle_wrap_damping = live.axle_wrap_damping >= 0 ? live.axle_wrap_damping : .15;
     if (inline_wheel) {
       // TrafficVehicle's .25m spring with .1m static sag (1.6 Hz, .65
       // damping) and 40 cm of travel let bodies bounce and pitch like
@@ -2979,6 +3583,7 @@ void dynamics_wheels(Record &rec) {
       cfg.spring = mass * 9.81 / 4 / .05;
       cfg.bump_damping = cfg.rebound_damping =
           2 * std::sqrt(cfg.spring * mass / 4) * .8;
+      cfg.bump_high = cfg.rebound_high = 1;  // TrafficVehicle's linear damper
       cfg.unsprung = 0;
     }
     cfg.arm_length = 0;
@@ -3005,6 +3610,18 @@ void dynamics_wheels(Record &rec) {
     cfg.side_instant_center = finite_center(live.ic_offset[4], live.ic_offset[5]);
     cfg.side_center_offset = {0, live.ic_offset[4], live.ic_offset[5]};
     cfg.enabled = cfg.radius > 0;
+    // SLRR_WHEEL_LOG=1 (#551): each corner's static camber and toe as the
+    // geometry fit gives them, with the strut's top mount.
+    if (std::getenv("SLRR_WHEEL_LOG") && cfg.enabled) {
+      const auto pose = physics::wheel_pose(cfg, cfg.rest);
+      const physics::Vec3 up = pose.hub_rotation.rotate({0, 1, 0});
+      const physics::Vec3 fwd = pose.hub_rotation.rotate({0, 0, -1});
+      std::fprintf(stderr,
+                   "[wheel] %zu camber %.2f toe %.2f deg ypr roll %.2f top (%.3f %.3f %.3f) hub %d\n", i,
+                   std::asin(std::clamp(up.x, -1.0, 1.0)) * 57.2958,
+                   std::atan2(fwd.x, -fwd.z) * 57.2958, live.ypr[2] * 57.2958, live.hub[7],
+                   live.hub[8], live.hub[9], cfg.has_hub ? 1 : 0);
+    }
     cfg.rigid_contact =
         cfg.enabled &&
         !(cfg.rest > 0 && cfg.maximum > cfg.minimum && cfg.spring > 0);
@@ -3060,8 +3677,11 @@ void pose_wheels(Object *chassis, Record &rec) {
     const auto base = part_pose_matrix(rec.config->wheels[i]);
     const auto inverse = part_matrix_inverse_rigid(base);
     const double steer = wheel_steering_angle(rec, i);
-    const auto frames = physics::wheel_pose(cfg, state.length, &rec.geometry_solved[i], steer);
-    const auto hub_steered = frames.hub_rotation * physics::wheel_steering(frames.steer_axis, steer);
+    // The bushings' give and compliance steer (#484) and a live axle's tilt
+    // and roll steer (#490), as the solver has them.
+    const auto frames = physics::state_pose(cfg, state, state.length, steer, &rec.geometry_solved[i]);
+    const auto hub_steered =
+        frames.hub_rotation * physics::wheel_steering(frames.steer_axis, physics::steer_total(state, steer));
     rec.travel_frame[i] = part_matrix_multiply(
         physics::corner_matrix(frames.arm_origin, rec.geometry_solved[i]
             ? frames.arm_rotation : frames.hub_rotation), inverse);
@@ -3127,6 +3747,63 @@ float parked_wheel_load(const Record& rec, size_t i, float mass, const float (&c
   return static_cast<float>(mass * (i < 2 ? front : 1 - front) * (i % 2 ? 1 - left : left));
 }
 
+// Wheel rates and travel (#512). The scripts' setForce / setDamping are the
+// spring's and damper's own rates; the wheel moves 1 / ratio as far as they
+// do, so the wheel feels them times ratio^2 (WheelRef.setMotionRatio, or a
+// typical coil-over installation ratio of 0.71, ratio^2 0.5, for every stock
+// spring: their rates gave 2.3 to 3.3 Hz of body frequency taken at the
+// wheel, where road cars run 1.2 to 1.8 Hz). The free length grows so the
+// car keeps its parked ride height. Without a scripted ratio the corner also
+// gets at least 65 mm of bump and 55 mm of droop travel from that height
+// (the stock springs gave as little as 24 mm of bump).
+constexpr float kStockMotionRatio2 = .5f;
+constexpr double kMinimumBump = .065, kMinimumDroop = .055;
+// Stock corners (#518, Mark: the suspension knocked): their dampers keep 0.7
+// of the scripted rate rather than the springs' 0.5 (the damping ratio had
+// fallen to about 0.22 on the MC GT), and, as none has a bump stop, they get
+// a typical progressive one over the last 25 mm of bump, 1.5 times the
+// wheel rate as it touches (#502's law, 3 times that fully squashed), instead
+// of reaching the rigid limit.
+constexpr double kStockDamperShare = .7, kStockBumpStopLength = .025, kStockBumpStopRate = 1.5;
+// With `com` (the assembly's, as park_chassis places the car) the parked
+// lengths are computed and kept (Record::rate_parked); without it (each
+// tick, after dynamics_wheels re-reads the scripts) the kept ones are used,
+// so the ride height cannot drift with a different centre of mass.
+void apply_wheel_rates(Record &rec, float mass, const float (*com)[3], int count) {
+  for (size_t i = 0; i < 4 && i < rec.wheels.size(); ++i) {
+    auto &cfg = rec.dynamics.wheels[i];
+    if (!cfg.enabled || !(cfg.spring > 0)) continue;
+    const float ratio = rec.wheels[i].motion_ratio;
+    const bool scripted = ratio > 0;
+    const double share = scripted ? double(ratio) * ratio : kStockMotionRatio2;
+    float parked = static_cast<float>(cfg.rest);
+    if (com) {
+      if (!part_parked_spring_length(static_cast<float>(cfg.rest), static_cast<float>(cfg.minimum),
+                                     static_cast<float>(cfg.maximum), static_cast<float>(cfg.spring),
+                                     parked_wheel_load(rec, i, mass, *com, count), parked))
+        parked = static_cast<float>(cfg.rest);
+      rec.rate_parked[i] = parked;
+    } else if (rec.rate_parked[i] > 0) {
+      parked = rec.rate_parked[i];
+    } else {
+      continue;  // not parked yet: the stock rates until it is
+    }
+    cfg.rest = parked + (cfg.rest - parked) / share;
+    cfg.spring *= share;
+    const double damper_share = scripted ? share : kStockDamperShare;
+    cfg.bump_damping *= damper_share;
+    cfg.rebound_damping *= damper_share;
+    if (!scripted) {
+      cfg.minimum = std::max(.03, std::min(cfg.minimum, parked - kMinimumBump));
+      cfg.maximum = std::max(cfg.maximum, parked + kMinimumDroop);
+      if (!(cfg.bump_stop_length > 0 && cfg.bump_stop_rate > 0)) {
+        cfg.bump_stop_length = kStockBumpStopLength;
+        cfg.bump_stop_rate = kStockBumpStopRate * cfg.spring;
+      }
+    }
+  }
+}
+
 // Scrape points the parked car would push into level ground (#467) are
 // raised to 5 mm above it: the plane through the tyre contacts at the parked
 // spring lengths (park_chassis) and the tyres' static deflection under
@@ -3190,6 +3867,7 @@ void park_chassis(Object *chassis, bool shift) {
   for (const auto &wheel : rec->dynamics.wheels)
     if (wheel.enabled)
       ++count;
+  if (mass > 0.f) apply_wheel_rates(*rec, mass, &com, count);
   if (!(mass > 0.f))
     return;
   physics::Vec3 contact;
@@ -3218,6 +3896,12 @@ void park_chassis(Object *chassis, bool shift) {
     state.seeded = true;
     state.contact = false;
     state.force = 0;
+    // Parked, no tyre force loads the bushings (#484) or winds up an axle
+    // (#494).
+    state.compliance_steer = 0;
+    state.compliance_offset = {};
+    state.wrap = state.wrap_rate = 0;
+    state.wrap_offset = state.wrap_velocity = {};
     contact += physics::wheel_pose(cfg, state.length).hub_origin -
                physics::Vec3{0, cfg.radius, 0};
     ++used;
@@ -3260,6 +3944,7 @@ bool script_pos(void *key, float *x, float *y, float *z) {
   for (const auto &wheel : rec->dynamics.wheels)
     if (wheel.enabled)
       ++count;
+  if (mass > 0.f) apply_wheel_rates(*rec, mass, &com, count);
   if (!(mass > 0.f))
     return false;
   physics::Vec3 contact;
@@ -3283,7 +3968,9 @@ bool script_pos(void *key, float *x, float *y, float *z) {
                                         parked_wheel_load(*rec, i, mass, com, count),
                                         length))
       length = static_cast<float>(cfg.rest);
-    contact += physics::wheel_pose(cfg, length).hub_origin -
+    // A running wheel's hub where its bushings hold it (#484).
+    contact += physics::wheel_pose(cfg, length).hub_origin +
+               (state.seeded ? state.compliance_offset + state.wrap_offset : physics::Vec3{}) -
                physics::Vec3{0, cfg.radius, 0};
     ++used;
   }
@@ -3342,12 +4029,72 @@ Object *part_field(Object *part, const char *name) {
 struct SteeringInput {
   float steer = 0;
   bool analog = false, handbrake = false, controls = false;
+  bool pad = false;  // a gamepad stick: the assisted path (#564)
 };
 SteeringInput steering_input(bool controls) {
   const auto &in = host_input();
   // A partly pulled lever counts: the slide correction would fight it.
-  return {in.drive_steer, in.drive_steer_analog, in.drive_handbrake > .05f, controls};
+  return {in.drive_steer, in.drive_steer_analog, in.drive_handbrake > .05f, controls,
+          in.drive_steer_kind == InputKind::Pad};
 }
+// Gamepad steering (#564), after the way pad-first driving games emulate a
+// force-feedback wheel. A stick is a few centimetres of travel: sent to the
+// wheels as is, a flick put 23 degrees on at 90 km/h within 0.1 s and the
+// rear let go (physics_lab pad slalom: 22 degrees of rear slip). Here:
+// - the centred stick lets the wheels align with the direction the front
+//   axle travels in, as the aligning torque turns a wheel the driver lets
+//   go of: in a slide they countersteer by themselves, and straight on they
+//   stay straight;
+// - the stick turns the wheels from there by up to what a 1.2 g turn needs
+//   plus 7 degrees of tyre slip, about the tyre's peak (full lock below
+//   about 25 km/h);
+// - the column follows at 8 rad/s back towards the travel direction and
+//   more slowly away from it as speed rises (6 rad/s at rest, 2.3 at
+//   90 km/h), so a flick builds the slip angle instead of snapping it on.
+// The handbrake keeps the assist: the wheels still follow the slide.
+void pad_steering(const SteeringGeometry &geometry, float steer, const physics::RigidBody &body,
+                  bool grounded, float wheelbase, float &steering_input, double dt) {
+  const float max_steer = std::max(.01f, geometry.max_steer);
+  const auto velocity = body.velocity;
+  const double speed = std::hypot(velocity.x, velocity.z);
+  const auto local_velocity = body.orientation.inverse_rotate(velocity);
+  const auto local_spin = body.orientation.inverse_rotate(body.omega());
+  const double length = wheelbase > 0 ? wheelbase : 2.6;
+  const physics::Vec3 front_axle{0, 0, -.5 * length};
+  const auto front = local_velocity + local_spin.cross(front_axle);
+  // Positive steer points towards local -X; forward is local -Z. Reversing
+  // or parked, the wheels have no travel to follow.
+  double travel = 0;
+  if (grounded && -front.z > 1)
+    travel = std::clamp(-std::atan2(front.x, -front.z), -double(max_steer), double(max_steer));
+  // Faded in from 3 to 8 m/s: at walking pace the travel direction wobbles.
+  // PAD COUNTERSTEER (option 36) scales it: at 0 the stick steers from
+  // straight ahead.
+  const double centre =
+      travel * std::clamp((speed - 3) / 5, 0., 1.) * double(geometry.pad_countersteer);
+  // The stick sets the front tyres' slip angle against that travel, as a
+  // driver's hand balances the aligning torque: full stick is about the
+  // tyre's peak (PAD STEERING RANGE, option 37, 7 degrees by default). Below
+  // 8 m/s it blends to the plain lock window (what a 1.2 g turn needs plus 7
+  // degrees, full lock below about 25 km/h).
+  constexpr double grip = 1.2 * 9.81, slip_margin = .12;
+  const double peak_slip = geometry.pad_range;
+  const double window =
+      speed > 1 ? std::min(double(max_steer), std::atan(length * grip / (speed * speed)) + slip_margin)
+                : double(max_steer);
+  const double reach = std::lerp(window, peak_slip, std::clamp((speed - 3) / 5, 0., 1.));
+  const double wheel = std::clamp(centre + steer * reach,
+                                  -double(max_steer), double(max_steer));
+  const float target = static_cast<float>(wheel / max_steer);
+  const float centre_n = static_cast<float>(centre / max_steer);
+  const bool returning = std::abs(target - centre_n) < std::abs(steering_input - centre_n);
+  const double normalized_speed = speed / 20;
+  const double rate =
+      returning ? 8. : std::max(2., 6. / (1 + normalized_speed * normalized_speed));
+  const float max_delta = static_cast<float>(rate * dt / max_steer);
+  steering_input += std::clamp(target - steering_input, -max_delta, max_delta);
+}
+
 // One host tick of the steering filter on explicit state (update_steering).
 void steering_filter(const SteeringGeometry &geometry, const SteeringInput &in,
                      const physics::RigidBody &body, bool grounded, float &steering_input,
@@ -3361,6 +4108,11 @@ void steering_filter(const SteeringGeometry &geometry, const SteeringInput &in,
   const float help = in.analog ? 0.f : geometry.help;
   float target = steer;
   const float wheelbase = geometry.ackermann > 0 ? geometry.ackermann : geometry.ackermann_length;
+  if (in.pad && in.analog) {
+    pad_steering(geometry, steer, body, grounded, wheelbase, steering_input, dt);
+    steering_correction = 0.f;
+    return;
+  }
   // An analog wheel or stick gets the same window, blended by the steering
   // speed sensitivity option (0: full lock at any speed).
   const float narrowing = in.analog ? geometry.speed_sensitivity : 1.f;
@@ -3445,6 +4197,32 @@ struct DriveRefresh {
   bool autonomous = false, controls = false;
   float ai_steer = 0;
 };
+// The OpenSLRR sounds the patch's sound.rpk adds under "vehicles", next to
+// the stock engine sounds (scripts/build_patch_rpks.py, #526).
+constexpr uint32_t kSoundWhineAcc = 0x2c, kSoundWhineDec = 0x2d, kSoundGrind = 0x2e,
+                   kSoundIgnitionKey = 0x2f, kSoundBackfire = 0x30;  // backfires 0x30-0x33
+constexpr uint32_t kSoundBackfires = 4;
+// The WAV a sound.rpk entry names (empty without the entry, as with the
+// stock sound.rpk, or without its file).
+std::string sound_rpk_wav(uint32_t local) {
+  static std::unordered_map<uint32_t, std::string> cache;
+  auto [it, fresh] = cache.try_emplace(local);
+  if (fresh && index) {
+    auto path =
+        index->payload_prop(RpkIndex::make_full_id(index->open_lib("sound.rpk"), local), "sourcefile");
+    std::replace(path.begin(), path.end(), '\\', '/');
+    const auto full = std::filesystem::path(index->game_root()) / path;
+    std::error_code error;
+    if (!path.empty() && std::filesystem::exists(full, error)) it->second = full.string();
+  }
+  return it->second;
+}
+// The ignition key turned (#504): sound.rpk's ignition_key.
+void play_ignition_key() {
+  const auto path = sound_rpk_wav(kSoundIgnitionKey);
+  if (!path.empty()) host_sfx_play_file(path);
+}
+
 DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   DriveRefresh refresh;
   // Chassis.updatevariables leaves C_drag (fully_stripped_drag less the
@@ -3465,6 +4243,11 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   auto &drive = rec.dynamics.drive;
   drive.torque = {};
   drive.nitro_torque = {};
+  drive.torque_na = {};
+  drive.boost_target = {};
+  drive.turbo_spool_rpm = 0;
+  drive.cooling_model = false;
+  drive.radiator_cooling = 0;
   drive.nitro = 0;
   rec.nitro_requested = false;
   clamp_nitro(chassis, rec);
@@ -3531,9 +4314,74 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.handbrake = !autonomous && controls ? kHandbrakeFull * handbrake_pull : 0;
   drive.abs_strength = rec.abs_strength;
   drive.asr_strength = rec.asr_strength;
-  drive.differential_lock = std::clamp(comp(chassis, "diff_lock"), 0.f, 1.f);
+  // Differentials (#506). A wheel's setDifferential (patched WheelRef) sets
+  // its axle's, setCenterDifferential the centre's. Without them a stock
+  // transmission gives its unit (stock_diff; a centre extension the
+  // centre's and the rear's). Any other transmission's diff_lock (its
+  // tuning slider) gives a 1.5-way clutch pack on the driven axles, preload
+  // 50 Nm, power / coast locking 1 / 0.5 times the lock (1: locked); the
+  // centre stays open.
+  {
+    const float lock = std::clamp(comp(chassis, "diff_lock"), 0.f, 1.f);
+    const auto from_stock = [](const StockAxleDiff &spec, float lock) {
+      physics::Differential out;
+      out.type = spec.type;
+      out.preload = spec.preload;
+      const double slid = spec.base + (1 - spec.base) * lock;
+      out.power = spec.slider ? slid : spec.power;
+      out.coast = spec.slider ? slid * spec.coast : spec.coast;
+      out.viscous = spec.viscous;
+      return out;
+    };
+    const auto convert = [](const WheelPhys::Diff &d) {
+      physics::Differential out;
+      out.type = static_cast<physics::Differential::Type>(d.type);
+      out.preload = d.preload;
+      out.power = d.power;
+      out.coast = d.coast;
+      out.viscous = d.viscous;
+      return out;
+    };
+    for (size_t axle = 0; axle < 2; ++axle) {
+      const WheelPhys::Diff *set = nullptr;
+      for (size_t i = axle * 2; i < axle * 2 + 2 && i < rec.wheels.size(); ++i)
+        if (!set && rec.wheels[i].diff.type >= 0) set = &rec.wheels[i].diff;
+      physics::Differential diff;
+      const StockDiff *stock = rec.stock_axle_diff ? rec.stock_axle_diff : rec.stock_center_diff;
+      if (set) {
+        diff = convert(*set);
+      } else if (stock) {
+        // A centre extension's rear unit wins for the rear axle it drives.
+        const StockAxleDiff &spec = axle == 1 && rec.stock_center_diff ? rec.stock_center_diff->rear
+                                    : axle == 0                        ? stock->front
+                                                                       : stock->rear;
+        diff = from_stock(spec, lock);
+      } else if (lock >= 1.f) {
+        diff.type = physics::Differential::Type::Locked;
+      } else if (lock > 0.f) {
+        // A mod's box (#513): the slider's value is the clutch pack's
+        // locking under power, half of it on the coast (it was doubled).
+        diff.type = physics::Differential::Type::ClutchPack;
+        diff.preload = 50.0 * lock;
+        diff.power = lock;
+        diff.coast = .5 * lock;
+      }
+      drive.axle_differential[axle] = diff;
+    }
+    drive.center_differential = {};
+    if (rec.stock_center_diff)
+      drive.center_differential = from_stock(rec.stock_center_diff->center, lock);
+    for (const auto &wheel : rec.wheels)
+      if (wheel.center_diff.type >= 0) {
+        drive.center_differential = convert(wheel.center_diff);
+        break;
+      }
+  }
   drive.clutch = autonomous ? (ai.start ? 1.f : 0.f) : controls ? 1.f - std::clamp(in.drive_clutch, 0.f, 1.f) : 0.f;
-  drive.idle = std::max(400.f, comp(chassis, "engine_rpm_idle"));
+  // A cold engine (#553) idles 250 rpm higher until its coolant is at 70 C.
+  const double coolant = rec.dynamics.coolant();
+  const double cold = coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 1.0;
+  drive.idle = std::max(400.f, comp(chassis, "engine_rpm_idle")) + 250 * cold;
   drive.limit = std::max(drive.idle + 100.0, double(comp(chassis, "RPM_limit")));
   // Crank + flywheel + clutch, kg m^2. Chassis.engine_inertia sums the parts
   // (0.09 per kg, 5.6-7.6 on stock engines). 0.02 x that gives 0.11-0.15,
@@ -3546,6 +4394,84 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     // may recalculate or release the dyno session.
     drive.torque = dyno_torque_function(dyno, 0);
     drive.nitro_torque = dyno_torque_function(dyno, 1);
+    // Turbo lag (#547): the naturally aspirated curve and the static boost.
+    {
+      auto turbo = dyno_turbo(dyno);
+      drive.torque_na = std::move(turbo.na_torque);
+      drive.boost_target = std::move(turbo.boost);
+      drive.turbo_spool_rpm = turbo.spool_rpm;
+      // Coolant (#553): the installed radiator's cooling (none: the engine
+      // overheats), by its condition; the engine's heat capacity from its
+      // displacement (35 kJ/K and 15 per litre: block, head and coolant).
+      drive.cooling_model = true;
+      for (const auto &[slot, child] : rec.children)
+        if (runtime && runtime->tree_instance_of(child, "java.game.parts.enginepart.Radiator")) {
+          const auto *radiator = record(child);
+          const double health = radiator ? std::clamp(radiator->state.wear, 0.f, 1.f) *
+                                               std::clamp(radiator->state.tear, 0.f, 1.f)
+                                         : 1.0;
+          drive.radiator_cooling = std::max(drive.radiator_cooling,
+                                            double(comp(child, "cooling")) * health);
+        }
+      drive.heat_capacity = 35 + 15 * std::max(.5, comp(dyno, "Displacement") * 1000.0);
+      rec.boost_peak = 0;
+      if (drive.boost_target)
+        for (double r = drive.idle; r <= drive.limit; r += 250)
+          rec.boost_peak = std::max(rec.boost_peak, static_cast<float>(drive.boost_target(r)));
+    }
+    // The clutch and the driveline (#508): DynoData.clutch_torque,
+    // driveline_stiffness and driveline_damping when a part sets them;
+    // otherwise a clutch good for 1.6 times the engine's peak torque
+    // (a typical road clutch's margin) times the stock clutch's and
+    // flywheel's grip, about 10 kNm/rad of windup at the driven wheels
+    // (half-shafts, propshaft and gearbox in series) and a damping ratio
+    // of 0.2, which settles the shuffle in two or three swings.
+    double peak = 0;
+    for (double r = drive.idle; r <= drive.limit; r += 250) peak = std::max(peak, drive.torque(r));
+    const float clutch_torque = comp(dyno, "clutch_torque");
+    const float stiffness = comp(dyno, "driveline_stiffness");
+    const float damping = comp(dyno, "driveline_damping");
+    drive.clutch_capacity = clutch_torque > 0 ? clutch_torque
+                                              : std::max(50.0, 1.6 * peak * rec.clutch_grip);
+    drive.driveline_stiffness = stiffness > 0 ? stiffness : 10000.0;
+    drive.driveline_damping = damping > 0 ? std::clamp(damping, .02f, 2.f) : .2;
+    // Backfire proneness (#528): 1 for a stock engine; a turbo adds 2 (its
+    // exhaust runs rich and hot), a supercharger 0.7, a specific output past
+    // 55 kW per litre up to 2 more (at 125), a nitrous kit 0.5; at most 5.
+    {
+      double power = 0;
+      for (double r = drive.idle; r <= drive.limit; r += 250)
+        power = std::max(power, drive.torque(r) * r * (2 * std::numbers::pi / 60));
+      const double litres = comp(dyno, "Displacement") * 1000.0;
+      float tune = 1;
+      if (comp(dyno, "P_turbo_max") > 0) tune += comp(dyno, "charger_type") >= 1 ? .7f : 2.f;
+      if (litres > .3)
+        tune += static_cast<float>(std::clamp((power / 1000 / litres - 55) / 35, 0.0, 2.0));
+      if (nitro_capacity(chassis) > 0) tune += .5f;
+      rec.backfire_tune = std::min(tune, 5.f);
+    }
+    // The gearbox (#526): DynoData.gearbox_type (1 synchromesh, 2 dog H,
+    // 3 sequential) with its shift times, ignition cut, auto-blip and
+    // straight-cut gears when a part sets it; otherwise the stock box's
+    // (stock_gearbox), a synchromesh box for every other.
+    const float type = comp(dyno, "gearbox_type");
+    if (type >= 1 && type < 4) {
+      using T = physics::Gearbox::Type;
+      auto &box = drive.gearbox;
+      box.type = type >= 3 ? T::Sequential : type >= 2 ? T::Dog : T::Synchro;
+      box.upshift_time = std::max(0.f, comp(dyno, "upshift_time"));
+      box.downshift_time = std::max(0.f, comp(dyno, "downshift_time"));
+      box.ignition_cut = comp(dyno, "ignition_cut") > 0;
+      box.auto_blip = comp(dyno, "auto_blip") > 0;
+      rec.straight_cut = comp(dyno, "straight_cut") > 0;
+    } else {
+      drive.gearbox = rec.stock_box ? rec.stock_box->gearbox : physics::Gearbox{};
+      rec.straight_cut = rec.stock_box && rec.stock_box->straight_cut;
+    }
+    if (rec.box_override) {
+      drive.gearbox = *rec.box_override;
+      rec.straight_cut = rec.box_override_straight;
+    }
     rec.nitro_input = std::isfinite(in.drive_nitro) ? std::clamp(in.drive_nitro, 0.f, 1.f) : 0.f;
     rec.nitro_requested = controlled && controls && rec.nitro_input > .1f && rec.physics_released;
   } else {
@@ -3562,13 +4488,45 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   drive.automatic_shift = autonomous || bench || rec.transmission == 1;
   drive.automatic_first = autonomous || rec.transmission == 5;
   drive.auto_clutch = autonomous || bench || rec.transmission != 2;
+  // Ignition and starter (#504). The player turns the ignition on with the
+  // IGNITION control (a toggle) and cranks with STARTER (held). Driverless
+  // cars, the benchmark and the `engine auto` command keep the ignition on
+  // and crank on the accelerator, as every car did before.
+  const bool engine_auto = autonomous || bench || rec.engine_auto;
+  if (engine_auto) {
+    rec.ignition = true;
+    rec.ignition_down = false;
+  } else {
+    const bool key = controls && in.drive_ignition;
+    if (key && !rec.ignition_down) {
+      rec.ignition = !rec.ignition;
+      play_ignition_key();
+    }
+    rec.ignition_down = key;
+  }
+  drive.ignition = rec.ignition;
+  drive.auto_start = engine_auto;
+  // The player's starter turns the engine at about 250 rpm and the engine
+  // catches after a second of cranking, a typical warm start; the old
+  // drivers keep the instant start.
+  drive.crank_rpm = engine_auto ? 0 : 250;
+  // Cold (#553), it cranks up to 2.5 s before it catches.
+  drive.crank_time = engine_auto ? 0 : 1 + 1.5 * cold;
+  drive.cranking = rec.starter_command > 0 || (!engine_auto && controls && in.drive_starter);
+  rec.starter_command = rec.dynamics.engine_running
+                            ? 0
+                            : std::max(0.0, rec.starter_command - 1.0 / 60);
   drive.starter = engine ? std::max(0.f, comp(chassis, "starter_torque")) : 0.f;
   const double brake_inertia = std::max(.01f, rec.config->brake_inertia);
   drive.bearing_scale = .1 / brake_inertia;
   // The patched DiscBrake (#446) sends each wheel its real torque at full
   // pedal and its hardware (setBrakeSpec): the pedal is then the line
-  // pressure and no gain applies. The handbrake (the rear discs' torque)
-  // keeps a gain of 2: it is meant to lock the rears at once.
+  // pressure. Mark's test (#511): at full pedal (100 bar) a floating 54 mm
+  // caliper on a 300 mm rotor makes about 2.3 kNm, so a road tyre's front
+  // (about 1.4-1.7 kNm) locked at about 60 % of the pedal. 0.8 of it
+  // (kPhysicalBrakeGain), with #510's grip, locks near 80-85 %. The
+  // handbrake (the rear discs' torque) keeps a gain of 2: it is meant to
+  // lock the rears at once.
   const bool physical_brakes = std::any_of(rec.wheels.begin(), rec.wheels.end(),
                                            [](const WheelPhys &w) { return w.brake_diameter > 0; });
   // The stock scripts supply torques about twice too high, divided by the
@@ -3579,7 +4537,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   // (brake_balance.hpp) the deceleration follows the pedal and the wheels
   // lock near full pedal. The handbrake keeps 50.
   constexpr double kBrakeGain = 25, kHandbrakeGain = 50, kPhysicalHandbrakeGain = 2;
-  drive.brake_scale = (physical_brakes ? 1 : kBrakeGain / brake_inertia) *
+  constexpr double kPhysicalBrakeGain = .8;
+  drive.brake_scale = (physical_brakes ? kPhysicalBrakeGain : kBrakeGain / brake_inertia) *
                       std::max(0.f, rec.config->brake_power) / 1000;
   drive.handbrake_scale = (physical_brakes ? kPhysicalHandbrakeGain : kHandbrakeGain / brake_inertia) *
                           std::max(0.f, rec.config->handbrake_power) / 2000;
@@ -3636,6 +4595,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     out.tyre.load_smoothing = wheel.load_smooth;
     out.tyre.longitudinal_grip = wheel.frictn_x;
     out.tyre.relaxation_length = std::clamp(wheel.relaxation, .05f, 2.f);
+    out.tyre.longitudinal_relaxation =
+        wheel.relaxation_longitudinal > 0 ? std::clamp(wheel.relaxation_longitudinal, .02f, 1.f) : 0.f;
     // setCPatch stores the sine of the scripted patch angle.
     out.tyre.patch_angle = std::asin(std::clamp(wheel.cpatch_ang, 0.f, 1.f));
     // The Tyre's cold pressure and its part's wear (#461).
@@ -3708,6 +4669,8 @@ HostSfxPlace engine_place(const Record &rec) {
 }
 
 void update_engine_audio(Record &rec, bool active) {
+  // The Options ENGINE volume scales every sound below (#526).
+  const float engine_volume = host_sfx_engine_volume();
   // MWM 452103: one trigger per press, not an injection loop. Holding an
   // empty kit through a refill is not a new press.
   const bool nitro_down = active && rec.nitro_requested &&
@@ -3718,43 +4681,428 @@ void update_engine_audio(Record &rec, bool active) {
       std::replace(path.begin(), path.end(), '\\', '/');
       host_sfx_stop(rec.nitro_voice);
       rec.nitro_voice = host_sfx_play_at(
-          (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), rec.nitro_pitch);
+          (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), rec.nitro_pitch,
+          engine_volume);
     }
   }
   rec.nitro_sound_down = nitro_down;
   const float rpm = static_cast<float>(rec.dynamics.engine_omega * 9.54929658551372);
-  for (size_t i : {0u, 2u}) {
+  // The starter motor (#504): the chassis' SFX_ignition (stock sound:0x0A,
+  // engine/ignition.wav) loops while the starter turns the engine, its
+  // pitch following the crank speed about sfx_starter_rpm (stock 200).
+  if (rec.dynamics.starter_turning && index) {
+    const float base = std::max(50.f, comp(rec.state.object, "sfx_starter_rpm"));
+    const float pitch = std::clamp(.8f + .2f * rpm / base, .8f, 1.4f);
+    if (!rec.starter_voice) {
+      const int id = field_int(rec.state.object, "SFX_ignition");
+      auto path = id ? index->payload_prop(static_cast<uint32_t>(id), "sourcefile") : std::string{};
+      if (path.empty())
+        path = index->payload_prop(static_cast<uint32_t>(rec.starter_sfx), "sourcefile");      if (!path.empty()) {
+        std::replace(path.begin(), path.end(), '\\', '/');
+        rec.starter_voice = host_sfx_play_at(
+            (std::filesystem::path(index->game_root()) / path).string(), engine_place(rec), pitch,
+            engine_volume, true);
+      }
+    } else {
+      host_sfx_update_loop(rec.starter_voice, pitch, engine_volume);
+      host_sfx_set_place(rec.starter_voice, engine_place(rec));
+    }
+  } else if (rec.starter_voice) {
+    host_sfx_stop(rec.starter_voice);
+    rec.starter_voice = 0;
+  }
+  // The gearbox (#526): a grind for each shift the box refused (sound.rpk's
+  // gear_grind), and straight-cut gears whine while a gear is in: the
+  // gear_whine_acc loop under power, gear_whine_dec on the overrun, mixed by
+  // the throttle and pitched on the input shaft's speed (their mesh tones,
+  // about 1.3 kHz, at 4400 rpm).
+  const auto &dyn = rec.dynamics;
+  if (dyn.shift_grinds != rec.grinds_heard && active) {
+    const auto path = sound_rpk_wav(kSoundGrind);
+    if (!path.empty()) host_sfx_play_at(path, engine_place(rec), 1.f, .8f * engine_volume);
+  }
+  rec.grinds_heard = dyn.shift_grinds;
+  // The ignition cut's bang is a backfire (update_backfires, #528).
+  double input_rpm = 0;
+  if (rec.straight_cut && active && dyn.gear != 0) {
+    double spin = 0, weights = 0;
+    for (size_t i = 0; i < 4; ++i)
+      if (dyn.wheels[i].enabled && dyn.drive.wheels[i].weight > 0) {
+        spin += dyn.drive.wheels[i].weight * dyn.state[i].spin;
+        weights += dyn.drive.wheels[i].weight;
+      }
+    if (weights > 0)
+      input_rpm = std::abs(spin / weights * dyn.drive.ratios[dyn.gear]) * 9.54929658551372;
+  }
+  const float pitch = std::clamp(static_cast<float>(input_rpm / 4400), .2f, 3.f);
+  const float load = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
+  const float speed_gain =
+      std::clamp(static_cast<float>(input_rpm / 1500), 0.f, 1.f) * engine_volume;
+  const auto whine = [&](int &voice, uint32_t sound, float volume) {
+    if (input_rpm > 150) {
+      if (!voice) {
+        const auto path = sound_rpk_wav(sound);
+        if (!path.empty()) voice = host_sfx_play_at(path, engine_place(rec), pitch, volume, true);
+      } else {
+        host_sfx_update_loop(voice, pitch, volume);
+        host_sfx_set_place(voice, engine_place(rec));
+      }
+    } else if (voice) {
+      host_sfx_stop(voice);
+      voice = 0;
+    }
+  };
+  whine(rec.whine_voice, kSoundWhineAcc, .45f * load * speed_gain);
+  whine(rec.whine_dec_voice, kSoundWhineDec, .3f * (1 - load) * speed_gain);
+  // Switched off (#504), the engine is heard spinning down, quieter without
+  // combustion, instead of the loops stopping at once.
+  const bool spinning = !active && !rec.dynamics.starter_turning && rec.dynamics.drive.torque &&
+                        rpm > 100;
+  const float fading =
+      active ? 1.f
+             : .5f * std::clamp(rpm / static_cast<float>(std::max(400.0, rec.dynamics.drive.idle)),
+                                0.f, 1.f);
+  // The load the items' windows follow (#532): the throttle, smoothed over
+  // 0.1 s, nothing while the engine is off.
+  const float target_load =
+      active ? static_cast<float>(std::clamp(rec.dynamics.drive.throttle, 0.0, 1.0)) : 0.f;
+  rec.sound_load += (target_load - rec.sound_load) * (1.f - std::exp(-1.f / 60.f / .1f));
+  // A prepped engine (#532): the backfire criterion (turbo, supercharger or
+  // a high output per litre).
+  const bool prepped = rec.backfire_tune >= 2.f;
+  // Tables 0-2 (#532): the engine under load, off load and the exhaust. As
+  // in the original game, table 0 holds the "on" loops and table 1 the
+  // idle, deceleration and blow-off ones (Mark's FMOD tables): with table 1
+  // filled, table 0 fades in with the throttle and table 1 out. The stock
+  // blocks leave table 1 empty, and their table 0 plays at any load.
+  const auto filled = [&](size_t i) {
+    const auto it = sfx_items.find(rec.sfx[i]);
+    return it != sfx_items.end() && !it->second.empty();
+  };
+  const float on_load = std::clamp((rec.sound_load - .05f) / .2f, 0.f, 1.f);
+  // SLRR_AERO_LOG=1 (#549): speed, drag, lift and pitch moment, 4 Hz.
+  {
+    static const bool aero_log = std::getenv("SLRR_AERO_LOG") != nullptr;
+    static int aero_frame = 0;
+    if (aero_log && rec.dynamics.aero.body && ++aero_frame % 15 == 0) {
+      const auto &body = rec.dynamics.body;
+      const auto load = physics::aero_load(rec.dynamics.aero, body, 1.0 / 120);
+      const physics::Vec3 v = body.velocity;
+      const double speed = v.length();
+      const physics::Vec3 up = body.orientation.rotate({0, 1, 0});
+      const physics::Vec3 right = body.orientation.rotate({1, 0, 0});
+      double under = 0;  // the underbody panels' height over the ground
+      for (const auto &panel : rec.dynamics.aero.panels)
+        if (panel.normal.y < -.5 && rec.dynamics.aero.ground)
+          under = (body.position + body.orientation.rotate(panel.position - body.center) -
+                   rec.dynamics.aero.ground_point)
+                      .dot(rec.dynamics.aero.ground_normal);
+      std::fprintf(stderr,
+                   "[aero] %.0f km/h drag %.0f N lift %.0f N pitch %.0f Nm panels %zu underbody %.3f m\n",
+                   speed * 3.6, speed > .1 ? -load.force.dot(v / speed) : 0.0, load.force.dot(up),
+                   load.torque.dot(right), rec.dynamics.aero.panels.size(), under);
+    }
+  }
+  // SLRR_COOLANT_LOG=1 (#553): coolant, radiator, speed and rpm, once a second.
+  static const bool coolant_log = std::getenv("SLRR_COOLANT_LOG") != nullptr;
+  static int coolant_frame = 0;
+  if (coolant_log && rec.dynamics.drive.cooling_model && ++coolant_frame % 60 == 0)
+    std::fprintf(stderr, "[coolant] %.1f C radiator %.2f kW/K capacity %.0f kJ/K %.0f rpm throttle %.2f%s\n",
+                 rec.dynamics.coolant(), rec.dynamics.drive.radiator_cooling,
+                 rec.dynamics.drive.heat_capacity, rpm, rec.dynamics.drive.throttle,
+                 rec.dynamics.overheated() ? " OVERHEATED" : "");
+  // Turbo sounds follow the live boost (#547): the whistle its share of the
+  // peak boost; the blow-off, on a lift, the share it dumps, fading in 0.5 s.
+  const bool turbo = rec.dynamics.drive.boost_target && rec.boost_peak > .05f;
+  if (turbo) {
+    const float share = active ? std::clamp(static_cast<float>(rec.dynamics.boost()) / rec.boost_peak,
+                                            0.f, 1.f) : 0.f;
+    rec.blowoff_level *= std::exp(-1.f / 60.f / .5f);
+    if (share < rec.boost_share - .02f && rec.dynamics.drive.throttle < .3)
+      rec.blowoff_level = std::max(rec.blowoff_level, std::min(1.f, rec.boost_share * 1.2f));
+    rec.boost_share = share;
+    // SLRR_BOOST_LOG=1 (#547): rpm, throttle, live and static boost, 4 Hz.
+    static const bool boost_log = std::getenv("SLRR_BOOST_LOG") != nullptr;
+    static int boost_frame = 0;
+    if (boost_log && active && ++boost_frame % 15 == 0)
+      std::fprintf(stderr, "[boost] rpm %.0f throttle %.2f boost %.2f bar (full %.2f)\n", rpm,
+                   rec.dynamics.drive.throttle, rec.dynamics.boost(), rec.dynamics.boost_full());
+  }
+  const bool split = filled(1);
+  for (size_t i : {0u, 1u, 2u}) {
     const auto table = sfx_items.find(rec.sfx[i]);
     if (table == sfx_items.end()) continue;
     auto &items = table->second;
+    const auto fx = sfx_effects.find(rec.sfx[i]);
     for (size_t j = 0; j < items.size(); ++j) {
       auto &item = items[j];
       float gain = 0;
-      if (active && rpm >= item.pmin && rpm <= item.pmax) {
+      const bool variant_ok = item.variant == 0 || (item.variant == 2) == prepped;
+      if (variant_ok && (active || spinning) && rpm >= item.pmin && rpm <= item.pmax) {
         const float t = (rpm - item.pmin) / (item.pmax - item.pmin);
         gain = std::lerp(item.vmin, item.vmax, t);
-        if (j > 0 && items[j - 1].pmax > item.pmin)
-          gain *= std::clamp((rpm - item.pmin) / (items[j - 1].pmax - item.pmin), 0.f, 1.f);
-        if (j + 1 < items.size() && items[j + 1].pmin < item.pmax)
-          gain *= std::clamp((item.pmax - rpm) / (item.pmax - items[j + 1].pmin), 0.f, 1.f);
+        // Cross-fade with the neighbouring items of the same layer (load
+        // window and variant), in the table's order, when they form a
+        // series of rising pitch references (#538): a turbo whistle or a
+        // blow-off listed after the engine loops is a layer of its own, and
+        // used to fade the last loop out under it.
+        const SfxItem *previous = nullptr, *next = nullptr;
+        for (size_t k = j; k-- > 0;)
+          if (items[k].same_layer(item)) {
+            if (items[k].pitch < item.pitch) previous = &items[k];
+            break;
+          }
+        for (size_t k = j + 1; k < items.size(); ++k)
+          if (items[k].same_layer(item)) {
+            if (items[k].pitch > item.pitch) next = &items[k];
+            break;
+          }
+        if (previous && previous->pmax > item.pmin)
+          gain *= std::clamp((rpm - item.pmin) / (previous->pmax - item.pmin), 0.f, 1.f);
+        if (next && next->pmin < item.pmax)
+          gain *= std::clamp((item.pmax - rpm) / (item.pmax - next->pmin), 0.f, 1.f);
+        // The load window, faded over 0.1 at its edges.
+        if (item.load_min > 0.f)
+          gain *= std::clamp((rec.sound_load - item.load_min) / .1f + 1.f, 0.f, 1.f);
+        if (item.load_max < 1.f)
+          gain *= std::clamp((item.load_max - rec.sound_load) / .1f + 1.f, 0.f, 1.f);
         if (i == 2)
           gain *= std::lerp(std::clamp(rec.exhaust_min, 0.f, 1.f), 1.f,
-                            static_cast<float>(rec.dynamics.drive.throttle));
+                            active ? static_cast<float>(rec.dynamics.drive.throttle) : 0.f);
+        // A layer (#538, a whistle or a blow-off listed after the loops)
+        // on a turbo engine follows the live boost (#547).
+        if (turbo && i < 2) {
+          bool layer = false;
+          for (size_t k = 0; k < j; ++k)
+            if (items[k].same_layer(item) && items[k].pitch >= item.pitch) layer = true;
+          if (layer) gain *= i == 0 ? rec.boost_share : rec.blowoff_level;
+        }
+        if (split && i == 0) gain *= on_load;
+        if (split && i == 1) gain *= active ? 1.f - on_load : 1.f;
+        gain *= fading * engine_volume;
       }
       if (gain > .001f) {
         const float pitch = std::clamp(rpm / item.pitch, .58f, 3.f);
-        if (!item.voice)
+        if (!item.voice) {
           item.voice = host_sfx_play_at(item.path, engine_place(rec), pitch, gain, true);
-        else {
+        } else {
           host_sfx_update_loop(item.voice, pitch, gain);
           host_sfx_set_place(item.voice, engine_place(rec));
         }
+        if (item.voice && fx != sfx_effects.end()) host_sfx_set_effects(item.voice, fx->second);
       } else if (item.voice) {
         host_sfx_stop(item.voice);
         item.voice = 0;
       }
     }
   }
+}
+
+// Exhaust backfires (#528). Unburnt fuel reaching the hot exhaust burns
+// there with a bang: on each ignition-cut shift, when the throttle is
+// snapped shut at high rpm, now and then on the overrun while the exhaust is
+// hot, and on the rev limiter. Every engine can pop; a tuned one (turbo,
+// high specific output, nitrous: backfire_tune) pops far more. Each pop
+// plays one of sound.rpk's backfires, throws a flame from the exhaust
+// outlets and flashes their light (part_car_lights).
+uint16_t flame_cloud() {
+  // The patch's particles.rpk backfire cloud (#528): its cfg gives the
+  // embers, its texture the jets' flame atlas.
+  return index ? surface_backfire_cloud(*index) : uint16_t(0xffff);
+}
+
+struct FlameEmitter {
+  physics::Vec3 position, direction;
+  // The part and the child's pose, to follow the outlet while a jet burns.
+  Object *part = nullptr;
+  PartMatrix pose{};
+};
+// An outlet's position and flame direction now, in script world space: the
+// child's z axis, pointing away from the car centre and never above 0.05
+// upward (the stock NOS flame children are tilted about 15 deg, which threw
+// the backfire up; the hot gas rises by itself).
+bool outlet_pose(Object *part, const PartMatrix &l, const physics::Vec3 &centre,
+                 physics::Vec3 &p, physics::Vec3 &d) {
+  float m[16];
+  if (!part || !scene_instances_render_matrix(part, m)) return false;
+  double pw[3], dw[3];
+  for (int i = 0; i < 3; ++i) {
+    pw[i] = m[i] * l[12] + m[4 + i] * l[13] + m[8 + i] * l[14] + m[12 + i];
+    dw[i] = m[i] * l[8] + m[4 + i] * l[9] + m[8 + i] * l[10];
+  }
+  p = {pw[0], pw[1], pw[2]};
+  d = {dw[0], dw[1], dw[2]};
+  if (!p.finite() || !d.finite() || d.length() < 1e-6) return false;
+  d = d.normalized();
+  if ((p - centre).dot(d) < 0) d = d * -1.0;
+  d.y = std::min(d.y, .05);
+  d = d.normalized();
+  return true;
+}
+// The exhaust outlets: the cfg render children of the car's parts with
+// `mask` (512 engine backfires, 1024 ignition cut), else those with the NOS
+// flame (256), in script world space from the parts' drawn matrices. The
+// flame leaves along the child's z axis, pointing away from the car.
+std::vector<FlameEmitter> flame_emitters(Record &rec, uint32_t mask) {
+  std::vector<FlameEmitter> own, nitro;
+  const auto centre = rec.dynamics.body.position;
+  for (const auto &item : part_installed_tree(rec.state.object)) {
+    const auto *part = record(item.object);
+    if (!part) continue;
+    for (const auto &r : part->config->renders) {
+      if (!(r.flags & (mask | 256u))) continue;
+      FlameEmitter e;
+      e.part = item.object;
+      e.pose = part_pose_matrix(r.pose);
+      if (!outlet_pose(e.part, e.pose, centre, e.position, e.direction)) continue;
+      ((r.flags & mask) ? own : nitro).push_back(e);
+    }
+  }
+  return own.empty() ? nitro : own;
+}
+
+std::mt19937 &backfire_random() {
+  static std::mt19937 rng(0x528u);
+  return rng;
+}
+float backfire_unit() {
+  return std::uniform_real_distribution<float>(0.f, 1.f)(backfire_random());
+}
+
+// One bang of `strength` (about 0.3 a crackle, 1 a hard lift-off, 1.25 an
+// ignition cut) at the outlets of `mask`.
+// The bang's sound (#532): the ignition cut always plays one sound, the
+// first of the car's SfxTable 4, else sound.rpk's backfire_4; the other
+// pops pick at random among SfxTable 3's sounds, else among the six other
+// backfires of sound.rpk. Java overrides both by filling those tables.
+constexpr uint32_t kSoundCutBackfire = 0x33;
+std::string backfire_sound(Record &rec, bool cut) {
+  if (const auto table = sfx_items.find(rec.sfx[cut ? 4 : 3]);
+      table != sfx_items.end() && !table->second.empty()) {
+    const auto &items = table->second;
+    return items[cut ? 0 : backfire_random()() % items.size()].path;
+  }
+  if (cut) return sound_rpk_wav(kSoundCutBackfire);
+  uint32_t pick = backfire_random()() % (kSoundBackfires - 1);
+  if (kSoundBackfire + pick >= kSoundCutBackfire) ++pick;
+  return sound_rpk_wav(kSoundBackfire + pick);
+}
+
+void backfire_pop(Record &rec, float strength, uint32_t mask) {
+  const auto &dyn = rec.dynamics;
+  const bool cut = mask == 1024u;
+  const auto path = backfire_sound(rec, cut);
+  if (!path.empty()) {
+    const float volume = std::clamp(.35f + .55f * strength, 0.f, 1.f) * host_sfx_engine_volume();
+    // The cut's bang keeps one pitch; the pops vary a little.
+    const float jitter = cut ? 0.f : .12f * (backfire_unit() - .5f);
+    const float pitch = std::clamp(1.18f - .2f * strength + jitter, .8f, 1.3f);
+    host_sfx_play_at(path, car_place(dyn.body.position, dyn.body.velocity, 15.f, 600.f), pitch,
+                     volume);
+  }
+  const auto outlets = flame_emitters(rec, mask);
+  const uint16_t cloud = flame_cloud();
+  if (outlets.empty() || cloud == 0xffff) return;
+  if (!rec.flames.ready()) rec.flames.init(cloud);
+  physics::Vec3 centre{};
+  for (const auto &outlet : outlets) {
+    centre = centre + outlet.position;
+    // A jet of fire out of the pipe, of random length: most are tongues of
+    // 0.25 to 0.9 m times the strength, a quarter short round puffs. Half
+    // the time a second, shorter tongue follows 30-80 ms later. Elias found
+    // the first ones too thin and too long.
+    const int jets = backfire_unit() < .5f ? 2 : 1;
+    for (int j = 0; j < jets; ++j) {
+      Record::FlameJet jet;
+      jet.part = outlet.part;
+      jet.pose = outlet.pose;
+      jet.strength = strength;
+      jet.seed = backfire_unit();
+      const bool puff = backfire_unit() < .25f;
+      const float reach = puff ? .16f + .14f * backfire_unit()
+                               : (.25f + .65f * backfire_unit()) * std::min(strength, 1.2f);
+      jet.length = j ? reach * (.45f + .3f * backfire_unit()) : reach;
+      jet.width = puff ? .16f + .07f * backfire_unit() : .1f + .08f * std::min(strength, 1.2f);
+      jet.life = .07f + .09f * backfire_unit();
+      jet.age = j ? -(.03f + .05f * backfire_unit()) : 0.f;
+      rec.flame_jets.push_back(jet);
+    }
+    // Embers: a few burning bits thrown out of the pipe.
+    const int count = static_cast<int>(2 + 6 * strength);
+    for (int n = 0; n < count; ++n) {
+      const double speed = 6 + 10 * strength * backfire_unit();
+      const physics::Vec3 v = dyn.body.velocity + outlet.direction * speed;
+      const physics::Vec3 at = outlet.position + outlet.direction * (.06 * backfire_unit());
+      ParticleSpawn spawn;
+      spawn.position = {float(at.x), float(at.y), float(at.z)};
+      spawn.velocity = {float(v.x), float(v.y), float(v.z)};
+      spawn.ground_normal = {0, 0, 0};  // flames do not settle on the road
+      rec.flames.emit(spawn);
+    }
+  }
+  centre = centre * (1.0 / outlets.size());
+  rec.flame_light_duration = rec.flame_light = .05f + .07f * strength;
+  rec.flame_light_strength = std::max(rec.flame_light_strength * (rec.flame_light > 0), strength);
+  rec.flame_light_position = {float(centre.x), float(centre.y), float(centre.z)};
+}
+
+void update_backfires(Record &rec, bool active, double dt) {
+  auto &dyn = rec.dynamics;
+  const double rpm = dyn.engine_omega * 9.54929658551372;
+  const double limit = std::max(1000.0, dyn.drive.limit);
+  const float throttle = static_cast<float>(std::clamp(dyn.drive.throttle, 0.0, 1.0));
+  // A cold engine runs rich (#553): up to 2.5 times the pops until 70 C.
+  const double coolant = dyn.coolant();
+  const float tune = rec.backfire_tune *
+                     (1.f + 1.5f * static_cast<float>(coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 0.0));
+  // The exhaust heats under load in a second and cools in a few.
+  const float load =
+      active ? throttle * static_cast<float>(std::clamp(rpm / limit, 0.0, 1.0)) : 0.f;
+  rec.exhaust_heat += (load - rec.exhaust_heat) *
+                      static_cast<float>(-std::expm1(-dt / (load > rec.exhaust_heat ? .8 : 2.5)));
+  // Every ignition-cut shift bangs.
+  if (dyn.ignition_cuts != rec.backfires_heard && active) backfire_pop(rec, 1.25f, 1024u);
+  rec.backfires_heard = dyn.ignition_cuts;
+  if (active && dyn.engine_running) {
+    // The time since the throttle was past half: the controls smooth a
+    // released key over a second or more (#532).
+    rec.backfire_open_age = throttle > .5f ? 0.f : rec.backfire_open_age + static_cast<float>(dt);
+    const bool high = rpm > .55 * limit;
+    // Snapped shut at high rpm: 7 % of the lifts on a stock engine, about
+    // a third on a tuned one, sometimes a short volley.
+    if (throttle < .15f && rec.backfire_open_age < 1.5f && high && !rec.lift_seen) {
+      rec.lift_seen = true;
+      if (backfire_unit() < std::clamp(.07f * tune, 0.f, .65f)) {
+        backfire_pop(rec, .7f + .3f * backfire_unit(), 512u);
+        const int extra = backfire_unit() < .1f * tune ? 1 + static_cast<int>(backfire_unit() * 2) : 0;
+        for (int i = 0; i < extra; ++i)
+          rec.pending_pops.push_back({.06f + .2f * backfire_unit(), .35f + .4f * backfire_unit()});
+      }
+    }
+    if (throttle > .3f) rec.lift_seen = false;
+    // Crackle on the overrun while the exhaust is hot, and on the limiter.
+    double hazard = 0;
+    if (throttle < .05f && rpm > .45 * limit && rec.exhaust_heat > .25f)
+      hazard += .15 * tune * rec.exhaust_heat;
+    if (throttle > .5f && dyn.engine_limit_fraction() < .95) hazard += .4 * tune;
+    if (backfire_unit() < hazard * dt) backfire_pop(rec, .3f + .4f * backfire_unit(), 512u);
+  } else {
+    rec.lift_seen = false;
+  }
+  for (size_t i = 0; i < rec.pending_pops.size();) {
+    auto &[delay, strength] = rec.pending_pops[i];
+    delay -= static_cast<float>(dt);
+    if (delay <= 0) {
+      if (active) backfire_pop(rec, strength, 512u);
+      rec.pending_pops.erase(rec.pending_pops.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  for (auto &jet : rec.flame_jets) jet.age += static_cast<float>(dt);
+  std::erase_if(rec.flame_jets, [](const Record::FlameJet &jet) { return jet.age >= jet.life; });
+  rec.flame_light = std::max(0.f, rec.flame_light - static_cast<float>(dt));
+  if (rec.flame_light <= 0) rec.flame_light_strength = 0;
 }
 
 // Tyre slide and collision sounds, after SLRR_rev 4ca11c2 vehicle-audio.ts.
@@ -4201,7 +5549,7 @@ void update_traffic_engine_audio() {
         weight = (kSampleRpm[i + 1] - rpm) / (kSampleRpm[i + 1] - kSampleRpm[i]);
       else if (i > 0 && rpm >= kSampleRpm[i - 1] && rpm < kSampleRpm[i])
         weight = (rpm - kSampleRpm[i - 1]) / (kSampleRpm[i] - kSampleRpm[i - 1]);
-      const float gain = level * weight;
+      const float gain = level * weight * host_sfx_engine_volume();
       auto &voice = rec.traffic_voice[i];
       if (gain > .002f) {
         const float pitch = rpm / kSampleRpm[i] * character;
@@ -4732,7 +6080,7 @@ bool flap_geometry_for(Object *part, Record &rec, physics::FlapGeometry *out) {
     PartMatrix parent_frame, child_frame;
     const auto bounds = panel_contact(rec, {});
     if (mate && bounds.distance < 1e4 &&
-        part_slot_matrix(*owner->config, *mount, parent_frame) &&
+        mount_matrix(*owner->config, *mount, parent_frame) &&
         part_slot_matrix(*rec.config, posed_slot(rec, *mate), child_frame)) {
       const auto closed = part_matrix_multiply(parent_frame,
                                                part_matrix_inverse_rigid(child_frame));
@@ -5351,7 +6699,43 @@ struct SimBatch {
   int64_t thread_ticks = 0;         // physics-thread time for the frame profiler
   physics::Wind wind;               // world_wind, and wind_clock at the first tick
   double wind_time = 0;
+  // Slipstream (#549): the moving cars at the batch's start, whose wakes
+  // drag the air along behind them.
+  struct AirWake {
+    size_t car = 0;
+    physics::Vec3 position, velocity;
+    double half_width = 1;
+  };
+  std::vector<AirWake> slipstream;
 };
+
+// The air a car's wake carries (#549): behind a car moving at v the air
+// follows it at a share of v, 35 % close behind, fading over 15 m along the
+// wake and across a wake as wide as the car, spreading 5 cm per metre. A
+// car in it meets slower air: less drag (a third less two lengths behind),
+// and less downforce and lift. The strongest wake counts.
+physics::Vec3 slipstream_air(const SimBatch& batch, size_t index) {
+  const auto& me = batch.cars[index].dynamics.body;
+  physics::Vec3 best;
+  double best_share = 0;
+  for (const auto& wake : batch.slipstream) {
+    if (wake.car == index) continue;
+    const double speed = wake.velocity.length();
+    if (!(speed > 5)) continue;
+    const physics::Vec3 direction = wake.velocity / speed;
+    const physics::Vec3 offset = wake.position - me.position;
+    const double behind = offset.dot(direction);
+    if (behind < 1 || behind > 40) continue;
+    const double across = (offset - direction * behind).length();
+    const double width = wake.half_width + .05 * behind;
+    const double share = .35 * std::exp(-behind / 15) * std::exp(-(across * across) / (width * width));
+    if (share > best_share) {
+      best_share = share;
+      best = wake.velocity * share;
+    }
+  }
+  return best;
+}
 
 bool sim_live(const SimCar& car) { return car.ready && !car.fault_reported; }
 
@@ -5991,7 +7375,8 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
     const double wind_time =
         batch.wind_time + (batch.step_base[tick] + substep) * physics::VehicleDynamics::timestep;
     car.dynamics.aero.wind =
-        car.released ? physics::wind_velocity(batch.wind, car.dynamics.body.position, wind_time)
+        car.released ? physics::wind_velocity(batch.wind, car.dynamics.body.position, wind_time) +
+                           slipstream_air(batch, index)
                      : physics::Vec3{};
     // One shared solver substep; controls remain on their 60 Hz host tick.
     const auto before_body = car.dynamics.body;
@@ -6413,6 +7798,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
           continue;
         }
         dynamics_wheels(rec);
+        apply_wheel_rates(rec, 0, nullptr, 0);
         configure_anti_roll(rec);
         car.drive = configure_drive(chassis, rec, chassis == controlled);
         car.configured = true;
@@ -6659,6 +8045,14 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
             {&mesh, part_matrix_multiply(inverse_script, world_matrix(installed.object))});
       }
     }
+  // Slipstream sources (#549): the released cars moving faster than 5 m/s.
+  for (size_t i = 0; i < batch.cars.size(); ++i) {
+    const auto& car = batch.cars[i];
+    const auto& body = car.dynamics.body;
+    if (!car.released || !(body.velocity.length() > 5)) continue;
+    batch.slipstream.push_back(
+        {i, body.position, body.velocity, std::max(.5, .5 * (body.maximum.x - body.minimum.x))});
+  }
   return batch;
 }
 
@@ -6939,7 +8333,7 @@ void pose_steering_wheels() {
     auto* wheel = record(child->second);
     if (!node || !wheel) continue;
     PartMatrix mount_frame;
-    if (!part_slot_matrix(*rec.config, *mount, mount_frame)) continue;
+    if (!mount_matrix(*rec.config, *mount, mount_frame)) continue;
     PartMatrix own = eye_matrix();
     for (const auto& slot : wheel->config->slots)
       if (slot.id == wheel->state.own_slot) {
@@ -7099,13 +8493,17 @@ void pose_driver() {
   // The first cockpit camera sits where the head is, and it leans back
   // with acceleration: from inside the car, the head would fill the view.
   // Shrink it to its joint while this car's camera 0 draws the world.
+  // The driving camera director (#561) says which of its views are the
+  // driver's eyes; otherwise the script's cockpit camera 0 is.
+  bool hide_head = camera_director_hides_head(chassis);
   if (const auto cockpit = chassis->fields.find("_hostCockpitCamera");
-      cockpit != chassis->fields.end() && cockpit->second.v.o) {
+      !camera_director_posing() && cockpit != chassis->fields.end() && cockpit->second.v.o) {
     const GameRefState* camera = gameref_get(cockpit->second.v.o);
-    if (camera && camera->cockpit_index == 0 && camera == fullscreen_script_camera()) {
-      const int head = bone("Bip01 Head");
-      if (head >= 0) character_scale_bone(seat.render, type, *index, head, 1e-3f);
-    }
+    hide_head = camera && camera->cockpit_index == 0 && camera == fullscreen_script_camera();
+  }
+  if (hide_head) {
+    const int head = bone("Bip01 Head");
+    if (head >= 0) character_scale_bone(seat.render, type, *index, head, 1e-3f);
   }
   if (!rec->config->cameras.empty()) {
     const auto& camera = rec->config->cameras[0].position;
@@ -8007,6 +9405,8 @@ void part_pause_engine_audio(bool paused) {
     for (auto &[part, rec] : records) {
       host_sfx_stop(rec.nitro_voice);
       rec.nitro_voice = 0;
+      host_sfx_stop(rec.starter_voice);
+      rec.starter_voice = 0;
     }
   // These voice IDs belong to the engine/exhaust loops, including any
   // currently stopped chassis whose audio was last updated by the solver.
@@ -8014,8 +9414,11 @@ void part_pause_engine_audio(bool paused) {
     for (const auto& item : items)
       if (item.voice) host_sfx_pause_loop(item.voice, paused);
   for (const auto &[part, rec] : records)
+    // The gear whine (#526) is a loop the engine audio keeps updating:
+    // stopped, it would start again while the game is paused.
     for (const int32_t voice : {rec.traffic_voice[0], rec.traffic_voice[1], rec.traffic_voice[2],
-                                rec.radio_voice, rec.slide_voice})
+                                rec.radio_voice, rec.slide_voice, rec.whine_voice,
+                                rec.whine_dec_voice})
       if (voice) host_sfx_pause_loop(voice, paused);
 }
 
@@ -8351,6 +9754,34 @@ void update_force_feedback(double frame_seconds, bool committed) {
                             vibration_hz, static_cast<float>(frame_seconds));
 }
 
+// Game seconds since the session started, carried across midnight: the sun
+// clock wraps at 24 h, and a jump back by more than an hour is a new day (a
+// night's sleep moves it from evening to morning).
+double game_seconds() {
+  static double last = -1, days = 0;
+  const double now = scene_sun_time();
+  if (last >= 0 && now < last - 3600) days += 86400;
+  last = now;
+  return days + now;
+}
+
+// A parked engine cools with game time (#553): while its car's physics does
+// not run, the coolant follows Newton's law toward the ambient air through
+// the block's 30 W/K (the loss VehicleDynamics uses with the engine off),
+// so a hot Baiern (76 kJ/K) loses two thirds of its excess in about 42 game
+// minutes. A running car keeps its stamp current and cools in the solver.
+void settle_coolant(Record &rec) {
+  const double now = game_seconds();
+  const double elapsed = rec.coolant_clock < 0 ? 0 : now - rec.coolant_clock;
+  rec.coolant_clock = now;
+  const bool stepping = rec.physics_released && !rec.physics_suspended && !rec.state.parent;
+  const double coolant = rec.dynamics.coolant();
+  if (stepping || elapsed <= 0 || !rec.dynamics.drive.cooling_model || coolant < -100) return;
+  const double ambient = rec.dynamics.drive.ambient;
+  const double capacity = std::max(10.0, rec.dynamics.drive.heat_capacity) * 1000;
+  rec.dynamics.set_coolant(ambient + (coolant - ambient) * std::exp(-30 * elapsed / capacity));
+}
+
 void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
   if (committed) {
     if (perf::enabled()) perf::add(perf::Zone::Vehicles, physics_batch.thread_ticks);
@@ -8363,7 +9794,10 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
       if (rec.native_vehicle && rec.slide_voice) ++traffic_slides;
     for (auto &[key, rec] : records) {
       if (rec.config->native_kind == "car") {
+        settle_coolant(rec);
         update_engine_audio(rec, rec.engine_running);
+        if (!rec.native_vehicle && rec.physics_released && !rec.state.parent)
+          update_backfires(rec, rec.engine_running, frame_seconds);
         // Native traffic: marks and smoke (#454) within 60 m of the camera, a
         // dozen cars at most (it rarely slides), and a slide loop as above.
         const bool tyres = !rec.native_vehicle && rec.physics_released && !rec.state.parent;
@@ -8674,7 +10108,7 @@ PartMatrix hud_installed_frame(const Record& parent, int slot_id, Object* part) 
     return slot;
   };
   PartMatrix a, b;
-  if (!part_slot_matrix(*parent.config, scripted(parent, *mount), a) ||
+  if (!mount_matrix(*parent.config, scripted(parent, *mount), a) ||
       !part_slot_matrix(*child->config, scripted(*child, *mate), b)) return node_local(part);
   return part_matrix_multiply(a, part_matrix_inverse_rigid(b));
 }
@@ -8776,10 +10210,20 @@ bool part_vehicle_hud(VehicleHudState &state) {
   for (const auto &[slot, child] : rec->children) {
     if (rec->engine_running)
       if (Object *dyno = part_field(child, "dynodata"))
-        state.turbo = dyno_boost_fraction(dyno, static_cast<float>(state.rpm)) *
-                      static_cast<float>(rec->dynamics.drive.throttle);
+        // The live boost (#547) on a turbo; a blower's follows the throttle.
+        state.turbo = rec->dynamics.drive.boost_target
+            ? static_cast<float>(std::clamp(
+                  rec->dynamics.boost() / std::max(.05, comp(dyno, "P_turbo_waste") > 0
+                                                            ? std::min<double>(comp(dyno, "P_turbo_waste"),
+                                                                               comp(dyno, "P_turbo_max"))
+                                                            : comp(dyno, "P_turbo_max")),
+                  0.0, 1.0))
+            : dyno_boost_fraction(dyno, static_cast<float>(state.rpm)) *
+                  static_cast<float>(rec->dynamics.drive.throttle);
   }
   state.gear = rec->physics_released ? rec->dynamics.gear : 0;
+  if (rec->dynamics.drive.cooling_model && rec->dynamics.coolant() > -100)
+    state.coolant = static_cast<float>(rec->dynamics.coolant());
   // The lamp lights past 5 % of the travel, not on an axis resting near zero.
   state.handbrake = rec->dynamics.drive.handbrake > kHandbrakeFull * .05;
   state.abs = rec->dynamics.abs_active();
@@ -8918,6 +10362,16 @@ bool part_physics_state(Object *key, PartPhysicsState &state) {
   state.abs_active = rec->dynamics.abs_active();
   state.asr_active = rec->dynamics.asr_active();
   state.reference_speed = rec->dynamics.reference_speed();
+  state.boost = rec->dynamics.boost();
+  state.cooling_model = rec->dynamics.drive.cooling_model && rec->dynamics.coolant() > -100;
+  state.coolant = state.cooling_model ? rec->dynamics.coolant() : 0;
+  {
+    const auto f = rec->dynamics.body.frame();
+    const auto &v = rec->dynamics.body.velocity;
+    state.local_velocity = {v.x * f[0] + v.y * f[1] + v.z * f[2],
+                            v.x * f[4] + v.y * f[5] + v.z * f[6],
+                            v.x * f[8] + v.y * f[9] + v.z * f[10]};
+  }
   for (size_t i = 0; i < 4; ++i) {
     state.brake_temperature[i] = rec->dynamics.state[i].brake_temperature;
     state.brake_pressure[i] = rec->dynamics.state[i].brake_pressure;
@@ -9014,6 +10468,57 @@ bool part_camera_pose(void* car, int camera, float* matrix) {
     }
   }
   std::copy(frame.begin(), frame.end(), matrix);
+  return true;
+}
+bool part_ext_camera(void* car, PartConfig::ExtCamera* camera) {
+  const auto* rec = record(as_part(static_cast<Object*>(car)));
+  if (!rec || !rec->config->ext_camera.set) return false;
+  if (camera) *camera = rec->config->ext_camera;
+  return true;
+}
+bool part_car_camera_shape(void* car, PartCameraShape* shape) {
+  const auto* rec = record(as_part(static_cast<Object*>(car)));
+  if (!rec || !shape) return false;
+  shape->cameras = rec->config->cameras;
+  // The drawn chassis and its body panels (category 2) in the chassis frame,
+  // closed and at rest like the damage gauge reads them.
+  float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+  const auto add = [&](const PartMatrix& frame, Object* render) {
+    const auto* node = gameref_get(render);
+    if (!node || node->empty || node->light_flags || !node->type_id) return;
+    const auto mesh = scene_instances_geometry(static_cast<uint32_t>(node->type_id));
+    if (!mesh || !mesh->info.ok) return;
+    const auto m = part_matrix_multiply(frame, node_local(render));
+    const float s = mesh->position_scale;
+    const auto &a = mesh->info.bbox_min, &b = mesh->info.bbox_max;
+    for (int corner = 0; corner < 8; ++corner) {
+      const float p[3] = {(corner & 1 ? b[0] : a[0]) * s, (corner & 2 ? b[1] : a[1]) * s,
+                          (corner & 4 ? b[2] : a[2]) * s};
+      for (int i = 0; i < 3; ++i) {
+        const float v = m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i];
+        lo[i] = std::min(lo[i], v);
+        hi[i] = std::max(hi[i], v);
+      }
+    }
+  };
+  for (Object* render : rec->renders) add(eye_matrix(), render);
+  const auto visit = [&](auto&& visit, const Record& parent, const PartMatrix& frame,
+                         int depth) -> void {
+    if (depth > 16) return;
+    for (const auto& [slot, child] : parent.children) {
+      const auto* sub = record(child);
+      if (!sub || sub->config->category != 2) continue;
+      const auto local = part_matrix_multiply(frame, hud_installed_frame(parent, slot, child));
+      for (Object* render : sub->renders) add(local, render);
+      visit(visit, *sub, local, depth + 1);
+    }
+  };
+  visit(visit, *rec, eye_matrix(), 0);
+  shape->has_box = hi[0] > lo[0] && hi[1] > lo[1] && hi[2] > lo[2];
+  for (int i = 0; i < 3; ++i) {
+    shape->box_min[i] = shape->has_box ? lo[i] : 0.f;
+    shape->box_max[i] = shape->has_box ? hi[i] : 0.f;
+  }
   return true;
 }
 bool part_car_velocity(void* car, float* velocity) {
@@ -9470,6 +10975,20 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
         write_dyno(self, "RPM_maxTorque", stats.torque_rpm);
         write_dyno(self, "maxHP", stats.max_hp);
         write_dyno(self, "RPM_maxHP", stats.hp_rpm);
+        // #540: SLRR_DYNO_LOG=1 prints each dyno run (power checks).
+        if (std::getenv("SLRR_DYNO_LOG")) {
+          auto field = [&](const char *name) {
+            const auto it = fields.find(name);
+            return it == fields.end() ? 0.f : it->second;
+          };
+          std::fprintf(stderr,
+                       "[dyno] %.1f hp @%.0f, %.1f Nm @%.0f; boost %.2f bar (waste %.2f), "
+                       "compressor %.2f, intercooled %.2f, charger %.0f, knock %.1f, CR %.2f\n",
+                       stats.max_hp, stats.hp_rpm, stats.max_torque, stats.torque_rpm,
+                       field("P_turbo_max"), field("P_turbo_waste"), field("charger_efficiency"),
+                       field("charger_intercooled"), field("charger_type"),
+                       field("knockCompression"), stats.compression);
+        }
         const auto rpm = fields.find("maxRPM");
         if (rpm == fields.end() || !(rpm->second > 0.f))
           write_dyno(self, "maxRPM", stats.maximum_rpm);
@@ -9856,9 +11375,14 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
   chassis("forceUpdate", "()V", [](Object *s, const std::vector<Value> &) {
     Object *chassis_obj = canonical(s);
     refresh_chassis(chassis_obj);
-    if (auto *p = record(chassis_obj))
+    if (auto *p = record(chassis_obj)) {
       for (int i = 0; i < wheel_count(chassis_obj); ++i)
         seed_wheel(*p, i);
+      // A parked car (the garage, #551): its physics does not step, so its
+      // wheels keep the pose of its last parking. Park it again where it is,
+      // so a tuned geometry, ride height or spring shows at once.
+      if (p->physics_suspended && !p->physics_released) park_chassis(chassis_obj, false);
+    }
     return Value::make_void();
   });
   chassis("getWheels", "()I", [](Object *s, const std::vector<Value> &) {
@@ -9974,7 +11498,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
           [&jvm](Object *s, const std::vector<Value> &a) {
             auto *p = record(s);
             const int id = number(a, 0);
-            if (!p || id < 0 || id > 2)
+            if (!p || id < 0 || id > 4)
               return Value::make_obj(nullptr);
             if (!p->sfx[static_cast<size_t>(id)]) {
               auto *tab = jvm.new_object("java.game.parts.SfxTable");
@@ -9994,6 +11518,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       for (auto &item : found->second) host_sfx_stop(item.voice);
       sfx_items.erase(found);
     }
+    sfx_effects.erase(s);
     return Value::make_void();
   });
   sfx("getItems", "()I", [](Object *s, const std::vector<Value> &) {
@@ -10009,26 +11534,50 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     }
     return Value::make_void();
   });
+  // addItem and addItemLoad (#532) share the reading of the sound and its
+  // rpm window.
+  const auto add_item = [](Object *s, const std::vector<Value> &a, float load_min,
+                           float load_max, int variant) {
+    auto it = sfx_items.find(s);
+    if (it == sfx_items.end() || it->second.size() >= 16 || !index) return;
+    SfxItem item;
+    auto path = index->payload_prop(res_id(object(a, 0)), "sourcefile");
+    if (path.empty()) return;
+    std::replace(path.begin(), path.end(), '\\', '/');
+    item.path = (std::filesystem::path(index->game_root()) / path).string();
+    item.pitch = scalar(a, 1, 1);
+    item.pmin = scalar(a, 2, 0);
+    item.pmax = scalar(a, 3, 0);
+    item.vmin = scalar(a, 4, 0);
+    item.vmax = scalar(a, 5, 0);
+    item.load_min = std::clamp(load_min, 0.f, 1.f);
+    item.load_max = std::clamp(load_max, item.load_min, 1.f);
+    item.variant = std::clamp(variant, 0, 2);
+    if (item.pitch > 0 && item.pmax > item.pmin) it->second.push_back(std::move(item));
+  };
   sfx("addItem", "(Ljava.util.resource.ResourceRef;FFFFF)V",
-      [](Object *s, const std::vector<Value> &a) {
-        auto it = sfx_items.find(s);
-        if (it == sfx_items.end() || it->second.size() >= 16)
-          return Value::make_void();
-        SfxItem item;
-        if (!index) return Value::make_void();
-        auto path = index->payload_prop(res_id(object(a, 0)), "sourcefile");
-        if (path.empty()) return Value::make_void();
-        std::replace(path.begin(), path.end(), '\\', '/');
-        item.path = (std::filesystem::path(index->game_root()) / path).string();
-        item.pitch = scalar(a, 1, 1);
-        item.pmin = scalar(a, 2, 0);
-        item.pmax = scalar(a, 3, 0);
-        item.vmin = scalar(a, 4, 0);
-        item.vmax = scalar(a, 5, 0);
-        if (item.pitch > 0 && item.pmax > item.pmin)
-          it->second.push_back(std::move(item));
+      [add_item](Object *s, const std::vector<Value> &a) {
+        add_item(s, a, 0.f, 1.f, 0);
         return Value::make_void();
       });
+  sfx("addItemLoad", "(Ljava.util.resource.ResourceRef;FFFFFFFI)V",
+      [add_item](Object *s, const std::vector<Value> &a) {
+        add_item(s, a, scalar(a, 6, 0), scalar(a, 7, 1), number(a, 8));
+        return Value::make_void();
+      });
+  sfx("setReverb", "(FF)V", [](Object *s, const std::vector<Value> &a) {
+    auto &fx = sfx_effects[s];
+    fx.reverb_mix = std::clamp(scalar(a, 0, 0), 0.f, 1.f);
+    fx.reverb_size = std::clamp(scalar(a, 1, .5f), 0.f, 1.f);
+    return Value::make_void();
+  });
+  sfx("setEcho", "(FFF)V", [](Object *s, const std::vector<Value> &a) {
+    auto &fx = sfx_effects[s];
+    fx.echo_delay = std::clamp(scalar(a, 0, 0), 0.f, .5f);
+    fx.echo_feedback = std::clamp(scalar(a, 1, 0), 0.f, .9f);
+    fx.echo_mix = std::clamp(scalar(a, 2, 0), 0.f, 1.f);
+    return Value::make_void();
+  });
   auto wheel = [&](const char *name, const char *signature, NativeFn fn) {
     const bool setter = std::string_view(name).starts_with("set");
     jvm.natives().register_method("java.game.parts.WheelRef", name, signature,
@@ -10210,6 +11759,110 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       w.damp_rebound = scalar(a, 1, 0);
     });
   });
+  // OpenSLRR native declared by the patched WheelRef (#502): the damper's
+  // knee shaft speed in m/s (0.01 to 1) and its slope past the knee as a
+  // fraction of setDamping's coefficient (0.05 to 2; below 1 digressive),
+  // bump then rebound.
+  wheel("setDampingCurve", "(FFFF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float knee_bound = scalar(a, 0, 0), high_bound = scalar(a, 1, 0);
+      const float knee_rebound = scalar(a, 2, 0), high_rebound = scalar(a, 3, 0);
+      if (!std::isfinite(knee_bound) || !std::isfinite(high_bound) ||
+          !std::isfinite(knee_rebound) || !std::isfinite(high_rebound))
+        return;
+      w.has_damping_curve = true;
+      w.damp_knee_bound = std::clamp(knee_bound, .01f, 1.f);
+      w.damp_high_bound = std::clamp(high_bound, .05f, 2.f);
+      w.damp_knee_rebound = std::clamp(knee_rebound, .01f, 1.f);
+      w.damp_high_rebound = std::clamp(high_rebound, .05f, 2.f);
+    });
+  });
+  // The same in absolute values (#502): slow and fast slopes in N/(m/s) and
+  // the knee in m/s, bump then rebound. It sets setDamping's coefficients
+  // to the slow slopes, so call it after setDamping (or alone).
+  wheel("setDampingCurve", "(FFFFFF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      float v[6];
+      for (int i = 0; i < 6; ++i) {
+        v[i] = scalar(a, i, 0);
+        if (!std::isfinite(v[i])) return;
+      }
+      const float slow_bound = std::clamp(v[0], 1.f, 1e6f), slow_rebound = std::clamp(v[3], 1.f, 1e6f);
+      w.damp_bound = slow_bound;
+      w.damp_rebound = slow_rebound;
+      w.has_damping_curve = true;
+      w.damp_high_bound = std::clamp(std::max(0.f, v[1]) / slow_bound, .05f, 2.f);
+      w.damp_knee_bound = std::clamp(v[2], .01f, 1.f);
+      w.damp_high_rebound = std::clamp(std::max(0.f, v[4]) / slow_rebound, .05f, 2.f);
+      w.damp_knee_rebound = std::clamp(v[5], .01f, 1.f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#502): a progressive
+  // bump stop over the last `length` metres of compression (0 to 0.1, 0
+  // none), `rate` N/mm as it touches (0 to 1000), three times that at full
+  // squash.
+  // OpenSLRR native declared by the patched WheelRef (#512): the corner's
+  // motion ratio, wheel travel per unit of spring travel inverted (0.3 to
+  // 1.2): the wheel feels setForce and setDamping times its square.
+  wheel("setMotionRatio", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float ratio = scalar(a, 0, 0);
+      if (std::isfinite(ratio) && ratio > 0) w.motion_ratio = std::clamp(ratio, .3f, 1.2f);
+    });
+  });
+  wheel("setBumpStop", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float length = scalar(a, 0, 0), rate = scalar(a, 1, 0);
+      if (!std::isfinite(length) || !std::isfinite(rate)) return;
+      w.bump_stop_length = std::clamp(length, 0.f, .1f);
+      w.bump_stop_rate = std::clamp(rate, 0.f, 1000.f);
+    });
+  });
+  // OpenSLRR natives declared by the patched WheelRef (#506): the
+  // differential of this wheel's axle, or with setCenterDifferential the
+  // centre between the axles. Type 0 open, 1 clutch pack (preload Nm, power
+  // and coast locking 0 to 1), 2 viscous (preload Nm, coupling Nm per rad/s
+  // in `power`), 3 Torsen (preload Nm, power and coast bias ratios), 4
+  // locked. setDifferentialRamps sets a clutch pack from its ramp angles in
+  // degrees (90: no locking on that side, a 1-way unit).
+  const auto set_differential = [](WheelPhys::Diff &d, const std::vector<Value> &a) {
+    const int type = number(a, 0);
+    const float preload = scalar(a, 1, 0), power = scalar(a, 2, 0), coast = scalar(a, 3, 0);
+    if (type < 0 || type > 4 || !std::isfinite(preload) || !std::isfinite(power) ||
+        !std::isfinite(coast))
+      return;
+    d.type = type;
+    d.preload = std::clamp(preload, 0.f, 2000.f);
+    d.power = d.coast = 0;
+    d.viscous = 0;
+    if (type == 1) {
+      d.power = std::clamp(power, 0.f, 1.f);
+      d.coast = std::clamp(coast, 0.f, 1.f);
+    } else if (type == 2) {
+      d.viscous = std::clamp(power, 0.f, 1000.f);
+    } else if (type == 3) {
+      d.power = std::clamp(power, 1.f, 10.f);
+      d.coast = std::clamp(coast, 1.f, 10.f);
+    }
+  };
+  wheel("setDifferential", "(IFFF)V", [put, set_differential](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) { set_differential(w.diff, a); });
+  });
+  wheel("setCenterDifferential", "(IFFF)V",
+        [put, set_differential](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) { set_differential(w.center_diff, a); });
+  });
+  wheel("setDifferentialRamps", "(FFF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float preload = scalar(a, 0, 0), power = scalar(a, 1, 0), coast = scalar(a, 2, 0);
+      if (!std::isfinite(preload) || !std::isfinite(power) || !std::isfinite(coast)) return;
+      w.diff.type = 1;
+      w.diff.preload = std::clamp(preload, 0.f, 2000.f);
+      w.diff.power = static_cast<float>(physics::clutch_pack_lock(power));
+      w.diff.coast = static_cast<float>(physics::clutch_pack_lock(coast));
+      w.diff.viscous = 0;
+    });
+  });
   wheel("setRestLen", "(F)V", [put](Object *s, const std::vector<Value> &a) {
     return put(s, [&](WheelPhys &w) { w.rest = scalar(a, 0, 0); });
   });
@@ -10255,6 +11908,123 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     return put(s, [&](WheelPhys &w) {
       w.anti_brake = std::clamp(scalar(a, 0, 0), 0.f, 1.5f);
       w.anti_drive = std::clamp(scalar(a, 1, 0), 0.f, 1.5f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#481): the camber
+  // curve, degrees per 25 mm of bump at the static ride height (-3 to +1)
+  // and the change of that gain per 25 mm of bump (-1 to +1).
+  wheel("setCamberGain", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float gain = scalar(a, 0, 0), progression = scalar(a, 1, 0);
+      if (!std::isfinite(gain) || !std::isfinite(progression)) return;
+      w.has_camber_gain = true;
+      w.camber_gain = std::clamp(gain, -3.f, 1.f);
+      w.camber_progression = std::clamp(progression, -1.f, 1.f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#484): bump steer,
+  // degrees of toe-in per 25 mm of bump at the static ride height (-1 to
+  // +1, negative toes out) and its change per 25 mm of bump (-0.5 to +0.5).
+  wheel("setBumpSteer", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float toe = scalar(a, 0, 0), progression = scalar(a, 1, 0);
+      if (!std::isfinite(toe) || !std::isfinite(progression)) return;
+      w.has_bump_steer = true;
+      w.bump_steer = std::clamp(toe, -1.f, 1.f);
+      w.bump_steer_progression = std::clamp(progression, -.5f, .5f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#484): compliance
+  // steer, degrees of toe-in per kN of cornering force pushing the tyre
+  // inboard and per kN of braking force (-0.5 to +0.5 each, negative toes
+  // out).
+  wheel("setComplianceSteer", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float lateral = scalar(a, 0, 0), braking = scalar(a, 1, 0);
+      if (!std::isfinite(lateral) || !std::isfinite(braking)) return;
+      w.has_compliance = true;
+      w.compliance_lateral = std::clamp(lateral, -.5f, .5f);
+      w.compliance_braking = std::clamp(braking, -.5f, .5f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#484): the bushings'
+  // give, mm of hub travel per kN of cornering force (inboard) and per kN
+  // of longitudinal force (along it), 0 to 5 each.
+  wheel("setBushingCompliance", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float lateral = scalar(a, 0, 0), longitudinal = scalar(a, 1, 0);
+      if (!std::isfinite(lateral) || !std::isfinite(longitudinal)) return;
+      w.has_bushing = true;
+      w.bushing_lateral = std::clamp(lateral, 0.f, 5.f);
+      w.bushing_longitudinal = std::clamp(longitudinal, 0.f, 5.f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#490): this corner is
+  // one end of a live axle; degrees of axle steer per degree of the axle's
+  // roll against the body (-0.5 to +0.5, positive roll understeer).
+  wheel("setLiveAxle", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float roll_steer = scalar(a, 0, 0);
+      if (std::isfinite(roll_steer)) w.roll_steer = std::clamp(roll_steer, -.5f, .5f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#490): the roll
+  // centre's height above the ground at this corner, 0 to 0.6 m.
+  wheel("setRollCenterHeight", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float height = scalar(a, 0, 0);
+      if (std::isfinite(height)) w.roll_center_height = std::clamp(height, 0.f, .6f);
+    });
+  });
+  // OpenSLRR natives declared by the patched WheelRef (#494): the corner's
+  // unsprung mass in kg (2 to 200, in place of its parts'), a live axle's
+  // beam mass in kg (0 to 300, the housing and differential, shared by its
+  // two wheels), and its wrap: kN per mm of fore-and-aft wind-up at this
+  // wheel (0 to 10, 0 none) and damping ratio (0.02 to 1).
+  wheel("setUnsprungMass", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float mass = scalar(a, 0, 0);
+      if (std::isfinite(mass)) w.unsprung_mass = std::clamp(mass, 2.f, 200.f);
+    });
+  });
+  wheel("setAxleMass", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float mass = scalar(a, 0, 0);
+      if (std::isfinite(mass)) w.axle_mass = std::clamp(mass, 0.f, 300.f);
+    });
+  });
+  wheel("setAxleWrap", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float rate = scalar(a, 0, 0), damping = scalar(a, 1, 0);
+      if (!std::isfinite(rate) || !std::isfinite(damping)) return;
+      w.axle_wrap_rate = std::clamp(rate, 0.f, 10.f);
+      w.axle_wrap_damping = std::clamp(damping, .02f, 1.f);
+    });
+  });
+  // OpenSLRR natives declared by the patched WheelRef (#496): the roll
+  // centre's migration, metres of height per metre of bump (-5 to +5), and
+  // a live axle's Panhard rod: its length (0.3 to 2 m, 0 none) and the side
+  // of its body end (+1 right, -1 left).
+  wheel("setRollCenterMigration", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float rate = scalar(a, 0, 0);
+      if (std::isfinite(rate)) w.roll_center_migration = std::clamp(rate, -5.f, 5.f);
+    });
+  });
+  wheel("setPanhardRod", "(FF)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float length = scalar(a, 0, 0), side = scalar(a, 1, 0);
+      if (!std::isfinite(length) || !std::isfinite(side)) return;
+      w.panhard_length = length > 0 ? std::clamp(length, .3f, 2.f) : 0.f;
+      w.panhard_side = side < 0 ? -1.f : 1.f;
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#498): the tyre's
+  // longitudinal relaxation length in metres (0.02 to 1; 0 half the lateral).
+  wheel("setLongitudinalRelaxation", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float length = scalar(a, 0, 0);
+      if (std::isfinite(length)) w.relaxation_longitudinal = std::max(0.f, length);
     });
   });
   wheel("setOppWheel", "(I)V", [put](Object *s, const std::vector<Value> &a) {

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <vector>
 
 namespace {
 using namespace slrr::physics;
@@ -173,7 +174,7 @@ SLRR_TEST(tyre_grip_follows_the_tyre_script) {
   // 3500 N, 5.7 degrees of slip angle.
   const auto reference = tire_forces(3500, 1, 20, 20, 2, TireParameters{});
   SLRR_REQUIRE(reference.longitudinal == 0);
-  SLRR_REQUIRE(std::abs(reference.lateral + 3973.602191) < 1e-5);
+  SLRR_REQUIRE(std::abs(reference.lateral + 3936.641786) < 1e-5);  // #510 slide share
 }
 
 SLRR_TEST(tyre_stiffness_and_sliction_shape_the_curve) {
@@ -198,9 +199,11 @@ SLRR_TEST(tyre_stiffness_and_sliction_shape_the_curve) {
   const auto sliding = [](const TireParameters& t) {
     return std::abs(tire_forces(3000, 1, 20, 20, 20 * std::tan(1.4), t).lateral);
   };
-  SLRR_REQUIRE(sliding(low) < sliding(high) * .6);
-  SLRR_REQUIRE(sliding(high) > peak_lateral(high, 3000) * .97);
-  SLRR_REQUIRE(sliding(low) < peak_lateral(low, 3000) * .6);
+  // Only 60 % of the script's drop applies (#510): sliction 0.4 keeps 0.64.
+  SLRR_REQUIRE(sliding(low) < sliding(high) * .75);
+  // The slide is 116 m/s fast: the full sliding-speed loss applies (#522).
+  SLRR_REQUIRE(sliding(high) > peak_lateral(high, 3000) * .97 * .88);
+  SLRR_REQUIRE(sliding(low) < peak_lateral(low, 3000) * .75);
 }
 
 SLRR_TEST(tyre_load_capacity_has_progressive_efficiency) {
@@ -1411,7 +1414,9 @@ SLRR_TEST(abs_keeps_the_wheels_turning_and_stops_shorter_than_locked) {
   }
   SLRR_REQUIRE(result[0].locked > 1);
   SLRR_REQUIRE(result[1].locked < .05);
-  SLRR_REQUIRE(result[1].distance < result[0].distance - 1);
+  // A wheel locked at speed keeps about 0.8 of its peak (#510's slide
+  // share, #522's sliding-speed loss): ABS 37.89 m against 42.07 m locked.
+  SLRR_REQUIRE(result[1].distance < result[0].distance - 2);
   SLRR_REQUIRE(result[1].distance > 25);  // still bounded by the tyres
 }
 
@@ -1590,10 +1595,11 @@ SLRR_TEST(tyres_warm_up_rolling_and_sliding_and_set_the_grip) {
   SLRR_REQUIRE(tyre_grip_temperature(spin) - kAmbientTemperature < .6 * flash);
   SLRR_REQUIRE(spin.tread > kAmbientTemperature + 10);
   // Grip: cold below the window, full in it, falling past it; a racing
-  // compound is weaker cold than a street one.
-  SLRR_REQUIRE(tyre_grip_factor(street, 25) < 1 && tyre_grip_factor(street, 25) > .9);
+  // compound is weaker cold than a street one. A tenth of each curve's
+  // loss applies (#510): a street tyre at 180 deg C keeps 98 %.
+  SLRR_REQUIRE(tyre_grip_factor(street, 25) < 1 && tyre_grip_factor(street, 25) > .99);
   SLRR_REQUIRE(tyre_grip_factor(street, 70) == 1);
-  SLRR_REQUIRE(tyre_grip_factor(street, 180) < .85);
+  SLRR_REQUIRE(std::abs(tyre_grip_factor(street, 180) - .98) < 1e-9);
   SLRR_REQUIRE(tyre_grip_factor(race, 25) < tyre_grip_factor(street, 25));
   SLRR_REQUIRE(tyre_grip_factor(race, 100) == 1);
   // Without the patched Tyre: ambient and the scripted grip.
@@ -1947,6 +1953,628 @@ SLRR_TEST(anti_dive_and_anti_squat_carry_part_of_the_load_transfer) {
   SLRR_REQUIRE(std::abs(stop[1] - stop[0]) < .05 * stop[0]);
 }
 
+SLRR_TEST(camber_gain_follows_the_curve_about_the_static_height) {
+  // #481: the patched Nonus GT II strut, its camber curve set like a
+  // short-long arm's: -1 degree per 25 mm of bump at the static height,
+  // growing by 0.15 per 25 mm. The static camber stays the geometry's.
+  constexpr double degree = std::numbers::pi / 180, per_25mm = degree / .025;
+  auto w = caster_strut();
+  w.spring = 30000;
+  const double load = 3500, level = w.rest - load / w.spring;
+  const auto camber = [&](double length) {
+    // Left wheel: the axle rises towards its inboard end (+x).
+    const Vec3 axle = wheel_pose(w, length).hub_rotation.rotate({1, 0, 0});
+    return std::asin(axle.y) / degree;
+  };
+  const double geometry[] = {camber(level), camber(level - .025), camber(level - .05),
+                             camber(level + .025)};
+  // The strut alone: about -0.4 degrees for the first 25 mm, fading.
+  SLRR_REQUIRE(std::abs(geometry[0] - geometry_camber(w, level) / degree) < 1e-9);
+  SLRR_REQUIRE(geometry[1] - geometry[0] < -.2 && geometry[1] - geometry[0] > -.7);
+  SLRR_REQUIRE(geometry[2] - geometry[1] > geometry[1] - geometry[0]);
+  w.camber_curve = true;
+  w.camber_gain = -1 * per_25mm;
+  w.camber_progression = -.15 * per_25mm / .025;
+  // No reference yet (no weight): the geometry alone.
+  SLRR_REQUIRE(std::abs(camber(level - .025) - geometry[1]) < 1e-9);
+  update_static_reference(w, load);
+  SLRR_REQUIRE(std::abs(w.static_length - level) < 1e-9);
+  SLRR_REQUIRE(std::abs(camber(level) - geometry[0]) < 1e-6);
+  SLRR_REQUIRE(std::abs(camber(level - .025) - geometry[0] - (-1 - .075)) < .01);
+  SLRR_REQUIRE(std::abs(camber(level - .05) - geometry[0] - (-2 - .3)) < .01);
+  SLRR_REQUIRE(std::abs(camber(level + .025) - geometry[0] - (1 - .075)) < .01);
+  // Progressive: the second 25 mm gains more than the first.
+  SLRR_REQUIRE(camber(level - .05) - camber(level - .025) < camber(level - .025) - camber(level));
+  // The right wheel mirrors it.
+  auto right = w;
+  right.center.x = -w.center.x;
+  right.arm_pivot.x = -w.arm_pivot.x;
+  right.hub[1] = -w.hub[1];
+  right.hub[4] = -w.hub[4];
+  right.hub[7] = -w.hub[7];
+  update_static_reference(right, load);
+  const auto right_camber = [&](double length) {
+    const Vec3 axle = wheel_pose(right, length).hub_rotation.rotate({1, 0, 0});
+    return -std::asin(axle.y) / degree;
+  };
+  SLRR_REQUIRE(std::abs(right_camber(level - .05) - camber(level - .05)) < .05);
+  // Without a gain of its own the curve takes the geometry's at rest.
+  w.camber_gain = std::numeric_limits<double>::quiet_NaN();
+  w.camber_progression = 0;
+  update_static_reference(w, load);
+  SLRR_REQUIRE(std::abs(w.reference_gain * .025 / degree - (geometry[1] - geometry[3]) / 2) < .05);
+  // No spring, no curve.
+  w.spring = 0;
+  update_static_reference(w, load);
+  SLRR_REQUIRE(w.static_length == 0);
+}
+
+SLRR_TEST(camber_gain_keeps_the_outer_wheel_leaning_into_a_turn) {
+  // #481: the test saloon on 1.6 m swing arms, in a steady left turn. With
+  // no gain the outer (right) front wheel leans out with the body; a
+  // short-long arm's curve keeps it leaning into the turn against the road.
+  constexpr double degree = std::numbers::pi / 180, per_25mm = degree / .025;
+  double outer[2], roll[2];
+  for (int gain = 0; gain < 2; ++gain) {
+    Car car;
+    for (size_t i = 0; i < 4; ++i) {
+      auto& w = car.dynamics.wheels[i];
+      const double side = i % 2 ? -1 : 1;
+      w.arm_length = 1.6;
+      w.arm_pivot = w.center + Vec3{side * 1.6, 0, 0};
+      w.arm_axis = {0, 0, 1};
+      w.camber_curve = true;
+      w.camber_gain = gain ? (i < 2 ? -1 : -.7) * per_25mm : 0;
+      w.camber_progression = gain && i < 2 ? -.15 * per_25mm / .025 : 0;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -16});
+    for (auto& s : car.dynamics.state) s.spin = 16 / .31;
+    car.run(2.5, 0, 0, .09);
+    const auto& body = car.dynamics.body;
+    const Vec3 up = body.orientation.rotate(car.dynamics.state[1].hub_rotation.rotate({0, 1, 0}));
+    const Vec3 right = body.orientation.rotate({1, 0, 0});
+    // Against the road: the top towards -right (inboard) is negative camber.
+    outer[gain] = std::asin(std::clamp(up.dot(Vec3{right.x, 0, right.z}.normalized()), -1.0, 1.0)) / degree;
+    roll[gain] = car.roll() / degree;
+  }
+  std::printf("CAMBER outer front %.2f -> %.2f deg against the road, roll %.2f / %.2f deg%c",
+              outer[0], outer[1], roll[0], roll[1], 10);
+  SLRR_REQUIRE(std::abs(roll[0]) > 1);
+  SLRR_REQUIRE(outer[0] > .5);
+  SLRR_REQUIRE(outer[1] < outer[0] - 1);
+}
+
+SLRR_TEST(bump_steer_follows_the_toe_curve_about_the_static_height) {
+  // #484: the patched Nonus GT II strut with 0.2 degrees of toe-in per
+  // 25 mm of bump, growing by 0.1 per 25 mm. The static toe stays the
+  // geometry's, and the camber does not move.
+  constexpr double degree = std::numbers::pi / 180, per_25mm = degree / .025;
+  auto w = caster_strut();
+  w.spring = 30000;
+  const double load = 3500, level = w.rest - load / w.spring;
+  // From the axle (the hub's pitch for its caster leaves it alone): toe its
+  // sweep back, camber its rise towards the inboard end.
+  const auto toe = [](const WheelConfig& wheel, double length) {
+    const Vec3 axle = wheel_pose(wheel, length).hub_rotation.rotate({1, 0, 0});
+    return std::asin(axle.z * (wheel.center.x < 0 ? 1 : -1)) / degree;
+  };
+  const auto camber = [](const WheelConfig& wheel, double length) {
+    const Vec3 axle = wheel_pose(wheel, length).hub_rotation.rotate({1, 0, 0});
+    return std::asin(axle.y * (wheel.center.x < 0 ? 1 : -1)) / degree;
+  };
+  const double geometry = toe(w, level), bumped_camber = camber(w, level - .05);
+  SLRR_REQUIRE(std::abs(geometry - geometry_toe(w, level) / degree) < 1e-9);
+  w.toe_curve = true;
+  w.bump_steer = .2 * per_25mm;
+  w.bump_steer_progression = .1 * per_25mm / .025;
+  update_static_reference(w, load);
+  SLRR_REQUIRE(std::abs(w.static_length - level) < 1e-9);
+  SLRR_REQUIRE(std::abs(toe(w, level) - geometry) < 1e-6);
+  SLRR_REQUIRE(std::abs(toe(w, level - .025) - geometry - (.2 + .05)) < .005);
+  SLRR_REQUIRE(std::abs(toe(w, level - .05) - geometry - (.4 + .2)) < .005);
+  SLRR_REQUIRE(std::abs(toe(w, level + .025) - geometry - (-.2 + .05)) < .005);
+  SLRR_REQUIRE(std::abs(camber(w, level - .05) - bumped_camber) < .01);
+  // The right wheel mirrors it.
+  auto right = w;
+  right.center.x = -w.center.x;
+  right.arm_pivot.x = -w.arm_pivot.x;
+  right.hub[1] = -w.hub[1];
+  right.hub[4] = -w.hub[4];
+  right.hub[7] = -w.hub[7];
+  update_static_reference(right, load);
+  SLRR_REQUIRE(std::abs(toe(right, level - .05) - toe(w, level - .05)) < .01);
+}
+
+SLRR_TEST(rear_toe_in_under_bump_steers_a_rolling_car_out_of_its_turn) {
+  // #484: the test saloon on 1.6 m swing arms in a steady left turn. Rear
+  // wheels that toe in as they compress steer the loaded outer one out of
+  // the turn: the car yaws less than with rears that toe out.
+  constexpr double degree = std::numbers::pi / 180, per_25mm = degree / .025;
+  double yaw[2], outer_toe[2];
+  for (int in = 0; in < 2; ++in) {
+    Car car;
+    for (size_t i = 0; i < 4; ++i) {
+      auto& w = car.dynamics.wheels[i];
+      const double side = i % 2 ? -1 : 1;
+      w.arm_length = 1.6;
+      w.arm_pivot = w.center + Vec3{side * 1.6, 0, 0};
+      w.arm_axis = {0, 0, 1};
+      w.toe_curve = true;
+      w.bump_steer = i < 2 ? 0 : (in ? .3 : -.3) * per_25mm;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -16});
+    for (auto& s : car.dynamics.state) s.spin = 16 / .31;
+    car.run(2.5, 0, 0, .09);
+    yaw[in] = car.dynamics.body.omega().y;
+    const Vec3 forward = car.dynamics.state[3].hub_rotation.rotate({0, 0, -1});
+    outer_toe[in] = std::atan2(-forward.x, -forward.z) / degree;  // right wheel: inboard is -x
+  }
+  std::printf("BUMPSTEER yaw %.3f (toe-out) / %.3f (toe-in) rad/s, outer rear toe %.2f / %.2f deg%c",
+              yaw[0], yaw[1], outer_toe[0], outer_toe[1], 10);
+  SLRR_REQUIRE(yaw[0] > .1);
+  SLRR_REQUIRE(outer_toe[1] > .3 && outer_toe[0] < -.3);
+  SLRR_REQUIRE(yaw[1] < yaw[0] * .97);
+}
+
+SLRR_TEST(a_strut_keeps_its_scripts_static_toe) {
+  // #484: the strut fit replaces the hub's alignment, but the script's toe
+  // (setYpr's yaw, here a degree of toe-in on the left) still turns it.
+  constexpr double degree = std::numbers::pi / 180;
+  auto w = caster_strut();
+  const double camber = geometry_camber(w, .175), toe = geometry_toe(w, .175);
+  SLRR_REQUIRE(std::abs(toe) < .2 * degree);
+  w.hub_alignment = wheel_steering(-1 * degree);
+  SLRR_REQUIRE(std::abs(geometry_toe(w, .175) - toe - 1 * degree) < .01 * degree);
+  SLRR_REQUIRE(std::abs(geometry_camber(w, .175) - camber) < .01 * degree);
+}
+
+SLRR_TEST(compliance_steer_toes_the_loaded_wheels_by_their_forces) {
+  // #484: the test saloon in a steady left turn, its fronts toeing out by
+  // 0.15 deg per kN of cornering force: the outer front steers out of the
+  // turn and the car yaws less than with rigid bushings. Braking straight
+  // with rears toeing in by 0.1 deg per kN of braking, both rears toe in
+  // alike and the car runs straight.
+  constexpr double degree = std::numbers::pi / 180, per_kn = degree / 1000;
+  double yaw[2], outer[2], give = 0;
+  for (int soft = 0; soft < 2; ++soft) {
+    Car car;
+    for (size_t i = 0; i < 2; ++i) {
+      car.dynamics.wheels[i].compliance_lateral = soft ? -.15 * per_kn : 0;
+      car.dynamics.wheels[i].bushing_lateral = soft ? .3e-6 : 0;  // 0.3 mm per kN
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -16});
+    for (auto& s : car.dynamics.state) s.spin = 16 / .31;
+    car.run(2.5, 0, 0, .09);
+    yaw[soft] = car.dynamics.body.omega().y;
+    outer[soft] = car.dynamics.state[1].compliance_steer / degree;
+    if (soft) {
+      // The give follows the steered wheel's side: square to its heading.
+      const auto& s = car.dynamics.state[1];
+      give = s.compliance_offset.x;
+      const Vec3 heading = (s.hub_rotation * wheel_steering(s.steer_axis, .09 + s.compliance_steer)).rotate({0, 0, -1});
+      SLRR_REQUIRE(std::abs(s.compliance_offset.dot(heading)) < 1e-6);
+      SLRR_REQUIRE(std::abs(s.compliance_offset.z) > 1e-5);
+    }
+  }
+  Car braking;
+  for (size_t i = 0; i < 4; ++i) {
+    braking.dynamics.wheels[i].compliance_braking = i < 2 ? 0 : .1 * per_kn;
+    braking.dynamics.wheels[i].bushing_longitudinal = 1e-6;  // 1 mm per kN
+  }
+  braking.run(2, 0, 0, 0);
+  braking.dynamics.drive.engaged = false;
+  braking.dynamics.body.velocity = braking.dynamics.body.orientation.rotate({0, 0, -20});
+  for (auto& s : braking.dynamics.state) s.spin = 20 / .31;
+  braking.run(.5, 0, .6, 0);
+  const double rear_left = braking.dynamics.state[2].compliance_steer / degree,
+               rear_right = braking.dynamics.state[3].compliance_steer / degree;
+  const double back = braking.dynamics.state[0].compliance_offset.z;
+  std::printf("COMPLIANCE yaw %.3f -> %.3f rad/s, outer front %.2f deg %.2f mm; braking rears %.3f / %.3f deg, front back %.2f mm%c",
+              yaw[0], yaw[1], outer[1], give * 1000, rear_left, rear_right, back * 1000, 10);
+  // The bushings give: the outer (right) front inboard (-x), a braked front
+  // back (+z), a few millimetres.
+  SLRR_REQUIRE(give < -.0005 && give > -.005);
+  SLRR_REQUIRE(back > .001 && back < .01);
+  SLRR_REQUIRE(outer[0] == 0);
+  SLRR_REQUIRE(outer[1] < -.2);  // the outer (right) front turns right: out of the turn
+  SLRR_REQUIRE(yaw[1] < yaw[0] * .97);
+  // Toe-in: the left rear turns right, the right rear left, alike.
+  SLRR_REQUIRE(rear_left < -.05 && rear_right > .05);
+  SLRR_REQUIRE(std::abs(rear_left + rear_right) < .02);
+  SLRR_REQUIRE(std::abs(braking.dynamics.body.omega().y) < .02);
+}
+
+SLRR_TEST(a_live_axle_keeps_its_wheels_square_to_the_beam_and_steers_in_roll) {
+  // #490: the test saloon in a steady left turn, its rear wheels
+  // independent, then on a live axle, then on one with 0.15 deg of roll
+  // understeer per degree. On the beam the outer rear wheel stays near
+  // upright on the road instead of leaning out with the body; the roll
+  // steer turns the axle towards the turn and the car yaws less.
+  constexpr double degree = std::numbers::pi / 180;
+  double outer[3], yaw[3], steer[3];
+  for (int mode = 0; mode < 3; ++mode) {
+    Car car;
+    for (size_t i = 2; i < 4; ++i) {
+      car.dynamics.wheels[i].live_axle = mode > 0;
+      car.dynamics.wheels[i].roll_steer = mode == 2 ? .15 : 0;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -16});
+    for (auto& s : car.dynamics.state) s.spin = 16 / .31;
+    car.run(2.5, 0, 0, .09);
+    const auto& body = car.dynamics.body;
+    const auto& s = car.dynamics.state[3];  // the outer (right) rear
+    const Vec3 axle = body.orientation.rotate(s.hub_rotation.rotate({1, 0, 0}));
+    outer[mode] = -std::asin(std::clamp(axle.y, -1.0, 1.0)) / degree;  // right wheel: top inboard negative
+    yaw[mode] = body.omega().y;
+    steer[mode] = s.axle_steer / degree;
+    SLRR_REQUIRE(std::abs(car.dynamics.state[2].axle_steer - s.axle_steer) < 1e-12);
+    SLRR_REQUIRE(std::abs(car.dynamics.state[2].axle_camber + s.axle_camber) < 1e-12);
+  }
+  std::printf("LIVEAXLE outer rear %.2f / %.2f / %.2f deg against the road, axle steer %.2f deg, yaw %.3f / %.3f / %.3f%c",
+              outer[0], outer[1], outer[2], steer[2], yaw[0], yaw[1], yaw[2], 10);
+  SLRR_REQUIRE(outer[0] > 2);
+  SLRR_REQUIRE(std::abs(outer[1]) < .5);
+  SLRR_REQUIRE(steer[1] == 0 && steer[2] > .2);  // towards the turn (left)
+  SLRR_REQUIRE(yaw[2] < yaw[1] * .97);
+}
+
+SLRR_TEST(a_raised_roll_centre_takes_roll_moment_off_the_springs) {
+  // #490: the test saloon in a steady left turn with its roll centres at
+  // the ground, at a road car's 7 / 10 cm, and with a live axle's 38 cm at
+  // the rear. The arms carry h_rc / h_cg of the moment, so the body rolls
+  // less for the same cornering force.
+  double roll[3], lateral[3];
+  const double heights[3][2] = {{0, 0}, {.07, .10}, {.07, .38}};
+  for (int mode = 0; mode < 3; ++mode) {
+    Car car;
+    for (size_t i = 0; i < 4; ++i) car.dynamics.wheels[i].roll_center_height = heights[mode][i < 2 ? 0 : 1];
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -16});
+    for (auto& s : car.dynamics.state) s.spin = 16 / .31;
+    car.run(2.5, 0, 0, .09);
+    roll[mode] = std::abs(car.roll());
+    double side = 0;
+    for (const auto& s : car.dynamics.state) side += s.tire_force.lateral;
+    lateral[mode] = std::abs(side);
+  }
+  std::printf("ROLLCENTRE roll %.2f / %.2f / %.2f deg, lateral force %.0f / %.0f / %.0f N%c",
+              roll[0] * 57.3, roll[1] * 57.3, roll[2] * 57.3, lateral[0], lateral[1], lateral[2], 10);
+  // Roll per newton of cornering force: about 17 % less at 7 / 10 cm (the
+  // CoM stands about 0.5 m up), much less with the live axle's 38 cm, whose
+  // rear also takes more of the load transfer, so the car turns tighter.
+  const auto per_force = [&](int mode) { return roll[mode] / lateral[mode]; };
+  SLRR_REQUIRE(per_force(1) < per_force(0) * .92 && per_force(1) > per_force(0) * .7);
+  SLRR_REQUIRE(per_force(2) < per_force(1) * .85);
+  SLRR_REQUIRE(std::abs(lateral[1] - lateral[0]) < .1 * lateral[0]);
+  SLRR_REQUIRE(lateral[2] > lateral[1]);
+}
+
+SLRR_TEST(a_live_axle_beam_shares_its_mass_and_winds_up_under_a_launch) {
+  // #494: the test saloon's rear wheels on a live axle. A bump under the
+  // left rear alone shakes the right rear through the beam's shared mass;
+  // independent ends do not feel each other. On a launch the beam winds up
+  // fore and aft on its springs and swings about its wound-up position.
+  const auto bump_run = [](double beam) {
+    Car car;
+    for (size_t i = 2; i < 4; ++i) {
+      car.dynamics.wheels[i].live_axle = beam >= 0;
+      car.dynamics.wheels[i].axle_mass = std::max(beam, 0.0);
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -10});
+    for (auto& s : car.dynamics.state) s.spin = 10 / .31;
+    // A 4 cm, 30 cm long bump under the left track only, 3 m ahead of the rear.
+    const double start = car.dynamics.body.position.z - 3 + 1.35;
+    const Terrain bump = [start](double x, double z, double, GroundHit& hit) {
+      hit = {};
+      if (x < 0 && z < start && z > start - .3) hit.height = .04;
+      return true;
+    };
+    double shake = 0;
+    for (int k = 0; k < 120; ++k) {
+      car.dynamics.advance(1. / 120, bump);
+      shake = std::max(shake, std::abs(car.dynamics.state[3].travel_acceleration));
+    }
+    return shake;
+  };
+  const double alone = bump_run(-1), coupled = bump_run(60);
+  Car launch;
+  for (size_t i = 2; i < 4; ++i) {
+    auto& w = launch.dynamics.wheels[i];
+    w.live_axle = true;
+    w.axle_mass = 60;
+    w.axle_wrap_rate = .3e6;
+    w.axle_wrap_damping = .05;
+  }
+  launch.run(2, 0, 0, 0);
+  double most = 0, swing_low = 1, swing_high = -1;
+  for (int k = 0; k < 120; ++k) {
+    launch.run(1. / 60, 1, 0, 0);
+    const double wrap = launch.dynamics.state[2].wrap;
+    most = std::max(most, std::abs(wrap));
+    if (k > 30) {
+      swing_low = std::min(swing_low, wrap);
+      swing_high = std::max(swing_high, wrap);
+    }
+  }
+  std::printf("AXLE right rear shake %.2f -> %.2f m/s2 from a left bump, launch wrap %.1f mm, swing %.1f..%.1f mm, %.1f m/s%c",
+              alone, coupled, most * 1000, swing_low * 1000, swing_high * 1000, launch.speed(), 10);
+  SLRR_REQUIRE(coupled > alone * 1.2);
+  SLRR_REQUIRE(most > .004 && most < .04);
+  SLRR_REQUIRE(swing_high - swing_low > .0005);
+  SLRR_REQUIRE(launch.speed() > 3 && std::isfinite(launch.speed()));
+}
+
+SLRR_TEST(a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body) {
+  // #502: the test saloon on firm 4000 N s/m dampers, linear or bending to
+  // 0.45 of the slope past 0.1 m/s in bump (0.55 past 0.13 m/s in rebound).
+  // The curve itself is continuous at the knee and digressive past it. At
+  // 15 m/s over a 5 cm, 20 cm long kerb under the left track the digressive
+  // damper passes less of the strike into the body; a slow steering ramp
+  // rolls the body the same with both, its travel mostly below the knees.
+  WheelConfig curve;
+  curve.bump_damping = curve.rebound_damping = 4000;
+  curve.bump_knee = .1, curve.bump_high = .45, curve.rebound_knee = .13, curve.rebound_high = .55;
+  SLRR_REQUIRE(std::abs(damper_force(curve, -.05) - 200) < 1e-9);
+  SLRR_REQUIRE(std::abs(damper_force(curve, -.1) - damper_force(curve, -.1 - 1e-9)) < 1e-3);
+  SLRR_REQUIRE(std::abs(damper_force(curve, -.5) - (400 + .45 * 4000 * .4)) < 1e-9);
+  SLRR_REQUIRE(std::abs(damper_force(curve, .5) + (520 + .55 * 4000 * .37)) < 1e-9);
+  const auto setup = [](Car& car, bool digressive) {
+    for (auto& w : car.dynamics.wheels) {
+      w.bump_damping = w.rebound_damping = 4000;
+      if (digressive)
+        w.bump_knee = .1, w.bump_high = .45, w.rebound_knee = .13, w.rebound_high = .55;
+    }
+  };
+  const auto kerb_run = [&](bool digressive) {
+    Car car;
+    setup(car, digressive);
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -15});
+    for (auto& s : car.dynamics.state) s.spin = 15 / .31;
+    const double start = car.dynamics.body.position.z - 3 - 1.3;
+    const Terrain kerb = [start](double x, double z, double, GroundHit& hit) {
+      hit = {};
+      if (x < 0 && z < start && z > start - .2) hit.height = .05;
+      return true;
+    };
+    double jolt = 0, fastest = 0, last = car.dynamics.body.velocity.y;
+    for (int k = 0; k < 240; ++k) {
+      car.dynamics.advance(1. / 240, kerb);
+      const double vy = car.dynamics.body.velocity.y;
+      jolt = std::max(jolt, std::abs(vy - last) * 240);
+      last = vy;
+      fastest = std::max(fastest, std::abs(car.dynamics.state[0].speed));
+    }
+    SLRR_REQUIRE(std::isfinite(jolt) && car.up() > .99);
+    return std::pair{jolt, fastest};
+  };
+  const auto roll_run = [&](bool digressive) {
+    Car car;
+    setup(car, digressive);
+    car.run(2, 0, 0, 0);
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -12});
+    for (auto& s : car.dynamics.state) s.spin = 12 / .31;
+    double most = 0, fastest = 0;
+    for (int k = 0; k < 120; ++k) {
+      car.run(1. / 60, .2, 0, .06 * std::min(1.0, k / 60.0));
+      most = std::max(most, std::abs(car.roll()));
+      for (const auto& s : car.dynamics.state) fastest = std::max(fastest, std::abs(s.speed));
+    }
+    return std::pair{most, fastest};
+  };
+  const auto [linear_jolt, linear_strike] = kerb_run(false);
+  const auto [soft_jolt, soft_strike] = kerb_run(true);
+  const auto [linear_roll, linear_rate] = roll_run(false);
+  const auto [soft_roll, soft_rate] = roll_run(true);
+  std::printf("DAMPER kerb jolt %.2f -> %.2f m/s2 (travel %.2f / %.2f m/s), roll %.3f -> %.3f deg (travel %.3f / %.3f m/s)%c",
+              linear_jolt, soft_jolt, linear_strike, soft_strike, linear_roll * 180 / std::numbers::pi,
+              soft_roll * 180 / std::numbers::pi, linear_rate, soft_rate, 10);
+  SLRR_REQUIRE(linear_strike > .2);
+  SLRR_REQUIRE(soft_jolt < linear_jolt * .85);
+  SLRR_REQUIRE(linear_rate < linear_strike * .2);
+  SLRR_REQUIRE(std::abs(soft_roll - linear_roll) < .03 * linear_roll);
+}
+
+SLRR_TEST(a_bump_stop_cushions_a_bottoming_wheel) {
+  // #502: the test saloon with 2 cm of bump travel left at every corner
+  // lands flat at 1 m/s (a 5 cm drop). Without a stop the wheels hit the
+  // limit and the tyres take the rest; a 2 cm stop of 150 N/mm (450 at full
+  // squash) catches them first: fewer steps at the limit and a smaller peak
+  // tyre load. The stop's force and rate follow k x (1 + x / L).
+  WheelConfig stop;
+  stop.minimum = .3, stop.bump_stop_length = .02, stop.bump_stop_rate = 80000;
+  SLRR_REQUIRE(bump_stop(stop, .33).force == 0 && bump_stop(stop, .32).force == 0);
+  SLRR_REQUIRE(std::abs(bump_stop(stop, .31).force - 80000 * .01 * 1.5) < 1e-6);
+  SLRR_REQUIRE(std::abs(bump_stop(stop, .30).rate - 240000) < 1e-6);
+  const auto run = [](bool cushioned) {
+    Car car;
+    for (auto& w : car.dynamics.wheels) {
+      w.minimum = .337;
+      if (cushioned) w.bump_stop_length = .02, w.bump_stop_rate = 150000;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.body.velocity.y = -1;
+    int bottomed = 0;
+    double peak = 0;
+    for (int k = 0; k < 240; ++k) {
+      car.dynamics.advance(1. / 240, flat_ground);
+      if (car.dynamics.state[0].length <= .337 + 1e-4) ++bottomed;
+      peak = std::max(peak, car.dynamics.state[0].force);
+    }
+    SLRR_REQUIRE(std::isfinite(peak) && car.up() > .99);
+    return std::pair{bottomed, peak};
+  };
+  const auto [hard_steps, hard_peak] = run(false);
+  const auto [soft_steps, soft_peak] = run(true);
+  std::printf("BUMPSTOP steps at the limit %d -> %d, peak tyre load %.0f -> %.0f N%c", hard_steps,
+              soft_steps, hard_peak, soft_peak, 10);
+  SLRR_REQUIRE(hard_steps > 0);
+  SLRR_REQUIRE(soft_steps < hard_steps);
+  SLRR_REQUIRE(soft_peak < hard_peak);
+}
+
+SLRR_TEST(a_migrating_roll_centre_drops_on_the_loaded_wheel) {
+  // #496: the test saloon on swing arms in a steady left turn, its roll
+  // centres 10 cm up, fixed or dropping 2 m per metre of bump (an instant
+  // centre 0.375 m inboard of each patch). The outer wheels compress and
+  // the body rolls, so the outer centres (which carry the larger force)
+  // drop and the inner ones rise: the arms take less of the moment and the
+  // body rolls more per newton.
+  double per_force[2], outer_centre = 0, inner_centre = 0;
+  for (int moving = 0; moving < 2; ++moving) {
+    Car car;
+    for (size_t i = 0; i < 4; ++i) {
+      auto& w = car.dynamics.wheels[i];
+      const double side = i % 2 ? -1 : 1;
+      w.arm_length = 1.6;
+      w.arm_pivot = w.center + Vec3{side * 1.6, 0, 0};
+      w.arm_axis = {0, 0, 1};
+      w.roll_center_height = .10;
+      w.roll_center_migration = moving ? -2 : 0;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -16});
+    for (auto& s : car.dynamics.state) s.spin = 16 / .31;
+    car.run(2.5, 0, 0, .09);
+    double side = 0;
+    for (const auto& s : car.dynamics.state) side += s.tire_force.lateral;
+    per_force[moving] = std::abs(car.roll()) / std::abs(side);
+    if (moving) {
+      SLRR_REQUIRE(car.dynamics.wheels[1].static_length > 0);
+      // The centre each front wheel's push stands for: jacking per inboard
+      // newton times the half track (0.75 m). Right is outer, left inner.
+      const auto centre_of = [&](size_t i) {
+        const auto& s = car.dynamics.state[i];
+        const double inboard = s.tire_force.lateral * (i % 2 ? -1 : 1);
+        return s.jacking / inboard * .75;
+      };
+      outer_centre = centre_of(1);
+      inner_centre = centre_of(0);
+    }
+  }
+  std::printf("RCMIGRATION roll per kN %.3f -> %.3f deg, front centres outer %.3f inner %.3f m%c",
+              per_force[0] * 57.3e3, per_force[1] * 57.3e3, outer_centre, inner_centre, 10);
+  SLRR_REQUIRE(per_force[1] > per_force[0] * 1.02);
+  SLRR_REQUIRE(outer_centre < .10 && inner_centre > .10);
+}
+
+SLRR_TEST(a_panhard_rod_pulls_the_axle_towards_its_body_end) {
+  // #496: a live rear axle on a 0.95 m Panhard rod whose body end is on the
+  // left. Pushed 4 cm into bump (or out into droop) from its static height,
+  // the axle moves left by 0.04^2 / (2 x 0.95) = 0.84 mm, both wheels alike.
+  for (int droop = 0; droop < 2; ++droop) {
+    Car car;
+    for (size_t i = 2; i < 4; ++i) {
+      auto& w = car.dynamics.wheels[i];
+      const double side = i % 2 ? -1 : 1;
+      w.arm_length = 25;
+      w.arm_pivot = w.center + Vec3{side * 25, 0, 0};
+      w.arm_axis = {0, 0, 1};
+      w.live_axle = true;
+      w.panhard_length = .95;
+      w.panhard_side = -1;
+    }
+    car.run(1, 0, 0, 0);
+    const double level = car.dynamics.wheels[2].static_length;
+    SLRR_REQUIRE(level > 0);
+    for (size_t i = 2; i < 4; ++i) car.dynamics.state[i].length = level + (droop ? .04 : -.04);
+    SLRR_REQUIRE(car.dynamics.advance(VehicleDynamics::timestep, flat_ground) == 1);
+    const double left = car.dynamics.state[2].axle_shift.x, right = car.dynamics.state[3].axle_shift.x;
+    std::printf("PANHARD %s shift %.3f / %.3f mm%c", droop ? "droop" : "bump", left * 1000, right * 1000, 10);
+    SLRR_REQUIRE(left == right);
+    SLRR_REQUIRE(left < -.0006 && left > -.0011);
+  }
+}
+
+SLRR_TEST(a_lighter_wheel_spins_down_faster_under_the_same_brake) {
+  // #497: in the air, one step of the same brake torque slows a 0.9 kg m^2
+  // wheel (a road car's rim, tyre and rotor) 1.6 / 0.9 times as much as the
+  // generic 1.6.
+  double drop[2];
+  for (int light = 0; light < 2; ++light) {
+    Car car;
+    for (auto& w : car.dynamics.wheels) w.spin_inertia = light ? .9 : 0;
+    car.dynamics.body.position.y += 2;
+    for (auto& s : car.dynamics.state) s.spin = 50;
+    car.dynamics.drive.engaged = false;
+    car.dynamics.drive.brake = .3;
+    SLRR_REQUIRE(car.dynamics.advance(VehicleDynamics::timestep, flat_ground) == 1);
+    drop[light] = 50 - car.dynamics.state[0].spin;
+  }
+  std::printf("INERTIA spin drop %.3f -> %.3f rad/s%c", drop[0], drop[1], 10);
+  SLRR_REQUIRE(drop[0] > 0);
+  SLRR_REQUIRE(std::abs(drop[1] / drop[0] - 1.6 / .9) < .05);
+}
+
+SLRR_TEST(the_braking_force_builds_over_the_longitudinal_relaxation_length) {
+  // #498: braking hard at 25 m/s with a short and a long tyre (0.1 and
+  // 0.8 m of lateral relaxation, so 0.05 and 0.4 m fore and aft), then with
+  // the short lateral length and a scripted 0.4 m longitudinal one. The long
+  // ones' braking force lags: lower in the first steps, the same once
+  // built; the cars stop alike. At walking pace there is no lag at all.
+  double early[3], settled[3], stop[3];
+  for (int lazy = 0; lazy < 3; ++lazy) {
+    Car car;
+    for (auto& d : car.dynamics.drive.wheels) {
+      d.tyre.relaxation_length = lazy == 1 ? .8 : .1;
+      d.tyre.longitudinal_relaxation = lazy == 2 ? .4 : 0;
+    }
+    car.run(2, 0, 0, 0);
+    car.dynamics.drive.engaged = false;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -25});
+    for (auto& s : car.dynamics.state) s.spin = 25 / .31;
+    const Vec3 start = car.dynamics.body.position;
+    car.run(1. / 60, 0, 0, 0);
+    car.run(1. / 60, 0, 1, 0);
+    early[lazy] = std::abs(car.dynamics.state[0].tire_force.longitudinal);
+    car.run(.3, 0, 1, 0);
+    settled[lazy] = std::abs(car.dynamics.state[0].tire_force.longitudinal);
+    for (int k = 0; k < 600 && car.speed() > .1; ++k) car.run(1. / 60, 0, 1, 0);
+    stop[lazy] = (car.dynamics.body.position - start).length();
+    if (lazy == 1) {
+      const auto& s = car.dynamics.state[0];
+      SLRR_REQUIRE(car.speed() < 1);
+      SLRR_REQUIRE(std::abs(s.slip_ratio * 1.5 - s.slip_speed) < 1e-9);
+    }
+  }
+  std::printf("RELAXATION early braking force %.0f / %.0f / %.0f N, settled %.0f / %.0f / %.0f N, stop %.1f / %.1f / %.1f m%c",
+              early[0], early[1], early[2], settled[0], settled[1], settled[2], stop[0], stop[1], stop[2], 10);
+  for (int lazy = 1; lazy < 3; ++lazy) {
+    SLRR_REQUIRE(early[lazy] < early[0] * .9);
+    SLRR_REQUIRE(std::abs(settled[lazy] - settled[0]) < .1 * settled[0]);
+    SLRR_REQUIRE(std::abs(stop[lazy] - stop[0]) < .05 * stop[0]);
+  }
+  // Both lengths follow the load as the cornering stiffness does: shorter
+  // on a light wheel, longer on a loaded one, 1 at the nominal load.
+  const auto t205 = tyre(205);
+  const double fz0 = t205.maximum_load > 0 ? t205.maximum_load / 2 : 4000;
+  SLRR_REQUIRE(std::abs(relaxation_load_factor(fz0, t205) - 1) < 1e-9);
+  SLRR_REQUIRE(relaxation_load_factor(.5 * fz0, t205) < .8);
+  SLRR_REQUIRE(relaxation_load_factor(1.5 * fz0, t205) > 1.05);
+  SLRR_REQUIRE(relaxation_load_factor(0, t205) == .3);
+  // The patch's offset under a lateral force (the aligning torque's lever
+  // for Fx, #458) is the carcass' compliance: per newton the same at half
+  // the nominal load as at the nominal load.
+  const auto offset_per_newton = [&](double load) {
+    const auto f = tire_forces(load, 1, 20, 20, 20 * std::tan(.5 * std::numbers::pi / 180), t205);
+    return f.offset / f.lateral;
+  };
+  SLRR_REQUIRE(std::abs(offset_per_newton(.5 * fz0) / offset_per_newton(fz0) - 1) < .02);
+}
+
 SLRR_TEST(hot_brake_fluid_boils_and_the_pressure_falls) {
   const auto brake = brake_hardware(0, 2, .286);
   double fluid = kAmbientTemperature;
@@ -1959,6 +2587,410 @@ SLRR_TEST(hot_brake_fluid_boils_and_the_pressure_falls) {
   SLRR_REQUIRE(fluid_pressure_factor(BrakeHardware{}, 400) == 1);
 }
 
+SLRR_TEST(the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks) {
+  // The player's car (#504): no auto start, the ignition off, parked.
+  Car car;
+  auto& drive = car.dynamics.drive;
+  drive.starter = 25;
+  drive.crank_rpm = 250;
+  drive.crank_time = .9;
+  drive.auto_start = drive.ignition = false;
+  car.dynamics.engine_running = false;
+  car.dynamics.engine_omega = 0;
+  const auto rpm = [&] { return car.dynamics.engine_omega * 9.549; };
+  car.run(1, 0, 1, 0);
+  // The accelerator alone no longer cranks.
+  car.run(1, 1, 1, 0);
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() < 1);
+  // The starter turns the engine, which never fires without the ignition.
+  drive.cranking = true;
+  car.run(2, 0, 1, 0);
+  // It turns at the starter's speed, below the firing rpm.
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() > 120 && rpm() < 250);
+  // With the ignition on it catches after crank_time of cranking, then
+  // idles once the starter is released.
+  drive.ignition = true;
+  car.run(.6, 0, 1, 0);
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() < 250);
+  car.run(.6, 0, 1, 0);
+  SLRR_REQUIRE(car.dynamics.engine_running);
+  drive.cranking = false;
+  car.run(2, 0, 1, 0);
+  SLRR_REQUIRE(car.dynamics.engine_running && rpm() > 600);
+  // Switching the ignition off stops it, accelerator or not.
+  drive.ignition = false;
+  car.run(4, 1, 1, 0);
+  SLRR_REQUIRE(!car.dynamics.engine_running && rpm() < 50);
+  // The old drivers (auto start) still crank on the accelerator.
+  drive.ignition = drive.auto_start = true;
+  car.run(.1, 0, 1, 0);
+  car.run(2, 1, 1, 0);
+  SLRR_REQUIRE(car.dynamics.engine_running);
+}
+
+SLRR_TEST(each_differential_moves_at_most_its_locking_torque) {
+  const double dt = .001, inertia = .8, delta = 10, input = 400 * dt;  // 400 Nm in
+  const double even = delta * inertia;
+  const auto moved = [&](Differential d, bool power, double in = 400 * .001) {
+    return differential_transfer(d, delta, inertia, in, power, dt);
+  };
+  Differential d;
+  SLRR_REQUIRE(moved(d, true) == 0);
+  d.type = Differential::Type::Locked;
+  SLRR_REQUIRE(moved(d, true) == even);
+  // A 1.5-way clutch pack: 40 % under power, 20 % on the coast, 50 Nm preload.
+  d = {Differential::Type::ClutchPack, 50, .4, .2, 0};
+  SLRR_REQUIRE(std::abs(moved(d, true) - (50 + .4 * 400) * dt / 2) < 1e-12);
+  SLRR_REQUIRE(std::abs(moved(d, false) - (50 + .2 * 400) * dt / 2) < 1e-12);
+  // 1-way: the preload alone on the coast; never more than evens the sides.
+  d.coast = 0;
+  SLRR_REQUIRE(std::abs(moved(d, false) - 50 * dt / 2) < 1e-12);
+  d.preload = 1e6;
+  SLRR_REQUIRE(moved(d, false) == even);
+  // A Torsen with a bias ratio of 3 lets the sides' torques differ by half
+  // the input: 300 / 100 Nm of 400.
+  d = {Differential::Type::Torsen, 0, 3, 3, 0};
+  SLRR_REQUIRE(std::abs(moved(d, true) - 200 * dt / 2) < 1e-12);
+  SLRR_REQUIRE(moved(d, true, 0) == 0);  // no input torque, no bias
+  // A viscous unit: grows with the speed difference, never overshoots.
+  d = {Differential::Type::Viscous, 0, 0, 0, 20};
+  const double viscous = moved(d, true);
+  SLRR_REQUIRE(viscous > 0 && viscous < even);
+  SLRR_REQUIRE(std::abs(viscous - 20 * delta * dt) / (20 * delta * dt) < .03);
+  d.viscous = 1e7;
+  SLRR_REQUIRE(moved(d, true) <= even && moved(d, true) > .99 * even);
+  SLRR_REQUIRE(differential_transfer(d, -delta, inertia, input, true, dt) >= -even);
+  // Ramp angles.
+  SLRR_REQUIRE(std::abs(clutch_pack_lock(45) - .5) < 1e-9);
+  SLRR_REQUIRE(clutch_pack_lock(90) == 0 && clutch_pack_lock(30) > .85);
+}
+
+SLRR_TEST(a_limited_slip_differential_drives_off_a_split_surface) {
+  // Full throttle from rest with the left rear tyre on ice (#506): the open
+  // differential spins it and the car barely moves; locking helps.
+  const auto launch = [](Differential diff, double& spin_gap) {
+    Car car;
+    car.dynamics.drive.wheels[2].tyre.friction *= .1;
+    car.dynamics.drive.axle_differential[1] = diff;
+    car.run(.5, 0, 1, 0);
+    car.run(2, 1, 0, 0);
+    spin_gap = std::abs(car.dynamics.state[2].spin - car.dynamics.state[3].spin);
+    return car.speed();
+  };
+  double open_gap, lsd_gap, torsen_gap, viscous_gap, locked_gap;
+  const double open = launch({}, open_gap);
+  const double lsd = launch({Differential::Type::ClutchPack, 60, .5, .25, 0}, lsd_gap);
+  const double torsen = launch({Differential::Type::Torsen, 0, 3, 3, 0}, torsen_gap);
+  const double viscous = launch({Differential::Type::Viscous, 0, 0, 0, 30}, viscous_gap);
+  const double locked = launch({Differential::Type::Locked, 0, 0, 0, 0}, locked_gap);
+  std::printf("DIFF split-mu 2 s: open %.2f lsd %.2f torsen %.2f viscous %.2f locked %.2f m/s;"
+              " wheel gap %.1f %.1f %.1f %.1f %.1f rad/s\n",
+              open, lsd, torsen, viscous, locked, open_gap, lsd_gap, torsen_gap, viscous_gap,
+              locked_gap);
+  SLRR_REQUIRE(open_gap > 20);
+  SLRR_REQUIRE(lsd > open * 1.3 && torsen > open && viscous > open);
+  SLRR_REQUIRE(locked >= lsd * .95 && locked_gap < 2);
+  SLRR_REQUIRE(lsd_gap < open_gap && viscous_gap < open_gap);
+}
+
+SLRR_TEST(a_clutch_slips_past_its_capacity) {
+  // Rolling at 40 km/h in second, full throttle (#508): a clutch good for
+  // 150 Nm cannot pass the 235 Nm engine, which flares; one good for 400 Nm
+  // holds and the engine stays tied to the road.
+  const auto run = [](double capacity, double& flare) {
+    Car car;
+    auto& drive = car.dynamics.drive;
+    drive.clutch_capacity = capacity;
+    drive.driveline_stiffness = 10000;
+    drive.automatic_shift = false;
+    car.dynamics.gear = 2;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -11.1});
+    for (auto& wheel : car.dynamics.state) wheel.spin = 11.1 / .31;
+    car.dynamics.engine_omega = 11.1 / .31 * 7.9;
+    car.run(.5, .3, 0, 0);
+    car.run(1, 1, 0, 0);
+    double shaft = (car.dynamics.state[2].spin + car.dynamics.state[3].spin) / 2;
+    flare = (car.dynamics.engine_omega - shaft * 7.9) * 9.549;
+    return car.dynamics.clutch_slipping;
+  };
+  double weak_flare, strong_flare;
+  const bool weak = run(150, weak_flare), strong = run(400, strong_flare);
+  std::printf("CLUTCH flare over the road rpm: 150 Nm %.0f rpm, 400 Nm %.0f rpm%c", weak_flare,
+              strong_flare, 10);
+  SLRR_REQUIRE(weak && weak_flare > 800);
+  SLRR_REQUIRE(!strong && std::abs(strong_flare) < 150);
+}
+
+SLRR_TEST(the_driveline_shunts_and_settles_on_a_throttle_step) {
+  // Cruising in second, then full throttle (#508): with a compliant
+  // driveline the car's surge overshoots and rings at a few hertz, then
+  // settles; it stays finite at 120 Hz too.
+  const auto step = [](unsigned hz, double stiffness, double& overshoot, double& late,
+                       double& period) {
+    const unsigned old = VehicleDynamics::frequency;
+    VehicleDynamics::set_frequency(hz);
+    Car car;
+    auto& drive = car.dynamics.drive;
+    drive.clutch_capacity = 1000;
+    drive.driveline_stiffness = stiffness;
+    drive.automatic_shift = false;
+    car.dynamics.gear = 2;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -11.1});
+    for (auto& wheel : car.dynamics.state) wheel.spin = 11.1 / .31;
+    car.dynamics.engine_omega = 11.1 / .31 * 7.9;
+    car.run(1.5, .15, 0, 0);
+    std::vector<double> acceleration;
+    double speed = car.speed();
+    for (int i = 0; i < 90; ++i) {  // 1.5 s at 60 Hz
+      car.run(1. / 60, 1, 0, 0);
+      acceleration.push_back((car.speed() - speed) * 60);
+      speed = car.speed();
+    }
+    VehicleDynamics::set_frequency(old);
+    const double settled = (acceleration[80] + acceleration[85] + acceleration[89]) / 3;
+    const double peak = *std::max_element(acceleration.begin(), acceleration.begin() + 30);
+    overshoot = peak / settled;
+    late = 0;
+    for (int i = 60; i < 90; ++i) late = std::max(late, std::abs(acceleration[i] - settled));
+    late /= settled;
+    // Half a period: from the surge's peak to the trough after it.
+    const auto top = std::max_element(acceleration.begin(), acceleration.begin() + 30);
+    const auto bottom = std::min_element(top, top + 30);
+    period = (bottom - top) / 60.;
+    for (double a : acceleration) SLRR_REQUIRE(std::isfinite(a));
+  };
+  double rigid_over, rigid_late, rigid_period, over, late, period, slow_over, slow_late,
+      slow_period;
+  step(1000, 0, rigid_over, rigid_late, rigid_period);
+  step(1000, 10000, over, late, period);
+  step(120, 10000, slow_over, slow_late, slow_period);
+  std::printf("SHUNT overshoot rigid %.2f, compliant %.2f (half period %.3f s, late %.2f), 120 Hz"
+              " %.2f (half period %.3f s, late %.2f)%c",
+              rigid_over, over, period, late, slow_over, slow_period, slow_late, 10);
+  // At 1000 Hz a surge about a third above the settled pull, half a
+  // period of 0.1 to 0.3 s (a 2-5 Hz shuffle), settled within a second.
+  // At 120 Hz the tyres' longitudinal response alone is slow (the rigid
+  // driveline rises over 0.3 s there too), so the shunt is small; it must
+  // stay finite and settle.
+  SLRR_REQUIRE(over > rigid_over + .1);
+  SLRR_REQUIRE(period > .08 && period < .3);
+  SLRR_REQUIRE(late < .15 && slow_late < .2);
+  SLRR_REQUIRE(slow_over > .95 && slow_over < over * 1.5);
+}
+
+SLRR_TEST(a_live_axles_roll_centre_moves_load_without_lifting_the_body) {
+  // #524: the test saloon in a steady left turn on soft rear springs with a
+  // 0.36 m rear roll centre (the MC GT's). As independent arms the outer
+  // wheel's larger force jacks the rear up; on a live axle the centre moves
+  // load from the inner wheel to the outer one with the same anti-roll
+  // moment but no net lift, so the body rolls and the rear stays down.
+  double lift[2], roll[2], transfer[2];
+  for (int live = 0; live < 2; ++live) {
+    Car straight, turning;
+    for (Car* car : {&straight, &turning}) {
+      for (size_t i = 2; i < 4; ++i) {
+        auto& w = car->dynamics.wheels[i];
+        w.live_axle = live;
+        w.roll_center_height = .36;
+        w.spring = 18000;
+      }
+      car->run(2, 0, 0, 0);
+      car->dynamics.drive.engaged = false;
+      car->dynamics.body.velocity = car->dynamics.body.orientation.rotate({0, 0, -16});
+      for (auto& s : car->dynamics.state) s.spin = 16 / .31;
+    }
+    straight.run(2.5, 0, 0, 0);
+    turning.run(2.5, 0, 0, .09);
+    const auto rear_height = [](const Car& car) {
+      const auto& body = car.dynamics.body;
+      return (body.position + body.orientation.rotate(Vec3{0, 0, 1.35} - body.center)).y;
+    };
+    lift[live] = (rear_height(turning) - rear_height(straight)) * 1000;
+    roll[live] = std::abs(turning.roll()) * 180 / std::numbers::pi;
+    transfer[live] = std::abs(turning.dynamics.state[3].force - turning.dynamics.state[2].force);
+  }
+  std::printf("LIVEAXLE rear lift in the turn %.1f / %.1f mm, roll %.2f / %.2f deg, rear load gap %.0f / %.0f N%c",
+              lift[0], lift[1], roll[0], roll[1], transfer[0], transfer[1], 10);
+  SLRR_REQUIRE(lift[0] > 5);
+  SLRR_REQUIRE(std::abs(lift[1]) < lift[0] * .4);
+  SLRR_REQUIRE(roll[1] > 1.5);  // it still rolls (3.05 deg; 4.13 jacked up as arms)
+}
+
+// #526: the test saloon rolling in `gear` at `speed` m/s with the engine
+// tied to the road, for the gearbox tests.
+Car rolling_in_gear(int gear, double speed, Gearbox::Type type, bool pedal) {
+  Car car;
+  auto& drive = car.dynamics.drive;
+  drive.clutch_capacity = 600;
+  drive.driveline_stiffness = 10000;
+  drive.automatic_shift = false;
+  drive.auto_clutch = !pedal;
+  drive.gearbox.type = type;
+  car.dynamics.gear = gear;
+  car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -speed});
+  for (auto& wheel : car.dynamics.state) wheel.spin = speed / .31;
+  car.dynamics.engine_omega = speed / .31 * drive.ratios[gear];
+  car.run(.3, .3, 0, 0);
+  return car;
+}
+// One press of a shift control for one host tick.
+void press_shift(Car& car, int direction, double throttle) {
+  car.dynamics.drive.shift = direction;
+  car.run(1. / 60, throttle, 0, 0);
+  car.dynamics.drive.shift = 0;
+}
+
+SLRR_TEST(a_synchro_box_refuses_a_shift_without_the_clutch) {
+  // With the clutch pedal (#526): a shift with the clutch closed grinds and
+  // the box stays in gear; with the pedal down it goes through.
+  Car car = rolling_in_gear(2, 11.1, Gearbox::Type::Synchro, true);
+  press_shift(car, 1, .3);
+  car.run(.3, .3, 0, 0);
+  const int closed = car.dynamics.gear;
+  const unsigned grinds = car.dynamics.shift_grinds;
+  car.dynamics.drive.clutch = 0;
+  car.run(.1, 0, 0, 0);
+  press_shift(car, 1, 0);
+  car.run(.3, 0, 0, 0);
+  std::printf("GEARBOX synchro: clutch closed gear %d (%u grinds), pressed gear %d%c", closed,
+              grinds, car.dynamics.gear, 10);
+  SLRR_REQUIRE(closed == 2 && grinds == 1);
+  SLRR_REQUIRE(car.dynamics.gear == 3 && car.dynamics.shift_grinds == 1);
+}
+
+SLRR_TEST(a_dog_box_shifts_without_the_clutch_once_the_dogs_unload) {
+  // #526: flat out with the clutch closed, a dog box's upshift waits until
+  // the throttle lifts, then goes through without a grind. Out of neutral it
+  // still needs the clutch.
+  Car car = rolling_in_gear(2, 11.1, Gearbox::Type::Dog, true);
+  press_shift(car, 1, 1);
+  car.run(.15, 1, 0, 0);
+  const int loaded = car.dynamics.gear;
+  car.run(.1, 0, 0, 0);
+  const int lifted = car.dynamics.gear;
+  std::printf("GEARBOX dog: loaded gear %d, lifted gear %d, grinds %u%c", loaded, lifted,
+              car.dynamics.shift_grinds, 10);
+  SLRR_REQUIRE(loaded == 2 && lifted == 3 && car.dynamics.shift_grinds == 0);
+  // A press held past 0.4 s with the throttle down is dropped.
+  Car held = rolling_in_gear(2, 11.1, Gearbox::Type::Dog, true);
+  press_shift(held, 1, 1);
+  held.run(.5, 1, 0, 0);
+  held.run(.2, 0, 0, 0);
+  SLRR_REQUIRE(held.dynamics.gear == 2);
+  Car neutral = rolling_in_gear(2, 11.1, Gearbox::Type::Dog, true);
+  neutral.dynamics.gear = 0;
+  press_shift(neutral, 1, 0);
+  neutral.run(.2, 0, 0, 0);
+  SLRR_REQUIRE(neutral.dynamics.gear == 0 && neutral.dynamics.shift_grinds == 1);
+}
+
+SLRR_TEST(an_ignition_cut_shifts_flat_out) {
+  // #526: a sequential box with an ignition cut takes an upshift flat out
+  // and the clutch closed: the spark is cut for the 50 ms shift, then the
+  // engine pulls again in the next gear.
+  Car car = rolling_in_gear(2, 16, Gearbox::Type::Sequential, true);
+  car.dynamics.drive.gearbox.ignition_cut = true;
+  car.run(.3, 1, 0, 0);
+  press_shift(car, 1, 1);
+  const int gear = car.dynamics.gear;
+  // The press's own tick ran the first 17 ms of the cut; sample by step.
+  bool cut_seen = car.dynamics.ignition_cutting;
+  double cut_time = cut_seen ? 1. / 60 : 0;
+  for (int i = 0; i < 300; ++i) {
+    car.dynamics.advance(VehicleDynamics::timestep, flat_ground);
+    if (car.dynamics.ignition_cutting) cut_time += VehicleDynamics::timestep;
+    cut_seen = cut_seen || car.dynamics.ignition_cutting;
+  }
+  const double speed = car.speed();
+  car.run(.3, 1, 0, 0);
+  std::printf("GEARBOX flat shift: gear %d, cut for about %.0f ms, then %.2f m/s^2%c", gear,
+              cut_time * 1000, (car.speed() - speed) / .3, 10);
+  SLRR_REQUIRE(cut_time > .03 && cut_time < .08);
+  // With the auto clutch the box also shifts flat under the cut; a box
+  // without one never cuts the spark.
+  for (bool cut : {true, false}) {
+    Car robot = rolling_in_gear(2, 16, Gearbox::Type::Sequential, false);
+    robot.dynamics.drive.gearbox.ignition_cut = cut;
+    robot.run(.3, 1, 0, 0);
+    robot.dynamics.drive.shift = 1;
+    robot.dynamics.advance(VehicleDynamics::timestep, flat_ground);
+    robot.dynamics.drive.shift = 0;
+    SLRR_REQUIRE(robot.dynamics.gear == 3 && robot.dynamics.ignition_cutting == cut);
+  }
+  SLRR_REQUIRE(gear == 3 && car.dynamics.shift_grinds == 0);
+  SLRR_REQUIRE(cut_seen && !car.dynamics.ignition_cutting);
+  SLRR_REQUIRE(car.speed() > speed + .3);
+}
+
+SLRR_TEST(a_clutchless_downshift_without_a_blip_jolts_the_driven_wheels) {
+  // #526: off the throttle in 3rd at 60 km/h, a dog box drops to 2nd with
+  // the clutch closed. Without a blip the engine, 1700 rpm below the new
+  // gear's speed, is yanked up through the clutch and the rear tyres are
+  // dragged back; with the box's auto-blip it already turns at that speed.
+  const auto downshift = [](bool blip, double& slip, double& flare) {
+    Car car = rolling_in_gear(3, 16.7, Gearbox::Type::Dog, true);
+    car.dynamics.drive.gearbox.auto_blip = blip;
+    car.run(.2, 0, 0, 0);
+    press_shift(car, -1, 0);
+    car.run(.1, 0, 0, 0);
+    slip = 0;
+    for (int i = 0; i < 30; ++i) {
+      car.run(1. / 60, 0, 0, 0);
+      const double road = car.speed() / .31;
+      const double rear = (car.dynamics.state[2].spin + car.dynamics.state[3].spin) / 2;
+      slip = std::max(slip, (road - rear) / road);
+    }
+    flare = car.dynamics.gear;
+  };
+  double plain_slip, blip_slip, plain_gear, blip_gear;
+  downshift(false, plain_slip, plain_gear);
+  downshift(true, blip_slip, blip_gear);
+  std::printf("GEARBOX downshift rear slip: no blip %.3f, auto-blip %.3f%c", plain_slip, blip_slip,
+              10);
+  SLRR_REQUIRE(plain_gear == 2 && blip_gear == 2);
+  SLRR_REQUIRE(plain_slip > blip_slip * 2 && plain_slip > .03);
+}
+
+SLRR_TEST(the_auto_clutch_shifts_like_a_robot) {
+  // #526: a manual shift with the auto clutch, flat out at 6000 rpm in 2nd.
+  // The throttle is cut and the engine brought down to 3rd's speed over the
+  // shift; it used to flare to the limiter on the open throttle.
+  Car car = rolling_in_gear(2, 6000 / 9.549 / 7.9 * .31, Gearbox::Type::Synchro, false);
+  car.run(.2, 1, 0, 0);
+  const double before = car.dynamics.engine_omega * 9.549;
+  press_shift(car, 1, 1);
+  double peak = 0;
+  for (int i = 0; i < 8; ++i) {
+    car.run(1. / 60, 1, 0, 0);
+    peak = std::max(peak, car.dynamics.engine_omega * 9.549);
+  }
+  const double road = (car.dynamics.state[2].spin + car.dynamics.state[3].spin) / 2 * 5.6 * 9.549;
+  std::printf("GEARBOX robot shift: %.0f rpm before, peak %.0f, after %.0f (3rd's road %.0f)%c",
+              before, peak, car.dynamics.engine_omega * 9.549, road, 10);
+  SLRR_REQUIRE(car.dynamics.gear == 3);
+  SLRR_REQUIRE(peak < before + 150);
+  SLRR_REQUIRE(std::abs(car.dynamics.engine_omega * 9.549 - road) < 400);
+}
+
+SLRR_TEST(a_sequential_box_loses_less_time_than_a_synchro) {
+  // #526: the automatic box through the gears from 30 km/h, flat out for
+  // 6 s: the sequential's shorter drive cuts reach a higher speed.
+  const auto run = [](Gearbox::Type type) {
+    Car car;
+    car.dynamics.drive.gearbox.type = type;
+    car.dynamics.gear = 1;
+    car.dynamics.body.velocity = car.dynamics.body.orientation.rotate({0, 0, -8.3});
+    for (auto& wheel : car.dynamics.state) wheel.spin = 8.3 / .31;
+    car.dynamics.engine_omega = 8.3 / .31 * 12.9;
+    car.run(6, 1, 0, 0);
+    return car.speed() * 3.6;
+  };
+  const double synchro = run(Gearbox::Type::Synchro), sequential = run(Gearbox::Type::Sequential);
+  std::printf("GEARBOX 6 s flat out from 30 km/h: synchro %.1f km/h, sequential %.1f km/h%c",
+              synchro, sequential, 10);
+  SLRR_REQUIRE(sequential > synchro);
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       hot_tyres_gain_pressure_and_soften, the_tread_wears_with_hot_sliding,
@@ -1969,6 +3001,28 @@ int main() {
       an_exhaust_scrapes_over_a_hump_instead_of_passing_through,
       an_exhaust_in_the_road_at_rest_is_raised_clear,
       anti_dive_and_anti_squat_carry_part_of_the_load_transfer,
+      camber_gain_follows_the_curve_about_the_static_height,
+      camber_gain_keeps_the_outer_wheel_leaning_into_a_turn,
+      bump_steer_follows_the_toe_curve_about_the_static_height,
+      rear_toe_in_under_bump_steers_a_rolling_car_out_of_its_turn,
+      a_strut_keeps_its_scripts_static_toe,
+      compliance_steer_toes_the_loaded_wheels_by_their_forces,
+      a_live_axle_keeps_its_wheels_square_to_the_beam_and_steers_in_roll,
+      a_live_axles_roll_centre_moves_load_without_lifting_the_body,
+      a_synchro_box_refuses_a_shift_without_the_clutch,
+      a_dog_box_shifts_without_the_clutch_once_the_dogs_unload,
+      an_ignition_cut_shifts_flat_out,
+      a_clutchless_downshift_without_a_blip_jolts_the_driven_wheels,
+      the_auto_clutch_shifts_like_a_robot,
+      a_sequential_box_loses_less_time_than_a_synchro,
+      a_raised_roll_centre_takes_roll_moment_off_the_springs,
+      a_live_axle_beam_shares_its_mass_and_winds_up_under_a_launch,
+      a_digressive_damper_absorbs_a_kerb_and_still_holds_the_body,
+      a_bump_stop_cushions_a_bottoming_wheel,
+      a_migrating_roll_centre_drops_on_the_loaded_wheel,
+      a_panhard_rod_pulls_the_axle_towards_its_body_end,
+      a_lighter_wheel_spins_down_faster_under_the_same_brake,
+      the_braking_force_builds_over_the_longitudinal_relaxation_length,
       hard_braking_declutches_so_the_engine_never_pushes_the_rear_wheels,
       coasting_engine_braking_fades_with_the_speed,
       releasing_a_hard_brake_at_speed_takes_up_without_a_jolt,
@@ -2006,6 +3060,11 @@ int main() {
       a_brake_stronger_than_the_drive_holds_its_wheels,
       the_engine_beating_weak_rear_brakes_spins_the_driven_wheels,
       a_car_without_an_engine_coasts_and_still_brakes,
+      the_engine_fires_only_with_the_ignition_on_while_the_starter_cranks,
+      each_differential_moves_at_most_its_locking_torque,
+      a_limited_slip_differential_drives_off_a_split_surface,
+      a_clutch_slips_past_its_capacity,
+      the_driveline_shunts_and_settles_on_a_throttle_step,
       preapplied_brakes_hold_against_drive_in_both_directions,
       abs_releases_a_locked_wheel_while_the_road_moves,
       sliding_backwards_in_a_forward_gear_keeps_the_wheels_rolling,

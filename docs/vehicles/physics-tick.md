@@ -149,6 +149,18 @@ which the fixed-step benchmark, `--physics-batch` and the tests still use.
   steps per second and the physics thread's load, the applied throttle,
   brake and clutch, per-wheel speed, slip ratio and slip angle, and rolling
   plots of speed, rpm, yaw rate, rear slip angle and rear wheelspin.
+- **In-game telemetry overlay (#557).** The Vehicle tab's "In-game telemetry
+  overlay" box opens a compact panel (`src/render/debug_overlay.cpp:draw_telemetry`)
+  that stays over the game with the debug window closed and then takes no
+  mouse input; it follows the driven car (`part_controlled_chassis`). It
+  shows speed, rpm and gear, throttle, brake and clutch bars, steering,
+  lateral and longitudinal g (from the body velocity in its own frame:
+  longitudinal from its change, lateral from its change plus yaw rate times
+  speed, smoothed over 0.1 s) with a friction circle (1.5 g at the rim),
+  boost and coolant, ABS/ASR, and per wheel the load, slip ratio and angle,
+  tread and rotor temperature (blue cold, green working, yellow and red
+  hot), with six-second traces of speed, rpm and the three pedals.
+  `PartPhysicsState` carries the boost, coolant and local velocity for it.
 - **Physics Lab.** `build/Release/physics_lab.exe` ([tools/physics_lab.cpp](../../tools/physics_lab.cpp))
   drives `VehicleDynamics` on a flat plane with scripted inputs (launch,
   brake, coast, skidpad, step steer, burnout) at several rates and prints one line

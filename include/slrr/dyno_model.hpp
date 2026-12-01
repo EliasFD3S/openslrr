@@ -46,6 +46,16 @@ float dyno_sample(void* key, float rpm, float nitro, bool watts);
 // session gives zero torque.
 std::function<double(double)> dyno_torque_function(void* key, float nitro);
 float dyno_boost_fraction(void* key, float rpm);
+// #547 turbo lag: for an engine with a turbo, its naturally aspirated net
+// torque (Nm) and the turbo's static full-throttle boost (bar) against rpm,
+// immutable copies like dyno_torque_function, and the rpm its working band
+// starts at (the turbo's size). Empty functions without a turbo.
+struct DynoTurbo {
+  std::function<double(double)> na_torque;
+  std::function<double(double)> boost;
+  double spool_rpm = 0;
+};
+DynoTurbo dyno_turbo(void* key);
 void dyno_forget(void* key);
 void dyno_clear_sessions();
 std::size_t dyno_session_count();

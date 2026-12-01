@@ -54,30 +54,32 @@ public class SuperDuty_5_4_block extends Block_Vee_OHC
 
 		if (the_car)
 		{
+			// OpenSLRR #538: EngineSounds loops (scripts/gen_i6_v8_sound_tables.py).
 			SfxTable tab;
 			if (tab = the_car.getSfxTable(0))
 			{
-				
 				tab.clear();
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000A0r),  900.0,  500.0, 1800.0, 0.42, 0.42);
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000A2r), 2000.0, 1000.0, 3000.0, 0.42, 0.52);
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000A4r), 3000.0, 2000.0, 5500.0, 0.62, 0.72);
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000A9r), 5500.0, 3500.0,18000.0, 0.82, 1.00);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x00000117r), 1110.0, 0.0, 1998.0, 0.50, 0.12, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x0000011Br), 735.0, 0.0, 1998.0, 0.50, 0.12, 0.0, 1.0, 2);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x00000118r), 4170.0, 1332.0, RPM_limit+1000.0, 0.25, 0.95, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x0000011Cr), 4830.0, 1332.0, RPM_limit+1000.0, 0.25, 0.95, 0.0, 1.0, 2);
 			}
 
 			if (tab = the_car.getSfxTable(1))
 			{
 				tab.clear();
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x00000117r), 1110.0, 0.0, 2109.0, 0.55, 0.15, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x0000011Br), 735.0, 0.0, 2109.0, 0.55, 0.15, 0.0, 1.0, 2);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x00000119r), 4005.0, 1332.0, RPM_limit+1000.0, 0.20, 0.60, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x0000011Dr), 3000.0, 1332.0, RPM_limit+1000.0, 0.20, 0.60, 0.0, 1.0, 2);
 			}
 
 			if (tab = the_car.getSfxTable(2))
 			{
 				tab.clear();
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000ABr),  900.0*2,  750.0, 1350.0, 1.0, 1.0);
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000ACr), 1500.0*2, 1000.0, 2300.0, 1.0, 1.0);
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000AEr), 2500.0*2, 1600.0, 3500.0, 1.0, 1.0);
-				tab.addItem(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x000000B1r), 3000.0*2, 2500.0,18000.0, 1.0, 1.0);
-				the_car.setSfxExhaustMinVol(0.9);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x0000011Ar), 3000.0, 600.0, RPM_limit+1000.0, 0.35, 0.80, 0.0, 1.0, 1);
+				tab.addItemLoad(new ResourceRef(parts.engines.MC_Prime_SuperDuty:0x0000011Er), 2505.0, 600.0, RPM_limit+1000.0, 0.35, 0.80, 0.0, 1.0, 2);
+				the_car.setSfxExhaustMinVol(0.5);
 			}
 		}
 	}

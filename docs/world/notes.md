@@ -209,3 +209,63 @@ placements and the 623,853-vertex render resident; TestTrack and ROC still
 pass. In game (bench drive on a copy of `game/` with the addon): the pit
 building, control tower, stands, trees and power pylons now render.
 Collision is unchanged (the render-only SCX carries none, as intended).
+
+## A flat test map (#564)
+
+`scripts/gen_flat_map.py <game root>` writes `maps/Addon_Maps/Flat_Test.rpk`
+and `maps/Addon_Maps/Flat_Test/` (patch copy under `patch/maps/`): a 2 km
+square of flat dry asphalt at height 0, a 10 m grid, nothing on it. It is for
+handling tests (steady circles, slaloms, lane changes) that every stock
+track ends against a wall. `--bench-map Flat` starts it. The track class
+`Flat_Test_Track` is compiled with `compile_game_sources.exe <root>
+maps/Addon_Maps/Flat_Test/Scripts`.
+
+Layout, as `src/resources/scene_instances.cpp:walk_ground_node` reads it:
+the ground entry 0x1 (typeof 1, flags 0x11, its bbox) is a root node with
+one child node per 50 m tile and an RSD (`gametype 0x00010035`, the native
+ground; `params 0x00000004,0,0,0,0,0,0,<SCM>`, the render entry and the
+material file). Each tile node holds a POLY chunk (one section, four 56-byte
+vertices, two triangles wound so that (b - a) x (c - a) points up) and a PHYS
+chunk (two faces and four vertices, metres). Child node offsets are absolute
+in the file. The SCY is one INVO v3 material without geometry, the SCM a text
+file (`material 0 Road`, friction 1). The Track script entry sits under
+MW_Mod's MAP_ROOT (0x20abc, MW_Mod.rpk the pack's dependency slot 2), which
+GameLogic lists after `System.rpkScan("maps\\Addon_Maps\\")`.
+
+Validation: the host lists "Flat Test", loads 3,200 POLY and PHYS triangles
+and drives a Duhen on it (bench drive, screenshot: the grid to the horizon).
+Not checked in the original game exe.
+
+### Surfaces, obstacles and props (#566)
+
+The generator now lays out, around the start at the origin (facing -z):
+- ahead: cone slaloms every 18 m (x 0) and 12 m (x 30), a lane change
+  (x 60) and a crash zone at z -470..-600 (bins, stacked crates, hydrants,
+  benches, small crates, road barriers, a wall of five containers);
+- behind: 24 cones on a 40 m circle about (0, 100), a skidpad;
+- east, x 150..350: grass (z -450..-250), gravel (-200..0), sand (50..250)
+  and snow (300..500), 200 m squares on the 50 m tile grid;
+- west, lanes driven towards -z: kerb platforms 10 m long every 40 m at 8 cm
+  (x -160), 12 cm with a 67 degree bevel as Valo City's (x -190), 15 cm
+  (x -220) and 20 cm (x -250); 7 cm speed bumps every 25 m (x -280); a 200 m
+  washboard of 3 cm ripples every 0.8 m (x -310); a 1 m jump (x -350); a 15 %
+  hill to 4.5 m (x -400).
+
+The SCY has one material per surface and the render one texture per SCY
+slot. The SCM sets each material's friction, `rollres`, `skid_PS` (particles.rpk
+local ids, 0xffff0102 grass, 0103 pebbles, 0104 sand), `skid_SM` (0xffff0202)
+and `skid_SMcolor` (ARGB). Snow (friction 0.35) uses the sand cloud: the dust
+takes the texture's colour (`ground_texture_color`). A text SCM must start
+with `materials`; with a comment first it was read as the binary form and
+only the name guesses applied. Props are placement children (flags 0x21, an
+RSD `gametype 0x0003<id>` naming objects.rpk, the pack's dependency slot 3,
+and `params x,y,z,yaw,pitch,roll` at the object's base), as test_track's.
+Obstacles are their own ground nodes (POLY + PHYS with side walls).
+
+Validation: the host loads 7 materials (grass 0.65/0.080, gravel 0.70/0.030,
+sand 0.60/0.150, snow 0.35/0.050, each with its cloud, mark and dust),
+126 placements and 16,188 triangles; bench drives from moved starts
+(temporary class, not committed) crossed the four surfaces, the bevelled
+kerb lane and the jump, with screenshots. Light textures saturate under the
+noon sun, so they are darker than their real colour. Not checked in the
+original exe.

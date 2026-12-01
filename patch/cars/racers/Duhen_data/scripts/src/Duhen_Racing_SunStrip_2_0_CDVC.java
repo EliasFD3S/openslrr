@@ -33,9 +33,10 @@ public class Duhen_Racing_SunStrip_2_0_CDVC extends Duhen_models
 	public void addStockParts( Descriptor desc )
 	{
 		// stock 1 stuffs //
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000000Ar; // "Duhen D22V I-4" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.duhen:0x00000175r; // "performance radiator" (OpenSLRR #553) //
 
 		stock_parts_list_T  = new int[1];
 		stock_parts_list_T[ 0] = cars.racers.Duhen:0x000000C3r; // "targa top" //
@@ -86,26 +87,26 @@ public class Duhen_Racing_SunStrip_2_0_CDVC extends Duhen_models
 		// stock 1 stuffs //
 
 		stock_parts_list_RGear_suspensions = new int[4];
-		stock_parts_list_RGear_suspensions[ 0] = parts:0x0000316Ar; // "SunStrip_20_FL_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 1] = parts:0x0000316Br; // "SunStrip_20_FR_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 2] = parts:0x0000316Cr; // "SunStrip_20_RL_trailing_arm" //
-		stock_parts_list_RGear_suspensions[ 3] = parts:0x0000316Dr; // "SunStrip_20_RR_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 0] = parts:0x00000383r; // "SunStrip_20_FL_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 1] = parts:0x00000384r; // "SunStrip_20_FR_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 2] = parts:0x00000385r; // "SunStrip_20_RL_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 3] = parts:0x00000386r; // "SunStrip_20_RR_trailing_arm" //
 
 		stock_parts_list_RGear_shocks = new int[4];
-		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x0000006Br; // "shock_absorber_SunStrip_20_front" //
-		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x0000006Cr; // "shock_absorber_SunStrip_20_rear" //
+		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x00000387r; // "shock_absorber_SunStrip_20_front" //
+		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x00000388r; // "shock_absorber_SunStrip_20_rear" //
 
 		stock_parts_list_RGear_springs = new int[4];
-		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x00000015r; // "spring_SunStrip_20_front" //
-		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x0000005Dr; // "spring_SunStrip_20_rear" //
+		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x00000389r; // "spring_SunStrip_20_front" //
+		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x0000038Ar; // "spring_SunStrip_20_rear" //
 
 		stock_parts_list_RGear_brakes = new int[4];
 		stock_parts_list_RGear_brakes[ 0] = stock_parts_list_RGear_brakes[ 1] = parts:0x0000016Dr; // "brake_SunStrip_20_front" //
 		stock_parts_list_RGear_brakes[ 2] = stock_parts_list_RGear_brakes[ 3] = parts:0x0000016Er; // "brake_SunStrip_20_rear" //
 
 		stock_parts_list_RGear_sways = new int[2];
-		stock_parts_list_RGear_sways[ 0] = parts:0x00000182r; // "swaybar_SunStrip_20_front" //
-		stock_parts_list_RGear_sways[ 1] = parts:0x00000184r; // "swaybar_SunStrip_20_rear" //
+		stock_parts_list_RGear_sways[ 0] = parts:0x0000038Br; // "swaybar_SunStrip_20_front" //
+		stock_parts_list_RGear_sways[ 1] = parts:0x0000038Cr; // "swaybar_SunStrip_20_rear" //
 
 		stock_parts_list_RGear_wheels = new int[4];
 		stock_parts_list_RGear_wheels[ 0] = stock_parts_list_RGear_wheels[ 1] = parts.wheels:0x000003B0r; // "rim Blossom 9.5 19 ET 0 LOD CATALOG GARAGE" //

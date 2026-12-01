@@ -32,9 +32,10 @@ public class Duhen_SunStrip_1_8_DVC extends Duhen_models
 	public void addStockParts( Descriptor desc )
 	{
 		// stock 1 stuffs //
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.Einvagen_Duhen_Ishima_Focer:0x0000009Br; // "Duhen D18V I-4" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.duhen:0x00000171r; // "radiator" (OpenSLRR #553) //
 
 		stock_parts_list_T  = new int[1];
 		stock_parts_list_T[ 0] = cars.racers.Duhen:0x000000C3r; // "targa top" //

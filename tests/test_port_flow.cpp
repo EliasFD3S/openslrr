@@ -225,6 +225,22 @@ SLRR_TEST(knock_retards_above_the_fuel_limit_with_boost) {
   auto cooled_clean = turbo;
   cooled_clean["intercooling"] = .9f;
   SLRR_REQUIRE(peak(cooled) / peak(cooled_clean) > boost_knock / boost_clean);
+  // #540: an intercooler takes the compressor's heat back out: a denser,
+  // cooler charge that knocks less.
+  auto intercooled = turbo;
+  intercooled["charger_intercooled"] = .75f;
+  auto intercooled_knock = boosted;
+  intercooled_knock["charger_intercooled"] = .75f;
+  const double ic_clean = peak(intercooled);
+  SLRR_REQUIRE(ic_clean > 1.05 * boost_clean);
+  SLRR_REQUIRE(peak(intercooled_knock) / ic_clean > boost_knock / boost_clean);
+  // A better compressor heats the charge less.
+  auto efficient = turbo;
+  efficient["charger_efficiency"] = .78f;
+  SLRR_REQUIRE(peak(efficient) > boost_clean);
+  std::printf("[port_flow] intercooler: 0.8 bar %.2f Nm, intercooled %.2f Nm
+", boost_clean,
+              ic_clean);
   std::printf("[port_flow] knock: N/A %.2f Nm, limit 8.5 %.2f, limit 4 %.2f; "
               "0.8 bar %.2f, limit 10.6 %.2f\n",
               clean, knocking, severe, boost_clean, boost_knock);

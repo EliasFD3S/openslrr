@@ -14,7 +14,9 @@ $input v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_worldPos, v_viewPos, v
 // Modes (v_texcoord2.y): 0 smoke/dust, 1 debris (grass blades, pebbles:
 // small lit sprites of the cloud texture), 2 skid mark (texture times the
 // vertex colour, for a multiply-over-alpha blend), 3 smoke shadow map,
-// 4 spark (emissive streak, additive).
+// 4 spark (emissive streak, additive), 5 exhaust flame ember (#528,
+// additive), 6 exhaust flame jet and 7 its core seen end on (#528, additive,
+// from the flame atlas).
 #include <bgfx_shader.sh>
 
 SAMPLER2D(s_texColor, 0);
@@ -77,6 +79,77 @@ vec3 applyFog(vec3 colour, vec3 worldPos) {
 
 void main() {
 	float mode = v_texcoord2.y;
+	if (mode > 6.5) {
+		// A backfire's core seen down the pipe (#528): one of the atlas's two
+		// fire tiles (5, 6), turning, coloured by its brightness.
+		vec2 cc = v_texcoord0;
+		float seedC = v_texcoord1.y;
+		float ageC = v_texcoord2.x;
+		float angle = seedC * 6.2831853 + ageC * 2.0;
+		vec2 rc = vec2(cc.x * cos(angle) - cc.y * sin(angle), cc.x * sin(angle) + cc.y * cos(angle));
+		if (dot(rc, rc) >= 1.0) discard;
+		float tileC = seedC < 0.5 ? 1.0 : 2.0;
+		vec2 uvC = vec2((tileC + rc.x * 0.5 + 0.5) * 0.25, (1.0 + rc.y * 0.5 + 0.5) * 0.5);
+		float maskC = texture2D(s_texColor, uvC).r;
+		vec3 fireC = mix(vec3(0.85, 0.18, 0.03), vec3(1.0, 0.55, 0.12), smoothstep(0.1, 0.5, maskC));
+		fireC = mix(fireC, vec3(1.0, 0.9, 0.65), smoothstep(0.55, 0.95, maskC) * (1.0 - ageC));
+		vec3 litC = fireC * maskC * v_color0.a * 2.0 * (1.0 - smoothstep(0.6, 1.0, ageC));
+		gl_FragColor = vec4(vec3(1.0, 1.0, 1.0) - exp(-litC), 0.0);
+		return;
+	}
+	if (mode > 5.5) {
+		// A backfire jet (#528): a tongue of fire from the pipe (v_texcoord0.x
+		// -1, its root) to its tip (+1), v_texcoord0.y across, drawn from
+		// the flame atlas (particles.rpk backfire_flames, Kenney's Particle
+		// Pack, CC0): the five muzzle tiles, base at 0.88 of the tile height.
+		// Two tiles crossfade over its life so the fire boils; a little noise
+		// streaming outward bends it. Coloured by brightness: red at the
+		// edges, orange, a white-yellow core, blue at the root.
+		vec2 cj = v_texcoord0;
+		float xj = cj.x * 0.5 + 0.5;
+		float seedJ = v_texcoord1.y;
+		float ageJ = v_texcoord2.x;
+		float tJ = u_particleParams.x;
+		float bend = fbm2(vec3(xj * 2.5 - tJ * 10.0, cj.y, seedJ * 19.0)) - 0.5;
+		float frame = seedJ * 5.0 + ageJ * 2.5;
+		float fa = mod(floor(frame), 5.0);
+		float fb = mod(fa + 1.0, 5.0);
+		vec2 inTile = vec2(saturate(0.5 + cj.y * 0.5 + bend * 0.08 * xj), mix(0.88, 0.02, xj));
+		vec2 uvA = vec2((mod(fa, 4.0) + inTile.x) * 0.25, (floor(fa / 4.0) + inTile.y) * 0.5);
+		vec2 uvB = vec2((mod(fb, 4.0) + inTile.x) * 0.25, (floor(fb / 4.0) + inTile.y) * 0.5);
+		float maskJ = mix(texture2D(s_texColor, uvA).r, texture2D(s_texColor, uvB).r, fract(frame));
+		if (maskJ < 0.004) discard;
+		float heat = maskJ * (1.0 - 0.5 * ageJ) * (1.1 - 0.4 * xj);
+		vec3 fireJ = mix(vec3(0.85, 0.16, 0.03), vec3(1.0, 0.5, 0.1), smoothstep(0.12, 0.5, heat));
+		fireJ = mix(fireJ, vec3(1.0, 0.9, 0.65), smoothstep(0.55, 0.95, heat));
+		fireJ = mix(fireJ, vec3(0.45, 0.6, 1.0), (1.0 - smoothstep(0.0, 0.12, xj)) * 0.45 * maskJ);
+		float fadeJ = 1.0 - smoothstep(0.6, 1.0, ageJ);
+		vec3 litJ = fireJ * maskJ * fadeJ * v_color0.a * 2.2;
+		gl_FragColor = vec4(vec3(1.0, 1.0, 1.0) - exp(-litJ), 0.0);
+		return;
+	}
+	if (mode > 4.5) {
+		// An exhaust flame (#528): a tongue of fire along its motion, its
+		// edge torn by noise that boils fast, white-yellow at the core and
+		// orange to red outside, added to the scene. v_texcoord0.x runs along
+		// the flame (-1 its root, 1 its tip), v_texcoord2.x is its age (0..1).
+		vec2 cf = v_texcoord0;
+		float seedF = v_texcoord1.y;
+		float ageF = v_texcoord2.x;
+		vec3 qf = vec3(cf.x * 1.3 - u_particleParams.x * 9.0, cf.y * 2.2,
+		               seedF * 31.0 + u_particleParams.x * 5.0);
+		float nf = fbm2(qf * 1.7);
+		// A teardrop: full width at the root, thinning to the tip.
+		float across = cf.y / mix(1.0, 0.45, saturate(cf.x * 0.5 + 0.5));
+		float df = cf.x * cf.x * 0.85 + across * across;
+		float bodyF = smoothstep(0.0, 0.7, 1.0 - df - (nf - 0.5) * 0.6);
+		if (bodyF < 0.002) discard;
+		float coreF = bodyF * bodyF * (1.0 - ageF);
+		vec3 fire = mix(v_color0.rgb, vec3(1.0, 0.92, 0.7), saturate(coreF * 1.2));
+		vec3 litF = fire * bodyF * v_color0.a * 2.0;
+		gl_FragColor = vec4(vec3(1.0, 1.0, 1.0) - exp(-litF), 0.0);
+		return;
+	}
 	if (mode > 3.5) {
 		// A spark: a glowing streak, its core white-hot, added to the scene.
 		vec2 cp = v_texcoord0;

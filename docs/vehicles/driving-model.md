@@ -33,7 +33,14 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
   the patched `Tyre` ([notes](notes.md#tyre-pressure-424)) also scales the
   friction with the pressure and allows over-inflation.
 - C from `setSliction`, the slide/grip ratio its script documents: the curve
-  ends at sliction × the peak (sliction clamped to 0.4–1; 1 keeps the peak).
+  ends at 1 - 0.6 (1 - sliction) × the peak (sliction clamped to 0.4–1; 1
+  keeps the peak). Only 60 % of the script's drop applies since #510: the
+  stock 0.74 keeps 0.84 of the peak in a full slide, as a road tyre does
+  ([notes](notes.md#tyre-grip-temperature-slide-and-compounds-510)).
+- Sliding speed (#522): both forces fall by up to 12 % as the patch's
+  sliding speed rises from 2 to 22 m/s, so a wheel locked at speed keeps
+  about 0.8 of its peak and ABS stops about 10 % shorter on dry tarmac
+  ([notes](notes.md#abs-on-dry-tarmac-522)).
 - Cornering stiffness Kya = s Fz0 sin(2 atan(Fz / (2 Fz0))) / sin(2 atan(0.5)):
   the zero-slip slope per unit load is s at Fz0 and saturates with load
   (0.625 s per newton at 2 Fz0). s is `setStiffness` (clamped 4–60, times
@@ -90,7 +97,11 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
   deflection builds over the tyre's relaxation length
   (`TireParameters::relaxation_length`, from the patched
   `WheelRef.setRelaxation`; 0.3 m at the optimal pressure and without the
-  patch), integrated implicitly, a 12 ms lag at 90 km/h for 0.3 m.
+  patch), integrated implicitly, a 12 ms lag at 90 km/h for 0.3 m. The
+  slip ratio is relaxed the same way over half that length or the
+  scripted `WheelRef.setLongitudinalRelaxation` (`WheelState::slip_ratio`,
+  #498, [notes](notes.md#longitudinal-tyre-relaxation-498)), faded out below
+  5 m/s; both lengths follow the load as the cornering stiffness does.
 - Tyre pressure, wear, punctures and flat spots (#461, [notes](notes.md#tyre-temperature-pressure-stiffness-wear-punctures-and-flat-spots-461)):
   the Tyre's cold `inflation` follows the carcass temperature; against its
   compound's working temperature it scales the relaxation length, rolling
@@ -110,14 +121,17 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
   (above the sidewall bulge) leaves the tyre's vertical support and pushes
   the body at the carcass' lateral rate, square to the kerb's edge, as a
   wall against the sidewall; a kerb ahead, or met more from ahead than from
-  the side, is still rolled onto.
+  the side, is still rolled onto. A ground face steeper than 45 degrees (a
+  kerb's bevel) counts as a step for the tyre and the body's low points,
+  never as a plane to ride on (#559).
 - Ground surface (#452, [notes](notes.md#ground-surface-friction-and-rolling-resistance-452)):
   each map collision face carries its SCM material (`GroundSurface`).
   Friction and rolling are averaged over the 13 tread samples. The
   friction (× `Config.ground_friction`) multiplies `TireParameters::friction`
   (force law and sticking limits, metal and parked contacts too); the
   rolling coefficient adds to the tyre's in the wheel's rolling torque, not
-  to the tread heat. SCM `friction` is used as is, `rollres` × 0.05
+  to the tread heat, and divides the sliding power the tread heat, wear and
+  flat spots take by 1 + 100 × itself (#559: loose ground shears instead). SCM `friction` is used as is, `rollres` × 0.05
   (`kRollresCoefficient`), not the original's speed-proportional drag. A
   body contact takes min(0.6, ground friction), and `collcoeff` (the
   original's shape bounce) scales its restitution, capped at 0.5. The
@@ -133,7 +147,7 @@ after the original law, nicolas-found42/sl-remastered, 00454500):
 
 Wheel alignment enters as camber (above); the load itself is no longer
 scaled. In strut mode (`setHub` mode 0) the strut fit replaces the hub
-rotation, so `setYpr` camber and toe do not reach a strut wheel: the patched
+rotation, so `setYpr` camber does not reach a strut wheel: the patched
 stock struts tilt the fit itself to their static camber (#450,
 [notes](notes.md#tyres-and-suspension-geometry-450)). The copied `setCPatch` tolerance (`patch_angle`) is not read by the
 solver. Likewise, `setInstantCenter` values are retained but have no active
@@ -142,6 +156,49 @@ them). Anti-dive, anti-lift and anti-squat come from typical shares by
 suspension type instead (#469, [notes](notes.md#anti-dive-and-anti-squat-469)):
 `WheelState::jacking` pushes body and wheel apart (or together) by the share
 of each wheel's longitudinal load transfer its arms carry.
+Camber changes with suspension travel along a curve about the static ride
+height (#481, [notes](notes.md#camber-gain-481)): gain x bump +
+progression x bump^2 / 2, from the suspension script's
+`WheelRef.setCamberGain` or typical values by suspension type.
+`wheel_pose` turns the arm fit's hub by the difference between the curve and
+the fit's own change, so the tyre's camber input, the rendered wheel and the
+kingpin follow it; `VehicleDynamics::update_static_references` finds each
+static length from the car's weight every step. The toe follows its own
+curve about the same height (bump steer, #484,
+[notes](notes.md#bump-steer-static-toe-and-compliance-steer-484)), from `WheelRef.setBumpSteer` or typical
+values, so the tyre's heading changes with travel: rears that toe in as
+they compress steer a rolling car towards understeer. A strut fit keeps
+the script's static toe (`setYpr` yaw), and the bushings' compliance steer
+(`WheelRef.setComplianceSteer`, `WheelState::compliance_steer`) adds toe from
+the tyre's cornering and braking forces to the driver's steering; the
+bushings' give (`WheelRef.setBushingCompliance`,
+`WheelState::compliance_offset`) moves the hub with the same forces. The
+rendered wheel shows both. A live axle's two wheels stay square to the beam
+joining their hubs, which also steers with its roll (#490,
+[notes](notes.md#live-axle-camber-roll-steer-and-roll-centres-490); `WheelRef.setLiveAxle`,
+`VehicleDynamics::update_live_axles`). Each corner's arms take its
+cornering force into the body at its roll centre's height
+(`WheelRef.setRollCenterHeight`, as a push in `WheelState::jacking`), so
+part of the roll moment skips the springs; independent arms also jack the
+body up, while a live axle's pair shares the push in opposite directions,
+moving load across with no net lift (#524,
+[notes](notes.md#live-axle-lifts-the-body-in-a-turn-524)). Each wheel's unsprung mass comes
+from the parts on its corner, and a live axle's beam shares its mass between
+its wheels and winds up under drive (#494,
+[notes](notes.md#unsprung-masses-and-live-axle-beam-494)). The roll centres
+migrate with each corner's travel and the body's roll, a live axle on a
+Panhard rod shifts sideways on its arc, and each wheel's spin inertia comes
+from its rim, tyre and rotor (#496,
+[notes](notes.md#roll-centre-migration-panhard-rod-and-wheel-inertia-496)).
+The dampers are digressive (#502,
+[notes](notes.md#nonlinear-dampers-502); `damper_line`): the script's
+`setDamping` coefficient up to a knee shaft speed, bump and rebound each,
+and a fraction of that slope past it, from `WheelRef.setDampingCurve` or a
+typical valving for the shock's type. Body roll and pitch stay below the
+knees; kerbs and bumps run past them. The quarter-car solve stays implicit,
+taking the one piece of the curve that holds its own root. A scripted
+progressive bump stop (`WheelRef.setBumpStop`, `bump_stop`) pushes over the
+last centimetres of compression, linearised in that solve like the spring.
 Wheel YPR and the existing arm/hub kinematics still affect contact geometry.
 Anti-roll bars are an optional host approximation, deliberately enabling a
 stock feature whose Java commands and catalog branch were dormant. The patched
@@ -160,18 +217,18 @@ tear; removing, moving, destroying or repairing the part is reflected by the
 next refresh/tick without an accumulated command or new save state. Extraction
 is independent of the engine and controller.
 
-The kernel reimplements the bounded chassis-couple approach found in SLRR_rev
-`77b0fb6` and `4ca11c2`, not a recovered original MWM force law. Both axle corners
-must be enabled, touching and non-rigid. After tyre evaluation, opposite world-Y
-forces act at the two suspension hardpoints, with magnitude capped at half the
-body's weight. Stiffness uses the right-minus-left solved length relative to
-each corner's own rest length (unlike the upstream raw-length rule); damping
-opposes their relative world-Y velocity. This adds no net lift and does not
-rewrite the already-evaluated tyre loads. Zero inputs leave prior behavior
-unchanged. Kernel callers' invalid coefficients act as zero; an invalid script
-coefficient pair disables that installed bar. The couple uses the same fixed
-substeps, including on passive/engine-less cars; it is not a full bar/linkage or
-same-step tyre-load-transfer model.
+The bar acts in each corner's suspension (#564, `update_jacking`), as a real
+bar pushes on its two arms: the compressed side's body is pushed up and its
+wheel down onto the tyre, the extended side the reverse, so the bar moves
+load from the inner tyre to the outer one and sets how the roll moment
+splits between the axles. Both axle corners must be enabled, touching and
+non-rigid. Stiffness uses the right-minus-left spring length relative to each
+corner's own rest length from the last step, damping their travel rates; the
+force is capped at half the car's weight and adds no net lift. Zero inputs
+leave prior behavior unchanged; invalid coefficients act as zero. Before
+#564 the bar was a couple on the body alone after tyre evaluation (after
+SLRR_rev `77b0fb6`), so it resisted body roll without changing any tyre
+load ([notes](notes.md#anti-roll-bars-never-reached-the-tyres-564)).
 
 The approved migration keeps that tyre law but corrects brake coupling.
 After the drivetrain impulse, one bearing/service/handbrake impulse budget
@@ -238,7 +295,9 @@ Notes and measurements: [notes](notes.md#brakes-as-hardware-abs-and-asr-446).
 - **Torque.** With the patched `DiscBrake` each wheel's `setBrake` is its
   torque at full pedal (100 bar) and `setBrakeSpec` its pad compound, rotor
   type and diameter. A chassis with any specified wheel uses physical
-  brakes: `brake_scale` is `brakepower / 1000` (1 on every stock car), the
+  brakes: `brake_scale` is 0.8 (`kPhysicalBrakeGain`, #511: the hardware
+  torque locked road tyres at about 60 % of the pedal) times
+  `brakepower / 1000` (1 on every stock car), the
   handbrake gain 2, and `distribute_brakes` (#400) is skipped because the
   patched `Brake` applies the balance as a valve on real front/rear
   hardware. Without the patch nothing changes: gain 25 / `brake_inertia`,
@@ -279,7 +338,9 @@ Notes and measurements: [notes](notes.md#brakes-as-hardware-abs-and-asr-446).
   the rim) heat the carcass; all cool faster with speed. The tread rubber's
   temperature (`tyre_grip_temperature`, the mean of skin and bulk, what the
   HUD shows) scales the tyre's friction (`TireParameters::friction`) for the
-  force law and the sticking limits alike, through a curve per compound.
+  force law and the sticking limits alike, through a curve per compound,
+  of which a tenth of the loss applies since #510 (a street tyre at 180 deg C
+  keeps 98 %).
   Wear and rubber smoke follow the skin.
 - **Feedback.** Each time ABS releases a front wheel (a channel opens its
   outlet valve), a force feedback wheel gets a short knock; each release on
@@ -311,6 +372,19 @@ mechanical friction once. The previous drag curve is incremental closed-throttle
 pumping scaled by (1 − effective pedal); it is not subtracted again at WOT.
 The nitrous wet bank is net torque too and blends in the same indicated space.
 Fuel cut retains friction, and existing starter/idle/clutch behavior remains.
+
+Ignition and starter (#504): `DriveInput::ignition` gates combustion and the
+start; `cranking` turns the starter (`4 x starter` Nm) while held, with or
+without the ignition. `auto_start` keeps the accelerator crank (up to 2 s) for
+drivers without the keys: opponents and driverless cars, the benchmark drive
+and the `engine auto` command. The player's car starts with the ignition off
+and uses the IGNITION (toggle) and STARTER (held) car controls. With the
+ignition off the pumping loss applies whatever the pedal, so a dead engine
+spins down in about a second at road-car inertia. While the starter turns
+the engine the chassis' `SFX_ignition` loops (`starter_turning`). The
+starter's torque falls to zero at `crank_rpm`; with `crank_time` set the
+engine catches only after that long cranking with the ignition on (the
+player's car: 250 rpm, 1 s; 0 keeps the instant start).
 These loss curves are empirical, not a new manifold or combustion calibration.
 Stock outputs intentionally change under the issue owner's physical-consistency
 direction; see [the investigation](physics-tick.md).
@@ -340,21 +414,131 @@ pressure and the intake temperature (intercooling and nitrous cooling
 included), then finds the naturally aspirated compression with the same
 Douaud-Eyzat ignition delay (tau ~ p^-1.7 exp(3800/T)). Above the limit it
 scales the burned heat by 1 − 0.025 × excess, down to 0.6, like a spark
-retard. The boost heating `prepare()` applies to combustion (T × sqrt(1 + boost))
-is left out of the knock state: DynoData carries no intercooler, so every
-stock turbo would knock as if it had none. The driving curve is the dyno curve,
-so the loss applies on the road too. `minComp`/`maxComp` no longer follow the
+retard. The knock state uses the charge temperature (#540): the compressor's
+heat less what the intercooler takes out. The driving curve is the dyno curve,
+so the loss applies on the road too.
+
+Turbos and intercoolers (#540): a TurboCharger's working band
+(`calculateOptandRange`, from = opt − range, to = opt + range) is a compressor
+map in `turbo_pressure()`: boost builds from `from` and is full a quarter of
+the band later; past three quarters the compressor nears choke and its
+delivery falls to half at `to`, then to a fifth. The wastegate
+(`P_turbo_waste`) holds the boost wherever the turbo could give more. The
+compressor heats the charge adiabatically with `charger_efficiency` (a
+TurboCharger's `compressor_efficiency`, 0.7 by default); `charger_intercooled`
+(the best AirCooler part's `efficiency`, or a SuperCharger's
+`built_in_intercooler`; 0 = none) takes that share of the heat back out
+(`charge_temperature()`). Density follows the pressure ratio over the charge
+temperature. `SLRR_DYNO_LOG=1` prints each dyno run's power, boost and
+cooling to stderr.
+
+Turbo lag (#547): the dyno also keeps, for a turbo engine, its naturally
+aspirated table (turbo off) and the static full-throttle boost of each row
+(`dyno_turbo()`). `VehicleDynamics` holds the live boost: it moves toward
+the static boost times the throttle, spooling with a time constant of
+0.3 s × (band start / 2,500 rpm) × (3,500 / rpm), clamped to 0.08-2.5 s
+(less exhaust flow at low rpm, a bigger turbo starts its band higher), and
+dropping in 0.1 s through the blow-off valve when the throttle closes
+(0.25 s through the wastegate when it only eases). The engine torque blends
+the naturally aspirated curve toward the boosted one by the share of the
+static boost held. Superchargers stay instant. The HUD's boost gauge, the
+turbo whistle (a table 0 layer) and the blow-off (a table 1 layer, at the
+share of boost dumped on a lift, fading in 0.5 s) follow the live boost.
+`SLRR_BOOST_LOG=1` prints rpm, throttle and boost four times a second.
+
+Coolant (#553): the engine's coolant starts at the ambient 20 C and takes
+0.9 of the combustion power plus 5 kW while the engine runs. The radiator
+(the best installed `Radiator`, its `cooling` in kW/K at 100 km/h times its
+wear and tear) removes `cooling` × airflow × thermostat × (T - 20): airflow is
+the road speed over 100 km/h up to 1.8, at least 0.35 from the fan above
+95 C; the thermostat opens from 82 to 92 C. The block alone sheds 30 W/K. The
+heat capacity is 35 kJ/K plus 15 per litre. Above 108 C the torque falls 3 %
+a degree (down to half); past 125 C the engine stalls and will not restart
+until it is back under 105 C. Without a radiator the engine overheats in a
+few minutes of driving. A cold engine (below 70 C) idles up to 250 rpm
+higher, cranks up to 2.5 s and pops up to 2.5 times as often. The HUD shows
+the temperature above the temperatures panel. `SLRR_COOLANT_LOG=1` prints it
+once a second.
+
+`minComp`/`maxComp` no longer follow the
 mixture; they only refuse engines that cannot run on the fuel. See
 [patch](../../patch/README.md#fuel-heat-blends-and-knock-203-407).
 
 Superchargers (#415): `DynoData.charger_type` 1 selects a positive-displacement
 law in `prepare()` (delivery proportional to blower speed with internal
 leakage, adiabatic outlet temperature for the drive power, charge cooled
-back to intake temperature by `charger_intercooled`, default 1) instead of the
+back toward intake temperature by `charger_intercooled`, 0 without an
+intercooler since #540) instead of the
 turbo bell curve, and `blower_drive()` in `src/physics/dyno_model.cpp`
 subtracts the blower's drive torque from each dyno row and lets an overloaded
 belt slip. `dyno_boost_fraction` follows the same law. See
 [patch](../../patch/README.md#superchargers-positive-displacement-pulleys-and-belt-415).
+
+## Differentials (#506)
+
+The drive impulse is split by the wheels' drive weights (an open
+differential on each axle and an open centre at the drive distribution);
+each `Differential` (`DriveInput::axle_differential`, front then rear, and
+`center_differential`) then moves impulse from its faster side to its slower
+one, up to its locking torque, never past evening the two sides
+(`differential_transfer`). The centre acts first on the two axles' mean
+spins, then each axle on its wheels. Locking torque is the largest torque
+difference allowed between the two sides: a clutch pack's preload plus its
+power or coast fraction of the input torque (1, 1.5, 2-way); a Torsen's
+input x (bias - 1) / (bias + 1); a viscous unit's coupling times the speed
+difference, integrated implicitly; a locked unit evens the sides. "Power"
+is the engine driving the wheels in the gear's direction, so reverse uses
+the power side too. Scripts set them with `WheelRef.setDifferential`,
+`setDifferentialRamps` and `setCenterDifferential`; without them each stock
+transmission gets its units from a host table by class name (`stock_diff`,
+#513: open on the street boxes, a 1.5-way clutch pack on the slider on the
+race and sport boxes, a viscous centre on the AWD extensions), and any other
+transmission's `diff_lock` gives a 1.5-way clutch pack (power the lock,
+coast half) with an open centre
+([notes](notes.md#stock-differentials-open-on-the-stock-boxes-513)).
+
+## Wheel rates and travel (#512)
+
+The stock springs' and dampers' rates are their own: the wheel feels them
+times a motion ratio squared (`WheelRef.setMotionRatio`, 0.71 for stock
+corners), the free length growing so the parked ride height stays; without
+a scripted ratio each corner gets at least 65 mm of bump and 55 mm of droop
+from its parked length ([notes](notes.md#suspension-wheel-rates-and-travel-512)); its
+dampers keep 0.7 of their rate and, without a scripted stop, it gets a 25 mm
+progressive bump stop at 1.5 times its wheel rate
+([notes](notes.md#suspension-knocks-at-the-end-of-its-travel-518)).
+
+## Clutch and driveline (#508)
+
+The clutch passes the torque that keeps the engine and the driven wheels
+together, solved implicitly each step, up to its capacity, and slips beyond
+it (`DriveInput::clutch_capacity`, the pedal's bite, the auto clutch's
+engagement rpm as a torque limit). Between the clutch and the wheels a
+torsional spring and damper (`driveline_stiffness` at the wheels,
+`driveline_damping` as a ratio) winds up under load: a throttle step surges
+past the steady pull and rings at 2-4 Hz before settling (the shunt and
+shuffle). Zero capacity and stiffness keep the old rigid exchange. The host
+takes them from the patched `DynoData` or uses typical values
+([notes](notes.md#clutch-capacity-and-driveline-compliance-508)).
+
+## Gearbox and shifting (#526)
+
+`DriveInput::gearbox` is a synchromesh, dog H or sequential box. Each
+shift cuts the drive for the type's time (`gearbox_shift_time`: 0.12/0.22 s
+up/down for synchro, 0.08/0.11 dog, 0.05/0.07 sequential, or the box's own).
+A press made during a shift, or while the dogs are loaded, waits up to
+0.4 s. With the auto clutch every shift is a robot's: the throttle is cut and
+the engine matched to the new gear. With the clutch pedal (no auto clutch),
+a synchro box needs the pedal down for every shift and for reverse, or it
+grinds (`shift_grinds`) and stays in gear. A dog box also changes between
+forward gears with the clutch closed once the throttle is lifted, or flat
+out on an upshift under its ignition cut (`ignition_cutting`). A box with an
+auto-blip matches the engine on downshifts; without one, a clutchless
+downshift yanks the engine up through the clutch and drags the driven tyres.
+The host takes the box from the patched `DynoData` or from its stock table
+(`stock_gearbox`: synchro, but dog H on the RaceMan6 and sequential on the
+GT2 and Group Tran6), plays a grind for each refused shift and a whine for
+straight-cut gears ([notes](notes.md#race-gearboxes-and-realistic-shifting-526)).
 
 ## Nitrous driving and exhaust (#303, #304)
 
@@ -543,6 +727,10 @@ particles:2 (asphalt smoke) and particles:0xA (the asphalt mark).
     emissive streaks, added over the scene.
   - A wheel in the map's water (`water.hpp`, from `GroundRef.setWater`)
     throws water.cfg spray.
+  - Exhaust backfires (#528) throw flame particles from the exhaust outlets
+    and flash an orange light
+    ([notes](notes.md#exhaust-backfires-and-flames-528),
+    [rendering](../rendering/lighting.md#exhaust-backfire-flames-and-their-light-528)).
 - **Rendering.** `draw_particles` runs after the marks in the world view.
   Particles are sorted back to front, and each one is a camera-facing
   impostor of a sphere of smoke (`fs_particle.sc`).

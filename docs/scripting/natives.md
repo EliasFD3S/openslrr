@@ -78,7 +78,7 @@ that category. It is not a compatibility score or a complete runtime trace.
 | `Chassis.setHornSFX` | Stores all indexed sounds. The current player input plays the index 1 sample once per press. |
 | `GameRef.create_native` on native cars | Builds the CFG-backed native assembly, skips a chassis-specific Java constructor and binds the Java reference to its live chassis. Tested with the real fake_racers staging/traffic flow; other native resource kinds retain their existing path. |
 | `Painter.paintPart`, `doPaint`, `xPaint` | Pick the installed part under the pointer and draw into that part's own runtime texture (`paint_texture.hpp`), shown in its cfg `texture` paint slot. `paintPart` fills it with one colour; `doPaint` projects the spray brush or a decal as a square `size` metres wide onto the paint-slot triangles that face it; a temporary (`temp`) decal preview is replaced by the next one and removed by `xPaint`, by a committed stroke or two host frames after the script stops refreshing it. The executable queues `paint`/`bigdecal` part commands instead; the projection, orientation and preview expiry are host approximations. `File.write(ResourceRef)` saves such a texture as a PNG in its save blob (SDAT trailer or JSON `blobs`); `readResID` restores it, or reads the JPEG the stock game wrote beside the save as `<file>.<ordinal>`. See [ui/notes.md, "Garage paint booth (#64)"](../ui/notes.md#garage-paint-booth-64). |
-| `GameRef.getInfo`, `queueEvent` | Implement selected queries and commands. `repair` performs the native per-part deformation, damage-associated slot/wheel and CFG mount/base-mesh reset; stock Java owns the installed-tree recursion and wear/tear caps, with a native fallback only for detached assembly children omitted from `attachedParts`. Unhandled queries return zero. Other command paths still need coverage as new sections are exercised. |
+| `GameRef.getInfo`, `queueEvent` | Implement selected queries and commands. `repair` performs the native per-part deformation, damage-associated slot/wheel and CFG mount/base-mesh reset; stock Java owns the installed-tree recursion and wear/tear caps, with a native fallback only for detached assembly children omitted from `attachedParts`. The `engine` command (#504) sets a car's engine state: `off`, `ignition`, `starter` (a crank of up to 3 s), `start` (ignition and starter) or `auto` (ignition on, cranks on the accelerator as driverless cars do), or 0-4; every mode but `auto` gives the car back to the IGNITION and STARTER controls. Unhandled queries return zero. Other command paths still need coverage as new sections are exercised. |
 | `GameType.registerCallback`, notifications | Control, drive and animate callbacks run. Notifications have event routing and GC roots. Other callback modes and event producers still need verification. |
 | `Input.getAxis`, `activeAxis`, `Controller.user_SetAxisSmooth` | Win32 keyboard/mouse and simultaneous SDL3 peripherals are wired. The primary pad retains the legacy profile alias; other peripherals expose signed axes, buttons and hats. Rebinding raw axes is relative to their initial position; reopen controls after adding a device. Hardware rig calibration is not validated; host force feedback (#395) is not checked on hardware. Pointer movement is excluded from rebinding. Negative mouse axis requests reset deltas, while their sensitivity argument remains unused. Default pad driving controls are retained per axis unless explicitly overridden or their physical channel is assigned elsewhere. Steering fallback and analog classification share that policy. Smoothing uses a host time-based approximation. Menu/cancel hotkey presses share a 250 ms UI debounce across command changes; select has a separate gate. Releases and driving axes remain immediate. |
 | `Controller.user_SetAxisSpeed`, `user_SetAxisForce` | Scale software smoothing and override the logical axis value. The force coefficient and hardware feedback are unimplemented. |
@@ -433,6 +433,187 @@ transfer the suspension's arms carry (0 to 1.5), braking (front anti-dive,
 rear anti-lift) and driving (front anti-lift, rear anti-squat). The 96
 patched stock corners call it; without it the host uses typical shares for
 the suspension type ([notes](../vehicles/notes.md#anti-dive-and-anti-squat-469)).
+
+### Suspension camber curve (#481)
+
+`WheelRef.setCamberGain(gain, progression)`, declared by the patched
+`parts/scripts/src/WheelRef.java`: the camber gain in degrees per 25 mm of
+bump at the static ride height (-3 to +1, negative leans the top inboard)
+and its change per 25 mm of bump (-1 to +1). 86 of the 96 patched stock
+corners call it (not the live rear axles); without it the host uses typical
+values for the suspension type ([notes](../vehicles/notes.md#camber-gain-481)).
+
+### Suspension bump steer (#484)
+
+`WheelRef.setBumpSteer(toe, progression)`, declared by the patched
+`parts/scripts/src/WheelRef.java`: degrees of toe-in per 25 mm of bump at
+the static ride height (-1 to +1, negative toes out) and its change per
+25 mm of bump (-0.5 to +0.5). 86 of the 96 patched stock corners call it
+(not the live rear axles); without it the host uses typical values for the
+suspension type ([notes](../vehicles/notes.md#bump-steer-static-toe-and-compliance-steer-484)).
+
+`WheelRef.setComplianceSteer(lateral, braking)` (#484, same file): the
+bushings' toe-in in degrees per kN of cornering force pushing the tyre
+inboard and per kN of braking force (-0.5 to +0.5 each; negative toes out,
+driving reverses the braking part). 86 patched corners call it; without it
+the host uses typical values for the suspension type.
+
+`WheelRef.setBushingCompliance(lateral, longitudinal)` (#484, same file):
+the bushings' give, millimetres of hub travel per kN of cornering force
+(inboard) and per kN of longitudinal force (along it), 0 to 5 each. 86
+patched corners call it; without it the host uses typical values.
+
+### Live axle (#490)
+
+`WheelRef.setLiveAxle(rollSteer)`, declared by the patched
+`parts/scripts/src/WheelRef.java`: the corner is one end of a live axle,
+its wheel square to the beam joining it to the other wheel, and the beam
+steers by `rollSteer` degrees per degree of its roll against the body
+(-0.5 to +0.5, positive roll understeer). The patched MC and SuperDuty
+rears call it; without it the host treats the 25 m arm corners as one
+with 0.08.
+
+`WheelRef.setRollCenterHeight(height)` (#490, same file): the roll
+centre's height above the ground at the corner, 0 to 0.6 m. All 96 patched
+corners call it; without it the host uses 7 cm for linked fronts, 10 cm
+for independent rears and 38 cm for live axles
+([notes](../vehicles/notes.md#live-axle-camber-roll-steer-and-roll-centres-490)).
+
+### Unsprung masses and axle beams (#494)
+
+Declared by the patched `parts/scripts/src/WheelRef.java`:
+
+- `WheelRef.setUnsprungMass(kg)`: the corner's unsprung mass (2 to 200 kg),
+  in place of the sum the host takes from its parts. No stock corner calls it.
+- `WheelRef.setAxleMass(kg)`: a live axle's beam (housing and differential,
+  0 to 300 kg), shared by its two wheels; 50 kg without it.
+- `WheelRef.setAxleWrap(rate, damping)`: the axle's fore-and-aft wind-up at
+  this wheel, kN per mm (0 to 10, 0 none) and damping ratio (0.02 to 1);
+  0.4 and 0.15 without it.
+
+The patched MC and SuperDuty rears call the last two
+([notes](../vehicles/notes.md#unsprung-masses-and-live-axle-beam-494)).
+
+### Roll centre migration and Panhard rod (#496)
+
+Declared by the patched `parts/scripts/src/WheelRef.java`:
+
+- `WheelRef.setRollCenterMigration(rate)`: metres of roll centre height per
+  metre of bump from the static ride height (-5 to +5, negative drops as
+  the corner compresses). All 96 patched corners call it; without it a
+  front strut fit -2, other front arms -1, independent rears -1.5, live
+  axles -0.5.
+- `WheelRef.setPanhardRod(length, side)`: a live axle's Panhard rod length
+  (0.3 to 2 m, 0 none) and the side of its body end (+1 right, -1 left).
+  The patched MC rears call it; without it, none
+  ([notes](../vehicles/notes.md#roll-centre-migration-panhard-rod-and-wheel-inertia-496)).
+
+### Longitudinal tyre relaxation (#498)
+
+`WheelRef.setLongitudinalRelaxation(length)`, declared by the patched
+`parts/scripts/src/WheelRef.java`: the tyre's longitudinal relaxation length
+in metres (0.02 to 1), the rolling distance over which its braking and
+driving force builds; it grows with the load and as the pressure falls.
+The patched `Tyre` sends 0.75 of its lateral length for a drag radial and 0
+for the other compounds; with 0, half the lateral length of
+`setRelaxation` ([notes](../vehicles/notes.md#longitudinal-tyre-relaxation-498)).
+
+### Damper curve and bump stop (#502)
+
+`WheelRef.setDampingCurve(kneeBump, highBump, kneeRebound, highRebound)`,
+declared by the patched `parts/scripts/src/WheelRef.java`: the damper's knee
+shaft speed in m/s (0.01 to 1) and its slope past the knee as a fraction of
+the `setDamping` coefficient (0.05 to 2, below 1 digressive), bump then
+rebound. `setDamping` still sets the low-speed coefficients, so the stock
+tuning menu keeps working and the call order does not matter. It is cleared
+with the damping on every `updatevariables` pass. No stock part calls it;
+without it the host uses the corner's `ShockAbsorber.whats_inside`: gas 0.10
+/ 0.45 bump and 0.13 / 0.55 rebound (every stock shock), oil 0.15 / 0.6 and
+0.18 / 0.7, gas-oil 0.10 / 0.4 and 0.13 / 0.5
+([notes](../vehicles/notes.md#nonlinear-dampers-502)).
+
+`WheelRef.setDampingCurve(slowBump, fastBump, kneeBump, slowRebound,
+fastRebound, kneeRebound)` is the same in absolute values: slow and fast
+slopes in N/(m/s), knees in m/s. It also sets the `setDamping` coefficients
+to the slow slopes, so a mod's shock calls it after `setDamping` or alone;
+the fast slope is clamped to 0.05 to 2 times the slow one.
+
+`WheelRef.setBumpStop(length, rate)`: a progressive bump stop over the last
+`length` metres of compression above the minimum length (0 to 0.1, 0 none),
+`rate` N/mm as it touches (0 to 1000), three times that fully squashed
+(force k x (1 + x / length)). Cleared on every `updatevariables` pass like
+the damping; no stock part calls it, and without it there is none (the
+tyre takes a bottomed wheel, as before).
+
+`WheelRef.setMotionRatio(ratio)` (#512): the corner's spring and damper
+travel per unit of wheel travel (0.3 to 1.2); the wheel feels `setForce`
+and `setDamping` times its square. Cleared on every `updatevariables` pass.
+Without it every stock corner uses 0.71 (ratio^2 0.5) and gets at least 65
+mm of bump and 55 mm of droop from its parked length, dampers at 0.7 of
+their rate and, without `setBumpStop`, a 25 mm stop at 1.5 times its wheel
+rate (#518)
+([notes](../vehicles/notes.md#suspension-wheel-rates-and-travel-512)).
+
+`WheelRef.setDifferential(type, preload, power, coast)` (#506): the
+differential of the wheel's axle (either wheel; the left one wins). Type 0
+open; 1 clutch-pack LSD (preload Nm, power and coast locking 0 to 1 as
+fractions of the input torque); 2 viscous (preload Nm, coupling 0 to 1000
+Nm per rad/s in `power`); 3 Torsen (preload Nm, power and coast bias ratios
+1 to 10); 4 locked. `setDifferentialRamps(preload, powerAngle, coastAngle)`
+sets a clutch pack from ramp angles in degrees, lock 0.5 / tan(angle) (90:
+none). `setCenterDifferential(type, preload, power, coast)` sets the centre
+of a car driving both axles. All are cleared on every `updatevariables`
+pass. No stock part calls them; without them a stock transmission (and its
+centre extension) gets its units from a host table keyed by its class
+name (`stock_diff`, #513): open axles on the street boxes, a 1.5-way clutch
+pack whose power locking is the tuning slider's value (`Chassis.diff_lock`)
+on the race and sport boxes, a viscous centre on the AWD extensions. Any
+other transmission's `diff_lock` becomes a 1.5-way clutch pack, preload 50
+x lock Nm, power / coast 1 / 0.5 times the lock (1 locked), with an open
+centre ([notes](../vehicles/notes.md#stock-differentials-open-on-the-stock-boxes-513)).
+
+`DynoData.clutch_torque`, `driveline_stiffness`, `driveline_damping` (#508,
+patched `DynoData`, fields rather than natives): a part's `fillDynoData` may
+set the clutch's capacity (Nm), the driveline's torsional stiffness at the
+driven wheels (Nm/rad) and its damping ratio; `clear()` resets them to 0,
+which lets the host use 1.6 times the peak torque (times the stock
+`Clutch.maxF / 500` and `Flywheel.surface_roughness`), 10000 Nm/rad and 0.2
+([notes](../vehicles/notes.md#clutch-capacity-and-driveline-compliance-508)).
+
+`DynoData.gearbox_type`, `upshift_time`, `downshift_time`, `ignition_cut`,
+`auto_blip`, `straight_cut` (#526, patched `DynoData`, fields): a part's
+`fillDynoData` may set its gearbox: type 1 synchromesh, 2 dog H, 3
+sequential, its drive cut per shift (s; 0 takes the type's) and the flags
+(on above 0). `clear()` resets them to 0, which leaves the stock box's from
+the host table, and a synchromesh box for any other. The chassis command
+`gearbox synchro|dog|sequential [cut] [blip] [straight]` replaces a car's
+box for testing; `gearbox part` restores it
+([notes](../vehicles/notes.md#race-gearboxes-and-realistic-shifting-526)).
+
+### SfxTable effects, load windows and backfire tables (#532)
+
+The patched `parts/scripts/SfxTable.class` declares three natives besides
+the stock `getItems`, `clear` and `addItem`:
+
+- `addItemLoad(sfx, pitch, pmin, pmax, vmin, vmax, loadMin, loadMax,
+  variant)`: an item heard only within a throttle window (0 to 1, faded over
+  0.1 outside it) and for a variant: 0 any engine, 1 stock only, 2 prepped
+  only (a turbo or supercharger, or a high output per litre: the host's
+  backfire proneness of 2 or more). Neighbouring items cross-fade only with
+  items of the same window and variant.
+- `setReverb(mix, size)`: a reverb on the table's voices, its wet share (0
+  off) and room size (0 to 1).
+- `setEcho(delay, feedback, mix)`: an echo, its delay (s, at most 0.5),
+  feedback (0 to 0.9) and wet share (0 off).
+
+`Chassis.getSfxTable(id)` now takes 0 to 4. Tables 0-2 are played as in the
+original game: with table 1 filled, table 0 (the "on" loops) fades in with
+the throttle and table 1 (idle, deceleration, blow-off) out; with it empty
+(the stock blocks), table 0 plays at any load. Table 3 overrides the
+backfire pops (the host picks one of its sounds at random), table 4 the
+ignition cut's bang (its first sound). With them empty, the host uses `sound.rpk`: backfire_4
+on the cut, backfire_1-3 at random for the pops
+([notes](../vehicles/notes.md#engine-sounds-from-the-enginesounds-samples-532)).
 
 ### Math functions (#463)
 

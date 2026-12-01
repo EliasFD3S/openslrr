@@ -35,9 +35,10 @@ public class Shimutshibu_Focer_WRC extends Shimutshibu_models
 	{
 		// stock 1 stuffs //
 
-		stock_parts_list_E  = new int[2];
+		stock_parts_list_E  = new int[3];
 		stock_parts_list_E[ 0] = parts.engines.Einvagen_Duhen_Ishima_Focer:0x000000F9r; // "Shimutshibu RC B95S200 2.0L I4" //
 		stock_parts_list_E[ 1] = parts:0x000053FFr; // "stock battery" //
+		stock_parts_list_E[ 2] = cars.racers.focer:0x0000012Cr; // "performance radiator" (OpenSLRR #553) //
 
 		stock_parts_list_T  = new int[1];
 		stock_parts_list_T[ 0] = cars.racers.focer:0x000000C1r; // "Rf airduct" //
@@ -92,26 +93,26 @@ public class Shimutshibu_Focer_WRC extends Shimutshibu_models
 		// stock 1 stuffs //
 
 		stock_parts_list_RGear_suspensions = new int[4];
-		stock_parts_list_RGear_suspensions[ 0] = parts:0x00000215r; // "Focer_WRC_FL_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 1] = parts:0x00000216r; // "Focer_WRC_FR_McPherson_strut" //
-		stock_parts_list_RGear_suspensions[ 2] = parts:0x00000217r; // "Focer_WRC_RL_trailing_arm" //
-		stock_parts_list_RGear_suspensions[ 3] = parts:0x00000218r; // "Focer_WRC_RR_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 0] = parts:0x0000038Dr; // "Focer_WRC_FL_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 1] = parts:0x0000038Er; // "Focer_WRC_FR_McPherson_strut" //
+		stock_parts_list_RGear_suspensions[ 2] = parts:0x0000038Fr; // "Focer_WRC_RL_trailing_arm" //
+		stock_parts_list_RGear_suspensions[ 3] = parts:0x00000390r; // "Focer_WRC_RR_trailing_arm" //
 
 		stock_parts_list_RGear_shocks = new int[4];
-		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x000001D4r; // "shock_absorber_Focer_WRC_front" //
-		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x000001D5r; // "shock_absorber_Focer_WRC_rear" //
+		stock_parts_list_RGear_shocks[ 0] = stock_parts_list_RGear_shocks[ 1] = parts:0x00000391r; // "shock_absorber_Focer_WRC_front" //
+		stock_parts_list_RGear_shocks[ 2] = stock_parts_list_RGear_shocks[ 3] = parts:0x00000392r; // "shock_absorber_Focer_WRC_rear" //
 
 		stock_parts_list_RGear_springs = new int[4];
-		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x000001EAr; // "spring_Focer_WRC_front" //
-		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x000001EBr; // "spring_Focer_WRC_rear" //
+		stock_parts_list_RGear_springs[ 0] = stock_parts_list_RGear_springs[ 1] = parts:0x00000393r; // "spring_Focer_WRC_front" //
+		stock_parts_list_RGear_springs[ 2] = stock_parts_list_RGear_springs[ 3] = parts:0x00000394r; // "spring_Focer_WRC_rear" //
 
 		stock_parts_list_RGear_brakes = new int[4];
 		stock_parts_list_RGear_brakes[ 0] = stock_parts_list_RGear_brakes[ 1] = parts:0x0000017Ar; // "brake_Focer_WRC_front" //
 		stock_parts_list_RGear_brakes[ 2] = stock_parts_list_RGear_brakes[ 3] = parts:0x0000017Br; // "brake_Focer_WRC_rear" //
 
 		stock_parts_list_RGear_sways = new int[2];
-		stock_parts_list_RGear_sways[ 0] = parts:0x000001A7r; // "swaybar_Focer_WRC_front" //
-		stock_parts_list_RGear_sways[ 1] = parts:0x000001A9r; // "swaybar_Focer_WRC_rear" //
+		stock_parts_list_RGear_sways[ 0] = parts:0x00000395r; // "swaybar_Focer_WRC_front" //
+		stock_parts_list_RGear_sways[ 1] = parts:0x00000396r; // "swaybar_Focer_WRC_rear" //
 
 		stock_parts_list_RGear_wheels = new int[4];
 		stock_parts_list_RGear_wheels[ 0] = stock_parts_list_RGear_wheels[ 1] = parts.wheels:0x00000380r; // "rim Star_II 9.5 17 ET -30 LOD CATALOG GARAGE" //

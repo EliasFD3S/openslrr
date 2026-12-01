@@ -69,6 +69,12 @@ public class OptionsDialog extends Dialog
 	final static int CMD_HUD_TEMPERATURES = 536;
 	// Tyre smoke and dust density (#454): host option 33, percent of the default.
 	final static int CMD_TYRE_SMOKE = 537;
+	// Driving camera (#561): host options 34 and 35.
+	final static int CMD_CAMERA_FOV = 538;
+	final static int CMD_DYNAMIC_FOV = 539;
+	// Gamepad steering assist (#564): host options 36 and 37.
+	final static int CMD_PAD_COUNTERSTEER = 540;
+	final static int CMD_PAD_RANGE = 541;
 	public static native int getRendererOption(int option);
 
 	// The car control (ControlSet slot 0..9) of dead zone slider i:
@@ -716,6 +722,7 @@ public class OptionsDialog extends Dialog
 		m.addItem( "VOLUME DOWN", CMD_GETKEY + 14 );
 		m.addSeparator();
 		m.addItem( "CRUISE CONTROL", CMD_GETKEY + 75 );
+		m.addItem( "SWITCH CAMERA", CMD_GETKEY + 35 );
 		m.addItem( "LOOK BACK", CMD_GETKEY + 76 );
 		m.addItem( "VIEW MAP", CMD_GETKEY + 77 );
 
@@ -1103,6 +1110,8 @@ public class OptionsDialog extends Dialog
 		else if (command == CMD_SHADOW_SMOOTHING) { setRendererOption(10, osd.multiValue); customPreset(); }
 		else if (command == CMD_AO_STRENGTH) setRendererOption(11, osd.sliderValue);
 		else if (command == CMD_STEER_SPEED) setRendererOption(21, osd.sliderValue);
+		else if (command == CMD_PAD_COUNTERSTEER) setRendererOption(36, osd.sliderValue);
+		else if (command == CMD_PAD_RANGE) setRendererOption(37, osd.sliderValue);
 		else if (command == CMD_AUDIO_POSITIONING) setRendererOption(22, osd.multiValue);
 		else if (command == CMD_AUDIO_DOPPLER) setRendererOption(23, osd.multiValue);
 		else if (command == CMD_AUDIO_REVERB) setRendererOption(24, osd.multiValue);
@@ -1148,6 +1157,10 @@ public class OptionsDialog extends Dialog
 		if (command == CMD_SHADOWED_LAMPS) { setRendererOption(20, osd.sliderValue); customPreset(); }
 		else
 		if (command == CMD_TYRE_SMOKE) setRendererOption(33, osd.sliderValue);
+		else
+		if (command == CMD_CAMERA_FOV) setRendererOption(34, osd.sliderValue);
+		else
+		if (command == CMD_DYNAMIC_FOV) setRendererOption(35, osd.multiValue);
 		else
 		if (command == CMD_ENHANCED_SHADOWS)
 		{

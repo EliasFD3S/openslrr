@@ -33,10 +33,17 @@ struct EnhancedGraphics {
 EnhancedGraphics& host_enhanced_graphics();
 // Host-only input settings (#383), saved with the graphics ones.
 struct InputTuning {
-  // How much an analog wheel or stick's full lock shrinks with speed, in
-  // percent: 0 keeps full lock at any speed, 100 narrows it like keyboard
-  // steering (the angle a 1.2 g turn needs plus the tyre's peak slip).
+  // How much a steering wheel's full lock shrinks with speed, in percent: 0
+  // keeps full lock at any speed, 100 narrows it like keyboard steering (the
+  // angle a 1.2 g turn needs plus the tyre's peak slip). A gamepad steers
+  // through its own assist (#564) and ignores it.
   int steer_speed_sensitivity = 50;
+  // Gamepad steering assist (#564, pad_steering): how far the wheels follow
+  // the front axle's travel when the stick is centred (option 36, percent:
+  // 100 countersteers a slide by itself, 0 is the raw stick), and the front
+  // slip angle at full stick (option 37, degrees, 4-12).
+  int pad_countersteer = 100;
+  int pad_range = 7;
   // Force feedback direction flip (option 25), for a wheel whose driver
   // reports its force axis the other way round.
   bool ffb_invert = false;

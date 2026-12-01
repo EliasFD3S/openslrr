@@ -46,6 +46,18 @@ public class SunStrip_15_FR_McPherson_strut extends Suspension
 				              -0.1187, 0.7166, 0.0174);
 				// OpenSLRR (#469): anti-dive braking, anti-lift driving, typical for the real car
 				wheel.setAnti( 0.10, 0.15 );
+				// OpenSLRR (#481): camber gain per 25 mm of bump at the static height and its change per 25 mm, typical for the real car
+				wheel.setCamberGain( -0.90, -0.15 );
+				// OpenSLRR (#484): bump steer, degrees of toe-in per 25 mm of bump at the static height and its change per 25 mm, typical for the real car
+				wheel.setBumpSteer( -0.05, 0.00 );
+				// OpenSLRR (#484): compliance steer, degrees of toe-in per kN of cornering force pushing the tyre inboard and per kN of braking, typical for the real car
+				wheel.setComplianceSteer( -0.10, -0.03 );
+				// OpenSLRR (#484): the bushings' give, mm per kN of cornering and of longitudinal force, typical for the real car
+				wheel.setBushingCompliance( 0.30, 1.00 );
+				// OpenSLRR (#490): roll centre height above the ground (m), typical for the real car
+				wheel.setRollCenterHeight( 0.05 );
+				// OpenSLRR (#496): roll centre migration, metres of height per metre of bump, typical for the real car
+				wheel.setRollCenterMigration( -1.00 );
 
 				the_car.setSlotPos(101+wheelID, new Vector3(0.124,0,0), null );
 				the_car.setSlotPos(111+wheelID, new Vector3(0.113,0,0), null );

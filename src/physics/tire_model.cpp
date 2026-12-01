@@ -21,6 +21,10 @@ namespace {
 // The MF coefficients below are typical passenger/sport tyre values
 // (OpenSLRR tuning, not recovered from the original exe).
 constexpr double kPeakFriction = 1.15;
+// The share of the script's slide drop (1 - sliction) that applies (#510).
+constexpr double kSlideDropShare = .6;
+// The grip lost to a fast slide, at 22 m/s of sliding and beyond (#522).
+constexpr double kSlideSpeedLoss = .12;
 // E of both curves, the original's setPacejka(8) value.
 constexpr double kCurvature = -1;
 // Nominal load when the script gives no setMaxLoad (N).
@@ -95,8 +99,11 @@ double peak_friction(const TireParameters& tire) {
 }
 
 // C such that the curve ends at `slide` times its peak (1: no drop).
+// Mark's test (#510): past its peak the tyre "gave up". A road tyre keeps
+// 0.85-0.9 of its peak in a full slide; the scripts' sliction (0.72-0.76)
+// keeps 0.74, so 60 % of the script's drop applies (0.74 -> 0.84).
 double shape(const TireParameters& tire) {
-  const double slide = std::clamp(tire.sliction, 0.4, 1.0);
+  const double slide = 1 - kSlideDropShare * (1 - std::clamp(tire.sliction, 0.4, 1.0));
   return 2 - 2 / std::numbers::pi * std::asin(slide);
 }
 
@@ -159,6 +166,14 @@ Curves curves(double load, double camber, const TireParameters& tire) {
 }
 } // namespace
 
+double relaxation_load_factor(double load, const TireParameters& tire) {
+  const double fz0 = nominal_load(tire);
+  if (!(fz0 > 0) || !(load > 0)) return .3;
+  return std::clamp(std::sin(2 * std::atan(load / (kStiffnessLoad * fz0))) /
+                        std::sin(2 * std::atan(1 / kStiffnessLoad)),
+                    .3, 1.5);
+}
+
 TireTuning &tire_tuning() {
   static TireTuning tuning;
   return tuning;
@@ -177,7 +192,7 @@ TireForces tire_friction_limits(double load, double alignment,
 TireForces tire_forces(double load, double alignment, double wheel_speed,
                        double road_speed, double lateral_speed,
                        const TireParameters &tire, double camber,
-                       double sliding_speed) {
+                       double sliding_speed, double slipping_speed) {
   const double aligned_load = std::max(0.0, load * alignment);
   if (aligned_load <= 0.0)
     return {0.0, 0.0};
@@ -228,6 +243,20 @@ TireForces tire_forces(double load, double alignment, double wheel_speed,
   lateral += k.thrust * share;
   lateral *= tuning.lateral_grip;
   longitudinal *= tuning.longitudinal_grip;
+  // Rubber grips less the faster it slides (the patch heats and the
+  // hysteresis peak passes; #522). Up to 2 m/s of sliding nothing changes;
+  // past it the grip falls by up to kSlideSpeedLoss at 22 m/s. A wheel
+  // locked at 100 km/h (28 m/s of sliding) keeps about 0.80 of its peak
+  // instead of 0.91, so ABS stops clearly shorter on dry tarmac; a car
+  // drifting at 20 deg and 80 km/h (8 m/s sideways) loses 3 %.
+  {
+    const double slide_x = std::isnan(slipping_speed) ? slip_speed : slipping_speed;
+    const double slide_y = std::isnan(sliding_speed) ? lateral_speed : sliding_speed;
+    const double fade =
+        1 - kSlideSpeedLoss * std::clamp((std::hypot(slide_x, slide_y) - 2) / 20, 0.0, 1.0);
+    lateral *= fade;
+    longitudinal *= fade;
+  }
 
   // Low speed: the force grows with the sliding speed, not the slip, so a
   // car at rest is not pushed around by a finite slip of nearly nothing.
@@ -246,14 +275,19 @@ TireForces tire_forces(double load, double alignment, double wheel_speed,
   const double uncapped = lateral;
   lateral = std::copysign(std::min(std::abs(lateral), lateral_cap), lateral);
   if (lateral * sliding > 0) lateral *= rolling;
-  const double longitudinal_cap = std::abs(slip_speed) * aligned_load * 0.85 * cap_gain;
+  const double slipping = std::isnan(slipping_speed) ? slip_speed : slipping_speed;
+  const double longitudinal_cap = std::abs(slipping) * aligned_load * 0.85 * cap_gain;
   longitudinal = std::copysign(std::min(std::abs(longitudinal), longitudinal_cap), longitudinal);
   // The low-speed caps scale the moment with the force.
   const double kept = std::abs(uncapped) > 1e-12 ? lateral / uncapped : 1;
   // The lateral force pulls the patch its way; the longitudinal force,
   // acting there, adds offset x Fx (#458): braking in a turn turns the wheel
   // into the turn and lightens the steering, traction adds to it.
-  const double relaxation = std::clamp(tire.relaxation_length, .05, 2.0);
+  // The carcass' lateral compliance (relaxation / cornering stiffness)
+  // does not change with the load: the length grows with the stiffness
+  // (#498), so a light wheel's patch is not pushed further than a loaded
+  // one's by the same force.
+  const double relaxation = std::clamp(tire.relaxation_length * relaxation_load_factor(aligned_load, tire), .05, 2.0);
   const double offset =
       k.kya > 0 ? std::clamp(lateral * relaxation / k.kya, -kMaximumOffset, kMaximumOffset) : 0;
   return {longitudinal, lateral, trail * slip_lateral * kept + offset * longitudinal, offset};

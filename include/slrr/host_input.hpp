@@ -77,6 +77,9 @@ struct HostInput {
   float drive_clutch = 0.f, drive_shift = 0.f;
   float free_camera_x = 0.f, free_camera_y = 0.f, free_camera_z = 0.f;
   bool drive_horn = false;
+  // IGNITION (toggled on each press) and STARTER (held) car controls, #504:
+  // ControlSet virtual axes 64 and 65.
+  bool drive_ignition = false, drive_starter = false;
   float drive_nitro = 0.f;
   bool drive_reverse = false;
   // Handbrake pull, 0..1: a key or button gives 0 or 1, an analog lever or

@@ -4,6 +4,137 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 
 **Options** (main menu and in-game menu) opens a full-screen screen built on `java.render.osdx` ([docs/ui/osd-v2.md](../docs/ui/osd-v2.md)): Video, Graphics, Sound, Controls (live axis meters, gamma, dead zones, steering speed sensitivity, force feedback), Devices (connected controllers, battery, rumble test, axis calibration) and Game tabs, an info panel that explains the setting under the pointer, and a notification when a preset is applied. Key redefinition, axes and the control files open the classic pages. The classic pages below are still in `OptionsDialog`. The **Video Options** menu applies the resolution and the Enhanced settings in game. A **Preset** choice (Low, Medium, High, Ultra) sets them all at once; changing one setting afterwards shows Custom. **Advanced** opens a second page: VSync, prop detail, fog, car lights, headlight shadows, street lamps, view distance (500–3,000 m, 3 km by default), the number of street lamps that cast shadows and the tyre smoke density (0–400 % of the default, also in **Graphics → World**). **Advanced Game Options** has the pedestrian density slider again (0.5–1.5; an old saved value below 0.5 returns to 1.5). The scenery shadow map and the vehicle shadow map each use a resolution of 2048 × 2048. **Ctrl+F12 → Renderer** also sets how many reflection faces are computed per frame.
 
+## Engine sounds for the I4s (#532)
+
+Copy `parts`, `sound` and `sound.rpk`: the seven stock I4 blocks (Duhen
+D15V, D18V, D22V, Einvagen 110 GT, PerPro GTA, Ishima IshiBox, Shimutshibu
+RC-B94S200) play Mark's samples from Elias's old install, in tables built for
+a realistic engine (#538: each loop near its recorded rpm, volumes rising with
+the rpm, the same engine quieter on the overrun). Each turbo or
+supercharger of the game gets its own whistle and blow-off, from
+`parts/engines/Einvagen_Duhen_Ishima_Focer/sounds/`, declared in the patched
+`Einvagen_Duhen_Ishima_Focer.rpk`. The patched `parts/scripts/SfxTable.class`
+adds `addItemLoad` (throttle window and stock/prepped variant), `setReverb`
+and `setEcho`. The ignition cut's backfire is always the same sound; a mod can
+override the backfires through `getSfxTable(3)` (the pops) and
+`getSfxTable(4)` (the cut). The I6 (Baiern, Emer) and V8 (MC, Prime,
+SuperDuty) blocks play Elias's EngineSounds loops from
+`parts/engines/<pack>/sounds/es/`, declared in the patched `Baiern_Emer.rpk` and
+`MC_Prime_SuperDuty.rpk`.
+
+## Driving camera rework (#561)
+
+Copy `system/camera.cfg` and the patched `system/Scripts/io/ControlSet.class`,
+`sl/Scripts/game/OptionsDialog.class` and `sl/Scripts/game/OsdxOptions.class`.
+The host poses every driving view from `camera.cfg`:
+- SWITCH CAMERA (V) cycles chase, hood, bumper and interior;
+- LOOK BACK (B) shows the rear view;
+- F1 cycles wheel, between the seats and top;
+- F2 toggles the free camera.
+
+The old F1 to F5 and F9 view keys are gone. ControlSet puts SWITCH CAMERA on
+slot 35 and migrates old control files (F1 becomes V; F2 and the hidden F5
+are cleared). Options > GAME adds CAMERA FOV and DYNAMIC FOV, and Controls
+lists SWITCH CAMERA. Without `camera.cfg` the host uses its built-in copy.
+See [docs/ui/camera.md](../docs/ui/camera.md).
+
+## Chase camera from ext_camera (#529)
+
+Copy `cars`: the 24 racer chassis CFGs carry
+`ext_camera 100 0,1.1,-0.3 0.0,1.0,-2.0 0,0.0,0.0 5`, a lower and tighter
+chase camera. The game now reads each car's `ext_camera` (field of view,
+followed point, aim point, distance) relative to the stock line, so a mod car
+can set its own.
+## Exhaust backfires and flames (#528)
+
+Copy `particles.rpk` (it replaces the stock one) and `particles`: the
+patched `particles.rpk` adds the backfire cloud and its flame texture
+(`particles/textures/particle_clouds/backfire_flames.png`, made from Kenney's
+Particle Pack, CC0, www.kenney.nl) and
+`particles/scripts/particle_clouds/backfire.cfg`. The patched `sound.rpk`
+carries four backfires (`sound/wav/engine/backfire_1.wav` to `backfire_4.wav`). Cars now
+backfire: on every ignition-cut shift, when the throttle is snapped shut at
+high rpm, on the overrun while the exhaust is hot, and on the limiter.
+Tuned engines (turbo, supercharger, high output, nitrous) pop much more.
+Each bang throws a flame that lights its surroundings, from the exhausts
+that carry the NOS flame. A mod part can place its own emitters with
+`render` children flagged `512` (engine backfires) or `1024` (ignition cut);
+those children draw nothing.
+
+## Race gearboxes and shifting (#526)
+
+Copy `parts`, `sound` and `sound.rpk` (it replaces the stock one): the patched `DynoData.class` adds the fields a
+transmission or engine part's `fillDynoData` may set for its gearbox:
+`gearbox_type` (1 synchromesh, 2 dog H, 3 sequential), `upshift_time` and
+`downshift_time` (s), and `ignition_cut`, `auto_blip`, `straight_cut` (on
+above 0). Left at 0 the stock boxes are synchromesh boxes, except the
+RaceMan6 (straight-cut dog H), the Emer GT2 (sequential with ignition cut and
+auto-blip) and the Faktun Group Tran6 (sequential with ignition cut). With the
+MANUAL gearbox and the manual clutch, a synchromesh box needs the clutch for
+every shift and grinds without it; a dog box shifts between gears without
+the clutch once the throttle is lifted, and a box with an ignition cut takes
+upshifts flat out. The patched `sound.rpk` is the stock one with four sounds
+added next to the stock engine sounds (`scripts/build_patch_rpks.py`): the
+straight-cut gear whine under power and on the overrun
+(`sound/wav/engine/gear_whine_acc.wav`, `gear_whine_dec.wav`), the grind of a
+refused shift (`gear_grind.wav`, synthesised), the ignition key (#504) and
+three backfires (`backfire_1.wav` to `backfire_3.wav`) played on each
+ignition-cut shift.
+
+The Focer WRC gets its own rally gearbox: copy `parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`
+(the stock one with a new part) and, in its `scripts` folder,
+`Shimutshibu_RC_S6R_transmission.class`, `Shimutshibu_RC_B94S200_block.class`
+and `kit_Focer_WRC_engine.class`. The RC-S6R is a sequential straight-cut
+box with ignition cut and auto-blip, short rally ratios and plate LSDs.
+A new WRC comes with it; one already owned keeps the RC-T5600R1.
+
+## Suspension wheel rates and travel (#512)
+
+Copy `parts`: the patched `WheelRef.class` declares `setMotionRatio(ratio)`.
+The game now reads the stock springs' and dampers' rates as their own and
+applies them at the wheel through a 0.71 installation ratio (half the rate),
+keeping each car's ride height, and gives every stock corner at least 65 mm
+of bump and 55 mm of droop. A mod's suspension can set its own ratio.
+
+## Clutch capacity and driveline compliance (#508)
+
+Copy `parts`: the patched `DynoData.class` adds three fields an engine part's
+`fillDynoData` may set: `clutch_torque` (Nm the clutch passes before it
+slips), `driveline_stiffness` (Nm per radian of windup at the driven
+wheels) and `driveline_damping` (damping ratio). Left at 0 the game uses a
+clutch good for 1.6 times the engine's peak torque (scaled by the stock
+clutch's `maxF` and the flywheel's `surface_roughness`), 10000 Nm/rad and
+0.2. A big nitrous shot can now make a stock clutch slip, and the car
+surges and settles when the throttle is snapped open or shut.
+
+## Differential types (#506)
+
+Copy `parts`: the patched `WheelRef.class` declares
+`setDifferential(type, preload, power, coast)`,
+`setDifferentialRamps(preload, powerAngle, coastAngle)` and
+`setCenterDifferential(type, preload, power, coast)`. A mod's transmission
+(it already holds the wheels for `setDrive`) can give each axle and the
+centre an open, clutch-pack LSD (1, 1.5 or 2-way, with preload, or from
+ramp angles), viscous, Torsen or locked differential. The stock
+transmissions are unchanged; the game gives their street boxes open
+differentials (stock road cars understeer, #513), the race and sport boxes
+(those whose "Limited slip differential lock rate" slider moves) a 1.5-way
+clutch pack set by that slider, and the AWD boxes' centre extensions a
+viscous centre.
+
+## Ignition and starter (#504)
+
+Copy `system`, `sl` and `sound`: the patched `system/Scripts/io/ControlSet.class`
+adds two car controls, IGNITION (a toggle, I by default) and STARTER (held,
+E by default), with a primary and a secondary binding per device class, and
+`sl/Scripts/game/OsdxOptions.class` shows them in Options -> Controls -> CAR
+CONTROLS. A saved control file keeps working and gets the default keys. The
+player's car now starts with the ignition off: turn the ignition on, then hold
+the starter until the engine catches (about a second). Opponents, traffic and
+scripted drivers start by themselves as before. `sound/wav/engine/ignition_key.wav`
+is the key turning, named by the patched `sound.rpk` (#526); a mod can replace the file. The starter plays the stock
+`engine/ignition.wav` the chassis already names (`SFX_ignition`).
+
 ## Scripts use the Math functions (#465)
 
 Copy `sl`, `MW_Mod` and `parts` with `system/Scripts/lang/Math.class`: the
@@ -281,7 +412,7 @@ weights) after the real car:
 
 - Fronts keep the strut fit: the lower arm is near horizontal at rest, the
   strut top sits 0.58 m up the kingpin axis, and the hub is tilted to the
-  static camber (the host ignores `setYpr` in strut mode). Double-wishbone
+  static camber (the host applies only the toe of `setYpr` in strut mode, #484). Double-wishbone
   and multilink fronts use the same fit with their steeper camber gain.
 - Independent rears are a front-view swing arm (arm length = 1 / camber
   gain) with the factory camber and toe in `setYpr`.
@@ -303,6 +434,60 @@ weights) after the real car:
 | Nonus Street GT / GT II | R34 GT-R / JGTC | -1.1 / -3.0, -0.6 | -1.5 / -2.0, 0.10, -0.7 |
 | Prime DLH 500 | none | -1.0, -0.6 | -1.5, 0.10, -0.7 |
 | SuperDuty 500 / 750 | Ram 1500 / 2500 | +0.3, -0.5 | live axle: 0, 0 |
+
+**Camber curve (#481).** Each corner also calls `WheelRef.setCamberGain(gain,
+progression)`: the camber gain per 25 mm of bump at the static ride height and
+its change per 25 mm, which replace the arm fit's own change (the static camber
+stays the table's). Struts fade like the fit; short-long arm and multilink fronts
+gain more camber the further they compress, so the outer front wheel keeps more
+negative camber as the car rolls. Live rear axles do not call it.
+
+| Cars | Front gain, progression /25 mm | Rear gain, progression /25 mm |
+| --- | --- | --- |
+| Baiern CS / DS / GT III | -0.40, +0.15 (strut) | -0.90, -0.05 (Z-axle) |
+| SunStrip 1.5 / 1.8 / 2.2 / Racing | -0.90 (race -1.00), -0.15 (double wishbone) | -0.70, -0.10 |
+| Einvagen 110 GT / GTK / 140 GTA | -0.40, +0.15 | -0.20, 0 (torsion beam) |
+| Enula WRY / WRZ / WRS | -0.40, +0.15 | -0.40, +0.10 (strut) |
+| Focer RC 200 / 300 / WRC | -0.40, +0.15 | -0.70, -0.10 (multilink) |
+| MC GT / GTB / GTLE | -0.80, -0.15 (short-long arms) | live axle: none |
+| Nonus Street GT / GT II | -0.90 / -1.00, -0.15 (multilink) | -0.70, -0.10 |
+| Prime DLH 500 | -0.90, -0.15 | -0.70, -0.10 |
+| SuperDuty 500 / 750 | -0.60, -0.10 (short-long arms) | live axle: none |
+
+**Bump steer (#484).** Each corner also calls `WheelRef.setBumpSteer(toe,
+progression)`: degrees of toe-in per 25 mm of bump at the static ride height
+(the toe at rest stays the table's) and its change per 25 mm. Road fronts toe
+out by 0.05 (the Ram 0.10), race fronts are set to zero; independent rears
+toe in: 0.10 for the E36 Z-axle and the Lancer, R34 and Prime multilinks,
+0.05 for the del Sol wishbones, the Impreza struts and the race cars' rears,
+0.03 for the Golf's torsion beam. Live rear axles do not call it.
+
+The fronts now have their factory static toe-in, which a strut fit keeps
+(#484): E36 325i / M3 0.10 deg per wheel, Golf III 0.08, Camaro and Prime
+0.05, Ram 0.06, Impreza, Lancer, del Sol and R34 0, the race cars 0.05 of
+toe-out. And each corner calls `WheelRef.setComplianceSteer(lateral,
+braking)`, the bushings' toe-in in degrees per kN of cornering force pushing
+the tyre inboard and per kN of braking: road fronts -0.10 / -0.03 (Ram
+-0.15 / -0.05), race fronts -0.03 / -0.01; rears E36 0 / 0.05, del Sol and
+Impreza 0.03 / 0.05, Golf 0.02 / 0.03, Lancer, R34 and Prime 0.05 / 0.08,
+race cars 0.01 / 0.02. `WheelRef.setBushingCompliance(lateral,
+longitudinal)` gives the hub's travel in mm per kN: road fronts 0.30 /
+1.00, rears 0.20 / 0.80 (E36 1.00 fore and aft, Golf 0.30 / 1.20), Ram
+0.50 / 1.50, race cars 0.05 / 0.10. Live rear axles call neither; they
+call `WheelRef.setLiveAxle(rollSteer)` instead (#490): their wheels stay
+square to the beam, which steers by 0.05 deg per degree of its roll on the
+Camaro (torque arm, Panhard rod) and 0.10 on the Ram (leaf springs). Every
+corner also calls `WheelRef.setRollCenterHeight(height)` (#490): fronts 5 to
+8 cm (Ram 10), independent rears 8 to 15 cm, race cars 3 / 6 cm, the
+Camaro's Panhard rod 36 cm and the Ram's leaf-sprung axle 45 cm. The live
+rears also call `WheelRef.setAxleMass` and `WheelRef.setAxleWrap` (#494):
+Camaro 55 kg on a torque arm, 0.8 kN per mm at 0.25 damping; Ram 1500 /
+2500 80 / 95 kg on leaf springs, 0.3 kN per mm at 0.10 (wheel hop). Every
+corner calls `WheelRef.setRollCenterMigration(rate)` (#496): struts -2.0
+metres of centre height per metre of bump, short-long arms and multilinks
+-1.0, the E36 rear -1.5, the Golf's torsion beam -0.5, the Camaro's Panhard
+axle -0.5, the Ram's leaf axle 0; the Camaro rears also call
+`WheelRef.setPanhardRod(0.95, -1)` (its frame mount on the left).
 
 **Caster (#458).** The stock struts had none: their strut axis and top lay
 in the front-view plane. Each front strut now leans back by its real car's
@@ -331,14 +516,17 @@ and 1 mm on all 48 fronts).
 width alone added 32 % between a 195 and a 345; low-profile tyres sat at the
 stiffness clamp of 40; rolling resistance was 0.004. Now:
 
-- peak friction per compound, warm, at the nominal load: street 1.00, sport
-  1.10, soft racing 1.30, drag radial 1.05 sideways and 1.42 lengthwise;
+- peak friction per compound, warm, at the nominal load: street 1.10, sport
+  1.25, soft racing 1.65 (a slick's, #519), drag radial 1.15 sideways and
+  1.55 lengthwise (#510; was 1.00 / 1.10 / 1.30 / 1.05 and 1.42);
 - nominal load 4000 N x width / 205 mm (x pressure^0.25): a wider tyre loses
   less grip to load sensitivity instead of having more friction;
 - cornering stiffness 17.68 x (0.45 / aspect ratio)^0.25 x carcass (street
   0.95, sport 1, soft 1.15, drag radial 0.75) x rim fit;
 - rolling resistance 0.010 / 0.011 / 0.013 / 0.015 / sqrt(pressure ratio);
-- relaxation length 0.3 m x sqrt(sidewall / 113 mm / pressure ratio).
+- relaxation length 0.3 m x sqrt(sidewall / 113 mm / pressure ratio); a
+  drag radial's longitudinal one 0.75 of it, the others' half (the host's
+  default; #498, `WheelRef.setLongitudinalRelaxation`).
 
 | Tyre | Friction | Nominal load (N) | Stiffness | Relaxation |
 | --- | --- | --- | --- | --- |
@@ -766,3 +954,84 @@ powershell -File scripts/run_save_io_tests.ps1 -Suite port_flow
 
 The suite runs `updatevariables` in the VM for every fuel at four mixtures and
 the host dyno with and without knock, boost and intercooling.
+
+## Turbos and intercoolers (#540)
+
+Copy `parts/scripts` (DynoData, AirCooler, TurboCharger, SuperCharger),
+`parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`, `parts/engines/Baiern_Emer.rpk`
+and both packs' `scripts/`, `meshes/t540/` and `textures/t540/`, and
+`sl/Scripts/game/Catalog.class`.
+
+- The host heats a charger's charge with its compressor efficiency; an
+  intercooler (`AirCooler.efficiency`, a blower's `built_in_intercooler`)
+  takes that share of the heat back out, and knock follows the charge
+  temperature. Turbos follow a compressor map: spool over the first quarter
+  of their band, the wastegate's plateau, choke over the last quarter.
+- New parts, merged from Elias's MP_i6 and modded Focer packs by
+  `scripts/merge_turbo_parts.py` under fictional names: I4 single and twin
+  turbos, a turbo intake manifold, intercoolers and turbo air filters; the
+  SL Tuners inline-6 twin-turbo kit and its intercoolers. The Duhen SolarWind
+  turbo header fits the Einvagen heads.
+- New WRZ, SuperTurizmo, RC 300, WRC and CDVC cars come with an intercooler;
+  their wastegates are back to 0.8, 1.5, 0.65, 0.8 and 0.3 bar. The GTK
+  blower has a 0.7 charge cooler and 1.0 bar.
+- The catalog's belts page lists the pulleys (BELTS & PULLEYS).
+Details: [notes](../docs/vehicles/notes.md#turbos-and-intercoolers-for-the-stock-i4-and-i6-540).
+
+## Engine kits (#542)
+
+Copy the three engine pack RPKs and their `scripts/kit_*_engine.class`. The
+catalog's ENGINE KITS page now has a complete stock engine for every stock
+car model (23 kits, named with their power), each a `Set` that puts every
+part of the engine in the inventory. Generated by `scripts/gen_engine_kits.py`
+from spawned stock cars. Details: [notes](../docs/vehicles/notes.md#engine-kits-for-the-stock-engines-542).
+
+## Reborn catalog (#545)
+
+Copy `parts.rpk`, the three engine pack RPKs and `sl/Scripts/game/Catalog.class`.
+The catalog is SLRR Reborn's (LE2MWM): engine parts by engine type (inline 4,
+inline 6, V8...) with a page per part kind. `parts.rpk` gains LE2MWM's
+catalog folders and the engine packs file their parts in them, as Reborn's
+do. Buying a car keeps the stock car lot. RUNNING GEAR KITS holds a factory
+running gear kit per stock car (`parts/scripts/rgkits/`). Details:
+[notes](../docs/ui/notes.md#reborn-le2mwm-catalog-with-engine-type-pages-545).
+
+## Adjustable race suspension (#551)
+
+Copy `parts.rpk`, `parts/running_gear/scripts/*/*_adj.class`, the four race
+cars' classes (GT III, Racing SunStrip CDVC, Focer WRC, MotorSport GT II) and
+`parts/scripts/rgkits/`. New race cars come with adjustable struts and arms
+(camber, toe, front caster), shocks (bound damping, slow and fast rebound),
+springs (ride height) and anti-roll bars (stiffness), each tuned in its part's
+menu. Details: [notes](../docs/vehicles/notes.md#fully-adjustable-suspension-on-the-race-versions-551).
+
+## Radiators (#553)
+
+Copy `cars/racers/*.rpk`, `parts.rpk`, `sl/Scripts/game/Catalog.class`, the car
+classes, `parts/scripts/enginepart/Radiator.class` and the cars' new radiator
+classes and meshes. The catalog lists them under ENGINE > RADIATORS. Every car pack has a stock and a
+performance radiator; without one the engine overheats. The HUD shows the
+coolant temperature. Details: [notes](../docs/vehicles/notes.md#radiators-and-coolant-temperature-553).
+
+## Flat test map (#564)
+
+Copy `maps/Addon_Maps/Flat_Test.rpk` and the `maps/Addon_Maps/Flat_Test`
+folder into the game: the track selector then offers **Flat Test**, a 2 km
+square of flat dry asphalt with a 10 m grid and nothing on it, for handling
+tests. `scripts/gen_flat_map.py` regenerates it. Ahead of the start: cone
+slaloms, a lane change and a crash zone; behind it a 40 m skidpad; east,
+grass, gravel, sand and snow squares; west, kerbs (8, 12 bevelled, 15 and
+20 cm), speed bumps, a washboard, a jump and a hill (#566).
+
+## Gamepad steering assist (#564)
+
+Copy the patched `sl/Scripts/game/OptionsDialog.class` and `OsdxOptions.class`.
+A gamepad stick now steers like a force-feedback wheel: with the stick
+centred the front wheels follow the car's slide (it catches itself), and the
+stick asks the front tyres for up to their best grip. **Options > Controls >
+Response** gains **PAD COUNTERSTEER** (0-100 %, how much the wheels follow
+the slide; 0 is the raw stick) and **PAD STEERING RANGE** (4-12 degrees of
+front tyre slip at full stick). STEERING HELP (keyboard and wheel) and
+STEERING SPEED SENS. (wheel) no longer affect the pad. Anti-roll bars now
+move load between the tyres, so cars with a stiff front bar understeer as
+they should.
