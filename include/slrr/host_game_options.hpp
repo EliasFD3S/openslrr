@@ -27,7 +27,9 @@ struct EnhancedGraphics {
   bool car_lights = true;        // headlight beams and brake lights
   bool headlight_shadows = true;
   bool street_lamps = true;      // street lamps light the scene at night
-  int shadowed_lamps = 6;        // street lamps with a shadow tile, 0-6
+  // Street lamps with a shadow tile, 0-6. 2 by default (#608): each casts its
+  // own shadow of every car and character; six read as copied shadows.
+  int shadowed_lamps = 2;
   // Tyre smoke and dust (#454), percent: scales how much smoke the tyres'
   // sliding power makes (emit_tyre_dust).
   int tyre_smoke_density = 100;

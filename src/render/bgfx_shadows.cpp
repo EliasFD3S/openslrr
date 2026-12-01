@@ -404,8 +404,10 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   };
   const float no_apertures[4]{};
   enc()->setUniform(u_aperture_params_, no_apertures);
-  // Car tiles: every lamp whose light reaches the cover sphere around the
-  // followed car, nearest first, up to kCarShadowTiles. Strength fades over
+  // Car tiles: the shadowed lamps (#608: one shadow per shadowed lamp, not
+  // one from every lamp reaching the car, which multiplied the car's shadow)
+  // whose light reaches the cover sphere around the followed car, nearest
+  // first, up to kCarShadowTiles. A tile follows its slot's fade. Strength fades over
   // kCarShadowFade metres before the reach (or the first lamp past the
   // budget), so a lamp gains or loses its car shadow where its light on the
   // car is near zero.
@@ -426,9 +428,15 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
     return d2 < kCarShadowCover * kCarShadowCover;
   };
   car_shadow_tiles_.clear();
+  const auto slot_weight = [&](const void *source) {
+    for (const auto &slot : lamp_shadow_slots_)
+      if (slot.source && slot.source == source) return slot.weight;
+    return 0.f;
+  };
   if (car_shadows) {
     std::vector<const SceneryLightPick *> reach;
     for (const auto &candidate : candidates) {
+      if (!(slot_weight(candidate.source) > 0.f)) continue;
       const float dx = candidate.position[0] - car_center[0];
       const float dy = candidate.position[1] - car_center[1];
       const float dz = candidate.position[2] - car_center[2];
@@ -445,7 +453,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
                                   candidate->distance) / kCarShadowFade, 0.f, 1.f);
       CarShadowTile tile;
       tile.source = candidate->source;
-      tile.strength = t * t * (3.f - 2.f * t);
+      tile.strength = t * t * (3.f - 2.f * t) * slot_weight(candidate->source);
       if (tile.strength <= 0.f) continue;
       const bx::Vec3 eye{candidate->position[0], candidate->position[1], candidate->position[2]};
       const bx::Vec3 at{car_center[0], car_center[1], car_center[2]};
