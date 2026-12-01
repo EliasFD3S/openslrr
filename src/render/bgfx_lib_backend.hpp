@@ -659,6 +659,10 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::TextureHandle scene_color_=BGFX_INVALID_HANDLE;
   uint16_t scene_w_=0,scene_h_=0;
   uint64_t scene_msaa_=0;
+  bgfx::TextureFormat::Enum scene_format_=bgfx::TextureFormat::RGBA16F;
+  // RG11B10F when the override asks for it and the GPU can render (and, with
+  // msaa, multisample) it; RGBA16F otherwise (#605).
+  bgfx::TextureFormat::Enum hdr_format(uint64_t msaa) const;
   bool scene_rt_frame_=false;  // the world views draw into scene_fb_ this frame
   bgfx::ProgramHandle present_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_scene_color_=BGFX_INVALID_HANDLE,u_present_params_=BGFX_INVALID_HANDLE,
@@ -670,6 +674,7 @@ class LibBgfxBackend final : public IRenderBackend {
   std::array<bgfx::TextureHandle, kBloomLevels> bloom_tex_{};
   std::array<std::array<uint16_t, 2>, kBloomLevels> bloom_size_{};
   uint16_t bloom_levels_=0, bloom_w_=0, bloom_h_=0;
+  bgfx::TextureFormat::Enum bloom_format_=bgfx::TextureFormat::RGBA16F;
   bgfx::ProgramHandle bloom_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_bloom_input_=BGFX_INVALID_HANDLE,s_bloom_=BGFX_INVALID_HANDLE,
                       u_bloom_params_=BGFX_INVALID_HANDLE,u_bloom_texel_=BGFX_INVALID_HANDLE;

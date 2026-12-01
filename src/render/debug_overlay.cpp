@@ -398,7 +398,9 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::TextDisabled("Debug overrides: not saved, reset on restart.");
   ImGui::Checkbox("Ambient occlusion pass", &o.ambient_occlusion);
   ImGui::Checkbox("Soft particles depth", &o.soft_particles);
-  ImGui::Checkbox("HDR scene target (RGBA16F, present pass)", &o.hdr_scene_target);
+  ImGui::Checkbox("HDR scene target (present pass)", &o.hdr_scene_target);
+  ImGui::SameLine();
+  ImGui::Checkbox("Compact RG11B10F", &o.hdr_compact_format);
   ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0GT7\0");
   if (o.tonemap == 3) {
     ImGui::SliderFloat("GT7 blend ratio", &o.gt7_blend, 0.f, 1.f, "%.2f");

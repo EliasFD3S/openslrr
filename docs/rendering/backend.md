@@ -299,8 +299,9 @@ written here.
   `render_programs_gpu` pass; OsdxOptions recompiled after HEAD's sources
   rebuilt the shipped OsdxOptions and OptionsDialog byte for byte. Noon and 21:00 Tsukuba captures
   with and without bloom: no veil by day; the night view has no lit lamp, so
-  night glow is not validated by capture. Not done: lens dirt, bloom in
-  previews.
+  night glow is not validated by capture. Not done: lens dirt. The garage
+  previews draw into the scene target (views `kPreview0`..63), so they get
+  the bloom and the tonemap too.
 - Map emitters: night facades (`u_alphaTest.y` 2) and self-lit fixtures
   (now 1.25, still in the unlit class) multiply by `u_emissive.x` in
   `fs_mesh.sc`, set right before each of their draws in `draw_instance` and
@@ -386,3 +387,19 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
   (mode 2) remains, and it keeps an overbright sign red.
 - Not ported: HDR output (PQ, peak 250-10000 cd/m2), Jzazbz, exposure
   (the sample has none).
+
+## Compact HDR format (#605)
+
+- `LibBgfxBackend::hdr_format`: the scene target and the bloom chain use
+  RG11B10F (4 bytes a texel instead of 8, no alpha, no sign) when
+  `render_debug().hdr_compact_format` (on; debug Passes "Compact RG11B10F")
+  and the GPU can render it, and multisample it when MSAA is on; RGBA16F
+  otherwise. No pass blends with destination alpha, and the present pass
+  writes an opaque window, so the target's alpha was never read.
+- Memory: about half of the 350 MB the RGBA16F target took at 8x MSAA,
+  2560x1440 (colour only; depth unchanged).
+- GPU time: Valo City noon, 10 s bench drives, `--perf-log`, two runs of each
+  on an RTX 4080: medians 5.57-5.80 ms for both formats, within the run to
+  run noise. The saving is memory and bandwidth for smaller GPUs.
+- Precision: a Tsukuba 21:00 capture in each format keeps the same number of
+  distinct levels in the dark sky (155 and 156); no banding seen.

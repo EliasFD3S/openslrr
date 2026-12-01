@@ -47,6 +47,10 @@ struct RenderDebugOverrides {
   // draw into an RGBA16F target that the present pass copies to the window
   // before the OSD. Off draws straight to the backbuffer, as before.
   bool hdr_scene_target = true;
+  // #605: the scene target and bloom chain in RG11B10F (half the memory
+  // and bandwidth, no alpha, no sign) when the GPU renders and multisamples
+  // it; false forces RGBA16F.
+  bool hdr_compact_format = true;
   // Present tonemap (#600): 0 none, 1 ACES, 2 shoulder (identity below the
   // knee, hue-preserving roll-off above). ACES shifted the stock art.
   // 3: GT7 (Polyphony's operator, ICtCp), the default since Elias's in-game

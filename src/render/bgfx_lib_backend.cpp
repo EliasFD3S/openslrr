@@ -1675,14 +1675,24 @@ void LibBgfxBackend::update_scenery_lights() {
     }
 }
 
+bgfx::TextureFormat::Enum LibBgfxBackend::hdr_format(uint64_t msaa) const {
+  const uint16_t caps = bgfx::getCaps()->formats[bgfx::TextureFormat::RG11B10F];
+  const bool compact = render_debug().hdr_compact_format &&
+      (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) &&
+      (!msaa || (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA));
+  return compact ? bgfx::TextureFormat::RG11B10F : bgfx::TextureFormat::RGBA16F;
+}
+
 bool LibBgfxBackend::ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa) {
-  if (bgfx::isValid(scene_fb_) && scene_w_ == width && scene_h_ == height && scene_msaa_ == msaa)
+  const auto format = hdr_format(msaa);
+  if (bgfx::isValid(scene_fb_) && scene_w_ == width && scene_h_ == height && scene_msaa_ == msaa &&
+      scene_format_ == format)
     return true;
   destroy_scene_target();
   if (!width || !height) return false;
   // The colour is sampled by the present pass (bgfx resolves the samples);
   // the depth only serves the world draws.
-  const auto color = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA16F,
+  const auto color = bgfx::createTexture2D(width, height, false, 1, format,
       BGFX_TEXTURE_RT | msaa | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
   const auto depth = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::D24S8,
       BGFX_TEXTURE_RT_WRITE_ONLY | msaa);
@@ -1702,6 +1712,7 @@ bool LibBgfxBackend::ensure_scene_target(uint16_t width, uint16_t height, uint64
   scene_w_ = width;
   scene_h_ = height;
   scene_msaa_ = msaa;
+  scene_format_ = format;
   return true;
 }
 
@@ -1785,14 +1796,15 @@ bool LibBgfxBackend::update_bloom() {
     return false;
   }
   // The chain: level i is the scene size >> (i + 1), down to about 8 texels.
-  if (bloom_w_ != scene_w_ || bloom_h_ != scene_h_ || !bloom_levels_) {
+  if (bloom_w_ != scene_w_ || bloom_h_ != scene_h_ || !bloom_levels_ ||
+      bloom_format_ != hdr_format(0)) {
     destroy_bloom();
     uint16_t levels = 0;
     for (uint16_t i = 0; i < kBloomLevels; ++i) {
       const uint16_t w = uint16_t(std::max(1, scene_w_ >> (i + 1)));
       const uint16_t h = uint16_t(std::max(1, scene_h_ >> (i + 1)));
       if (i > 1 && std::min(w, h) < 8) break;
-      const auto texture = bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::RGBA16F,
+      const auto texture = bgfx::createTexture2D(w, h, false, 1, hdr_format(0),
           BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
       if (!bgfx::isValid(texture)) break;
       const auto fb = bgfx::createFrameBuffer(1, &texture, true);
@@ -1808,6 +1820,7 @@ bool LibBgfxBackend::update_bloom() {
     bloom_levels_ = levels;
     bloom_w_ = scene_w_;
     bloom_h_ = scene_h_;
+    bloom_format_ = hdr_format(0);
   }
   if (bloom_levels_ < 2) return false;
   constexpr uint32_t linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
