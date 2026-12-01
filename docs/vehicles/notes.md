@@ -4905,7 +4905,7 @@ does nothing on them; its stiffness still acts.
 The dent cages (`DeformationCage`, chassis and panels) now step on
 `RorSoftBody::advance_ror`, the Rigs of Rods beam solver SLRR_rev runs its
 panels on (imported in #571), instead of the XPBD projection. What SLRR_rev
-does (read from `src/engine/deformable-panel.ts`, `vehicle-damage.ts`,
+does (read from `SLRR_rev:src/engine/deformable-panel.ts`, `vehicle-damage.ts`,
 `vehicle-3d.ts`, `ror-beam.ts` on its main branch):
 
 - Cages are boxes over the render samples, 3 x 3 x 2 per panel and 5 x 7 x 2
