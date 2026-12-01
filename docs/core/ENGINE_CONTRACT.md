@@ -877,7 +877,11 @@ commands and the other control menus.
 
 Pointer gestures have one owner at a time. A loading plate (`LoadingScreen`
 overlay or dialog) takes every click; a section change, a modal or a movie
-takes the 3D-view clicks, including the Mechanic's part clicks. Starting or
+takes the 3D-view clicks, including the Mechanic's part clicks. A section
+change holds them only until its world is presentable
+(`scene_transition_blocks_input`): an `enter()` that keeps running in the
+loaded scene, such as TestTrack's 14 s of intro texts, leaves the camera and
+clicks live. Starting or
 ending a plate or a section change cancels latched clicks and every held
 button (`host_input_cancel_pointer_gestures`): its release clicks nothing, and
 only a fresh press counts. The right button starts a camera drag only when the
