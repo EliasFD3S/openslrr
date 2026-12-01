@@ -694,6 +694,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         // the velocity); nobody drives, so the throttle stays shut.
         static Object* crash_other = nullptr;
         static std::array<float, 6> crash_launch{};
+        static bool crash_ready = false;
         if (!opt.bench_crash.empty() && bench_running) {
           input.bench_throttle = 0.f;
           // Both cars every 0.1 s for the first 5 s: speed, wheels on the
@@ -701,18 +702,18 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           // leaves the tree).
           // Half a second after the other car is parked (it settles on its
           // springs), both are launched.
-          if (crash_other && bench_frames == kBenchRate / 2) {
+          if (crash_ready && bench_frames == kBenchRate / 2) {
             part_launch(bench_car, crash_launch.data());
-            part_launch(crash_other, crash_launch.data() + 3);
+            if (crash_other) part_launch(crash_other, crash_launch.data() + 3);
           }
-          if (crash_other && bench_frames > kBenchRate / 2 && bench_frames <= 5 * kBenchRate && bench_frames % (kBenchRate / 10) == 0) {
+          if (crash_ready && bench_frames > kBenchRate / 2 && bench_frames <= 5 * kBenchRate && bench_frames % (kBenchRate / 10) == 0) {
             PartPhysicsState a, b;
-            const bool ha = part_physics_state(bench_car, a), hb = part_physics_state(crash_other, b);
+            const bool ha = part_physics_state(bench_car, a), hb = crash_other && part_physics_state(crash_other, b);
             const auto wheels = [](const PartPhysicsState& s) { int n = 0; for (bool c : s.contact) n += c; return n; };
             std::printf("[crash] t=%.1f me %.1f km/h wheels %d parts %zu | other %.1f km/h wheels %d parts %zu\n",
                         bench_frames / double(kBenchRate), ha ? a.speed_kph : -1.0, ha ? wheels(a) : -1,
                         part_installed_tree(bench_car).size(), hb ? b.speed_kph : -1.0, hb ? wheels(b) : -1,
-                        part_installed_tree(crash_other).size());
+                        crash_other ? part_installed_tree(crash_other).size() : size_t(0));
           }
           if (bench_frames == 0 && bench_car) {
             const std::string& mode = opt.bench_crash;
@@ -727,7 +728,29 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
             Object* map = section && map_field != section->fields.end() && map_field->second.tag == ValueTag::Obj
                               ? map_field->second.v.o : nullptr;
             float local[16];
-            Object* other = other_pack && other_local && me && map && part_published_local(bench_car, local)
+            // A wall (#574): the player alone into Flat Test's container
+            // wall, from --crash-at (x,z; else 25 m before its east end).
+            if (mode == "wall" && me && part_published_local(bench_car, local)) {
+              float x = 11.f, z = -575.f;
+              if (!opt.bench_crash_at.empty()) std::sscanf(opt.bench_crash_at.c_str(), "%f,%f", &x, &z);
+              float ground_y = me->pos[1];
+              if (const auto start = section ? section->fields.find("posStart") : decltype(section->fields.end()){};
+                  section && start != section->fields.end() && start->second.tag == ValueTag::Obj && start->second.v.o) {
+                const auto y = start->second.v.o->fields.find("y");
+                if (y != start->second.v.o->fields.end() && y->second.tag == ValueTag::Float) ground_y = y->second.v.f;
+              }
+              gameref_set_matrix(bench_car, x, ground_y, z, me->ypr[0], 0.f, 0.f);
+              part_park_chassis(bench_car);
+              float fx = -local[8], fz = -local[10];
+              const float flat = std::sqrt(fx * fx + fz * fz);
+              fx /= flat > 1e-4f ? flat : 1.f;
+              fz /= flat > 1e-4f ? flat : 1.f;
+              const float v = opt.bench_crash_kph / 3.6f;
+              crash_launch = {fx * v, 0.f, fz * v, 0.f, 0.f, 0.f};
+              crash_ready = true;
+              std::printf("[crash] wall at %.0f km/h from %.1f, %.1f\n", opt.bench_crash_kph, x, z);
+            }
+            Object* other = mode != "wall" && other_pack && other_local && me && map && part_published_local(bench_car, local)
                                 ? vehicle_spawn_stock(jvm, rpk, sections.seed_player(opt.player_name),
                                                       RpkIndex::make_full_id(other_pack->pack_id, other_local))
                                 : nullptr;
@@ -773,6 +796,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
               crash_launch = {go[0], go[1], go[2], other_moves ? back[0] : still[0], 0.f,
                               other_moves ? back[2] : still[2]};
               crash_other = chassis;
+              crash_ready = true;
               std::printf("[crash] %s at %.0f km/h: other %s %.1f m ahead, %.1f m aside\n", mode.c_str(),
                           opt.bench_crash_kph, spec.c_str(), ahead, aside);
             }
