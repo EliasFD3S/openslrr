@@ -43,6 +43,12 @@ struct RenderDebugOverrides {
   bool clouds = true;              // volumetric clouds (with the saved option)
   bool fog = true;
   bool msaa = true;                // with the saved MSAA level
+  // HDR scene target (#598): the world, its insets and the under-world UI
+  // draw into an RGBA16F target that the present pass copies to the window
+  // before the OSD. Off draws straight to the backbuffer, as before.
+  bool hdr_scene_target = true;
+  bool tonemap = false;            // ACES in the present pass (off: plain copy)
+  float exposure = 1.f;            // multiplies the scene before the tonemap
   bool anisotropic = true;         // with the saved anisotropic option
   bool map_props = true;           // ground placements (instanced and single)
   bool vehicles = true;            // vehicle parts (draw, shadows, AO)

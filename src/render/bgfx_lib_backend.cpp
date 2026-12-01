@@ -81,6 +81,8 @@
 #include "glsl/vs_ao.sc.bin.h"
 #include "dxbc/fs_ao.sc.bin.h"
 #include "glsl/fs_ao.sc.bin.h"
+#include "dxbc/fs_present.sc.bin.h"
+#include "glsl/fs_present.sc.bin.h"
 #include "glsl/fs_static_shadow.sc.bin.h"
 #include "dxbc/vs_particle.sc.bin.h"
 #include "glsl/vs_particle.sc.bin.h"
@@ -114,6 +116,8 @@ static const bgfx::EmbeddedShader k_particle[] = {
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_ao[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_ao), BGFX_EMBEDDED_SHADER_END()};
+static const bgfx::EmbeddedShader k_present[] = {
+    BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_present), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_vehicle[] = {
     BGFX_EMBEDDED_SHADER(vs_vehicle), BGFX_EMBEDDED_SHADER(fs_vehicle),
     BGFX_EMBEDDED_SHADER_END()};
@@ -205,6 +209,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
         bgfx::createEmbeddedShader(k_skin, rt, "vs_skin"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
     ao_program_=create_owned_program(bgfx::createEmbeddedShader(k_ao,rt,"vs_ao"),bgfx::createEmbeddedShader(k_ao,rt,"fs_ao"));
+    present_program_=create_owned_program(bgfx::createEmbeddedShader(k_present,rt,"vs_ao"),bgfx::createEmbeddedShader(k_present,rt,"fs_present"));
+    s_scene_color_=bgfx::createUniform("s_sceneColor",bgfx::UniformType::Sampler);
+    u_present_params_=bgfx::createUniform("u_presentParams",bgfx::UniformType::Vec4);
     ao_skin_depth_program_=create_owned_program(bgfx::createEmbeddedShader(k_skin,rt,"vs_skin"),bgfx::createEmbeddedShader(k_fs,rt,"fs_static_shadow"));
     s_ao_depth_=bgfx::createUniform("s_aoDepth",bgfx::UniformType::Sampler);
     s_ao_input_=bgfx::createUniform("s_aoInput",bgfx::UniformType::Sampler);
@@ -318,7 +325,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     // behind these programs then switch themselves off silently.
     const std::pair<const char*, bgfx::ProgramHandle> programs[] = {
         {"mesh", program_}, {"osd_text", text_program_}, {"skin", skin_program_},
-        {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},
+        {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"inst_shadow", inst_shadow_program_}, {"vehicle", vehicle_program_},
         {"particle", particle_program_}};
@@ -487,10 +494,11 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     car_depth_tex_ = BGFX_INVALID_HANDLE;
     car_depth_active_ = false;
     destroy_ao_targets();
-    for(auto* program:{&ao_program_,&ao_skin_depth_program_}) {
+    destroy_scene_target();
+    for(auto* program:{&ao_program_,&ao_skin_depth_program_,&present_program_}) {
       if(bgfx::isValid(*program)) bgfx::destroy(*program);*program=BGFX_INVALID_HANDLE;
     }
-    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_}) {
+    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_}) {
       if(bgfx::isValid(*uniform)) bgfx::destroy(*uniform);*uniform=BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(static_shadow_program_)) bgfx::destroy(static_shadow_program_);
@@ -698,8 +706,11 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                              BGFX_RESET_MSAA_X4, BGFX_RESET_MSAA_X8};
     // Debug overrides (#243) switch MSAA / anisotropy off without saving.
     const auto& overrides = render_debug();
+    // With the HDR scene target (#598) the world is multisampled there; the
+    // window only receives the present copy and the 2D interface.
+    const bool window_msaa = overrides.msaa && !overrides.hdr_scene_target;
     const uint32_t flags = (debug_render.vsync && host_enhanced_graphics().vsync ? BGFX_RESET_VSYNC : BGFX_RESET_NONE)
-                           | (overrides.msaa ? msaa[std::clamp(host_enhanced_graphics().msaa, 0, 3)] : BGFX_RESET_NONE)
+                           | (window_msaa ? msaa[std::clamp(host_enhanced_graphics().msaa, 0, 3)] : BGFX_RESET_NONE)
                            | (host_enhanced_graphics().anisotropic_filtering && overrides.anisotropic
                                   ? BGFX_RESET_MAXANISOTROPY : 0);
     if (width_ != old_width || height_ != old_height || flags != reset_flags_) {
@@ -819,8 +830,26 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     const uint16_t world_view = fmv_bg ? kFmvLayer : kWorldView;
     const auto ww = static_cast<uint16_t>(width_);
     const auto hh = static_cast<uint16_t>(height_);
-    bgfx::setViewFrameBuffer(kWorldView, BGFX_INVALID_HANDLE);
-    bgfx::setViewFrameBuffer(kFmvLayer, BGFX_INVALID_HANDLE);
+    // HDR scene target (#598). Decided once per frame: every view that drew
+    // into the window before the OSD (world, FMV backdrop, under-world UI,
+    // previews) goes to scene_fb_, and kPresentView copies it back.
+    {
+      static constexpr uint64_t kSceneMsaa[] = {0, BGFX_TEXTURE_RT_MSAA_X2,
+                                                BGFX_TEXTURE_RT_MSAA_X4, BGFX_TEXTURE_RT_MSAA_X8};
+      const bool msaa_supported = (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA16F] &
+                                   BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA) != 0;
+      const uint64_t scene_msaa = overrides.msaa && msaa_supported
+          ? kSceneMsaa[std::clamp(host_enhanced_graphics().msaa, 0, 3)] : 0;
+      scene_rt_frame_ = overrides.hdr_scene_target && bgfx::isValid(present_program_) &&
+                        ensure_scene_target(ww, hh, scene_msaa);
+      if (!overrides.hdr_scene_target) destroy_scene_target();
+      const auto target = scene_rt_frame_ ? scene_fb_ : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE);
+      bgfx::setViewFrameBuffer(kWorldView, target);
+      bgfx::setViewFrameBuffer(kFmvLayer, target);
+      bgfx::setViewFrameBuffer(kOsdUnder, target);
+      for (uint16_t id = kPreview0; id < 64; ++id) bgfx::setViewFrameBuffer(id, target);
+      present_scene();
+    }
     if (fmv_bg) {
       bgfx::setViewRect(kWorldView, 0, 0, ww, hh);
       bgfx::setViewClear(kWorldView, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
@@ -942,7 +971,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       const bool sky = world_cam && (outdoor_lighting_ ||
           std::any_of(instances_.begin(), instances_.end(),
                       [](const SceneInstance& instance) { return instance.sky; }));
-      submit_world(world_view, BGFX_INVALID_HANDLE, world_rect,
+      submit_world(world_view, scene_rt_frame_ ? scene_fb_ : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE),
+                   world_rect,
                    BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, world_clear,
                    view, render_proj, sky, [&] {
                      if (garage_ && !parts_.empty()) draw_scene(world_view);
@@ -1628,6 +1658,78 @@ void LibBgfxBackend::update_scenery_lights() {
       lamp.source = pick.source;
       if (lamp.valid()) scenery_lamps_.push_back(lamp);
     }
+}
+
+bool LibBgfxBackend::ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa) {
+  if (bgfx::isValid(scene_fb_) && scene_w_ == width && scene_h_ == height && scene_msaa_ == msaa)
+    return true;
+  destroy_scene_target();
+  if (!width || !height) return false;
+  // The colour is sampled by the present pass (bgfx resolves the samples);
+  // the depth only serves the world draws.
+  const auto color = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA16F,
+      BGFX_TEXTURE_RT | msaa | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+  const auto depth = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::D24S8,
+      BGFX_TEXTURE_RT_WRITE_ONLY | msaa);
+  if (!bgfx::isValid(color) || !bgfx::isValid(depth)) {
+    if (bgfx::isValid(color)) bgfx::destroy(color);
+    if (bgfx::isValid(depth)) bgfx::destroy(depth);
+    return false;
+  }
+  const bgfx::TextureHandle attachments[] = {color, depth};
+  scene_fb_ = bgfx::createFrameBuffer(2, attachments, true);
+  if (!bgfx::isValid(scene_fb_)) {
+    bgfx::destroy(color);
+    bgfx::destroy(depth);
+    return false;
+  }
+  scene_color_ = color;
+  scene_w_ = width;
+  scene_h_ = height;
+  scene_msaa_ = msaa;
+  return true;
+}
+
+void LibBgfxBackend::destroy_scene_target() {
+  if (bgfx::isValid(scene_fb_)) bgfx::destroy(scene_fb_);
+  scene_fb_ = BGFX_INVALID_HANDLE;
+  scene_color_ = BGFX_INVALID_HANDLE;
+  scene_w_ = scene_h_ = 0;
+  scene_msaa_ = 0;
+}
+
+void LibBgfxBackend::present_scene() {
+  bgfx::setViewFrameBuffer(kPresentView, BGFX_INVALID_HANDLE);
+  if (!scene_rt_frame_) {
+    bgfx::setViewClear(kPresentView, BGFX_CLEAR_NONE);
+    return;
+  }
+  const auto ww = uint16_t(width_), hh = uint16_t(height_);
+  bgfx::setViewRect(kPresentView, 0, 0, ww, hh);
+  // The OSD draws on the window after this: give it the cleared depth the
+  // world view used to leave there (reversed Z clears to 0).
+  bgfx::setViewClear(kPresentView, BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, 0, 0.f, 0);
+  bgfx::setViewTransform(kPresentView, nullptr, nullptr);
+  enc()->touch(kPresentView);
+  if (bgfx::getAvailTransientVertexBuffer(3, layout_) < 3) return;
+  bgfx::TransientVertexBuffer vb;
+  bgfx::allocTransientVertexBuffer(&vb, 3, layout_);
+  auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
+  const bool bottom_left = bgfx::getCaps()->originBottomLeft;
+  const float v0 = bottom_left ? 0.f : 1.f, v1 = bottom_left ? 2.f : -1.f;
+  vertices[0] = {-1, -1, 0, 0, 0, 1, 0, v0};
+  vertices[1] = {3, -1, 0, 0, 0, 1, 2, v0};
+  vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
+  const auto& overrides = render_debug();
+  const float params[4] = {std::clamp(overrides.exposure, .01f, 16.f), overrides.tonemap ? 1.f : 0.f,
+                           0.f, 0.f};
+  enc()->setUniform(u_present_params_, params);
+  enc()->setTexture(0, s_scene_color_, scene_color_,
+                   BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT |
+                       BGFX_SAMPLER_MAG_POINT);
+  enc()->setVertexBuffer(0, &vb);
+  enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+  submit_counted(kPresentView, present_program_);
 }
 
 void LibBgfxBackend::destroy_reflections() {

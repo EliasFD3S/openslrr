@@ -65,6 +65,9 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr uint16_t kFmvLayer = 6;
   static constexpr uint16_t kOsdUnder = 7;
   static constexpr uint16_t kPreview0 = 8;
+  // Copies the HDR scene target to the window (#598), after the world and
+  // the previews (views up to 63) and before kOsdView.
+  static constexpr uint16_t kPresentView = 69;
   static constexpr uint16_t kOsdView = 70;
   // Opaque part of the world on worker encoders (#359): consecutive views
   // drawn just before kWorldView into the same target, in submission order.
@@ -637,6 +640,19 @@ class LibBgfxBackend final : public IRenderBackend {
   void update_ambient_occlusion(const float* view,const float* projection,uint16_t width,uint16_t height,uint16_t world_view);
   void bind_ambient_occlusion(bool enabled);
   void destroy_ao_targets();
+  // HDR scene target (#598): RGBA16F colour + D24S8, multisampled like the
+  // window. The world, its insets and kOsdUnder draw into it; kPresentView
+  // copies it to the backbuffer before kOsdView.
+  bool ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa);
+  void destroy_scene_target();
+  void present_scene();
+  bgfx::FrameBufferHandle scene_fb_=BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle scene_color_=BGFX_INVALID_HANDLE;
+  uint16_t scene_w_=0,scene_h_=0;
+  uint64_t scene_msaa_=0;
+  bool scene_rt_frame_=false;  // the world views draw into scene_fb_ this frame
+  bgfx::ProgramHandle present_program_=BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_scene_color_=BGFX_INVALID_HANDLE,u_present_params_=BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle ao_program_=BGFX_INVALID_HANDLE,ao_skin_depth_program_=BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle ao_depth_fb_=BGFX_INVALID_HANDLE,ao_raw_fb_=BGFX_INVALID_HANDLE,ao_filter_fb_=BGFX_INVALID_HANDLE;
   bgfx::TextureHandle ao_depth_tex_=BGFX_INVALID_HANDLE,ao_raw_tex_=BGFX_INVALID_HANDLE,ao_filter_tex_=BGFX_INVALID_HANDLE;
