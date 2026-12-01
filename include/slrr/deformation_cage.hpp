@@ -60,11 +60,18 @@ private:
     Vec3 floor_point, floor_normal;
     int mount = -1;  // which mount group holds it (RoR mounts, at most 4)
   };
-  struct Beam { int a, b; double original, rest, compliance, lambda = 0; };
+  // scale: 1, or 0.3 for a bending beam two nodes apart (SLRR_rev).
+  struct Beam { int a, b; double original, rest, compliance, lambda = 0, scale = 1; };
   Vec3 minimum_, extent_;
   int nx_ = 5, ny_ = 2, nz_ = 7;
   int index(int x, int y, int z) const { return (z * ny_ + y) * nx_ + x; }
   void build(std::array<int, 3> grid, double spacing);
+  // SLRR_rev's beam stiffness `k` (N/m, a scale-1 beam) for its own grid of
+  // `reference` = (nx - 1)(nz - 1) cells (#585), carried to this grid.
+  void set_stiffness(double k, double reference);
+  // SLRR_rev's mount layout: each target's nearest free node on the bottom
+  // and on the top layer, one mount group per target.
+  void anchor_layers(const std::vector<Vec3>& targets);
   // Construction, for serialize: the panel form takes a mount and hood flag.
   double mass_ = 0;
   Vec3 mount_;

@@ -20,21 +20,50 @@ DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass, std::a
   mass_ = mass;
   build(grid, .3);
   inverse_mass_ = static_cast<double>(nodes_.size()) / std::max(15.0, mass);
-  // The chassis mounts: a third and two thirds along, a quarter in from
-  // each side (the 5 x 7 grid's x 1 and 3, z 2 and 4).
-  const int z0 = static_cast<int>(std::lround((nz_ - 1) / 3.0)),
-            z1 = static_cast<int>(std::lround(2 * (nz_ - 1) / 3.0));
-  const int x0 = static_cast<int>(std::lround((nx_ - 1) / 4.0)),
-            x1 = static_cast<int>(std::lround(3 * (nx_ - 1) / 4.0));
-  for (int z = 0; z < nz_; ++z)
-    for (int y = 0; y < ny_; ++y)
-      for (int x = 0; x < nx_; ++x) {
-        auto& node = nodes_[index(x, y, z)];
-        node.fixed = (z == z0 || z == z1) && (x == x0 || x == x1);
-        // Four mounts, one per corner of that rectangle (SLRR_rev's
-        // "central-four").
-        node.mount = node.fixed ? (x == x0 ? 0 : 1) + (z == z0 ? 0 : 2) : -1;
+  // SLRR_rev's chassis (vehicle-3d.ts register, root): 1.08 MN beams on a
+  // 5 x 7 grid, yield strain 0.016, and its "central-four" mounts at the
+  // centre +/- 0.32 of the width and +/- 0.12 of the length.
+  set_stiffness(1.08e6, 4.0 * 6.0);
+  yield_ = .016;
+  const Vec3 centre = minimum_ + extent_ * .5;
+  anchor_layers({centre + Vec3{-.32 * extent_.x, 0, -.12 * extent_.z}, centre + Vec3{.32 * extent_.x, 0, -.12 * extent_.z},
+                 centre + Vec3{-.32 * extent_.x, 0, .12 * extent_.z}, centre + Vec3{.32 * extent_.x, 0, .12 * extent_.z}});
+}
+
+void DeformationCage::set_stiffness(double k, double reference) {
+  // A finer grid puts more beams side by side than end to end: soften each
+  // so the cage is as stiff as SLRR_rev's coarser one.
+  const double finer = std::sqrt((nx_ - 1) * (nz_ - 1) / std::max(1.0, reference)) * (ny_ - 1);
+  for (auto& beam : beams_) beam.compliance = finer / (k * beam.scale);
+}
+
+void DeformationCage::anchor_layers(const std::vector<Vec3>& targets) {
+  for (auto& node : nodes_) {
+    node.fixed = false;
+    node.mount = -1;
+  }
+  int group = 0;
+  for (const auto& target : targets) {
+    for (int y : {0, ny_ - 1}) {
+      int nearest = -1;
+      double distance = std::numeric_limits<double>::infinity();
+      for (int z = 0; z < nz_; ++z)
+        for (int x = 0; x < nx_; ++x) {
+          const int i = index(x, y, z);
+          const Vec3 offset{nodes_[i].rest.x - target.x, 0, nodes_[i].rest.z - target.z};
+          const double squared = offset.dot(offset);
+          if (!nodes_[i].fixed && squared < distance) {
+            nearest = i;
+            distance = squared;
+          }
+        }
+      if (nearest >= 0) {
+        nodes_[nearest].fixed = true;
+        nodes_[nearest].mount = group;
       }
+    }
+    ++group;
+  }
 }
 
 void DeformationCage::build(std::array<int, 3> grid, double spacing) {
@@ -69,14 +98,14 @@ void DeformationCage::build(std::array<int, 3> grid, double spacing) {
                   y + dy >= ny || z + dz >= nz) continue;
               const int b = index(x + dx, y + dy, z + dz);
               const double length = (nodes_[a].rest - nodes_[b].rest).length();
-              beams_.push_back({a, b, length, length, finer / 900000});
+              beams_.push_back({a, b, length, length, finer / 900000, 0, 1});
             }
         // The longer flex beams in the upstream cage have 30% stiffness.
         for (const auto& [dx, dz] : {std::pair{2, 0}, std::pair{0, 2}}) {
           if (x + dx >= nx || z + dz >= nz) continue;
           const int b = index(x + dx, y, z + dz);
           const double length = (nodes_[a].rest - nodes_[b].rest).length();
-          beams_.push_back({a, b, length, length, finer / (900000 * .3)});
+          beams_.push_back({a, b, length, length, finer / (900000 * .3), 0, .3});
         }
       }
 }
@@ -90,12 +119,15 @@ DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass,
   mount_ = mount;
   panel_ = true;
   hood_ = hood;
-  const double stiffness = hood ? 500000 : 750000;
-  yield_ = hood ? .012 : .018;
+  // SLRR_rev's panels (vehicle-3d.ts register, Vehicle3D's hood): beams of
+  // 240 kN times min(1, m / 15 kg) on a 3 x 3 grid (the hood 117 kN on its
+  // 5 x 7), yield strain 0.04, mounts of max(12 kN, 2000 m) x 1.6 x 1.1 (the
+  // hood 225 kN x 1.1).
+  yield_ = .04;
   plastic_rate_ = hood ? 1 : 120;
-  mount_strength_ = 1.1 * (hood ? 60000 : std::max(12000.0, mass * 2000));
+  mount_strength_ = hood ? 225000 * 1.1 : std::max(12000.0, mass * 2000) * 1.6 * 1.1;
   inverse_mass_ = static_cast<double>(nodes_.size()) / std::max(2.0, mass);
-  for (auto& beam : beams_) beam.compliance *= 900000 / stiffness;
+  set_stiffness(hood ? 117e3 : 240e3 * std::min(1.0, mass / 15), hood ? 4.0 * 6.0 : 2.0 * 2.0);
   for (auto& node : nodes_) {
     node.fixed = false;
     node.mount = -1;

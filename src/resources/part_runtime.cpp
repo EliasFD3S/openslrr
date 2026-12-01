@@ -369,6 +369,10 @@ struct Record {
   // Chassis only (#581): the car's top as a particle surface its broken
   // glass lands on, 0xffff none yet.
   uint16_t glass_surface = 0xffff;
+  // A dent changed the car's shape since that surface was built (#587); it
+  // is built again at most four times a second.
+  bool glass_surface_dirty = false;
+  std::chrono::steady_clock::time_point glass_surface_built{};
   // Chassis only (#461): each corner's tyre part (looked up again when its
   // rim or tyre changes) and how much of the corner's wear work
   // (WheelState::wear_work) has been charged to a tyre.
@@ -5539,8 +5543,10 @@ void emit_wheel_sparks_and_spray(Record &rec, size_t i, double dt) {
 // step, so the free-running 1000 Hz clock adds no work). Cars past `range`
 // metres of the camera skip it.
 void move_car_top_surface(const Record &car);
+void refresh_car_top_surface(Record &car);
 void update_skid_marks(Record &rec, double dt, float range = 120.f) {
   const auto &body = rec.dynamics.body;
+  refresh_car_top_surface(rec);
   move_car_top_surface(rec);
   if (!(distance_gain(body.position, 1.f, range) > 0)) return;
   const physics::Vec3 forward = body.orientation.rotate({0, 0, -1});
@@ -5978,6 +5984,9 @@ const ScxGeometry& part_collision_mesh(Record& rec) {
 
 void publish_deformation(Object* part, Record& rec) {
   using physics::Vec3;
+  // The car's shape changed: its shard surface follows (#587).
+  if (auto* chassis = car(part))
+    if (auto* vehicle = record(chassis)) vehicle->glass_surface_dirty = true;
   invalidate_body_support(part);
   part_collision_mesh(rec);
   if (!rec.collision->indices.empty()) {
@@ -6133,9 +6142,35 @@ void move_car_top_surface(const Record &car) {
 // installed parts over 8 cm cells in the chassis frame, gaps filled from
 // their neighbours, so broken glass lands on the hood, the roof and the
 // trunk instead of falling through to the road.
+bool build_car_top_surface(Record &car, ParticleSurface &surface);
 uint16_t car_top_surface(Record &car) {
+  ParticleSurface surface;
+  if (!build_car_top_surface(car, surface)) return 0xffff;
+  const uint16_t id = particle_surface_add(std::move(surface));
+  if (id != 0xffff) {
+    car.glass_surface = id;
+    car.glass_surface_dirty = false;
+    car.glass_surface_built = std::chrono::steady_clock::now();
+    move_car_top_surface(car);
+  }
+  return id;
+}
+
+// The surface again, after a dent (#587): at most four times a second while
+// the dents move.
+void refresh_car_top_surface(Record &car) {
+  if (car.glass_surface == 0xffff || !car.glass_surface_dirty) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - car.glass_surface_built < std::chrono::milliseconds(250)) return;
+  ParticleSurface surface;
+  if (build_car_top_surface(car, surface)) particle_surface_reshape(car.glass_surface, std::move(surface));
+  car.glass_surface_dirty = false;
+  car.glass_surface_built = now;
+}
+
+bool build_car_top_surface(Record &car, ParticleSurface &surface) {
   Object *chassis = car.state.object;
-  if (!chassis) return 0xffff;
+  if (!chassis) return false;
   const auto inverse = part_matrix_inverse_rigid(world_matrix(chassis));
   std::vector<std::array<float, 3>> points;
   for (const auto &item : part_installed_tree(chassis)) {
@@ -6167,8 +6202,8 @@ uint16_t car_top_surface(Record &car) {
       }
     }
   }
-  if (points.empty()) return 0xffff;
-  ParticleSurface surface;
+  if (points.empty()) return false;
+  surface = {};
   surface.cell = .08f;
   float x1 = -1e9f, z1 = -1e9f;
   surface.x0 = surface.z0 = 1e9f;
@@ -6220,12 +6255,7 @@ uint16_t car_top_surface(Record &car) {
     std::fprintf(stderr, "[glass-surface] %d x %d cells from x %.2f z %.2f, %zu filled, top %.2f\n", surface.nx,
                  surface.nz, surface.x0, surface.z0, filled, high);
   }
-  const uint16_t id = particle_surface_add(std::move(surface));
-  if (id != 0xffff) {
-    car.glass_surface = id;
-    move_car_top_surface(car);
-  }
-  return id;
+  return true;
 }
 
 // Broken glass thrown from a shattering window or light (#577): shards

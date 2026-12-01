@@ -5031,3 +5031,46 @@ rear corners 29 to 44 cm and a roof hit 23 cm until the seat stops it; the
 car lands back on its wheels. Wall 60/85/120 km/h 27/66/85 cm and head on
 at 120 km/h 92 cm, close to #582's.
 
+## SLRR_rev's cage builder values (#585), test in CMake (#586), shard surface refresh (#587)
+
+#580 moved the cages onto SLRR_rev's solver. Its builder
+(`SLRR_rev:src/engine/deformable-panel.ts`, `vehicle-3d.ts` register)
+turned out to have the same beam layout as OpenSLRR's for two layers:
+in-plane neighbours and diagonals, bending beams two nodes apart at 30 %,
+every 3 x 3 cross-layer link, and the panel's three mounts (two at the
+slot +/- 0.32 of the width, one at the far edge, a node per layer). What
+differed were its material values, now ported (`DeformationCage`):
+
+| | Beam stiffness | On SLRR_rev's grid | Yield strain | Mount strength |
+| --- | --- | --- | --- | --- |
+| Chassis | 1.08 MN | 5 x 7 | 0.016 | never fails |
+| Hood | 117 kN | 5 x 7 | 0.04 | 225 kN x 1.1 |
+| Other panels | 240 kN x min(1, m / 15 kg) | 3 x 3 | 0.04 | max(12 kN, 2000 m) x 1.6 x 1.1 |
+
+- `set_stiffness` carries each value to OpenSLRR's finer grid (beam
+  compliance times sqrt of the cell count ratio, times the layers less
+  one), so the cage is as stiff as SLRR_rev's; a bending beam keeps its 0.3
+  (`Beam::scale`).
+- The chassis mounts are SLRR_rev's "central-four" (`anchor_layers`): the
+  centre +/- 0.32 of the width and +/- 0.12 of the length, the nearest node
+  on the bottom and on the top layer of each.
+- Kept from OpenSLRR: the adaptive grid (0.2 to 0.3 m), the structured crush
+  of #576, the obstacles and the saving. Not ported: SLRR_rev's impulse
+  spreading onto the panels (`damageImpact`: share of |J|^2 / 2M over 2.5 to
+  17.5 kJ, Gaussian weights round the hit), which the structured crash path
+  replaces.
+
+Crash bench (Duhen): head on at 120 km/h the front is crushed as before and
+the hood folds a little less; wall at 85 km/h and T-bone at 60 unchanged in
+detached parts; physics at most 11.7 ms per frame.
+
+`tests/test_crash_structure.cpp` is now built under `BUILD_TESTING`
+(`crash_structure`, with the physics sources it steps on) and runs in
+ctest (#586).
+
+The car's shard surface (#581) is rebuilt after new dents (#587):
+`publish_deformation` marks it dirty and `refresh_car_top_surface` builds it
+again, at most four times a second, keeping where it is
+(`particle_surface_reshape`). In a roll at 90 km/h it was rebuilt five
+times.
+

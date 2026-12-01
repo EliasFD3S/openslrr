@@ -202,6 +202,8 @@ struct ParticleSurface {
 uint16_t particle_surface_add(ParticleSurface surface);
 void particle_surface_move(uint16_t id, const std::array<float, 9> &rotation, const std::array<float, 3> &origin);
 void particle_surface_remove(uint16_t id);
+// A surface's new shape (its grid), keeping where it is (#587).
+void particle_surface_reshape(uint16_t id, ParticleSurface surface);
 
 // The shared pool, capped at kMaxParticles (the oldest give way).
 constexpr size_t kMaxParticles = 6000;

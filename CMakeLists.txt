@@ -457,6 +457,17 @@ if(BUILD_TESTING)
   target_include_directories(float_literal_mode PRIVATE include)
   target_compile_options(float_literal_mode PRIVATE /W3 /utf-8)
   add_test(NAME float_literal_mode COMMAND float_literal_mode)
+  # The structured crash's load path and the dent cage's save round trip
+  # (#576, #586), with the physics they step on.
+  add_executable(crash_structure tests/test_crash_structure.cpp
+    src/physics/crash_structure.cpp src/physics/deformation_cage.cpp src/physics/ror_soft_body.cpp
+    src/physics/vehicle_dynamics.cpp src/physics/tire_model.cpp src/physics/steering_feedback.cpp
+    src/physics/brake_system.cpp src/physics/tyre_thermal.cpp src/physics/suspension_geometry.cpp
+    src/physics/dyno_model.cpp)
+  target_include_directories(crash_structure PRIVATE include)
+  target_compile_features(crash_structure PRIVATE cxx_std_20)
+  target_compile_options(crash_structure PRIVATE /W3 /utf-8)
+  add_test(NAME crash_structure COMMAND crash_structure)
   add_executable(ground_surface tests/test_ground_surface.cpp src/resources/ground_surface.cpp)
   target_include_directories(ground_surface PRIVATE include)
   target_compile_features(ground_surface PRIVATE cxx_std_20)
