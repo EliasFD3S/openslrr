@@ -22,6 +22,11 @@ public:
   // A dent of a given depth at `point` along `normal` (#576: the depth the
   // crash load path gives), fading over `radius`, held plastic at once.
   void crush(Vec3 point, Vec3 normal, double depth, double radius);
+  // A wide face pushed in flat (a wall, another car): every node within
+  // `depth` of the face the push meets first goes back to that depth,
+  // fully within `width` of the push's line and fading over as much again
+  // beyond it; the face buckles a little, not as a perfect plane.
+  void crush_flat(Vec3 point, Vec3 normal, double depth, double width);
   // Hard parts inside the cage (#576: the engine, the seats, the wheels), as
   // boxes in the cage's frame: no node goes into one, so a dent stops at it.
   void set_obstacles(std::vector<std::pair<Vec3, Vec3>> boxes);

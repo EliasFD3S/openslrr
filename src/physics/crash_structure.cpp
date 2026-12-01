@@ -108,7 +108,14 @@ CrashResult crash_load_path(std::vector<CrashMember> &members, Vec3 point, Vec3 
         // travel before it stops the dent; a seat stops it at once.
         h.struck = h.used = true;
         h.energy = left;
-        limit = std::min(limit, h.enter + std::max(0.0, members[h.member].travel));
+        // Past its free travel, a hard part with a push force (the engine
+        // shoved toward the firewall) lets the dent go on by what is left
+        // over that force, up to 1.3 times that travel; the members round
+        // it keep taking the energy as the dent goes on.
+        const auto &hard = members[h.member];
+        const double extra =
+            hard.force > 0 ? std::min(left / hard.force, 1.3 * std::max(0.0, hard.travel)) : 0.0;
+        limit = std::min(limit, h.enter + std::max(0.0, hard.travel) + extra);
         hit_hard = true;
       }
     if (hit_hard) continue;

@@ -25,8 +25,9 @@ struct CrashMember {
   // The member's box in the chassis frame (metres).
   Vec3 minimum, maximum;
   // Average crush force (N) and how far it crushes at most (m). A hard
-  // member has no force; its travel is how far it is pushed back on its
-  // mounts before it stops the dent (an engine, a wheel; a seat 0).
+  // member's travel is how far it is pushed back on its mounts before it
+  // stops the dent (an engine, a wheel; a seat 0); its force, when it has
+  // one, pushes it on by up to 1.3 times that travel with the energy left.
   double force = 0, travel = 0;
   // How far it has crushed so far (m): a dented member has less left.
   double crushed = 0;

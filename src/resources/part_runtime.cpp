@@ -6578,7 +6578,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
   add(CrashMember::Kind::Cabin, {lo.x + sill, lo.y, front + .15}, {hi.x - sill, hi.y, rear - .15},
       physics::kCabinForce, 0, "cabin", -1);
   // Hard parts: they do not crush and stop the dent at their face.
-  if (engine_box) add(CrashMember::Kind::Hard, engine_lo, engine_hi, 0, .35, "engine", -2);
+  if (engine_box) add(CrashMember::Kind::Hard, engine_lo, engine_hi, 900e3, .35, "engine", -2);
   for (size_t corner = 0; corner < wheel_count; ++corner) {
     const auto& c = rec.config->wheels[corner].position;
     const double r = rec.dynamics.wheels[corner].radius > 0 ? rec.dynamics.wheels[corner].radius : .31;
@@ -6646,7 +6646,13 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     std::vector<std::pair<Vec3, Vec3>> obstacles = wheel_boxes;
     if (engine_box) obstacles.push_back({engine_lo, engine_hi});
     rec.deformation->set_obstacles(obstacles);
-    rec.deformation->crush(local_hit, normal, path.depth, std::clamp(.45 + path.depth, .5, 1.1));
+    // A push along the car (a wall, another car's front or back) presses
+    // its whole end in flat; a side or slanted hit dents round the point.
+    const Vec3 push = normal.normalized();
+    if (std::abs(push.z) > .8)
+      rec.deformation->crush_flat(local_hit, push, path.depth, (body.maximum.x - body.minimum.x) * .3);
+    else
+      rec.deformation->crush(local_hit, normal, path.depth, std::clamp(.45 + path.depth, .5, 1.1));
   }
   // Each panel the path went through dents by its own crush; a door stops at
   // the seats, the hood at the engine.

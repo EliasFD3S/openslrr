@@ -4736,7 +4736,7 @@ Drawing (`fs_vehicle.sc`, `glassCrack`), in the glass plane round the
 impact, from the fragment's world position: no glass UV or normal is used,
 so no car mesh needed changing.
 
-- Laminated glass: one to eight impacts as the damage grows, of uneven size,
+- Laminated glass: two to eight impacts as the damage grows, of uneven size,
   scattered over the pane, each one of the eight impacts of the crack atlas
   turned, mirrored and stretched by its seed, plus a long wandering crack
   from each.
@@ -4781,6 +4781,31 @@ The path hands the engine all the energy left when the dent reaches it, and
 the cabin takes it too, so the engine mounts now feel half of it: the
 engine stayed in at 85 km/h into the wall and head on (it used to leave the
 car), and leaves one of the two cars head on at 120 km/h.
+
+### Harder hits crush further, and flat
+
+Elias's test (120 km/h into the wall): the car looked barely deformed. The
+engine stopped the dent at its face plus 35 cm whatever the speed, and the
+chassis cage crushed round the hit point, leaving the front corners almost
+intact. Now:
+
+- A hard member may have a push force (the engine: 900 kN, mass-scaled):
+  past its free travel the dent goes on by the energy left over that force,
+  up to 1.3 times the travel, while the members round it keep taking the
+  energy (`crash_load_path`).
+- A push along the car (|z| > 0.8 in the chassis frame: a wall, another
+  car's front or back) crushes the cage flat (`DeformationCage::crush_flat`):
+  every node within the depth of the face the push meets first goes back to
+  that depth, fully within 30 % of the body's width of the push's line and
+  fading over as much again, with a 12 % buckle so the face is not planed.
+  Side and slanted hits keep the round dent.
+
+Depth (Duhen, crash bench): wall 60 km/h 31 cm, 85 km/h 71 cm, 120 km/h 73
+cm (the cabin takes 121 kJ), head on at 120 km/h 85 and 97 cm; the front is
+flattened back to the wheels.
+
+The glass impacts were also made bolder: two to eight impacts, 30 to 75 cm
+across, crack mask gain 2.4.
 
 ### Crash damage is saved
 

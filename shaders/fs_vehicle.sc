@@ -70,7 +70,7 @@ vec2 crackStar(vec2 p, vec2 centre, float size, float seed, float pixel)
     uv = (vec2(mod(tile, 4.0), floor(tile / 4.0)) + uv) / vec2(4.0, 2.0);
     float mask = texture2D(s_glassCrack, uv).r;
     float burst = 1.0 - smoothstep(0.0, 0.004 + size * 0.04, length(q));
-    return vec2(saturate(mask * 1.5), burst);
+    return vec2(saturate(mask * 2.4), burst);
 }
 
 // A wandering crack from `a` to `b`, the long lines that join two stars.
@@ -143,8 +143,8 @@ vec2 glassCrack(vec3 worldPos, vec3 worldNormal)
         // Two to four impacts of uneven size scattered over the pane, each
         // with long wandering cracks running off in random directions and
         // crossing; the first hit is the largest.
-        float base = 0.2 + 0.35 * amount;
-        float count = 1.0 + floor(amount * 7.0);
+        float base = 0.3 + 0.45 * amount;
+        float count = 2.0 + floor(amount * 6.0);
         vec2 result = vec2(0.0, 0.0);
         for (int k = 0; k < 8; ++k) {
             float fk = float(k);
@@ -156,7 +156,7 @@ vec2 glassCrack(vec3 worldPos, vec3 worldNormal)
             float heading = crackHash(seed + fk * 3.3) * 6.2831853;
             float run = base * (0.8 + 1.6 * crackHash(seed + fk * 7.9));
             vec2 end = centre + vec2(cos(heading), sin(heading) * 0.6) * run;
-            result.x = max(result.x, crackJoin(p, centre, end, seed + fk * 11.0, pixel) * 0.7);
+            result.x = max(result.x, crackJoin(p, centre, end, seed + fk * 11.0, pixel) * 0.9);
         }
         return vec2(result.x, result.y * amount);
     }

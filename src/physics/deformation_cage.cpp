@@ -162,6 +162,35 @@ void DeformationCage::crush(Vec3 point, Vec3 normal, double depth, double radius
   age_ = quiet_ = 0;
 }
 
+void DeformationCage::crush_flat(Vec3 point, Vec3 normal, double depth, double width) {
+  if (!(depth > .002) || !(width > 0) || normal.length() < 1e-9) return;
+  normal = normal.normalized();
+  // The face the push meets first: the nearest node along it.
+  double face = std::numeric_limits<double>::infinity();
+  for (const auto& node : nodes_) face = std::min(face, (node.rest - point).dot(normal));
+  const double velocity = std::min(8.0, depth * 12);
+  for (auto& node : nodes_) {
+    if (node.fixed) continue;
+    const Vec3 offset = node.position - point;
+    const double along = offset.dot(normal) - face;
+    if (along >= depth) continue;
+    const Vec3 across = offset - normal * offset.dot(normal);
+    const double side = std::max(0.0, (across.length() - width) / width);
+    if (side >= 1) continue;
+    const double weight = (1 - side * side) * (1 - side * side);
+    // Buckled, not planed: each node stops a little short or long of it.
+    const double wobble = 1 + .12 * std::sin(node.rest.x * 23.1 + node.rest.y * 17.3 + node.rest.z * 11.7);
+    const double move = (depth * wobble - along) * weight;
+    if (move <= 0) continue;
+    node.position += normal * move;
+    node.velocity += normal * (velocity * weight);
+  }
+  keep_out_of_obstacles();
+  yield_beams();
+  active_ = true;
+  age_ = quiet_ = 0;
+}
+
 void DeformationCage::set_obstacles(std::vector<std::pair<Vec3, Vec3>> boxes) {
   obstacles_ = std::move(boxes);
 }
