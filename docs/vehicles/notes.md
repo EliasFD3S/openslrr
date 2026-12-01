@@ -4763,6 +4763,12 @@ to 400 small shards (0.8 to 3 cm) over the pane from the glass cloud
 `scripts/build_debris_atlases.py`), red from tail lights, amber from
 indicators. A crack sheds a few.
 
+A light still comes off with the body it sits in (Elias, 140 km/h: the
+headlights stayed on a crushed front): when the chassis cage under it is
+pushed in past 20 cm, or the light itself is struck past 14 m/s, its glass
+shatters and the part is released. Crash bench: wall at 40 km/h the lenses
+crack or shatter in place, at 85 km/h both headlights come off.
+
 `SLRR_GLASS_TEST=<amount>` (0 to 1 cracked, 2 shattered) cracks the bench
 car's windows and lights at the crash bench's launch. `SLRR_CRASH_LOG=2`
 prints each pane's frame spread.

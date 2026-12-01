@@ -6668,7 +6668,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       // glass cracks round the first hit and shatters once its condition is
       // gone, shedding shards; the part stays on (a light's housing, a
       // window's frame) and a broken lamp goes dark (part_lamp_power).
-      if (part->glass_shattered) continue;
+      const bool was_shattered = part->glass_shattered;
       std::string file = std::filesystem::path(part->config->source).stem().string();
       std::transform(file.begin(), file.end(), file.begin(),
                      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -6683,6 +6683,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       // dent's spread across its corners (its own move taken out), from 1.5
       // cm; 9 cm is all of it. The crack starts at the most bent corner.
       Vec3 crack_at = contact.point;
+      double pushed = 0;  // how far the body under it was pushed in
       if (rec.deformation && contact.maximum.x >= contact.minimum.x) {
         std::array<Vec3, 8> corner{}, moved{};
         Vec3 mean;
@@ -6692,6 +6693,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
           const Vec3 in_chassis = Vec3{m[12], m[13], m[14]} + x * corner[k].x + y * corner[k].y + z * corner[k].z;
           moved[k] = rec.deformation->displacement(in_chassis);
           mean += moved[k] / 8.0;
+          pushed = std::max(pushed, moved[k].length());
         }
         double spread = 0;
         int worst = 0;
@@ -6715,7 +6717,26 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
         const double cabin = std::clamp((path.cabin - 15e3) / 200e3, 0.0, 1.0) * internal * (windscreen ? 1.0 : .6);
         if (cabin > 1 - part->state.tear) take = std::max(take, cabin - (1 - part->state.tear));
       }
-      if (!(take > 0)) continue;
+      // A light comes off with the body it sits in: when that is pushed in
+      // past 20 cm, or the light itself is struck past 14 m/s. Its glass
+      // shatters first.
+      if (lens && (pushed > .2 || speed > 14)) {
+        if (!part->glass_shattered) {
+          if (!(part->glass_crack > 0)) part->glass_impact = crack_at;
+          part->glass_crack = 1;
+          part->glass_shattered = true;
+          part->state.tear = 0;
+          p.object->fields["tear"] = Value::make_float(0.f);
+          show_glass(*part);
+          throw_glass(rec, p.object, *part, hit, true, file);
+        }
+        released.push_back(p.object);
+        if (std::getenv("SLRR_CRASH_LOG"))
+          std::fprintf(stderr, "[glass] %s torn off (body pushed in %.2f m, hit %.1f m/s)\n", file.c_str(), pushed,
+                       speed);
+        continue;
+      }
+      if (was_shattered || !(take > 0)) continue;
       const float before = part->state.tear;
       part->state.tear = float(std::clamp(before - take, windscreen ? .02 : 0.0, 1.0));
       p.object->fields["tear"] = Value::make_float(part->state.tear);
