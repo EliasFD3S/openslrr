@@ -448,6 +448,9 @@ constexpr double kHandbrakeFull = .3;
 // Weak, one-shot repair work consumed by the next part update. Stock Java may
 // repair descendants before their parents, so links must not be relinked early.
 std::unordered_set<Object *> repair_relink_pending;
+// Saved crash damage waiting for its part to be drawn (#576).
+std::unordered_map<Object *, std::string> pending_damage;
+void apply_pending_damage();
 struct LoosePanel {
   physics::RigidBody body;
   PartMatrix carrier_frame{};
@@ -2868,6 +2871,7 @@ bool part_destroy(Object *part) {
     }
   loose_panels.erase(part);
   repair_relink_pending.erase(part);
+  pending_damage.erase(part);
   if (auto camera = part->fields.find("_hostCockpitCamera"); camera != part->fields.end())
     gameref_remove(camera->second.v.o);
   auto children = rec->children;
@@ -10290,6 +10294,7 @@ void free_running_sync(double seconds) {
       if (record(part)) relink_one(part);
     repair_relink_pending.clear();
   }
+  if (!pending_damage.empty()) apply_pending_damage();
   if (rate_change && rate_change != physics::VehicleDynamics::frequency) {
     std::fprintf(stderr, "[phys] solver rate %u -> %u Hz (%s)%c",
                  physics::VehicleDynamics::frequency, rate_change,
@@ -10329,6 +10334,7 @@ void part_physics_begin(double seconds) {
       if (record(part)) relink_one(part);
     repair_relink_pending.clear();
   }
+  if (!pending_damage.empty()) apply_pending_damage();
   // Ignore excess time after a long stall so the next frame can still render.
   physics_elapsed += std::min(seconds, kPhysicsTick * kMaxPhysicsTicksPerFrame);
   constexpr double tolerance = kPhysicsTick * 1e-10;
@@ -10985,6 +10991,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
   records.clear();
   paint_texture_clear_all();
   repair_relink_pending.clear();
+  pending_damage.clear();
   // Dyno sessions belong to the old world's Java objects. The registry is
   // deliberately weak during GC, so world teardown must release it explicitly.
   dyno_clear_sessions();
@@ -12452,4 +12459,132 @@ void part_debug_crack_glass(Object *car, float amount) {
     show_glass(*part);
   }
 }
+// Crash damage in the car's save (#576): one line per part, sections split
+// by ';' (spaces in names become '~'):
+//   cage <DeformationCage::serialize>; glass crack shattered x y z seed;
+//   crush name value ...; bend corner ox oy oz toe camber mount strut ...
+std::string part_damage_save(Object *object) {
+  auto *rec = record(object);
+  if (!rec || !rec->config) return {};
+  std::ostringstream out;
+  out.precision(6);
+  bool any = false;
+  const auto section = [&](const char *tag) {
+    if (any) out << ';';
+    out << tag;
+    any = true;
+  };
+  if (rec->deformation) {
+    section("cage ");
+    out << rec->deformation->serialize();
+  }
+  if (rec->glass_crack > 0 || rec->glass_shattered) {
+    section("glass");
+    out << ' ' << rec->glass_crack << ' ' << (rec->glass_shattered ? 1 : 0) << ' ' << rec->glass_impact.x << ' '
+        << rec->glass_impact.y << ' ' << rec->glass_impact.z << ' ' << rec->glass_seed;
+  }
+  bool crushed = false;
+  for (const auto &[name, value] : rec->crash_crushed) crushed |= value > 1e-4;
+  if (crushed) {
+    section("crush");
+    for (const auto &[name, value] : rec->crash_crushed) {
+      if (!(value > 1e-4)) continue;
+      std::string token = name;
+      std::replace(token.begin(), token.end(), ' ', '~');
+      out << ' ' << token << ' ' << value;
+    }
+  }
+  bool bent = false;
+  for (size_t corner = 0; corner < 4; ++corner) {
+    const auto &b = rec->wheel_bend_hit[corner];
+    bent |= b.offset.length() > 1e-4 || std::abs(b.toe) > 1e-5 || std::abs(b.camber) > 1e-5 ||
+            rec->wheel_mount[corner] < 1.f || rec->wheel_strut[corner] < 1.f;
+  }
+  if (bent) {
+    section("bend");
+    for (size_t corner = 0; corner < 4; ++corner) {
+      const auto &b = rec->wheel_bend_hit[corner];
+      out << ' ' << b.offset.x << ' ' << b.offset.y << ' ' << b.offset.z << ' ' << b.toe << ' ' << b.camber << ' '
+          << rec->wheel_mount[corner] << ' ' << rec->wheel_strut[corner];
+    }
+  }
+  return any ? out.str() : std::string{};
+}
+
+void part_damage_load(Object *object, const std::string &text) {
+  if (object && !text.empty()) pending_damage[object] = text;
+}
+
+namespace {
+bool restore_damage(Object *object, Record &rec, const std::string &text) {
+  std::istringstream sections(text);
+  std::string part;
+  bool restored = false;
+  while (std::getline(sections, part, ';')) {
+    std::istringstream in(part);
+    std::string tag;
+    in >> tag;
+    if (tag == "cage") {
+      std::string rest;
+      std::getline(in, rest);
+      if (auto cage = physics::DeformationCage::restore(rest)) {
+        rec.deformation = std::move(cage);
+        publish_deformation(object, rec);
+        restored = true;
+      }
+    } else if (tag == "glass") {
+      int shattered = 0;
+      if (in >> rec.glass_crack >> shattered >> rec.glass_impact.x >> rec.glass_impact.y >> rec.glass_impact.z >>
+          rec.glass_seed) {
+        rec.glass_shattered = shattered != 0;
+        show_glass(rec);
+        restored = true;
+      }
+    } else if (tag == "crush") {
+      std::string name;
+      double value = 0;
+      while (in >> name >> value) {
+        std::replace(name.begin(), name.end(), '~', ' ');
+        rec.crash_crushed[name] = value;
+      }
+      restored = true;
+    } else if (tag == "bend") {
+      for (size_t corner = 0; corner < 4; ++corner) {
+        auto &b = rec.wheel_bend_hit[corner];
+        if (!(in >> b.offset.x >> b.offset.y >> b.offset.z >> b.toe >> b.camber >> rec.wheel_mount[corner] >>
+              rec.wheel_strut[corner]))
+          break;
+      }
+      restored = true;
+    }
+  }
+  if (restored && rec.config->native_kind == "car") update_wheel_bend(rec);
+  return restored;
+}
+}  // namespace
+
+namespace {
+// Saved damage goes on once its part is drawn: its render meshes, which the
+// dent moves, exist only then.
+void apply_pending_damage() {
+  for (auto it = pending_damage.begin(); it != pending_damage.end();) {
+    auto *rec = record(it->first);
+    bool drawn = rec && !rec->renders.empty();
+    if (drawn)
+      for (auto *render : rec->renders) {
+        const auto *node = gameref_get(render);
+        drawn = drawn && node && (node->light_flags || scene_instances_geometry(static_cast<uint32_t>(node->type_id)));
+      }
+    if (!drawn) {
+      ++it;
+      continue;
+    }
+    const bool ok = restore_damage(it->first, *rec, it->second);
+    if (std::getenv("SLRR_CRASH_LOG"))
+      std::fprintf(stderr, "[damage] restored %s: %s\n",
+                   std::filesystem::path(rec->config->source).stem().string().c_str(), ok ? "ok" : "unreadable");
+    it = pending_damage.erase(it);
+  }
+}
+}  // namespace
 } // namespace slrr

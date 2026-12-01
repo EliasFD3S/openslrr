@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <sstream>
 #include <utility>
 
 namespace slrr::physics {
@@ -15,6 +16,7 @@ constexpr int index(int x, int y, int z) { return (z * ny + y) * nx + x; }
 DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass)
     : minimum_(minimum), extent_(maximum - minimum),
       inverse_mass_(nx * ny * nz / std::max(15.0, mass)) {
+  mass_ = mass;
   extent_.x = std::max(.02, extent_.x);
   extent_.y = std::max(.02, extent_.y);
   extent_.z = std::max(.02, extent_.z);
@@ -53,6 +55,9 @@ DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass)
 DeformationCage::DeformationCage(Vec3 minimum, Vec3 maximum, double mass,
                                  Vec3 mount, bool hood)
     : DeformationCage(minimum, maximum, mass) {
+  mount_ = mount;
+  panel_ = true;
+  hood_ = hood;
   const double stiffness = hood ? 500000 : 750000;
   yield_ = hood ? .012 : .018;
   plastic_rate_ = hood ? 1 : 120;
@@ -238,6 +243,47 @@ void DeformationCage::yield_beams() {
                                    b.original * std::min(1., plastic_rate_ * dt), strain),
                           b.original * .5, b.original * 1.5);
   }
+}
+
+std::string DeformationCage::serialize() const {
+  std::ostringstream out;
+  out.precision(6);
+  const Vec3 maximum = minimum_ + extent_;
+  out << "cage1 " << (panel_ ? 1 : 0) << ' ' << (hood_ ? 1 : 0) << ' ' << mass_ << ' ' << minimum_.x << ' '
+      << minimum_.y << ' ' << minimum_.z << ' ' << maximum.x << ' ' << maximum.y << ' ' << maximum.z << ' '
+      << mount_.x << ' ' << mount_.y << ' ' << mount_.z << ' ' << nodes_.size();
+  for (const auto& n : nodes_) {
+    const Vec3 d = n.position - n.rest;
+    out << ' ' << d.x << ' ' << d.y << ' ' << d.z;
+  }
+  return out.str();
+}
+
+std::unique_ptr<DeformationCage> DeformationCage::restore(const std::string& text) {
+  std::istringstream in(text);
+  std::string tag;
+  int panel = 0, hood = 0;
+  double mass = 0;
+  Vec3 lo, hi, mount;
+  size_t count = 0;
+  if (!(in >> tag >> panel >> hood >> mass >> lo.x >> lo.y >> lo.z >> hi.x >> hi.y >> hi.z >> mount.x >> mount.y >>
+        mount.z >> count) ||
+      tag != "cage1")
+    return nullptr;
+  auto cage = panel ? std::make_unique<DeformationCage>(lo, hi, mass, mount, hood != 0)
+                    : std::make_unique<DeformationCage>(lo, hi, mass);
+  if (count != cage->nodes_.size()) return nullptr;
+  for (auto& n : cage->nodes_) {
+    Vec3 d;
+    if (!(in >> d.x >> d.y >> d.z) || !std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.z))
+      return nullptr;
+    n.position = n.previous = n.rest + d;
+  }
+  // The saved shape is the plastic one: every beam rests at its length.
+  for (auto& b : cage->beams_)
+    b.rest = std::clamp((cage->nodes_[b.a].position - cage->nodes_[b.b].position).length(), b.original * .5,
+                        b.original * 1.5);
+  return cage;
 }
 
 bool DeformationCage::advance(unsigned steps, const GroundContact& ground) {

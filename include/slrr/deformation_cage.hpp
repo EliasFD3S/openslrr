@@ -1,6 +1,8 @@
 #pragma once
 
 #include "slrr/vehicle_dynamics.hpp"
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -30,6 +32,11 @@ public:
   bool active() const { return active_; }
   bool released() const { return released_; }
   float condition() const;
+  // The cage's shape as text (#576, saved with the car): how it was built and
+  // where each node now is. restore builds it again, holding that shape as
+  // its plastic rest, settled; null when the text is not a cage.
+  std::string serialize() const;
+  static std::unique_ptr<DeformationCage> restore(const std::string& text);
 
 private:
   struct Node {
@@ -39,6 +46,10 @@ private:
   };
   struct Beam { int a, b; double original, rest, compliance, lambda = 0; };
   Vec3 minimum_, extent_;
+  // Construction, for serialize: the panel form takes a mount and hood flag.
+  double mass_ = 0;
+  Vec3 mount_;
+  bool panel_ = false, hood_ = false;
   double inverse_mass_;
   double yield_ = .003, plastic_rate_ = 120;
   double mount_strength_ = 0, impact_load_ = 0;
