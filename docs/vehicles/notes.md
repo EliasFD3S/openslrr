@@ -4622,3 +4622,80 @@ stay on the ground and lose their front wheels; T-bone at 60 km/h as before
 (both cars at 27-28 km/h after the hit).
 
 Not fixed: the bend is not saved yet (step 4).
+
+## Structured crash: load paths instead of a pancake (#576)
+
+Problem (Elias): a hit crushed the whole chassis round the contact like a
+pancake; a door went through the seat, and a hit on the front-left fender
+dented everything evenly instead of the fender taking the hit and passing
+the rest on.
+
+Model (`include/slrr/crash_structure.hpp`, `src/physics/crash_structure.cpp`):
+the car is a list of `CrashMember` boxes in the chassis frame, of four kinds:
+
+- Panel: bumpers, hood, doors, fenders, quarter panels, side skirts and
+  trunk, from the installed parts' file names and collision shells.
+- Rail: the front and rear crush zones (from the body's end to its axle
+  +0.15 m, below 60 % of its height) and the two sides between the axles.
+- Cabin: what is left between them.
+- Hard: the engine, the wheels and the seats.
+
+`crash_load_path` follows the push from the hit's point along its normal,
+through the members within 0.3 m of that line, met at their own faces:
+
+- Every deformable member the crush front has reached resists at once (the
+  skin and the rail under it crush side by side, their forces add) until it
+  has crushed through its travel.
+- Empty space between members crushes for free; air before the first
+  member is not a dent.
+- A hard face takes all the energy left. An engine or a wheel is pushed
+  back by its travel (0.35 m and 0.2 m) before the dent stops; a seat
+  stops it at once. The members behind it still take the energy without
+  deepening the dent.
+- The cabin takes whatever remains.
+
+Average forces (OpenSLRR choices for a 1.2 t car, scaled by mass, 0.5 to 3
+times): bumper 60 kN over 10 cm, other panels 25 kN over 25 cm, crush zones
+300 kN over 55 cm, sides 180 kN over 25 cm, cabin 2 MN. Crush accumulates
+per member (`Record::crash_crushed`, cleared on repair), so a dented member
+has less left for the next hit.
+
+Damage (`damage_chassis`, part_runtime.cpp):
+
+- The hit's energy is the impulse's (J²/2m, else `contact_impulse_energy`)
+  times the deformation option.
+- The path's point is the contact's, no higher than the centre of mass for a
+  mostly horizontal push (as `crush_point`): a wall touched at the top of
+  the hood loads the rails and the engine, not the windscreen.
+- The chassis cage crushes by the path's depth (`DeformationCage::crush`)
+  and cannot go into the engine (`set_obstacles`).
+- Each panel crushes by its own share; doors cannot enter the seats and the
+  hood cannot enter the engine.
+- The energy that reaches a wheel bends its mounts; the energy that reaches
+  the engine strains its mounts. Both are scaled by the internal damage
+  option.
+
+`SLRR_CRASH_LOG=1` prints each hit's path (point, push, depth, each
+member's energy, crush and entry); `=2` also prints the members.
+
+Validation (crash bench #570, Duhen, Flat Test, `SLRR_CRASH_LOG=1`):
+
+| Hit | Energy | Depth | Path |
+| --- | --- | --- | --- |
+| Wall at 30 km/h | 12 kJ | 3 cm | Bumper and crush zone |
+| Wall at 60 km/h | 107 kJ | 31 cm | Engine reached (24 kJ) |
+| Wall at 85 km/h | 225 kJ | 59 cm | Engine stops the dent; cabin takes 44 kJ |
+| T-bone at 60 km/h | 26 kJ | 10 cm | Skirt, side and door; the seat is not reached |
+| T-bone at 110 km/h | 123 kJ | 12 cm | Seat 0 stops the door 16 cm in; cabin takes 64 kJ |
+| Head-on at 60 km/h | 139-174 kJ | 43-53 cm | Engine struck in both cars |
+
+In every case the car stayed upright.
+
+Not fixed:
+
+- The members are boxes. The chassis cage is still the coarse 5 x 2 x 7
+  `DeformationCage`, so the dent is smooth, not the fine creases of
+  SLRR_rev; finer per-panel RorSoftBody cages are step 3b.
+- Dents are not saved (step 4).
+- A car resting on its rims after a big hit can keep feeding the cage from
+  the ground (seen once with the rear bend).

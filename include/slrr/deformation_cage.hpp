@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slrr/vehicle_dynamics.hpp"
+#include <utility>
 #include <vector>
 
 namespace slrr::physics {
@@ -11,6 +12,12 @@ public:
   DeformationCage(Vec3 minimum, Vec3 maximum, double mass);
   DeformationCage(Vec3 minimum, Vec3 maximum, double mass, Vec3 mount, bool hood);
   void impact(Vec3 point, Vec3 normal, double speed, double radius);
+  // A dent of a given depth at `point` along `normal` (#576: the depth the
+  // crash load path gives), fading over `radius`, held plastic at once.
+  void crush(Vec3 point, Vec3 normal, double depth, double radius);
+  // Hard parts inside the cage (#576: the engine, the seats, the wheels), as
+  // boxes in the cage's frame: no node goes into one, so a dent stops at it.
+  void set_obstacles(std::vector<std::pair<Vec3, Vec3>> boxes);
   using GroundContact = std::function<bool(Vec3 position, Vec3& point, Vec3& normal)>;
   // Advances by `steps` vehicle solver steps. The cage keeps its own fixed
   // rate (kRate, the former solver rate) whatever the solver runs at (#380):
@@ -41,6 +48,8 @@ private:
   std::vector<Node> nodes_;
   std::vector<Beam> beams_;
   std::array<int, 2> hood_stops_{-1, -1};
+  std::vector<std::pair<Vec3, Vec3>> obstacles_;
+  void keep_out_of_obstacles();
   void yield_beams();
   double step(const GroundContact& ground);
 };

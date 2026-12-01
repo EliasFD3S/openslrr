@@ -111,6 +111,51 @@ void DeformationCage::impact(Vec3 point, Vec3 normal, double speed, double radiu
   age_ = quiet_ = 0;
 }
 
+void DeformationCage::crush(Vec3 point, Vec3 normal, double depth, double radius) {
+  if (!(depth > .002) || !(radius > 0) || normal.length() < 1e-9) return;
+  normal = normal.normalized();
+  // A little of the crush is left as velocity, so the panel rings and
+  // settles instead of snapping into its new shape.
+  const double velocity = std::min(8.0, depth * 12);
+  for (auto& node : nodes_) {
+    if (node.fixed) continue;
+    const double distance = (node.position - point).length() / radius;
+    if (distance >= 1) continue;
+    const double weight = (1 - distance * distance) * (1 - distance * distance);
+    node.position += normal * (depth * weight);
+    node.velocity += normal * (velocity * weight);
+  }
+  keep_out_of_obstacles();
+  yield_beams();
+  active_ = true;
+  age_ = quiet_ = 0;
+}
+
+void DeformationCage::set_obstacles(std::vector<std::pair<Vec3, Vec3>> boxes) {
+  obstacles_ = std::move(boxes);
+}
+
+void DeformationCage::keep_out_of_obstacles() {
+  for (const auto& [lo, hi] : obstacles_)
+    for (auto& n : nodes_) {
+      Vec3& p = n.position;
+      if (p.x <= lo.x || p.x >= hi.x || p.y <= lo.y || p.y >= hi.y || p.z <= lo.z || p.z >= hi.z) continue;
+      // Out by the nearest face, the side the node came in from.
+      const double out[6] = {p.x - lo.x, hi.x - p.x, p.y - lo.y, hi.y - p.y, p.z - lo.z, hi.z - p.z};
+      int face = 0;
+      for (int k = 1; k < 6; ++k)
+        if (out[k] < out[face]) face = k;
+      switch (face) {
+        case 0: p.x = lo.x; break;
+        case 1: p.x = hi.x; break;
+        case 2: p.y = lo.y; break;
+        case 3: p.y = hi.y; break;
+        case 4: p.z = lo.z; break;
+        default: p.z = hi.z; break;
+      }
+    }
+}
+
 double DeformationCage::step(const GroundContact& ground) {
   const double dt = 1.0 / kRate;
   const double dt2 = dt * dt;
@@ -159,6 +204,7 @@ double DeformationCage::step(const GroundContact& ground) {
         if (depth > 0) n.position += n.floor_normal * depth;
       }
     }
+    keep_out_of_obstacles();
   }
   if (mount_strength_ > 0 && !released_) {
     double load = impact_load_;
