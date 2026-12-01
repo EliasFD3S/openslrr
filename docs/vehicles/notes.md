@@ -4825,6 +4825,17 @@ feels 40 % of the energy the path hands it (against SLRR_rev's 55 kJ).
 Crash bench (Duhen): 60 km/h the wheels stay, 85 km/h they are bent (17 cm
 back, 2 degrees of toe), from 100 km/h both front wheels come off.
 
+### The radiator crushes and comes off
+
+Elias: the radiator neither deformed nor came off. An installed Radiator
+(#553, `java.game.parts.enginepart.Radiator`) is now a crash member behind
+the bumper (20 kN over 12 cm, mass-scaled) with its own dent cage. Its
+condition, and with it its cooling (`radiator_cooling`), falls with the
+share of its depth crushed; crushed through and pushed 15 cm on into the
+engine bay, it is released. Crash bench (Duhen, wall): 50 km/h the dent
+(11 cm) stops short of it, 60 km/h it is crushed flat (no more cooling) but
+stays on, 85 km/h it comes off. `SLRR_CRASH_LOG` prints `[radiator]`.
+
 ### Crash damage is saved
 
 Each part's damage goes in `<save>.damage` beside the save file, one line

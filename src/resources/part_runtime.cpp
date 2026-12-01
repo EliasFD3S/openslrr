@@ -6443,6 +6443,9 @@ void damage_engine_mount(Object* chassis, Record& rec, const physics::RigidBody&
   released.push_back(engine);
 }
 
+// The radiator's crush (#576): a light core, through in 12 cm.
+constexpr double kRadiatorForce = 20e3, kRadiatorTravel = .12;
+
 // `body` is the chassis when it was hit; the batch may have moved it since.
 void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body,
                     const physics::VehicleDynamics::Impact& hit,
@@ -6502,6 +6505,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     std::array<float, 16> matrix;
     int own_slot;
     bool hood, door, rigid;
+    bool radiator = false;
   };
   std::vector<PanelPart> panels;
   std::vector<std::pair<Vec3, Vec3>> seats;
@@ -6529,6 +6533,18 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
         Vec3 lo, hi;
         box_of(m, shell.minimum, shell.maximum, lo, hi);
         seats.push_back({lo, hi});
+      }
+      continue;
+    }
+    // The radiator (#553) sits behind the bumper: it crushes with the nose,
+    // cools less as it does, and comes off once crushed through.
+    if (runtime && runtime->tree_instance_of(installed.object, "java.game.parts.enginepart.Radiator")) {
+      const auto shell = panel_contact(*part, {});
+      if (shell.maximum.x >= shell.minimum.x) {
+        panels.push_back({installed.object, part, m, installed.own_slot, false, false, false, true});
+        Vec3 lo, hi;
+        box_of(m, shell.minimum, shell.maximum, lo, hi);
+        add(CrashMember::Kind::Panel, lo, hi, kRadiatorForce, kRadiatorTravel, file, int(panels.size() - 1));
       }
       continue;
     }
@@ -6772,6 +6788,25 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
         crush += share.crush;
         panel_energy += share.energy;
       }
+    if (p.radiator && crush > 0) {
+      // Its cooling falls with the share of its depth crushed; crushed
+      // through and pushed 15 cm on into the engine bay, it comes off.
+      double crushed = 0, entry = 0;
+      for (const auto& member : members)
+        if (member.owner == int(index)) crushed = member.crushed;
+      for (const auto& share : path.shares)
+        if (members[share.member].owner == int(index)) entry = share.entry;
+      const bool torn = crushed >= kRadiatorTravel * .9 && path.depth > entry + kRadiatorTravel + .15;
+      const float before = part->state.tear;
+      part->state.tear = std::min(before, float(std::clamp(1 - crushed / kRadiatorTravel, 0.0, 1.0)));
+      p.object->fields["tear"] = Value::make_float(part->state.tear);
+      if (before > 0 && rec.dynamics.drive.radiator_cooling > 0)
+        rec.dynamics.drive.radiator_cooling *= part->state.tear / before;
+      if (torn) released.push_back(p.object);
+      if (std::getenv("SLRR_CRASH_LOG"))
+        std::fprintf(stderr, "[radiator] crushed %.0f mm, condition %.2f%s\n", crushed * 1000, part->state.tear,
+                     torn ? ", torn off" : "");
+    }
     if (deformation <= 0 || crush < .002) continue;
     if (!part->deformation) {
       Vec3 mount;
