@@ -399,7 +399,13 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Ambient occlusion pass", &o.ambient_occlusion);
   ImGui::Checkbox("Soft particles depth", &o.soft_particles);
   ImGui::Checkbox("HDR scene target (RGBA16F, present pass)", &o.hdr_scene_target);
-  ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0");
+  ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0GT7\0");
+  if (o.tonemap == 3) {
+    ImGui::SliderFloat("GT7 blend ratio", &o.gt7_blend, 0.f, 1.f, "%.2f");
+    ImGui::SliderFloat("GT7 chroma fade start", &o.gt7_fade_start, .1f, 2.f, "%.2f");
+    ImGui::SliderFloat("GT7 chroma fade end", &o.gt7_fade_end, .1f, 2.f, "%.2f");
+    ImGui::SliderFloat("GT7 input scale", &o.gt7_input_scale, .5f, 5.f, "%.2f");
+  }
   ImGui::SliderFloat("Shoulder knee", &o.tonemap_knee, .5f, .99f, "%.2f");
   ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
   ImGui::SliderFloat("Gamma", &o.grade_gamma, .5f, 2.f, "%.2f");

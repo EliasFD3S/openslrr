@@ -353,3 +353,35 @@ carry over to this gamma-space scene.
 - Applied to a Tsukuba noon capture offline (same math), both AC presets
   lift the mid-tones and read washed out: their gamma compensates an
   exposure of 0.28 on a physical HDR scene. Hence Neutral by default.
+
+### GT7 tone mapping (#600)
+
+Polyphony Digital published Gran Turismo 7's operator in the SIGGRAPH 2025
+Physically Based Shading course ("Driving Toward Reality: Physically Based
+Tone Mapping and Perceptual Fidelity in Gran Turismo 7", Yasutomi, Suzuki,
+Uchimura; sample `gt7_tone_mapping.cpp`, MIT, Copyright 2025 Polyphony
+Digital). `shaders/fs_present.sc:gt7ToneMap` ports its SDR path, by way of
+the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
+
+- Debug "Tonemap" GT7 (mode 3). The sample's units: linear Rec.2020, 1.0 =
+  100 cd/m2, SDR paper white 250 cd/m2. `gt7Present` decodes this scene's
+  gamma colour with 2.2, scales it by 2.5 (`gt7_input_scale`: this scene's
+  white is the paper white), converts Rec.709 to Rec.2020, applies the
+  operator, converts back and encodes with 1/2.2, so the round trip below
+  the curve is exact.
+- Operator: the "GT" curve with a convergent shoulder (peak 2.5, alpha 0.25,
+  mid point 0.538, linear section 0.444, toe 1.28) per channel; ICtCp
+  (ITU-T T.302, PQ) for chroma: the tone-mapped intensity of the per-channel
+  result with the original chroma, faded by 1 - smoothstep(0.98, 1.16, I /
+  I_target); blend 0.6 towards that; clamp to the peak and scale by 1/2.5.
+  The HLSL port kept the original intensity in that step; the C++ uses the
+  tone-mapped one, as here. Debug sliders: blend ratio, fade start and end,
+  input scale.
+- Measured on the same math in Python: greys 0.1 -> 0.064, 0.2 -> 0.158,
+  0.4 -> 0.392, 0.6 -> 0.600, 0.8 -> 0.789, 1.0 -> 0.921, 1.3 and above ->
+  1 (a toe deepens the shadows, mid-tones kept); a red sign at 4x the gain
+  goes white, ordinary paint and sky colours do not move. Tsukuba noon:
+  mean -3.6 levels, from the darker shadows. The shoulder (mode 2) stays the
+  default; it keeps an overbright sign red.
+- Not ported: HDR output (PQ, peak 250-10000 cd/m2), Jzazbz, exposure
+  (the sample has none).
