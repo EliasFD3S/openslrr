@@ -270,6 +270,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     u_reflection_box_max_ = bgfx::createUniform("u_reflectionBoxMax", bgfx::UniformType::Vec4);
     u_dynamic_reflection_ = bgfx::createUniform("u_dynamicReflection", bgfx::UniformType::Vec4);
     u_local_light_ = bgfx::createUniform("u_localLight", bgfx::UniformType::Vec4);
+    u_glass_crack_ = bgfx::createUniform("u_glassCrack", bgfx::UniformType::Vec4);
+    u_glass_axis_ = bgfx::createUniform("u_glassAxis", bgfx::UniformType::Vec4);
+    s_glass_crack_ = bgfx::createUniform("s_glassCrack", bgfx::UniformType::Sampler);
     s_car_depth_ = bgfx::createUniform("s_carDepth", bgfx::UniformType::Sampler);
     u_car_depth_mtx_ = bgfx::createUniform("u_carDepthMtx", bgfx::UniformType::Mat4);
     u_car_depth_params_ = bgfx::createUniform("u_carDepthParams", bgfx::UniformType::Vec4);
@@ -393,6 +396,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       bgfx::destroy(white_tex_);
       white_tex_ = BGFX_INVALID_HANDLE;
     }
+    if (bgfx::isValid(glass_crack_tex_)) bgfx::destroy(glass_crack_tex_);
+    glass_crack_tex_ = BGFX_INVALID_HANDLE;
+    glass_crack_tried_ = false;
     if (bgfx::isValid(depth_white_)) {
       bgfx::destroy(depth_white_);
       depth_white_ = BGFX_INVALID_HANDLE;
@@ -530,7 +536,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       if (bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
-    for (auto* handle : {&s_mix_, &s_env_, &s_bake_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
+    for (auto* handle : {&s_mix_, &s_env_, &s_bake_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &u_glass_crack_, &u_glass_axis_, &s_glass_crack_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
       if(bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
@@ -1803,7 +1809,61 @@ bgfx::TextureHandle LibBgfxBackend::resolve_texture(const std::string& path) {
   return found != resolved_textures_.end() ? found->second : white_tex_;
 }
 
+namespace {
+std::string g_glass_crack_path;
+}  // namespace
+
+void render_set_glass_crack_texture(const std::string& path) { g_glass_crack_path = path; }
+
+// The glass impact atlas (#577) as an 8-bit mask with a mip chain, so a
+// cracked pane far away does not shimmer.
+void LibBgfxBackend::ensure_glass_crack_texture() {
+  if (glass_crack_tried_) return;
+  glass_crack_tried_ = true;
+  if (g_glass_crack_path.empty()) return;
+  const DdsImage image = load_texture_file(g_glass_crack_path);
+  if (!image.ok || image.format != DdsFormat::RGBA8 || image.width == 0 || image.height == 0 ||
+      image.data.size() < size_t(image.width) * image.height * 4) {
+    std::printf("[bgfx] glass crack texture missing: %s\n", g_glass_crack_path.c_str());
+    return;
+  }
+  uint32_t w = image.width, h = image.height;
+  std::vector<uint8_t> level(size_t(w) * h);
+  for (size_t i = 0; i < level.size(); ++i) level[i] = image.data[i * 4];
+  std::vector<uint8_t> all = level;
+  uint8_t mips = 1;
+  while (w > 1 || h > 1) {
+    const uint32_t nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
+    std::vector<uint8_t> next(size_t(nw) * nh);
+    for (uint32_t y = 0; y < nh; ++y)
+      for (uint32_t x = 0; x < nw; ++x) {
+        const uint32_t x0 = std::min(w - 1, x * 2), x1 = std::min(w - 1, x * 2 + 1);
+        const uint32_t y0 = std::min(h - 1, y * 2), y1 = std::min(h - 1, y * 2 + 1);
+        // Mostly the brightest of the four: a one-pixel crack must not
+        // average away on a pane seen from a distance.
+        const int a = level[size_t(y0) * w + x0], b = level[size_t(y0) * w + x1],
+                  c = level[size_t(y1) * w + x0], d = level[size_t(y1) * w + x1];
+        next[size_t(y) * nw + x] =
+            uint8_t((std::max(std::max(a, b), std::max(c, d)) * 3 + (a + b + c + d) / 4 + 2) / 4);
+      }
+    all.insert(all.end(), next.begin(), next.end());
+    level = std::move(next);
+    w = nw;
+    h = nh;
+    ++mips;
+  }
+  glass_crack_tex_ = bgfx::createTexture2D(uint16_t(image.width), uint16_t(image.height), true, 1,
+                                           bgfx::TextureFormat::R8, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
+                                           bgfx::copy(all.data(), uint32_t(all.size())));
+  (void)mips;
+}
+
 void LibBgfxBackend::snapshot_textures(const std::vector<SceneInstance>& list) {
+  for (const auto& instance : list)
+    if (instance.glass_crack[3] > 0) {
+      ensure_glass_crack_texture();
+      break;
+    }
   for (const auto& instance : list) {
     for (const auto& [slot, path] : instance.texture_replacements)
       if (!path.empty() && !resolved_textures_.contains(path))

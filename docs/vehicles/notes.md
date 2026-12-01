@@ -4624,6 +4624,244 @@ stay on the ground and lose their front wheels; T-bone at 60 km/h as before
 
 Not fixed: the bend is not saved yet (step 4).
 
+## Structured crash: load paths instead of a pancake (#576)
+
+Problem (Elias): a hit crushed the whole chassis round the contact like a
+pancake; a door went through the seat, and a hit on the front-left fender
+dented everything evenly instead of the fender taking the hit and passing
+the rest on.
+
+Model (`include/slrr/crash_structure.hpp`, `src/physics/crash_structure.cpp`):
+the car is a list of `CrashMember` boxes in the chassis frame, of four kinds:
+
+- Panel: bumpers, hood, doors, fenders, quarter panels, side skirts and
+  trunk, from the installed parts' file names and collision shells.
+- Rail: the front and rear crush zones (from the body's end to its axle
+  +0.15 m, below 60 % of its height) and the two sides between the axles.
+- Cabin: what is left between them.
+- Hard: the engine, the wheels and the seats.
+
+`crash_load_path` follows the push from the hit's point along its normal,
+through the members within 0.3 m of that line, met at their own faces:
+
+- Every deformable member the crush front has reached resists at once (the
+  skin and the rail under it crush side by side, their forces add) until it
+  has crushed through its travel.
+- Empty space between members crushes for free; air before the first
+  member is not a dent.
+- A hard face takes all the energy left. An engine or a wheel is pushed
+  back by its travel (0.35 m and 0.2 m) before the dent stops; a seat
+  stops it at once. The members behind it still take the energy without
+  deepening the dent.
+- The cabin takes whatever remains.
+
+Average forces (OpenSLRR choices for a 1.2 t car, scaled by mass, 0.5 to 3
+times): bumper 60 kN over 10 cm, other panels 25 kN over 25 cm, crush zones
+300 kN over 55 cm, sides 180 kN over 25 cm, cabin 2 MN. Crush accumulates
+per member (`Record::crash_crushed`, cleared on repair), so a dented member
+has less left for the next hit.
+
+Damage (`damage_chassis`, part_runtime.cpp):
+
+- The hit's energy is the impulse's (J²/2m, else `contact_impulse_energy`)
+  times the deformation option.
+- The path's point is the contact's, no higher than the centre of mass for a
+  mostly horizontal push (as `crush_point`): a wall touched at the top of
+  the hood loads the rails and the engine, not the windscreen.
+- The chassis cage crushes by the path's depth (`DeformationCage::crush`)
+  and cannot go into the engine (`set_obstacles`).
+- Each panel crushes by its own share; doors cannot enter the seats and the
+  hood cannot enter the engine.
+- The energy that reaches a wheel bends its mounts; the energy that reaches
+  the engine strains its mounts. Both are scaled by the internal damage
+  option.
+
+`SLRR_CRASH_LOG=1` prints each hit's path (point, push, depth, each
+member's energy, crush and entry); `=2` also prints the members.
+
+Validation (crash bench #570, Duhen, Flat Test, `SLRR_CRASH_LOG=1`):
+
+| Hit | Energy | Depth | Path |
+| --- | --- | --- | --- |
+| Wall at 30 km/h | 12 kJ | 3 cm | Bumper and crush zone |
+| Wall at 60 km/h | 107 kJ | 31 cm | Engine reached (24 kJ) |
+| Wall at 85 km/h | 225 kJ | 59 cm | Engine stops the dent; cabin takes 44 kJ |
+| T-bone at 60 km/h | 26 kJ | 10 cm | Skirt, side and door; the seat is not reached |
+| T-bone at 110 km/h | 123 kJ | 12 cm | Seat 0 stops the door 16 cm in; cabin takes 64 kJ |
+| Head-on at 60 km/h | 139-174 kJ | 43-53 cm | Engine struck in both cars |
+
+In every case the car stayed upright.
+
+### Finer cages
+
+`DeformationCage` sizes its grid from its box: a chassis about one node
+every 0.3 m (at most 9 x 4 x 15), a panel every
+0.2 m, two layers across a thin side, instead of 5 x 2 x 7 for every part.
+Each beam's compliance is scaled by sqrt((nx-1)(nz-1)/24)(ny-1), so the
+cage keeps the stiffness it was tuned with. The chassis mounts stay a third
+and two thirds along and a quarter in from each side. Head-on at 60 km/h,
+the hood folds and the fenders crumple round the engine instead of a smooth
+bowl; physics took 4.2 ms per frame on average in the second of the hit.
+
+### The floor no longer dents a car on its rims
+
+The cage's floor projection pushed out every node below the floor. A car
+resting low on its rims had its lowest nodes under the floor at rest, so
+each cage step dented the shell up, which bent the wheels and sank the car
+further. A node may now stay as deep as its rest place already is; the
+floor only stops what the crush drives into it.
+
+### Glass cracks and shatters
+
+Windows and lights no longer fall off like a panel:
+
+- Each hit near the glass takes condition by its speed past 2 m/s (a light
+  is gone past about 6 m/s, a window past 8; hits add up).
+- A pane also breaks when the body round it is bent out of shape: the
+  chassis cage's displacement spread across the pane's corners (its own
+  move taken out), from 1.5 cm, 9 cm being all of it; the crack starts at
+  the most bent corner.
+- The cabin's glass breaks when the cabin takes what the crash path leaves
+  (the pillars and the roof buckle): from 15 kJ, 215 kJ being all of it, the
+  windscreen fully, the other windows 60 %. Head on at 85 km/h the Duhens'
+  windscreens are half to fully cracked, fully at 120.
+- The windscreen (`glass_laminated`: "windshield", not `R_` or "rear") is
+  laminated: it crazes but never falls out. The rear window and the side
+  windows are tempered.
+- The first hit sets the crack's centre (`Record::glass_impact`) and a seed;
+  `show_glass` hands it to the render nodes (`GameRefState::glass_crack`, in
+  the uploaded mesh's space, and `glass_seed`, negative for laminated
+  glass).
+
+Drawing (`fs_vehicle.sc`, `glassCrack`), in the glass plane round the
+impact, from the fragment's world position: no glass UV or normal is used,
+so no car mesh needed changing.
+
+- Laminated glass: two to eight impacts as the damage grows, of uneven size,
+  scattered over the pane, each one of the eight impacts of the crack atlas
+  turned, mirrored and stretched by its seed, plus a long wandering crack
+  from each.
+- Tempered glass: a mesh of small fragments of uneven size (0.8 to 3 cm, a
+  Voronoi pattern with some edges hidden) round an atlas impact.
+- The atlas (`parts/textures/glass_crack.png`,
+  `scripts/build_glass_crack_atlas.py`) is procedural: 4 x 2 tiles of 512
+  px, each a chipped core and 25 to 45 straight radial cracks with sudden
+  kinks and branches, and a few broken arcs near the centre. The renderer
+  uploads it as an 8-bit mask whose mips keep mostly the brightest texel,
+  so a one-pixel crack does not vanish at a distance (stage 15,
+  `s_glassCrack`; `render_set_glass_crack_texture`). A CC0 texture
+  (TextureCan Imperfection 0001) was tried first; its mask is chips and
+  blobs, not cracks, and it is not used.
+- It applies to glass (0x33) and lens (ColorMixTex) groups; a light whose
+  lens is an opaque texture (no glass group, `glass_opaque`) cracks on its
+  opaque groups.
+
+Once the condition is gone tempered glass shatters: glass groups are
+discarded (a light keeps its housing, a window its frame), an opaque lens
+goes dark, and the lamp goes out (`part_lamp_power`). `throw_glass` sheds 60
+to 400 small shards (0.8 to 3 cm) over the pane from the glass cloud
+(particles.rpk 0x3B glass_shards atlas, 0x3C glass.cfg;
+`scripts/build_debris_atlases.py`), red from tail lights, amber from
+indicators. A crack sheds a few.
+
+A light still comes off with the body it sits in (Elias, 140 km/h: the
+headlights stayed on a crushed front): when the chassis cage under it is
+pushed in past 20 cm, or the light itself is struck past 14 m/s, its glass
+shatters and the part is released. Crash bench: wall at 40 km/h the lenses
+crack or shatter in place, at 85 km/h both headlights come off.
+
+`SLRR_GLASS_TEST=<amount>` (0 to 1 cracked, 2 shattered) cracks the bench
+car's windows and lights at the crash bench's launch. `SLRR_CRASH_LOG=2`
+prints each pane's frame spread.
+
+### Wheels stop the dent; the engine leaves only in the hardest hits
+
+Elias's test (120 km/h, a hatchback): the front arch crushed into the wheel,
+the body showing inside the rim. The wheels, where they are now (a bent one
+has moved) and 3 cm larger, are now obstacles of the chassis cage and of
+every panel cage, like the engine. A node whose rest place is already
+inside an obstacle is no longer pushed out (the cage is a box round the
+whole body, and the engine and the wheels sit inside it): an obstacle only
+stops what the dent drives into it.
+
+The path hands the engine all the energy left when the dent reaches it, and
+the cabin takes it too, so the engine mounts now feel half of it: the
+engine stayed in at 85 km/h into the wall and head on (it used to leave the
+car), and leaves one of the two cars head on at 120 km/h.
+
+### Harder hits crush further, and flat
+
+Elias's test (120 km/h into the wall): the car looked barely deformed. The
+engine stopped the dent at its face plus 35 cm whatever the speed, and the
+chassis cage crushed round the hit point, leaving the front corners almost
+intact. Now:
+
+- A hard member may have a push force (the engine: 900 kN, mass-scaled):
+  past its free travel the dent goes on by the energy left over that force,
+  up to 1.3 times the travel, while the members round it keep taking the
+  energy (`crash_load_path`).
+- A push along the car (|z| > 0.8 in the chassis frame: a wall, another
+  car's front or back) crushes the cage flat (`DeformationCage::crush_flat`):
+  every node within the depth of the face the push meets first goes back to
+  that depth, fully within 30 % of the body's width of the push's line and
+  fading over as much again, with a 12 % buckle so the face is not planed.
+  Side and slanted hits keep the round dent.
+
+Depth (Duhen, crash bench): wall 60 km/h 31 cm, 85 km/h 71 cm, 120 km/h 73
+cm (the cabin takes 121 kJ), head on at 120 km/h 85 and 97 cm; the front is
+flattened back to the wheels.
+
+The glass impacts were also made bolder: two to eight impacts, 30 to 75 cm
+across, crack mask gain 2.4.
+
+### Front wheels come off in the hardest frontal hits
+
+Elias's test (wall, high speed): the front wheel was pushed into the arch
+but stayed on. The path followed a 0.3 m band round the push's line, so a
+frontal hit never reached the wheels (0.7 m to the side), and since the
+wheels stop the cage the hardpoint barely moved. Now a push along the car
+takes in every member across the face (path radius half the body's width),
+the wheels get a 400 kN push force like the engine's, and a wheel's strut
+feels 40 % of the energy the path hands it (against SLRR_rev's 55 kJ).
+Crash bench (Duhen): 60 km/h the wheels stay, 85 km/h they are bent (17 cm
+back, 2 degrees of toe), from 100 km/h both front wheels come off.
+
+### The radiator crushes and comes off
+
+Elias: the radiator neither deformed nor came off. An installed Radiator
+(#553, `java.game.parts.enginepart.Radiator`) is now a crash member behind
+the bumper (20 kN over 12 cm, mass-scaled) with its own dent cage. Its
+condition, and with it its cooling (`radiator_cooling`), falls with the
+share of its depth crushed; crushed through and pushed 15 cm on into the
+engine bay, it is released. Crash bench (Duhen, wall): 50 km/h the dent
+(11 cm) stops short of it, 60 km/h it is crushed flat (no more cooling) but
+stays on, 85 km/h it comes off. `SLRR_CRASH_LOG` prints `[radiator]`.
+
+### Crash damage is saved
+
+Each part's damage goes in `<save>.damage` beside the save file, one line
+per base `Part.save` frame, in order (natives_io.cpp `save_frame_enter`),
+read back on the matching `Part.load` frames:
+
+- `cage <DeformationCage::serialize>`: grid, construction and each node's
+  offset; `restore` holds that shape as its plastic rest.
+- `glass crack shattered x y z seed`, `crush <member> <m> ...`,
+  `bend <offset toe camber mount strut> x4`.
+
+The stream the scripts read is unchanged. A part's damage is applied once
+it is drawn (`apply_pending_damage`, each physics frame), then the wheel
+bends are recomputed. A save of an undamaged car removes the file.
+`tests/test_crash_structure.cpp` checks the load path and the cage round
+trip (built by hand with cl; tests are not in CMake).
+
+Not fixed:
+
+- The members are boxes, and the cage is still a lattice, not SLRR_rev's
+  per-panel RorSoftBody beams.
+- Saving was checked by the round-trip test only, not through a career save
+  and reload in game.
+- Shards are particles; they do not collide with the car.
+
 ## Stale anti-roll and swaybar tests (#564, #380)
 
 Problem: on main (0847f9d, and PR #350 after merging it) `vehicle_dynamics`

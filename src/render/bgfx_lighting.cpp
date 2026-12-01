@@ -1199,6 +1199,28 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
           const float value[4]={uv.scale_u,uv.scale_v,uv.offset_u,uv.offset_v}; enc()->setUniform(uniform,value);
         };
         enc()->setUniform(u_layers_,layers); enc()->setUniform(u_channels_,channels);
+        // Cracked or shattered glass (#577): the cover's glass and lens
+        // groups only, so a broken light keeps its housing.
+        float crack[4] = {0, 0, 0, 0}, crack_axis[4] = {1, 0, 0, instance.glass_seed};
+        const bool cracked_group = transparent ? (glass || color_mix) : instance.glass_opaque;
+        if (cracked_group && instance.glass_crack[3] > 0 && bgfx::isValid(u_glass_crack_)) {
+          const auto& c = instance.glass_crack;
+          for (int k = 0; k < 3; ++k)
+            crack[k] = matrix[k] * c[0] + matrix[4 + k] * c[1] + matrix[8 + k] * c[2] + matrix[12 + k];
+          crack[3] = c[3];
+          const float length = std::sqrt(matrix[0] * matrix[0] + matrix[1] * matrix[1] + matrix[2] * matrix[2]);
+          if (length > 1e-6f)
+            for (int k = 0; k < 3; ++k) crack_axis[k] = matrix[k] / length;
+        }
+        if (bgfx::isValid(u_glass_crack_)) {
+          enc()->setUniform(u_glass_crack_, crack);
+          enc()->setUniform(u_glass_axis_, crack_axis);
+          if (crack[3] > 0) {
+            if (!parallel_window_) ensure_glass_crack_texture();
+            set_texture(15, s_glass_crack_, bgfx::isValid(glass_crack_tex_) ? glass_crack_tex_ : white_tex_,
+                        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+          }
+        }
         // Paint replaces the slot, so the body keeps the texture color.
         // Tex / TexSpecular (tyre is 0x04) replace colour 0 with white:
         // the tread is the texture. A second multiply by the file diffuse

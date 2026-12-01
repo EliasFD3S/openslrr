@@ -177,6 +177,7 @@ void start_init(Jvm& jvm) {
 int boot_probe(Jvm& jvm, const BootOptions& opt) {
   jvm.set_game_root(opt.game_root);
   slrr_font_set_game_root(opt.game_root);
+  render_set_glass_crack_texture((std::filesystem::path(opt.game_root) / "parts" / "textures" / "glass_crack.png").string());
   video_fmv_set_game_root(opt.game_root);
   if (!jvm.bootstrap_classpath()) return 2;
 
@@ -232,6 +233,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   host_music_set_root(opt.game_root);
   host_cursor_set_search_roots(opt.game_root);
   slrr_font_set_game_root(opt.game_root);
+  render_set_glass_crack_texture((std::filesystem::path(opt.game_root) / "parts" / "textures" / "glass_crack.png").string());
   video_fmv_set_game_root(opt.game_root);
 
   RpkIndex rpk;
@@ -703,6 +705,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           // Half a second after the other car is parked (it settles on its
           // springs), both are launched.
           if (crash_ready && bench_frames == kBenchRate / 2) {
+            if (const char* glass = std::getenv("SLRR_GLASS_TEST"))
+              part_debug_crack_glass(bench_car, static_cast<float>(std::atof(glass)));
             part_launch(bench_car, crash_launch.data());
             if (crash_other) part_launch(crash_other, crash_launch.data() + 3);
           }

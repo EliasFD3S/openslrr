@@ -2334,6 +2334,9 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
     instance.color = n->color;
     instance.vehicle_material = n->vehicle_material;
     instance.light_flags = n->light_flags;
+    instance.glass_crack = n->glass_crack;
+    instance.glass_seed = n->glass_seed;
+    instance.glass_opaque = n->glass_opaque;
     if (n->paint_source || !n->texture_replacements.empty() || !n->texture_file_replacements.empty()) {
       // Match paths without the extension (texture_key); the mesh side is
       // cached per mesh (#268).

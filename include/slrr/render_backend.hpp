@@ -7,6 +7,9 @@
 #include <string>
 
 namespace slrr {
+// The glass impact decal's file (#577): parts/textures/glass_crack.png under
+// the game root, an 8-bit crack mask.
+void render_set_glass_crack_texture(const std::string& path);
 class Jvm;
 class SectionMachine;
 

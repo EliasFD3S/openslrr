@@ -90,6 +90,15 @@ PACKS = {
          "mesh 0x00000003\r\nflags 256.000\r\n"
          "particle particles\\scripts\\particle_clouds\\snow_clumps.cfg\r\n"
          "texture 0x{snow_debris:08X}\r\n"),
+        # 0x3B the broken glass atlas, 0x3C its cloud (#577,
+        # surface_effects.cpp surface_glass_cloud): windows and lights that
+        # shatter.
+        (0x7, 7, 4, "glass_shards",
+         "sourcefile particles\\textures\\particle_clouds\\glass_shards.png\r\n"),
+        (0x100, 14, 0, "glass",
+         "mesh 0x00000003\r\nflags 256.000\r\n"
+         "particle particles\\scripts\\particle_clouds\\glass.cfg\r\n"
+         "texture 0x{glass_shards:08X}\r\n"),
     ],
     os.path.join("parts", "engines", "Einvagen_Duhen_Ishima_Focer.rpk"): [
         # 0x149 (0x147 and 0x148 are taken above the pack's id counter)

@@ -149,6 +149,7 @@ add_executable(slrr_host
   src/physics/scene_collision.cpp
   src/physics/deformation_cage.cpp
   src/physics/ror_soft_body.cpp
+  src/physics/crash_structure.cpp
   src/physics/mass_properties.cpp
   src/physics/wheel_mount.cpp
   src/physics/suspension_geometry.cpp

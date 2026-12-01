@@ -1,6 +1,10 @@
 #pragma once
 
 #include "slrr/vehicle_dynamics.hpp"
+#include <array>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace slrr::physics {
@@ -8,9 +12,24 @@ namespace slrr::physics {
 // Attached volume cage, adapted from the SLRR_rev XPBD panel solver.
 class DeformationCage {
 public:
-  DeformationCage(Vec3 minimum, Vec3 maximum, double mass);
-  DeformationCage(Vec3 minimum, Vec3 maximum, double mass, Vec3 mount, bool hood);
+  // The node grid follows the box (#576): about one node every 0.3 m for a
+  // chassis, 0.2 m for a panel, two layers across a thin side; `grid`
+  // forces one (a restored cage).
+  DeformationCage(Vec3 minimum, Vec3 maximum, double mass, std::array<int, 3> grid = {});
+  DeformationCage(Vec3 minimum, Vec3 maximum, double mass, Vec3 mount, bool hood,
+                  std::array<int, 3> grid = {});
   void impact(Vec3 point, Vec3 normal, double speed, double radius);
+  // A dent of a given depth at `point` along `normal` (#576: the depth the
+  // crash load path gives), fading over `radius`, held plastic at once.
+  void crush(Vec3 point, Vec3 normal, double depth, double radius);
+  // A wide face pushed in flat (a wall, another car): every node within
+  // `depth` of the face the push meets first goes back to that depth,
+  // fully within `width` of the push's line and fading over as much again
+  // beyond it; the face buckles a little, not as a perfect plane.
+  void crush_flat(Vec3 point, Vec3 normal, double depth, double width);
+  // Hard parts inside the cage (#576: the engine, the seats, the wheels), as
+  // boxes in the cage's frame: no node goes into one, so a dent stops at it.
+  void set_obstacles(std::vector<std::pair<Vec3, Vec3>> boxes);
   using GroundContact = std::function<bool(Vec3 position, Vec3& point, Vec3& normal)>;
   // Advances by `steps` vehicle solver steps. The cage keeps its own fixed
   // rate (kRate, the former solver rate) whatever the solver runs at (#380):
@@ -23,6 +42,11 @@ public:
   bool active() const { return active_; }
   bool released() const { return released_; }
   float condition() const;
+  // The cage's shape as text (#576, saved with the car): how it was built and
+  // where each node now is. restore builds it again, holding that shape as
+  // its plastic rest, settled; null when the text is not a cage.
+  std::string serialize() const;
+  static std::unique_ptr<DeformationCage> restore(const std::string& text);
 
 private:
   struct Node {
@@ -32,6 +56,13 @@ private:
   };
   struct Beam { int a, b; double original, rest, compliance, lambda = 0; };
   Vec3 minimum_, extent_;
+  int nx_ = 5, ny_ = 2, nz_ = 7;
+  int index(int x, int y, int z) const { return (z * ny_ + y) * nx_ + x; }
+  void build(std::array<int, 3> grid, double spacing);
+  // Construction, for serialize: the panel form takes a mount and hood flag.
+  double mass_ = 0;
+  Vec3 mount_;
+  bool panel_ = false, hood_ = false;
   double inverse_mass_;
   double yield_ = .003, plastic_rate_ = 120;
   double mount_strength_ = 0, impact_load_ = 0;
@@ -41,6 +72,8 @@ private:
   std::vector<Node> nodes_;
   std::vector<Beam> beams_;
   std::array<int, 2> hood_stops_{-1, -1};
+  std::vector<std::pair<Vec3, Vec3>> obstacles_;
+  void keep_out_of_obstacles();
   void yield_beams();
   double step(const GroundContact& ground);
 };
