@@ -5719,6 +5719,16 @@ using WakeBox = std::array<float, 6>;  // lower and upper world corners
 // `probe_shift` is the crush cage's displacement of each probe point, taken
 // when the batch was prepared. Props to wake are queued for the host, with a
 // reach that covers `ticks` host ticks of travel before it can promote them.
+// Where a wall or another car stops the body (#574): the hit's point, but no
+// higher than the centre of mass when the push is mostly horizontal. A car's
+// crush load goes through its rails and bumper, about at that height; the
+// probes stand above the lowest 30 % of the body (so kerbs do not stop it),
+// and an instant stop applied there pitched the car onto its nose at 85 km/h
+// into a wall and threw it up in a head-on.
+physics::Vec3 crush_point(const physics::RigidBody &body, physics::Vec3 point, physics::Vec3 normal) {
+  if (std::abs(normal.normalized().y) < .5 && point.y > body.position.y) point.y = body.position.y;
+  return point;
+}
 physics::VehicleDynamics::Impact collide_chassis(physics::RigidBody& body,
                                                  const std::array<physics::Vec3, 4>& probe_shift,
                                                  physics::Vec3 before, unsigned ticks,
@@ -5846,7 +5856,7 @@ physics::VehicleDynamics::Impact collide_chassis(physics::RigidBody& body,
       body.position = before + delta * primitive_fraction +
                       normal * (primitive.penetration + standoff(speed));
     }
-    body.contact(point, normal, .12, .35);
+    body.contact(crush_point(body, point, normal), normal, .12, .35);
     return {point, normal, speed};
   }
   if (closest.fraction >= 1.f) return {};
@@ -5873,7 +5883,7 @@ physics::VehicleDynamics::Impact collide_chassis(physics::RigidBody& body,
     body.position = touch + normal * standoff(speed);
   }
   const Vec3 point = body.position + arm - normal * radius;
-  body.contact(point, normal, .12, .35);
+  body.contact(crush_point(body, point, normal), normal, .12, .35);
   return {point, normal, speed};
 }
 

@@ -4593,6 +4593,32 @@ the current cage is coarse (5 x 2 x 7) and dents little round the wheels:
 step 3 replaces it with SLRR_rev's finer per-panel cages and impulse-driven
 crush (RorSoftBody, #571).
 
-Not fixed: the bend is not saved yet (step 4). Pre-existing, seen on the
-bench: head-on at 100 km/h the car-to-car contact throws one car up on its
-nose, with or without the bend.
+### Cars flipped onto their nose in frontal hits
+
+Elias's test (about 85 km/h into Flat Test's container wall) left the car on
+its rims with two tyres off. The crash bench's new `wall` mode
+(`--bench-crash wall`, `--crash-at x,z`, else 25 m before the wall's east
+end) showed why: the car stood up on its nose against the wall, fell back on
+its tail (rim strikes at 10 m/s pinched both rear tyres, which then came off
+their rims), and head-on at 100 km/h one car was thrown up on its nose, with
+or without the bend.
+
+Cause: the wall and car-to-car contacts stop the body in one impulse at the
+hit's point. The wall probes stand above the lowest 30 % of the body (so
+kerbs do not stop it) and the car boxes' overlap is centred above the
+centres of mass, so that instant stop pitched the car nose up. A car's crush
+load goes through its rails and bumpers, about at the centre of mass's
+height.
+
+Fix: `crush_point` (part_runtime.cpp, collide_chassis) and the car-to-car
+contact (vehicle_contacts.cpp) apply a mostly horizontal push (normal within
+30 degrees of horizontal) no higher than the centre of mass (the lower one
+for two cars); the reported impact point, for damage and sound, is
+unchanged.
+
+Validation (crash bench): wall at 85 km/h, the car stays on its four wheels
+against the wall, no rim strike, no puncture; head-on at 100 km/h both cars
+stay on the ground and lose their front wheels; T-bone at 60 km/h as before
+(both cars at 27-28 km/h after the hit).
+
+Not fixed: the bend is not saved yet (step 4).

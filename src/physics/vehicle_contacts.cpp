@@ -154,7 +154,13 @@ std::optional<VehicleContact> resolve(RigidBody& a, RigidBody& b,
     }
   }
   RigidBody next_a = a, next_b = b;
-  const double applied_normal = next_a.contact(result.point, result.normal, .08, .6, &next_b);
+  // A mostly horizontal push acts no higher than the lower centre of mass
+  // (#574): the crush load goes through the rails and bumpers, and an instant
+  // stop at the boxes' overlap above them threw a car up in a head-on.
+  Vec3 push_point = result.point;
+  if (std::abs(result.normal.y) < .5)
+    push_point.y = std::min(push_point.y, std::min(a.position.y, b.position.y));
+  const double applied_normal = next_a.contact(push_point, result.normal, .08, .6, &next_b);
   finite_result(std::isfinite(applied_normal));
   result.impulse = (next_a.velocity - a.velocity) * a.mass;
   result.normal_impulse = std::max(0.0, result.impulse.dot(result.normal));

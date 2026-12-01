@@ -40,6 +40,7 @@ struct BootOptions {
   float bench_crash_kph=50.f;   // each moving car's speed
   std::string bench_crash_car;  // the other car (pack:id), else --spawn-car's
   float bench_shot_every=10.f;  // --bench-shots interval (s)
+  std::string bench_crash_at;   // wall mode: the start x,z (#574)
   bool physics_batch=false;
   std::string physics_trace;  // --physics-trace FILE (#380)  // --physics-batch: frame-locked physics instead of the free-running thread (#380)
   // --bench-map: from the garage, start the GameLogic.MapBox track whose
