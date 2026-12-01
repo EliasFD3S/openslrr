@@ -135,7 +135,9 @@ and the far size cull (4 px by default). **Buffers** shows the lamp/fixture shad
 the sun cascade atlas and the AO buffer. **Options (saved)** holds the saved
 Enhanced graphics options as before.
 
-`--perf-log` prints one `[perf]` line per simulated second and writes the same fields to the CSV file. Add `--bench-shots DIR` to capture the window every 10 seconds. The run writes `save/game/options` on exit like a normal session.
+`--perf-log` prints one `[perf]` line per simulated second and writes the same fields to the CSV file. Add `--bench-shots DIR` to capture the window every 10 seconds (`--bench-shot-every S` for another interval; the shots are then numbered `t000`, `t001`...).
+
+Crash bench (#570): `--bench-crash head|offset|tbone|rear` puts a second car on the map once the drive starts and launches the cars into each other at `--crash-kph` (50): head-on 40 m apart (offset: 0.9 m aside), or the player into the other one parked across its path (tbone) or ahead facing the same way (rear), 30 m ahead. `--crash-car pack:id` picks the other car (else the `--spawn-car` model). Nobody drives; `[crash]` lines give both cars' speed, wheels on the ground and installed parts every 0.1 s. Use it on Flat Test (`--bench-map Flat`). The run writes `save/game/options` on exit like a normal session.
 The CSV's `interpolation_ms` field measures render-pose publication inside Physics, not downstream pose readers or scene-cache work. Do not add it to the inclusive Physics total.
 During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. On a map without ground props, such as the drag strip (`--bench-map Drag_Track`, about 12 s of straight road), the drive starts once the car has rested on all its wheels for 5 s.
 
