@@ -393,6 +393,14 @@ void particle_surface_move(uint16_t id, const std::array<float, 9> &rotation, co
   }
 }
 
+void particle_surface_reshape(uint16_t id, ParticleSurface surface) {
+  std::lock_guard lock(g_surfaces_mutex);
+  if (id >= g_surfaces.size() || !g_surfaces[id]) return;
+  surface.rotation = g_surfaces[id]->rotation;
+  surface.origin = g_surfaces[id]->origin;
+  g_surfaces[id] = std::move(surface);
+}
+
 void particle_surface_remove(uint16_t id) {
   std::lock_guard lock(g_surfaces_mutex);
   if (id < g_surfaces.size()) g_surfaces[id].reset();
