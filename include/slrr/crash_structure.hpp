@@ -56,8 +56,10 @@ struct CrashResult {
 // what it has left; the dent cannot pass a hard member's face, so the
 // members behind a hard one take its remaining energy without adding to the
 // depth; the cabin takes what is left. Members are updated (crushed).
+// `gap_force` (N, #583) resists the space between members (the body's
+// unlisted structure); 0 lets it crush for free.
 CrashResult crash_load_path(std::vector<CrashMember> &members, Vec3 point, Vec3 direction,
-                            double energy, double radius = .3);
+                            double energy, double radius = .3, double gap_force = 0);
 
 // Typical average crush forces and travels (OpenSLRR choices, a 1.2 t car;
 // the host scales by the car's mass).
@@ -66,5 +68,7 @@ inline constexpr double kPanelForce = 25e3, kPanelTravel = .25;
 inline constexpr double kRailForce = 300e3, kRailTravel = .55;
 inline constexpr double kSideForce = 180e3, kSideTravel = .25;
 inline constexpr double kCabinForce = 1.2e6;
+inline constexpr double kRoofForce = 70e3, kRoofTravel = .3;
+inline constexpr double kGapForce = 150e3;
 
 }  // namespace slrr::physics

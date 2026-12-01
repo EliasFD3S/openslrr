@@ -2985,8 +2985,11 @@ void rebuild_body_support(Object* chassis, Record& rec) {
   dynamics.body_support_count = 0;
   dynamics.scrape_count = 0;
   dynamics.scrape_lift = {};
-  std::array<Vec3, 8> lowest{}, hanging{};
-  std::array<double, 8> height, hanging_height;
+  std::array<Vec3, 8> lowest{}, hanging{}, highest{}, widest{};
+  std::array<double, 8> height, hanging_height, top, width;
+  top.fill(-std::numeric_limits<double>::infinity());
+  width.fill(-std::numeric_limits<double>::infinity());
+  dynamics.hull_count = 0;
   height.fill(std::numeric_limits<double>::infinity());
   hanging_height.fill(std::numeric_limits<double>::infinity());
   const auto to_chassis = part_matrix_inverse_rigid(world_matrix(chassis));
@@ -3045,6 +3048,17 @@ void rebuild_body_support(Object* chassis, Record& rec) {
           low[sector] = p.y;
           (scrapes ? hanging : lowest)[sector] = p;
         }
+        if (!scrapes) {
+          if (p.y > top[sector]) {
+            top[sector] = p.y;
+            highest[sector] = p;
+          }
+          const double out = std::abs(p.x - dynamics.body.center.x);
+          if (out > width[sector]) {
+            width[sector] = out;
+            widest[sector] = p;
+          }
+        }
       }
     }
   }
@@ -3052,6 +3066,10 @@ void rebuild_body_support(Object* chassis, Record& rec) {
     if (std::isfinite(height[i])) dynamics.body_supports[dynamics.body_support_count++] = lowest[i];
   for (size_t i = 0; i < hanging.size(); ++i)
     if (std::isfinite(hanging_height[i])) dynamics.scrape_points[dynamics.scrape_count++] = hanging[i];
+  for (size_t i = 0; i < highest.size(); ++i) {
+    if (std::isfinite(top[i])) dynamics.hull_points[dynamics.hull_count++] = highest[i];
+    if (std::isfinite(width[i])) dynamics.hull_points[dynamics.hull_count++] = widest[i];
+  }
   lift_scrape_points(chassis, rec);
   rec.body_support_dirty = false;
 }
@@ -6606,8 +6624,15 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
   // A wall or a car met head on presses the whole face; its load goes in
   // through the bumper and the rails, about at the centre of mass's height
   // (as crush_point), not at the top of the hood where the contact may lie.
-  if (std::abs(normal.normalized().y) < .5 && local_hit.y > body.center.y) local_hit.y = body.center.y;
+  // The ground (its normal up in the world: a roll, a landing) meets the
+  // body where it is, a roof pillar as much as a sill.
+  const bool ground_hit = hit.normal_impulse < 0 && hit.normal.normalized().y > .7;
+  if (!ground_hit && std::abs(normal.normalized().y) < .5 && local_hit.y > body.center.y)
+    local_hit.y = body.center.y;
   rec.state.tear = std::max(0.f, rec.state.tear - float((hit.speed - 2) * .014 * internal));
+  // Landing on its floor below 8 m/s (a jump, a kerb) is routine for the
+  // underside, as for the wheel mounts: no crush.
+  if (ground_hit && normal.normalized().y > .5 && hit.speed < 8) return;
   const auto inverse = part_matrix_inverse_rigid(world_matrix(chassis));
 
   // The car's crash structure (#576), in the chassis frame: its panels, the
@@ -6733,7 +6758,13 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       physics::kSideForce, physics::kSideTravel, "left side", -1);
   add(CrashMember::Kind::Rail, {hi.x - sill, lo.y, front + .3}, {hi.x, waist, rear - .3},
       physics::kSideForce, physics::kSideTravel, "right side", -1);
-  add(CrashMember::Kind::Cabin, {lo.x + sill, lo.y, front + .15}, {hi.x - sill, hi.y, rear - .15},
+  // The roof over the cabin, above the waist, gives far sooner than the
+  // floor pan (#583): about three times the car's weight, as a roof crush
+  // test asks, through 30 cm at most; the seats stop it. The cabin below
+  // the waist takes the rest.
+  add(CrashMember::Kind::Rail, {lo.x, waist, front + .15}, {hi.x, hi.y, rear - .15},
+      physics::kRoofForce, physics::kRoofTravel, "roof", -1);
+  add(CrashMember::Kind::Cabin, {lo.x + sill, lo.y, front + .15}, {hi.x - sill, waist, rear - .15},
       physics::kCabinForce, 0, "cabin", -1);
   // Hard parts: they do not crush and stop the dent at their face.
   if (engine_box) add(CrashMember::Kind::Hard, engine_lo, engine_hi, 900e3, .35, "engine", -2);
@@ -6774,8 +6805,17 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
   // rails, both fenders, both wheels); any other push a band 0.3 m round its
   // line.
   const bool lengthwise = std::abs(normal.normalized().z) > .8;
+  // The ground pressing the car's top down (a roll, a landing on the roof)
+  // goes through the roof and its pillars into the cabin; the rails and the
+  // crush zones carry pushes along the car and from its sides, not this
+  // (#583). They sit out this path, their crush kept.
+  if (ground_hit && normal.normalized().y < -.3)
+    for (auto& member : members)
+      if ((member.kind == CrashMember::Kind::Rail && member.name != "roof") || member.kind == CrashMember::Kind::Cabin)
+        member.force = 0;
   const double path_radius = lengthwise ? (body.maximum.x - body.minimum.x) * .5 : .3;
-  const auto path = physics::crash_load_path(members, local_hit, normal, energy, path_radius);
+  const auto path = physics::crash_load_path(members, local_hit, normal, energy, path_radius,
+                                             physics::kGapForce * scale);
   for (const auto& member : members) rec.crash_crushed[member.name] = member.crushed;
   std::array<double, 4> at_wheel{};
   double at_engine = 0;
@@ -8152,6 +8192,12 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
                                         batch.wake);
       const auto& ground = car.dynamics.ground_impact;
       sim_impact(batch, index, wall.speed >= ground.speed ? wall : ground);
+      if (ground.speed > .5 && std::getenv("SLRR_GROUND_LOG")) {
+        const auto& b = car.dynamics.body;
+        const auto at = b.orientation.inverse_rotate(ground.point - b.position) + b.center;
+        std::fprintf(stderr, "[ground] %.2f m/s at (%.2f %.2f %.2f) up %.2f\n", ground.speed, at.x, at.y, at.z,
+                     b.orientation.rotate({0, 1, 0}).y);
+      }
       if (car.controlled && steps) {
         const auto& body = car.dynamics.body;
         const auto local_acceleration = body.orientation.inverse_rotate(

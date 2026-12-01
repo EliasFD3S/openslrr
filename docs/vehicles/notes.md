@@ -4993,3 +4993,41 @@ At 85 km/h every car loses its headlights and radiator; at 60 km/h the
 radiator is crushed (61 to 120 mm) and stays on. The T-bone is unchanged
 (car to car: the pair impulse).
 
+## Rollovers crush the roof and corners (#583)
+
+Elias rolled a car over several times and its body did not deform. The
+crash bench's new `roll` mode (`--bench-crash roll --crash-kph N`: thrown
+sideways at N km/h, up at 4 + N/36 m/s, spinning about its length at
+5 + N/18 rad/s; `SLRR_GROUND_LOG` prints each ground hit) showed why:
+
+- On its side or roof the body met the ground only at its bounding box's
+  eight corners, the upper four in the air above the ends of the hood and
+  the trunk: the car rolled like a box and its roof never touched.
+- The roof was part of the cabin member (1.2 MN), and every horizontal push
+  was lowered to the centre of mass (meant for walls), so a pillar's hit
+  went to the door.
+
+Fixes:
+
+- `VehicleDynamics::hull_points`: the highest and the widest render point
+  of each side's four lengthwise sectors (`rebuild_body_support`, dented as
+  the body is) replace the box corners once the car is past 60 degrees, so
+  it rolls on its roof, pillars and sides.
+- A `roof` member above the waist (70 kN, mass-scaled, 30 cm; about three
+  times the car's weight, as a roof crush test asks), the cabin below it.
+- Ground hits (`normal_impulse` < 0, normal up in the world) are taken where
+  they touch. One pressing the top down loads the roof (and the panels),
+  not the rails, crush zones or cabin; one on the floor below 8 m/s (a jump,
+  a kerb) does not crush.
+- The space between members resists at 150 kN (mass-scaled,
+  `kGapForce`) instead of crushing for free: once the members a path
+  skips were gone, a 35 kJ hit dented a meter.
+- A member's entry along the push is its slab entry over the axes the push
+  mostly runs along, not its nearest corner's projection, which made a
+  seat off to the side stop a roof hit at once.
+
+Crash bench (Duhen): roll at 90 km/h, ground hits of 7 to 13 m/s crush the
+rear corners 29 to 44 cm and a roof hit 23 cm until the seat stops it; the
+car lands back on its wheels. Wall 60/85/120 km/h 27/66/85 cm and head on
+at 120 km/h 92 cm, close to #582's.
+

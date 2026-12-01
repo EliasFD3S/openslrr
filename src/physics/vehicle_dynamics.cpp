@@ -2638,8 +2638,13 @@ void VehicleDynamics::step(const Terrain &terrain) {
     // An AABB corner is not necessarily material on the underside of a car.
     // Prefer installed-mesh low points; keep the old box fallback for callers
     // without them, and for the roof/side after a rollover.
-    if (!body_support_count || body.orientation.rotate({0, 1, 0}).y < .5)
-      for (Vec3 point : body.corners()) solve(point, .12, true);
+    if (!body_support_count || body.orientation.rotate({0, 1, 0}).y < .5) {
+      if (hull_count)
+        for (size_t i = 0; i < std::min(hull_count, hull_points.size()); ++i)
+          solve(body_point(body, hull_points[i]), .12, true);
+      else
+        for (Vec3 point : body.corners()) solve(point, .12, true);
+    }
     for (size_t i = 0; i < std::min(body_support_count, body_supports.size()); ++i)
       solve(body_point(body, body_supports[i]), 0, true, false, .03);
     for (size_t i = 0; i < wheels.size(); ++i) {
