@@ -47,6 +47,9 @@ void part_set_free_rolling(Object *car, bool rolling);
 // releases it, without placing it again (#570). False before its physics
 // is ready.
 bool part_launch(Object *car, const float *velocity);
+// Cracks (amount to 1) or shatters (2) every window and light of `car` round
+// its centre: the crash bench's glass check (#577, SLRR_GLASS_TEST).
+void part_debug_crack_glass(Object *car, float amount);
 // The point setMatrix consumed to produce the current pose: the midpoint of
 // the static tyre contacts. getPos of a car returns this, so a saved pose
 // placed again does not climb by the ride height.

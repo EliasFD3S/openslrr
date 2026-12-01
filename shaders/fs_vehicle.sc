@@ -28,6 +28,57 @@ uniform vec4 u_sunDiff; // rgb, set
 uniform vec4 u_sunAmb;
 uniform vec4 u_sunSpec;
 uniform vec4 u_localLight; // world position, radius
+uniform vec4 u_glassCrack; // impact (world), amount: 0 intact, to 1 cracked, 2 shattered
+uniform vec4 u_glassAxis;  // the part's x axis (world), pattern seed
+
+float crackHash(float x) { return fract(sin(x * 127.1 + 11.7) * 43758.5453); }
+
+// Spider-web cracks round a glass impact (#577), in the glass plane: radial
+// cracks of random angle and length, broken rings between them, and a milky
+// crazed spot at the hit. x: crack line, y: crazing.
+vec2 glassCrack(vec3 worldPos, vec3 worldNormal)
+{
+    float amount = min(u_glassCrack.w, 1.0);
+    if (amount <= 0.0) return vec2(0.0, 0.0);
+    vec3 d = worldPos - u_glassCrack.xyz;
+    vec3 t = u_glassAxis.xyz - worldNormal * dot(u_glassAxis.xyz, worldNormal);
+    if (dot(t, t) < 1e-6) t = cross(worldNormal, vec3(0.0, 1.0, 0.0));
+    t = normalize(t);
+    vec3 b = cross(worldNormal, t);
+    vec2 p = vec2(dot(d, t), dot(d, b));
+    float r = length(p);
+    float reach = 0.15 + 0.85 * amount;
+    if (r > reach) return vec2(0.0, 0.0);
+    float seed = u_glassAxis.w;
+    float pixel = max(fwidth(r), 0.0004);
+    float turn = atan2(p.y, p.x) / 6.2831853 + 0.5;
+    const float sectors = 13.0;
+    float cell = floor(turn * sectors);
+    float crackLine = 0.0;
+    for (int k = -1; k <= 1; ++k) {
+        float c = cell + float(k);
+        float wrapped = mod(c + sectors, sectors);
+        float angle = (c + 0.15 + 0.7 * crackHash(wrapped + seed)) / sectors;
+        angle += 0.006 * sin(r * 41.0 + wrapped * 3.0) + 0.004 * sin(r * 113.0 + wrapped);
+        float reachK = reach * (0.3 + 0.7 * crackHash(wrapped * 3.1 + seed * 1.7));
+        float across = abs(fract(turn - angle + 0.5) - 0.5) * 6.2831853 * r;
+        float width = pixel * 0.9 + 0.0012 * (1.0 - r / reachK);
+        crackLine = max(crackLine, (1.0 - smoothstep(width * 0.5, width, across)) * step(r, reachK));
+    }
+    // Rings, broken between the radial cracks, closer near the hit.
+    float wobble = r * (1.0 + 0.12 * sin(turn * 6.2831853 * 3.0 + seed));
+    float spacing = 0.035 + 0.04 * wobble;
+    float ring = wobble / spacing;
+    float ringIndex = floor(ring);
+    float gap = min(fract(ring), 1.0 - fract(ring)) * spacing;
+    float sector = mod(cell + sectors, sectors);
+    float kept = step(0.5, crackHash(ringIndex * 7.3 + sector * 1.7 + seed)) *
+                 step(ringIndex, 1.0 + amount * 6.0);
+    crackLine = max(crackLine, kept * (1.0 - smoothstep(pixel * 0.6, pixel * 1.4, gap)) * step(r, reach * 0.75));
+    crackLine *= 1.0 - 0.6 * smoothstep(reach * 0.6, reach, r);
+    float craze = (1.0 - smoothstep(0.0, 0.025 + 0.07 * amount, r)) * amount;
+    return vec2(crackLine, craze);
+}
 uniform vec4 u_sunDir; // toward directional light; w>0 present, w=-1 positional interior
 vec2 channelUv(float channel, vec2 uv0, vec2 uv1, vec2 uv2)
 {
@@ -138,9 +189,17 @@ void main()
         vec3 mixed = mix(u_vehicleDiffuse.rgb, base.rgb, base.a);
         float alpha = base.a*u_vehicleDiffuse.a;
         if (u_lightmap.w > 0.5 && alpha < 4.0/255.0) discard;
+        // A shattered lens is gone; the housing behind it stays.
+        if (u_glassCrack.w > 1.5) discard;
         vec3 pane = mixed*illum*bake;
         pane += (u_vehicleSpec.rgb*spec*sunVisibility+localSpecular);
         if (u_vehicleLayers.w > 4.5) pane += environment*weight;
+        if (u_glassCrack.w > 0.0) {
+            vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
+            vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunVisibility + 0.2;
+            pane = mix(pane, shard, max(crack.x, crack.y * 0.6));
+            alpha = max(alpha, max(crack.x * 0.9, crack.y * 0.6));
+        }
         gl_FragColor = vec4(pane, alpha);
         return;
     }
@@ -158,6 +217,17 @@ void main()
         // Cabin glass keeps its strength, plus a graze, so it is not a hole.
         float envK = u_vehicleChannels.w > 1.5 ? 0.4 : (1.0+fres*0.5);
         vec3 shine = (environment*weight*envK + (u_vehicleSpec.rgb*spec*sunVisibility+localSpecular))*faceWeight;
+        // Shattered glass is gone; cracked glass shows its cracks (#577).
+        if (u_glassCrack.w > 1.5) discard;
+        if (u_glassCrack.w > 0.0) {
+            vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
+            float white = max(crack.x, crack.y * 0.6);
+            vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunVisibility + 0.2;
+            vec3 color = lit*alpha + shine;
+            float cover = max(alpha, white * 0.9);
+            gl_FragColor = vec4(mix(color, shard * cover, white), cover);
+            return;
+        }
         gl_FragColor = vec4(lit*alpha + shine, alpha);
         return;
     } else if (u_vehicleLayers.w > 1.5) {
@@ -181,6 +251,14 @@ void main()
         // Half the authored strength, added on the metal color. The full
         // weight paints an exhaust pipe with the room and it reads white.
         color += environment*weight*0.5;
+    }
+    // A light's opaque lens (#577): cracked, or dark and broken once it
+    // has shattered.
+    if (u_glassCrack.w > 0.0) {
+        vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
+        if (u_glassCrack.w > 1.5) color *= 0.22;
+        vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunVisibility + 0.2;
+        color = mix(color, shard, max(crack.x * 0.75, crack.y * 0.5));
     }
     gl_FragColor = vec4(color, base.a*u_vehicleDiffuse.a);
 }

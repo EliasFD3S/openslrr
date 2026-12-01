@@ -298,7 +298,7 @@ struct Record {
   std::array<ParticleSystem, 4> tyre_debris{};
   std::array<uint16_t, 4> tyre_debris_cloud{0xffff, 0xffff, 0xffff, 0xffff};
   // Sparks from a rim on the road or a hit, and water spray (#454).
-  ParticleSystem sparks{}, splash{};
+  ParticleSystem sparks{}, splash{}, glass{};
   // Exhaust backfires (#528): how prone the engine is (1 stock, up to 5
   // tuned; configure_drive), the exhaust's heat (0..1), the time since the
   // throttle was last open, whether this lift was judged, pops still to fire
@@ -361,6 +361,11 @@ struct Record {
   // How far each crash member has crushed (#576), by name: a dented member
   // has less left to give.
   std::map<std::string, double> crash_crushed;
+  // A window's or a light's glass (#577): where it was first struck, in the
+  // part's frame, how cracked it is (0 to 1) and whether it has shattered.
+  physics::Vec3 glass_impact;
+  float glass_crack = 0, glass_seed = 0;
+  bool glass_shattered = false;
   // Chassis only (#461): each corner's tyre part (looked up again when its
   // rim or tyre changes) and how much of the corner's wear work
   // (WheelState::wear_work) has been charged to a tyre.
@@ -6042,6 +6047,102 @@ bool scripted_parts_contain(Object* owner, Object* child) {
   return false;
 }
 
+// Hands a part's glass state (#577) to its render nodes: the impact in each
+// mesh's uploaded vertex space (scaled, Z flipped) and the amount the shader
+// draws (0 intact, to 1 cracked, 2 shattered).
+void show_glass(Record& rec) {
+  using physics::Vec3;
+  const float amount = rec.glass_shattered ? 2.f : rec.glass_crack;
+  for (auto* render : rec.renders) {
+    auto* node = gameref_get(render);
+    if (!node || node->light_flags) continue;
+    if (!(amount > 0)) {
+      node->glass_crack = {};
+      continue;
+    }
+    const auto m = node_local(render);
+    const Vec3 x{m[0], m[1], m[2]}, y{m[4], m[5], m[6]}, z{m[8], m[9], m[10]};
+    const Vec3 d = rec.glass_impact - Vec3{m[12], m[13], m[14]};
+    node->glass_crack = {float(d.dot(x)), float(d.dot(y)), float(-d.dot(z)), amount};
+    node->glass_seed = rec.glass_seed;
+    // No glass group: the lens is the opaque texture itself.
+    bool has_glass = false;
+    if (const auto mesh = scene_instances_geometry(static_cast<uint32_t>(node->type_id)))
+      for (const auto& group : mesh->groups)
+        has_glass |= (group.material_flags & 0x40000000u) && group.material_type == 0x33u;
+    node->glass_opaque = !has_glass;
+  }
+}
+
+// Broken glass thrown from a shattering window or light (#577): shards
+// from over its shell, out along the hit and down, a light's in its lens
+// colour. A crack only sheds a few from the hit.
+void throw_glass(Record& car, Object* object, Record& part, const physics::VehicleDynamics::Impact& hit,
+                 bool shatter, const std::string& file) {
+  using physics::Vec3;
+  if (!index) return;
+  const uint16_t cloud = surface_glass_cloud(*index);
+  if (cloud == 0xffff) return;
+  if (!car.glass.ready()) car.glass.init(cloud);
+  // The shell's vertices in the world, to spread the shards over the pane.
+  std::vector<Vec3> points;
+  const auto world = world_matrix(object);
+  for (auto* render : part.renders) {
+    const auto* node = gameref_get(render);
+    if (!node || node->light_flags || node->empty) continue;
+    const auto mesh = node->deformed_geometry && node->deformed_type == node->type_id
+                          ? node->deformed_geometry
+                          : scene_instances_geometry(static_cast<uint32_t>(node->type_id));
+    if (!mesh) continue;
+    const auto m = part_matrix_multiply(world, node_local(render));
+    for (size_t i = 0; i + 2 < mesh->positions.size(); i += 3) {
+      const double px = mesh->positions[i] * mesh->position_scale, py = mesh->positions[i + 1] * mesh->position_scale,
+                   pz = mesh->positions[i + 2] * mesh->position_scale;
+      points.push_back({m[0] * px + m[4] * py + m[8] * pz + m[12], m[1] * px + m[5] * py + m[9] * pz + m[13],
+                        m[2] * px + m[6] * py + m[10] * pz + m[14]});
+    }
+  }
+  if (points.empty()) points.push_back(hit.point);
+  Vec3 lo = points.front(), hi = lo;
+  for (const auto& p : points) {
+    lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+    hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+  }
+  const Vec3 size = hi - lo;
+  const double area = std::max({size.x * size.y, size.y * size.z, size.x * size.z});
+  const int count = shatter ? int(std::clamp(area * 220, 25.0, 160.0)) : int(std::clamp(hit.speed, 3.0, 8.0));
+  // Tail lights shed red, indicators amber, the rest clear.
+  std::array<float, 3> tint{1, 1, 1};
+  float tint_weight = 0;
+  if (file.find("taillight") != std::string::npos) {
+    tint = {.85f, .08f, .06f};
+    tint_weight = .75f;
+  } else if (file.find("indicator") != std::string::npos || file.find("blinker") != std::string::npos) {
+    tint = {1.f, .55f, .08f};
+    tint_weight = .7f;
+  }
+  static std::mt19937 rng(0x6a5u);
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  const auto& body = car.dynamics.body;
+  const double ground = lo.y - std::max(.3, body.position.y - body.minimum.y);
+  for (int n = 0; n < count; ++n) {
+    const Vec3 at = shatter ? points[size_t(unit(rng) * double(points.size())) % points.size()]
+                            : hit.point + Vec3{unit(rng) - .5, unit(rng) - .5, unit(rng) - .5} * .1;
+    const Vec3 scatter{unit(rng) * 2 - 1, unit(rng) * 1.5 - .3, unit(rng) * 2 - 1};
+    const Vec3 v = body.velocity * (.75 + .2 * unit(rng)) + hit.normal * (.5 + unit(rng) * (1 + hit.speed * .12)) +
+                   scatter * (.6 + hit.speed * .08);
+    ParticleSpawn spawn;
+    spawn.position = {float(at.x), float(at.y), float(at.z)};
+    spawn.velocity = {float(v.x), float(v.y), float(v.z)};
+    spawn.ground = {float(at.x), float(ground), float(at.z)};
+    spawn.ground_normal = {0, 1, 0};
+    spawn.buoyancy = 0;
+    spawn.tint = tint;
+    spawn.tint_weight = tint_weight;
+    car.glass.emit(spawn);
+  }
+}
+
 void repair_part(Object* part, Record& rec) {
   // SLRR_rev 77b0fb6 repairDamage: clear deformation and slot/wheel damage.
   // Stock Part.repair already visits the installed tree, so keep this reset local.
@@ -6070,6 +6171,9 @@ void repair_part(Object* part, Record& rec) {
   rec.wheel_bend_hit = {};
   rec.wheel_bend = {};
   rec.crash_crushed.clear();
+  rec.glass_crack = 0;
+  rec.glass_shattered = false;
+  show_glass(rec);
   for (auto &cfg : rec.dynamics.wheels) {
     cfg.bend_offset = {};
     cfg.bend_toe = cfg.bend_camber = 0;
@@ -6523,13 +6627,38 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     const Vec3 offset = local_hit - Vec3{m[12], m[13], m[14]};
     const auto contact = panel_contact(*part, {offset.dot(x), offset.dot(y), offset.dot(z)});
     if (p.rigid) {
-      // Lights and windows break with the hit's force near them.
+      // Lights and windows break with the hit's force near them (#577): the
+      // glass cracks round the first hit and shatters once its condition is
+      // gone, shedding shards; the part stays on (a light's housing, a
+      // window's frame) and a broken lamp goes dark (part_lamp_power).
       const double speed = hit.speed * std::clamp(1 - contact.distance / .65, 0., 1.);
-      if (speed < 2) continue;
-      const double force = part->config->mass * speed * internal / physics::VehicleDynamics::timestep;
-      part->state.tear = std::min(part->state.tear, float(std::max(0., 1 - force / 1800)));
+      if (speed < 2 || part->glass_shattered) continue;
+      std::string file = std::filesystem::path(part->config->source).stem().string();
+      std::transform(file.begin(), file.end(), file.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      // Each hit takes condition by its speed past 2 m/s near the glass: a
+      // lens is gone past about 6 m/s, a window past 8; hits add up. A
+      // windscreen is laminated: it crazes but never falls out.
+      const bool windscreen = file.find("windshield") != std::string::npos;
+      const bool lens = file.find("light") != std::string::npos;
+      const double take = (speed - 2) / (lens ? 4.0 : 6.0) * internal;
+      const float before = part->state.tear;
+      part->state.tear = float(std::clamp(before - take, windscreen ? .02 : 0.0, 1.0));
       p.object->fields["tear"] = Value::make_float(part->state.tear);
-      if (part->state.tear <= 0) released.push_back(p.object);
+      const float crack = std::clamp((1.f - part->state.tear) * 1.2f, 0.f, 1.f);
+      if (part->state.tear >= before || crack < .08f) continue;
+      if (!(part->glass_crack > 0)) {
+        part->glass_impact = contact.point;
+        part->glass_seed = float(std::fmod(std::abs(contact.point.x * 131.7 + contact.point.y * 71.3 +
+                                                    contact.point.z * 17.9), 97.0));
+      }
+      part->glass_crack = std::max(part->glass_crack, crack);
+      part->glass_shattered = part->state.tear <= 0;
+      show_glass(*part);
+      throw_glass(rec, p.object, *part, hit, part->glass_shattered, file);
+      if (std::getenv("SLRR_CRASH_LOG"))
+        std::fprintf(stderr, "[glass] %s %s (condition %.2f, crack %.2f)\n", file.c_str(),
+                     part->glass_shattered ? "shattered" : "cracked", part->state.tear, part->glass_crack);
       continue;
     }
     double crush = 0, panel_energy = 0;
@@ -12300,6 +12429,27 @@ void part_visit_gc_roots(const GcRootVisitor& visit) {
     visit(static_cast<Object*>(entry.first));
     for (void* type : entry.second.types) visit(static_cast<Object*>(type));
     for (const auto& agent : entry.second.agents) visit(agent.render);
+  }
+}
+// Crash bench check (#577, SLRR_GLASS_TEST): every window and light of `car`
+// cracked by `amount` (2: shattered) round its shell's centre.
+void part_debug_crack_glass(Object *car, float amount) {
+  for (const auto &installed : part_installed_tree(car)) {
+    auto *part = record(installed.object);
+    if (!part || !part->config) continue;
+    std::string file = std::filesystem::path(part->config->source).stem().string();
+    std::transform(file.begin(), file.end(), file.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (file.find("light") == std::string::npos && file.find("window") == std::string::npos &&
+        file.find("windshield") == std::string::npos)
+      continue;
+    const auto shell = panel_contact(*part, {});
+    if (!(shell.maximum.x >= shell.minimum.x)) continue;
+    part->glass_impact = (shell.minimum + shell.maximum) * .5;
+    part->glass_seed = float(file.size() * 7 % 97);
+    part->glass_crack = std::min(amount, 1.f);
+    part->glass_shattered = amount > 1.5f;
+    show_glass(*part);
   }
 }
 } // namespace slrr

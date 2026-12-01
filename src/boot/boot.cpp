@@ -703,6 +703,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           // Half a second after the other car is parked (it settles on its
           // springs), both are launched.
           if (crash_ready && bench_frames == kBenchRate / 2) {
+            if (const char* glass = std::getenv("SLRR_GLASS_TEST"))
+              part_debug_crack_glass(bench_car, static_cast<float>(std::atof(glass)));
             part_launch(bench_car, crash_launch.data());
             if (crash_other) part_launch(crash_other, crash_launch.data() + 3);
           }

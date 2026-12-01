@@ -2,8 +2,8 @@
 
 Usage: python scripts/build_debris_atlases.py <output folder>
 
-Writes grass_debris.png, gravel_debris.png, sand_debris.png and
-snow_debris.png: 1024 x 1024 RGBA, a 4 x 4 grid of 256 px tiles, each tile
+Writes grass_debris.png, gravel_debris.png, sand_debris.png,
+snow_debris.png and glass_shards.png: 1024 x 1024 RGBA, a 4 x 4 grid of 256 px tiles, each tile
 one sprite centred in it (drawn at twice the size, then filtered down).
 particles.rpk names them (scripts/build_patch_rpks.py) and the debris cfgs
 pick them with `atlas <alias> 4 4` (fs_particle.sc mode 8 draws one tile
@@ -12,7 +12,10 @@ per particle, turned with it).
   blades and roots, soil crumbs;
 - gravel: single stones of several rocks, and small groups;
 - sand: wet clumps, clumps with loose grains, sprays of grains;
-- snow: chunks, crumbly lumps and powder.
+- snow: chunks, crumbly lumps and powder;
+- glass (#577): broken glass, white so a cfg or a spawn can tint it
+  (clear for windows, red or amber for lights): angular shards with bright
+  edges, cubes of tempered glass and small groups of them.
 """
 import math
 import os
@@ -337,6 +340,61 @@ def snow_atlas(rng):
     return tiles
 
 
+# --- glass ------------------------------------------------------------------
+def shard_polygon(rng, cx, cy, radius, corners, stretch):
+    angle = rng.uniform(0, math.pi)
+    turns = np.sort(rng.uniform(0, 2 * math.pi, corners))
+    points = []
+    for t in turns:
+        r = radius * rng.uniform(.55, 1.0)
+        x, y = math.cos(t) * r * stretch, math.sin(t) * r
+        points.append((cx + x * math.cos(angle) - y * math.sin(angle),
+                       cy + x * math.sin(angle) + y * math.cos(angle)))
+    return points
+
+
+def glass_piece(layer, edge, points, rng):
+    """One piece: a faint pane with a sheen across it and bright edges."""
+    mask = Image.new("L", (BIG, BIG), 0)
+    ImageDraw.Draw(mask).polygon(points, fill=255)
+    outline = Image.new("L", (BIG, BIG), 0)
+    ImageDraw.Draw(outline).line(points + [points[0]], fill=255, width=int(rng.integers(3, 6)))
+    area = np.asarray(mask, float) / 255
+    rim = np.asarray(outline, float) / 255 * area
+    xs = np.linspace(0, 1, BIG)
+    sheen_angle = rng.uniform(0, math.pi)
+    gx, gy = np.meshgrid(xs, xs)
+    band = np.cos((gx * math.cos(sheen_angle) + gy * math.sin(sheen_angle)) * rng.uniform(8, 16)
+                  + rng.uniform(0, 6)) * .5 + .5
+    layer[:] = np.maximum(layer, area * (.28 + .3 * band ** 3))
+    edge[:] = np.maximum(edge, rim)
+
+
+def glass_tile(rng, pieces, radius, corners=(3, 5), stretch=(1.0, 2.2), spread=0.0):
+    layer = np.zeros((BIG, BIG))
+    edge = np.zeros((BIG, BIG))
+    for _ in range(pieces):
+        cx = BIG / 2 + rng.uniform(-spread, spread)
+        cy = BIG / 2 + rng.uniform(-spread, spread)
+        glass_piece(layer, edge, shard_polygon(rng, cx, cy, radius * rng.uniform(.6, 1.0),
+                                               int(rng.integers(corners[0], corners[1] + 1)),
+                                               rng.uniform(*stretch)), rng)
+    tone = np.clip(.82 + .18 * edge, 0, 1)
+    rgb = np.dstack([tone * .93, tone * .97, tone])
+    return rgb, np.clip(np.maximum(layer, edge * .95), 0, 1)
+
+
+def glass_atlas(rng):
+    tiles = []
+    for k in range(6):  # long sharp shards, as from laminated glass or a lens
+        tiles.append(glass_tile(rng, 1, BIG * rng.uniform(.3, .42), (3, 4), (1.6, 2.6)))
+    for k in range(5):  # chunky pieces
+        tiles.append(glass_tile(rng, 1, BIG * rng.uniform(.26, .36), (4, 6), (1.0, 1.4)))
+    for k in range(5):  # tempered glass: a few small cubes
+        tiles.append(glass_tile(rng, int(rng.integers(3, 7)), BIG * .1, (4, 4), (1.0, 1.3), BIG * .2))
+    return tiles
+
+
 def atlas(tiles, path):
     sheet = Image.new("RGBA", (TILE * 4, TILE * 4), (0, 0, 0, 0))
     for k, (rgb, alpha) in enumerate(tiles[:16]):
@@ -351,6 +409,7 @@ def main(folder):
     atlas(gravel_atlas(np.random.default_rng(569)), os.path.join(folder, "gravel_debris.png"))
     atlas(sand_atlas(np.random.default_rng(570)), os.path.join(folder, "sand_debris.png"))
     atlas(snow_atlas(np.random.default_rng(571)), os.path.join(folder, "snow_debris.png"))
+    atlas(glass_atlas(np.random.default_rng(577)), os.path.join(folder, "glass_shards.png"))
 
 
 if __name__ == "__main__":

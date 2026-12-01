@@ -31,6 +31,10 @@ struct SceneInstance {
   bool vehicle_material = false;
   bool ground_prop = false;  // a map placement (debug toggle, #243)
   uint32_t light_flags = 0;
+  // Cracked or shattered glass (#577, GameRefState::glass_crack).
+  std::array<float, 4> glass_crack{};
+  float glass_seed = 0;
+  bool glass_opaque = false;
   // Render-object id. Carries `flags` (dynamic shadow caster) and `shd_*`.
   int32_t type_id = 0;
   // Upload-space bone palette (scaled, Z flipped). Empty keeps the CPU pose.

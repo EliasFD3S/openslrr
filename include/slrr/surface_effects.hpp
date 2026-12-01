@@ -20,6 +20,8 @@ uint16_t surface_water_cloud(const RpkIndex &rpk);
 // The patch's exhaust backfire cloud (#528, particles.rpk 0x33): embers, and
 // the jets' flame atlas as its texture. 0xffff with the stock particles.rpk.
 uint16_t surface_backfire_cloud(const RpkIndex &rpk);
+// The patch's broken glass cloud (#577, particles.rpk 0x3C).
+uint16_t surface_glass_cloud(const RpkIndex &rpk);
 
 // The skid_mark_styles() index of a mark; 0 means particles:0xA (the
 // asphalt mark). The untextured default (index 0) when it cannot be read.
