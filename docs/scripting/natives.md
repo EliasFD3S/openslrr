@@ -635,3 +635,20 @@ The patched `system/Scripts/lang/Math.java` declares, besides the stock
 
 `tests/test_script_safety.cpp` calls the natives and runs a script compiled
 against the shipped `Math.class` that reads `Math.PI` and calls the helpers.
+
+### Missing career packs (#534)
+
+`java.io.CareerPacks` (OpenSLRR class, `patch/system/Scripts/io`) lists the
+packs a career refers to that the game root does not have, for example a car
+whose mod was removed:
+
+- `missingCount()I`: how many there are.
+- `missing(I)Ljava.lang.String;`: the game-relative pack path, with backslash
+  separators (`cars\mods\Ghost.rpk`). Out of range it returns null.
+
+Both are host natives (`src/natives/natives_io.cpp:save_missing_packs`).
+They exist only in OpenSLRR; a script that calls them does not run in the
+original game. The list and its lifetime are described in
+[saves/json-schema.md](../saves/json-schema.md#packs-missing-from-the-game-root).
+`tests/test_career_packs.cpp` calls the natives directly, then through the
+shipped `CareerPacks.class`.

@@ -13,6 +13,7 @@
 #include "slrr/osd_registry.hpp"
 #include "slrr/render_backend.hpp"
 #include "slrr/script_cfg.hpp"
+#include "slrr/script_contract.hpp"
 #include "slrr/slrr_font.hpp"
 #include "slrr/video_fmv.hpp"
 
@@ -43,7 +44,7 @@ void spawn_ground_shell(Jvm& jvm, const RpkIndex& rpk, Object* ground) {
   GameRefState* st = gameref_get(ground);
   if (!st || st->type_id == 0) return;
   // 00463220 builds the ground with Config.ground_friction (1 when <= 0).
-  const Value friction = jvm.get_static("java.util.Config", "ground_friction");
+  const Value friction = script_contract::read_static(jvm, "java.util.Config", "ground_friction");
   scene_instances_set_ground_friction(friction.tag == ValueTag::Float ? friction.v.f : 1.f);
   const auto primary = static_cast<uint32_t>(st->type_id);
   std::vector<uint32_t> pending{primary};
@@ -147,13 +148,9 @@ bool catalog_category_local(uint32_t local) {
 }
 
 int player_car_pack(Jvm& jvm) {
-  Value pl = jvm.get_static("java.game.GameLogic", "player");
-  if (pl.tag != ValueTag::Obj || !pl.v.o) return 0;
-  auto cit = pl.v.o->fields.find("car");
-  if (cit == pl.v.o->fields.end() || cit->second.tag != ValueTag::Obj ||
-      !cit->second.v.o)
-    return 0;
-  Object* car = cit->second.v.o;
+  Object* player = script_contract::read_static_object(jvm, "java.game.GameLogic", "player");
+  Object* car = script_contract::read_field_object(jvm, player, "car");
+  if (!car) return 0;
   Object* part = car;
   auto chassis = car->fields.find("chassis");
   if (chassis != car->fields.end() && chassis->second.tag == ValueTag::Obj &&

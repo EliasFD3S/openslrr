@@ -1,5 +1,6 @@
 #include "slrr/race_runtime.hpp"
 #include "slrr/natives_boot.hpp"
+#include "slrr/script_contract.hpp"
 #include "slrr/script_threads.hpp"
 #include "slrr/script_events.hpp"
 #include "slrr/scene_instances.hpp"
@@ -645,10 +646,13 @@ void register_boot_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
   jvm.set_static("java.render.Text", "ALIGN_RIGHT", Value::make_int(0));
   // Default until window size is known (boot calls frontend_set_fonts after open).
   frontend_set_fonts(jvm, 800, 600);
-  jvm.set_static("java.game.GameLogic", "day", Value::make_int(1));
-  jvm.set_static("java.game.GameLogic", "time",
-                 Value::make_float(12.f * 3600.f));
-  jvm.set_static("java.game.GameLogic", "CLUBMEMBERS", Value::make_int(20));
+  // Career contract (#534): GameLogic is not loaded yet, so these seeds are
+  // not checked here; mainloop reads day/time through script_contract.
+  script_contract::write_static(jvm, "java.game.GameLogic", "day", Value::make_int(1));
+  script_contract::write_static(jvm, "java.game.GameLogic", "time",
+                                Value::make_float(12.f * 3600.f));
+  script_contract::write_static(jvm, "java.game.GameLogic", "CLUBMEMBERS",
+                                Value::make_int(20));
   jvm.set_static("java.game.Config", "majomParade", Value::make_int(0));
   // Garage.CMD_* come from TUFA static-field init trees on class load.
   jvm.set_static("java.util.resource.GameRef", "EVENT_TIME",

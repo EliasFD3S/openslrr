@@ -16,6 +16,8 @@
 #include "slrr/scene_instances.hpp"
 #include "slrr/script_threads.hpp"
 #include "slrr/script_compiler.hpp"
+#include "slrr/script_contract.hpp"
+#include "slrr/save_packs.hpp"
 #include "slrr/resource_loading.hpp"
 
 #include <algorithm>
@@ -33,6 +35,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #define WIN32_LEAN_AND_MEAN
@@ -755,7 +758,59 @@ int32_t sdat_remap_resource(HostFile& file, uint32_t wired, const std::string& r
   return 0;
 }
 
+// Packs that resources read from saves refer to while the pack file is
+// absent (#534). Scripts and the host read the list through save_missing_packs.
+std::mutex g_missing_packs_mutex;
+std::vector<std::string> g_missing_packs;
+
+constexpr uint32_t kCareerFileId = 0x87654321u;  // GameLogic.SAVEFILEID_MAIN
+
+// Called for each resource word a script reads from a save under save/.
+void note_save_resource(const RpkIndex& rpk, HostFile& file, uint32_t wired) {
+  if (!file.sdat || !file.in_save_dir || wired == 0) return;
+  if (file.career && !file.career_started) {
+    // GameLogic.load reads resources; fileCheck stops after the header.
+    file.career_started = true;
+    save_missing_packs_clear();
+  }
+  const uint32_t hi = wired & 0xFFFF0000u;
+  if (hi == 0 || hi == 0xFFFF0000u) return;
+  const int32_t ordinal = static_cast<int32_t>(hi >> 16);
+  for (SdatPackRef& row : file.sdat_packs) {
+    if (row.ordinal != ordinal) continue;
+    if (row.missing < 0) {
+      std::error_code ec;
+      const std::string disk = row.pack_id > 0 ? rpk.disk_path_for_pack(row.pack_id) : "";
+      row.missing = disk.empty() || !std::filesystem::is_regular_file(disk, ec) ? 1 : 0;
+    }
+    if (row.missing != 1) return;
+    std::string path = row.path;
+    for (char& c : path)
+      if (c == '/') c = '\\';
+    {
+      std::lock_guard lock(g_missing_packs_mutex);
+      for (const std::string& known : g_missing_packs)
+        if (_stricmp(known.c_str(), path.c_str()) == 0) return;
+      g_missing_packs.push_back(path);
+    }
+    std::printf("[save] %s refers to missing pack %s (resource 0x%04x): it loads unresolved "
+                "and saving keeps its pack path and id\n",
+                file.path.string().c_str(), path.c_str(), wired & 0xFFFFu);
+    return;
+  }
+}
+
 }  // namespace
+
+std::vector<std::string> save_missing_packs() {
+  std::lock_guard lock(g_missing_packs_mutex);
+  return g_missing_packs;
+}
+
+void save_missing_packs_clear() {
+  std::lock_guard lock(g_missing_packs_mutex);
+  g_missing_packs.clear();
+}
 
 namespace {
 std::weak_ptr<ResourceLoadingHistory> loading_history;
@@ -1109,7 +1164,12 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           }
           if (shaped < 0) return Value::make_int(0);
           hf.sdat = shaped > 0;
-          hf.convert = legacy && !pending && under_save_dir(jvm.game_root(), p);
+          hf.in_save_dir = under_save_dir(jvm.game_root(), p);
+          hf.convert = legacy && !pending && hf.in_save_dir;
+          uint32_t file_id = 0;
+          size_t head = 0;
+          hf.career = hf.sdat && hf.in_save_dir && rd_u32(hf.bytes, head, &file_id) &&
+                      file_id == kCareerFileId;
         }
         g_host_files[self] = std::move(hf);
         return Value::make_int(1);
@@ -1264,7 +1324,7 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
       });
   jvm.natives().register_method(
       "java.io.File", "readResID", "()I",
-      [&jvm](Object* self, const std::vector<Value>&) {
+      [&jvm, &rpk](Object* self, const std::vector<Value>&) {
         uint32_t v = 0;
         auto it = g_host_files.find(self);
         if (it == g_host_files.end()) return Value::make_int(0);
@@ -1274,7 +1334,24 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
         }
         if (it->second.convert && !it->second.convert_broken)
           record_leaf(it->second, resource_leaf(it->second, v));
+        note_save_resource(rpk, it->second, v);
         return Value::make_int(sdat_remap_resource(it->second, v, jvm.game_root()));
+      });
+  // java.io.CareerPacks (#534, patch/system/Scripts/io): the packs the loaded
+  // career refers to that the game root lacks (save_missing_packs).
+  jvm.natives().register_method(
+      "java.io.CareerPacks", "missingCount", "()I",
+      [](Object*, const std::vector<Value>&) {
+        return Value::make_int(static_cast<int32_t>(save_missing_packs().size()));
+      });
+  jvm.natives().register_method(
+      "java.io.CareerPacks", "missing", "(I)Ljava.lang.String;",
+      [&jvm](Object*, const std::vector<Value>& args) {
+        const auto packs = save_missing_packs();
+        const int32_t index = native_arg_integer(args, 0);
+        if (index < 0 || static_cast<size_t>(index) >= packs.size())
+          return Value::make_obj(nullptr);
+        return Value::make_obj(jvm.new_string(packs[static_cast<size_t>(index)]));
       });
   jvm.natives().register_method(
       "java.io.File", "readString", "()Ljava.lang.String;",
@@ -1311,7 +1388,7 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           if (args[0].tag == ValueTag::Float) t = args[0].v.f;
           else if (args[0].tag == ValueTag::Int) t = static_cast<float>(args[0].v.i);
         }
-        jvm.set_static("java.game.GameLogic", "time", Value::make_float(t));
+        script_contract::write_static(jvm, "java.game.GameLogic", "time", Value::make_float(t));
         return Value::make_void();
       });
 
