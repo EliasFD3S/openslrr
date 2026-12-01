@@ -227,3 +227,39 @@ checked, zero errors. The texture guard is checked by source review and full
 renderer compilation, not by a GPU integration test. In-game validation and
 screenshots remain pending: inspect articulated parts and replace/damage a
 body panel, confirming texture stability and absence of stray vertices.
+
+## HDR scene target and present pass (#598)
+
+First step towards bloom and HDR, porting the design of LootDelivery/OpenSLR
+(`openslrr/`, MIT: `scene_fb_`, `fs_present.sc`, UI outside the HDR target).
+Its fork started from `d1c719d`, 510 commits behind, so the design was
+re-implemented here rather than merged; that fork has no bloom.
+
+- `src/render/bgfx_lib_backend.cpp:flush` decides once per frame, after the
+  "keep the previous image" early return: with the debug override
+  `hdr_scene_target` (Passes, "HDR scene target"; on by default) the views
+  that drew into the window before the OSD go to `scene_fb_`: the world
+  (`kWorldView`, the opaque worker views `kWorldOpaqueView`..+3 through
+  `submit_world`), `kFmvLayer`, `kOsdUnder` and the previews `kPreview0`..63.
+  Off restores the backbuffer for every one of them.
+- `ensure_scene_target`: RGBA16F colour (sampled, multisampled like the saved
+  MSAA level when the format supports it, resolved by bgfx) + D24S8 write-only
+  depth; recreated on a size or MSAA change, destroyed when the override is
+  off and in `close`.
+- `present_scene`, view `kPresentView` (69, between the previews and
+  `kOsdView` in both view orders): a fullscreen triangle with `vs_ao` +
+  `shaders/fs_present.sc`, exposure (`render_debug().exposure`, 1) and an
+  optional ACES (`tonemap`, off). It clears the window depth to 0 (reversed
+  Z), which the world view used to leave there for the OSD.
+- The window drops its MSAA while the target is on: only the copy and the 2D
+  interface draw there. 8x MSAA at 2560x1440 costs about 350 MB for the
+  target (colour + depth).
+- Image: tonemap off and exposure 1 match the direct path except at some
+  silhouette edges, where the direct path had isolated black pixels (values
+  the 8-bit backbuffer clamped to 0) and the float target does not. Values
+  above 1 now survive until the present pass, so a translucent layer over an
+  overbright pixel blends from its real value instead of 1.
+- Validation: Release build; `scene_shadow_gpu` (29) and
+  `render_programs_gpu` pass (they do not go through `flush`); a Tsukuba
+  noon bench capture with and without the target differs only at those edge
+  pixels. Next steps: bloom on this target, then linear lighting and ACES.

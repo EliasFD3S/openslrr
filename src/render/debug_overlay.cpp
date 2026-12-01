@@ -398,6 +398,10 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::TextDisabled("Debug overrides: not saved, reset on restart.");
   ImGui::Checkbox("Ambient occlusion pass", &o.ambient_occlusion);
   ImGui::Checkbox("Soft particles depth", &o.soft_particles);
+  ImGui::Checkbox("HDR scene target (RGBA16F, present pass)", &o.hdr_scene_target);
+  ImGui::SameLine();
+  ImGui::Checkbox("Tonemap (ACES)", &o.tonemap);
+  ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
   for (int i = 0; i < 4; ++i) {
     char label[48];
     std::snprintf(label, sizeof(label), "Sun cascade %d", i);
