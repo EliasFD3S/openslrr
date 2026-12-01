@@ -73,6 +73,11 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr uint16_t kBloomFirst = 160;
   static constexpr uint16_t kBloomLevels = 7;
   static constexpr uint16_t kBloomViews = 2 * kBloomLevels - 1;
+  // Auto exposure (#605): 64x64 log luminance, halved down to 1x1, then the
+  // adaptation pass; ordered after the bloom views, before kPresentView.
+  static constexpr uint16_t kExposureFirst = kBloomFirst + kBloomViews;
+  static constexpr uint16_t kExposureLevels = 7;  // 64 .. 1
+  static constexpr uint16_t kExposureViews = kExposureLevels + 1;
   static constexpr uint16_t kOsdView = 70;
   // Opaque part of the world on worker encoders (#359): consecutive views
   // drawn just before kWorldView into the same target, in submission order.
@@ -669,6 +674,20 @@ class LibBgfxBackend final : public IRenderBackend {
                       u_grade_params_=BGFX_INVALID_HANDLE,u_gt7_params_=BGFX_INVALID_HANDLE;
   // Bloom chain (#599): level i is the scene size >> (i + 1), RGBA16F.
   bool update_bloom();  // submits the chain; false when bloom is off this frame
+  bool update_auto_exposure();  // false when off this frame
+  void destroy_auto_exposure();
+  std::array<bgfx::FrameBufferHandle, kExposureLevels> exposure_fb_{};
+  std::array<bgfx::TextureHandle, kExposureLevels> exposure_tex_{};
+  std::array<bgfx::FrameBufferHandle, 2> exposure_adapt_fb_{};
+  std::array<bgfx::TextureHandle, 2> exposure_adapt_tex_{};
+  bool exposure_ready_=false;   // the chain exists
+  bool exposure_primed_=false;  // an adapted value exists (else jump to it)
+  uint8_t exposure_write_=0;
+  int64_t exposure_last_tick_=0;
+  bgfx::ProgramHandle exposure_program_=BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_exposure_input_=BGFX_INVALID_HANDLE,s_exposure_prev_=BGFX_INVALID_HANDLE,
+                      s_exposure_=BGFX_INVALID_HANDLE,u_exposure_pass_=BGFX_INVALID_HANDLE,
+                      u_exposure_params_=BGFX_INVALID_HANDLE;
   void destroy_bloom();
   std::array<bgfx::FrameBufferHandle, kBloomLevels> bloom_fb_{};
   std::array<bgfx::TextureHandle, kBloomLevels> bloom_tex_{};

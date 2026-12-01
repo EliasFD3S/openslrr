@@ -68,6 +68,14 @@ struct RenderDebugOverrides {
   float grade_contrast = 1.f;
   float grade_vignette = 0.f;
   float exposure = 1.f;            // multiplies the scene before the tonemap
+  // Auto exposure (#605): the linear gain target / average luminance, clamped,
+  // adapted over time. Target: the Tsukuba noon average (log2 -3.42), so noon
+  // stays at 1; min/max: Assetto Corsa's 0.2-0.5 around its 0.28 exposure.
+  bool auto_exposure = false;
+  float auto_exposure_target = .093f;
+  float auto_exposure_min = .7f;
+  float auto_exposure_max = 1.8f;
+  float auto_exposure_speed = 1.f;  // per second
   // Bloom (#599): the pass switch on top of the saved option, and its tuning.
   bool bloom = true;
   float bloom_threshold = 1.3f;    // brightest channel where the glow starts (Elias's pick)

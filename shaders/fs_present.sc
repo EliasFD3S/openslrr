@@ -18,6 +18,10 @@ uniform vec4 u_gradeParams;
 
 SAMPLER2D(s_sceneColor, 0);
 SAMPLER2D(s_bloom, 1);
+// Auto exposure (#605): the adapted log2 average linear luminance (1x1).
+// u_exposureParams: x on, y log2 of the target average, z min, w max (linear).
+SAMPLER2D(s_exposure, 2);
+uniform vec4 u_exposureParams;
 
 // GT7 tone mapping (#600). Port of Polyphony Digital's sample operator
 // (SIGGRAPH 2025 PBS course, "Driving Toward Reality: Physically Based Tone
@@ -148,6 +152,12 @@ void main()
 	if (u_presentParams.z > 0.0)
 		color += texture2DLod(s_bloom, v_texcoord0, 0.0).rgb * u_presentParams.z;
 	color *= u_presentParams.x;
+	if (u_exposureParams.x > 0.5) {
+		float average = texture2DLod(s_exposure, vec2(0.5, 0.5), 0.0).r;
+		float linearGain = clamp(exp2(u_exposureParams.y - average), u_exposureParams.z, u_exposureParams.w);
+		// The scene is gamma-encoded: a linear gain k is k^(1/2.2) here.
+		color *= pow(max(linearGain, 1e-4), 1.0 / 2.2);
+	}
 	if (u_presentParams.y > 2.5) color = gt7Present(color);
 	else if (u_presentParams.y > 1.5) color = shoulder(color, u_presentParams.w);
 	else if (u_presentParams.y > 0.5) color = aces(color);

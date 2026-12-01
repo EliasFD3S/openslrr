@@ -403,3 +403,24 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
   run noise. The saving is memory and bandwidth for smaller GPUs.
 - Precision: a Tsukuba 21:00 capture in each format keeps the same number of
   distinct levels in the dark sky (155 and 156); no banding seen.
+
+## Auto exposure (#605)
+
+- `shaders/fs_exposure.sc`, all on the GPU (no readback; bgfx D3D11
+  readTexture would stall): pass 0 writes log2 of the linear luminance
+  (gamma 2.2 decoded) on a 64x64 R16F grid, 4x4 taps per texel; pass 1
+  halves it down to 1x1; pass 2 adapts into one of two 1x1 textures (ping
+  pong) with `mix(previous, current, 1 - exp(-dt * speed))`, jumping on the
+  first frame.
+- `LibBgfxBackend::update_auto_exposure`, called by `present_scene`, views
+  `kExposureFirst` (173) to 180 after the bloom views and before
+  `kPresentView` in both view orders. `fs_present.sc` multiplies the scene by
+  clamp(target / average, min, max)^(1/2.2) after the manual exposure (the
+  gain is linear, the scene gamma-encoded).
+- Debug Passes "Auto exposure" (off by default) with target 0.093 (the
+  Tsukuba noon geometric mean of linear luminance, log2 -3.42, so noon stays
+  at 1), min 0.7 and max 1.8 (Assetto Corsa's stock 0.2-0.5 around its 0.28
+  exposure) and speed 1 per second.
+- Tsukuba bench captures with and without it: noon +2 % mean level; 21:00
+  +41 % (at the 1.8 limit; the 21:00 average is log2 -8.19); the HUD is not
+  affected.
