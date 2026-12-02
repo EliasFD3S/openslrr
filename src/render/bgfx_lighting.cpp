@@ -1181,6 +1181,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const auto& weather = weather_current();
       const float wind[4] = {offset[0], offset[1], weather.cloud_cover, weather.haze};
       set_uniform(u_cloud_wind_, wind);
+      const float params[4] = {weather.cirrus, 0.f, 0.f, 0.f};
+      set_uniform(u_cloud_params_, params);
     }
     float direction[4]{};
     if (sun && sun->set && sun->has_direction) {

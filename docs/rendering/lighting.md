@@ -1001,5 +1001,25 @@ and chose two shadows per object.
   .55 to 1, where `weather_apply_to_sun` already dims the sun evenly.
   Validation: Tsukuba, scattered, 13:03 / 13:06 / 13:09 / 13:12 (the field
   moves about 480 m per 5 game minutes): full sun, sun, part shade, full sun.
+- Pure-like clouds (`renderSkyClouds`, `cloudDetailDensity` in clouds.sh):
+  the base field stays the one the ground shadows use; the sky shapes it
+  as cumulus (flat base, rounded top that rises with cover) and erodes it
+  with three octaves of finer noise drifting 1.3x faster than the base
+  (wisps below, billows above, slow evolution). The sky's extinction is
+  0.02 (the shadows keep 0.006): opaque bodies with crisp edges. Lighting
+  per sample: optical depth toward the sun from three base samples (40,
+  140, 320 m, at half extinction), a two-lobe phase (HG 0.45 forward,
+  -0.2 back, capped at 3), three multiple-scattering octaves, a powder term
+  on thin parts facing away from the sun, and sky light (the dome,
+  desaturated 45 % so twilight clouds stay pale; grey under overcast) from
+  60 % at the base to 100 % at the top.
+- Cirrus (`addCirrus`): a sheet at 8 km of four-octave noise stretched 4:1
+  along the wind, lit with HG 0.75 forward scattering; weather `cirrus`
+  (default .25; Clear .35, Few .4, Broken .15, Overcast/Fog 0),
+  `Weather.setCirrus`, debug slider, `u_cloudParams.x`.
+- Validation: sky captures (camera pitched up with a temporary hook) at
+  13:00 scattered, 15:00 broken, 07:00 and 16:30 scattered, 13:00 clear.
+  Close clouds keep soft edges (detail noise about 80 m); finer detail and
+  performance are for later.
 - Not done: volumetric light shafts in the fog (raymarching the sun shadow),
   god rays.

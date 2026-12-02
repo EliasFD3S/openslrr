@@ -28,6 +28,10 @@ public class Weather
 	public static native void setFog( float fog, float seconds );
 	public static native float getFog();
 
+	// 0 .. 1, high thin clouds (cirrus).
+	public static native void setCirrus( float cirrus, float seconds );
+	public static native float getCirrus();
+
 	// Cloud drift in m/s of game time; heading in degrees.
 	public static native void setWind( float speed, float heading, float seconds );
 	public static native float getWindSpeed();

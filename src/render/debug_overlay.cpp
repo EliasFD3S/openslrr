@@ -109,6 +109,7 @@ void draw_render_session(Jvm* vm) {
   bool changed = ImGui::SliderFloat("Cloud cover", &target.cloud_cover, 0.f, 1.f, "%.2f");
   changed |= ImGui::SliderFloat("Haze", &target.haze, 0.f, 1.f, "%.2f");
   changed |= ImGui::SliderFloat("Fog", &target.fog, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Cirrus", &target.cirrus, 0.f, 1.f, "%.2f");
   changed |= ImGui::SliderFloat("Wind speed", &target.wind_speed, 0.f, 20.f, "%.1f m/s");
   changed |= ImGui::SliderFloat("Wind heading", &target.wind_heading, 0.f, 360.f, "%.0f deg");
   if (changed) weather_set_target(target, 0.f);

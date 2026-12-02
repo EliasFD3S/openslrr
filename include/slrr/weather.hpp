@@ -12,6 +12,7 @@ struct WeatherState {
   float cloud_cover = .45f;   // 0 clear .. 1 overcast; .45 is the pre-#612 sky
   float haze = 0.f;           // 0 .. 1, milky horizon
   float fog = 0.f;            // 0 .. 1, ground fog: 1 is about 60 m visibility
+  float cirrus = .25f;        // 0 .. 1, high thin clouds at 8 km
   float wind_speed = 1.6f;    // m/s of game time; moves the cloud field
   float wind_heading = 20.1f; // degrees from +x toward +z
   float rain = 0.f;

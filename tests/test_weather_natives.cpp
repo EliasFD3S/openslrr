@@ -48,6 +48,8 @@ int main() {
           "fog visibility from about 90 m to 30 km");
     check(thick.falloff > thin.falloff, "thick fog hugs the ground");
   }
+  call("setCirrus", "(FF)V", {Value::make_float(.7f), Value::make_float(0.f)});
+  check(std::abs(get("getCirrus") - .7f) < 1e-6f, "setCirrus");
   call("setCloudCover", "(FF)V", {Value::make_float(.2f), Value::make_float(0.f)});
   call("setRain", "(FF)V", {Value::make_float(.5f), Value::make_float(0.f)});
   check(std::abs(get("getRain") - .5f) < 1e-6f, "rain stored");

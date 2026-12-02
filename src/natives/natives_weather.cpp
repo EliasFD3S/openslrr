@@ -39,6 +39,7 @@ void register_weather_natives(Jvm& jvm) {
   field("CloudCover", &WeatherState::cloud_cover);
   field("Haze", &WeatherState::haze);
   field("Fog", &WeatherState::fog);
+  field("Cirrus", &WeatherState::cirrus);
   field("Rain", &WeatherState::rain);
   field("Snow", &WeatherState::snow);
   field("Thunder", &WeatherState::thunder);

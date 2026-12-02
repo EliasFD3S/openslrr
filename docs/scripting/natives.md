@@ -646,7 +646,8 @@ setter changes one field of the target weather and blends to it over
 
 - `setPreset(int preset, float seconds)`: `CLEAR`, `FEW_CLOUDS`,
   `SCATTERED` (default), `BROKEN`, `OVERCAST`; unknown values are ignored.
-- `setCloudCover`/`getCloudCover`, `setHaze`/`getHaze`, `setFog`/`getFog`:
+- `setCloudCover`/`getCloudCover`, `setHaze`/`getHaze`, `setFog`/`getFog`,
+  `setCirrus`/`getCirrus` (high thin clouds):
   0 .. 1 (clamped). Fog 1 is about 60 m of visibility at the road.
 - Presets also include `MIST` (5) and `FOG` (6).
 - `setWind(float speed, float heading, float seconds)`, `getWindSpeed`,

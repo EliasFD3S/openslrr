@@ -33,6 +33,7 @@ WeatherState blend(const WeatherState& a, const WeatherState& b, float t) {
   s.cloud_cover = lerp(a.cloud_cover, b.cloud_cover, t);
   s.haze = lerp(a.haze, b.haze, t);
   s.fog = lerp(a.fog, b.fog, t);
+  s.cirrus = lerp(a.cirrus, b.cirrus, t);
   s.wind_speed = lerp(a.wind_speed, b.wind_speed, t);
   // Shortest way round.
   float turn = std::fmod(b.wind_heading - a.wind_heading + 540.f, 360.f) - 180.f;
@@ -67,13 +68,13 @@ const char* weather_preset_name(WeatherPreset preset) {
 WeatherState weather_preset(WeatherPreset preset) {
   WeatherState s;
   switch (preset) {
-    case WeatherPreset::Clear: s.cloud_cover = 0.f; s.wind_speed = 1.2f; break;
-    case WeatherPreset::FewClouds: s.cloud_cover = .25f; break;
+    case WeatherPreset::Clear: s.cloud_cover = 0.f; s.cirrus = .35f; s.wind_speed = 1.2f; break;
+    case WeatherPreset::FewClouds: s.cloud_cover = .25f; s.cirrus = .4f; break;
     case WeatherPreset::Scattered: break;
-    case WeatherPreset::Broken: s.cloud_cover = .7f; s.haze = .12f; s.wind_speed = 2.4f; break;
-    case WeatherPreset::Overcast: s.cloud_cover = .97f; s.haze = .3f; s.wind_speed = 3.f; break;
-    case WeatherPreset::Mist: s.cloud_cover = .6f; s.haze = .35f; s.fog = .35f; s.wind_speed = .8f; break;
-    case WeatherPreset::Fog: s.cloud_cover = .9f; s.haze = .5f; s.fog = .8f; s.wind_speed = .4f; break;
+    case WeatherPreset::Broken: s.cloud_cover = .7f; s.haze = .12f; s.cirrus = .15f; s.wind_speed = 2.4f; break;
+    case WeatherPreset::Overcast: s.cloud_cover = .97f; s.haze = .3f; s.cirrus = 0.f; s.wind_speed = 3.f; break;
+    case WeatherPreset::Mist: s.cloud_cover = .6f; s.haze = .35f; s.fog = .35f; s.cirrus = .1f; s.wind_speed = .8f; break;
+    case WeatherPreset::Fog: s.cloud_cover = .9f; s.haze = .5f; s.fog = .8f; s.cirrus = 0.f; s.wind_speed = .4f; break;
     default: break;
   }
   return s;
@@ -84,6 +85,7 @@ void weather_set_target(const WeatherState& target, float seconds) {
   g_target.cloud_cover = std::clamp(target.cloud_cover, 0.f, 1.f);
   g_target.haze = std::clamp(target.haze, 0.f, 1.f);
   g_target.fog = std::clamp(target.fog, 0.f, 1.f);
+  g_target.cirrus = std::clamp(target.cirrus, 0.f, 1.f);
   g_target.wind_speed = std::max(target.wind_speed, 0.f);
   if (!(seconds > 0.f)) {
     g_current = g_from = g_target;

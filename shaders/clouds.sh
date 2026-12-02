@@ -30,6 +30,29 @@ float cloudDensityAt(vec3 p, vec2 wind, float cover)
 	return smoothstep(low, low + 0.2, shape) * sin(3.14159 * saturate((p.y - 650.0) / 480.0));
 }
 
+// The sky's detailed clouds (#612, Pure-like step): the same base field (so
+// the ground shadows still match), shaped like cumulus (flat base, rounded
+// top) and eroded by finer noise that drifts a little faster than the base,
+// so the edges are wispy, the tops billow and the clouds slowly evolve.
+float cloudDetailDensity(vec3 p, vec2 wind, float cover)
+{
+	float h = saturate((p.y - 650.0) / 480.0);
+	vec3 samplePos = (p - vec3(wind.x, 0.0, wind.y)) * vec3(0.0019, 0.0032, 0.0019);
+	float shape = cloudNoise(samplePos) * 0.72 + cloudNoise(samplePos * 2.7) * 0.28;
+	float low = 0.86 - 0.75 * cover;
+	// Wider bases, rounded tops; heavy cover fills the whole layer.
+	float profile = smoothstep(0.0, 0.1, h) * (1.0 - smoothstep(mix(0.45, 0.85, cover), 1.0, h));
+	float coverage = saturate((shape - low) / 0.15) * profile;
+	if (coverage <= 0.001) return 0.0;
+	vec3 detailPos = (p - vec3(wind.x * 1.3, -wind.x * 0.05, wind.y * 1.3)) * 0.012;
+	float detail = cloudNoise(detailPos) * 0.5 + cloudNoise(detailPos * 2.3) * 0.3 +
+	               cloudNoise(detailPos * 5.1) * 0.2;
+	// Wisps below, billows above.
+	detail = mix(1.0 - detail, detail, saturate(h * 2.0));
+	float erosion = 0.7 * detail;
+	return saturate((coverage - erosion) / max(1.0 - erosion, 0.05));
+}
+
 // Share of the sun reaching `world` through the cloud layer: four samples
 // along the sun ray, the sky's extinction. The weather fades the strength out
 // as the sky closes (overcast dims the sun evenly instead).
