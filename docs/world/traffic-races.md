@@ -226,14 +226,26 @@ body up. That car goes back on its lane once it has stayed for 1 s:
 
 A hidden car always waits on rails.
 
-**Racers and police.** Script-registered cars (`addTrafficCar`: the career's
-racers and police) keep their physics, apart from the streamed population.
+**Three populations.** The density slider sets:
+- **Streamed cars** on rails: 0 to 100 (`kMaxStreamed`).
+- **Racers**: the script-registered cars (`addTrafficCar`, the career's
+  `cars/racers`). They keep their physics. There are 6 to 12 of them
+  whatever the density (`kMinRivals`, `kMaxRivals`), at most as many as
+  are registered.
+- **Police patrol cars**: the career's `cars/misc/Police` model
+  (City.GRI_POLICECAR). They are physical, and 6 to 12 of them appear
+  whatever the density. Traffic spawns them itself on unseen spots, two a
+  tick at most. City tracks them by model on `car_add`, as its own
+  `addTrafficP` patrols. They appear only where City runs: declared
+  traffic models and registered racers.
 
-**Density bounds.** The density slider spanned up to 100 streamed cars, beyond
-what the engine carries on a modest PC. It now spans:
-- up to 40 streamed cars (`kMaxStreamed`);
-- apart from them, up to 6 racers and police (`kMaxRivals`), at most the
-  registered ones.
+A brief cap of 40 streamed cars left the career's streets almost empty at the
+saved density.
+
+**Recycling.** The pool holds up to 128 cars. Unhit police patrols are
+recycled too (`part_was_hit`): with 100 streamed cars and police built and
+destroyed, the 48-car pool overflowed and the GC freezes came back
+(284-410 ms worst frames on career e-1, then 69-85 ms).
 
 **Cars ahead on open roads.** After the first fill no car may appear inside
 the camera's view. In town buildings hide spots ahead, but on the ramp and

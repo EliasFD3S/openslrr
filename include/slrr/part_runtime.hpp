@@ -186,6 +186,8 @@ void part_take_over(Object *car, const float *velocity);
 // kinematic body: it keeps its pose and velocity and takes the damage. True
 // once after it was hit (#620).
 bool part_take_lane_hit(Object *car);
+// Whether the car took any hit over 1 m/s since it was built (#620).
+bool part_was_hit(Object *car);
 // The chassis local matrix physics published last; false before physics
 // runs, while suspended, or for a car in external motion (#358).
 bool part_published_local(Object* car, float* local16);

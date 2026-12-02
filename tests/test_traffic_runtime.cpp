@@ -646,18 +646,18 @@ void inline_wheel_contact_and_population() {
               focus) <= 165)
         ++local;
     SLRR_REQUIRE(local == total);
-    // #620: the slider spans up to 40 streamed cars, and apart from them up
-    // to 6 script-registered racers and police.
-    const size_t streamed_cap = size_t(std::lround(density * 40)), rival_cap = size_t(std::lround(density * 6));
+    // #620: 0 to 100 streamed cars, and apart from them, whatever the
+    // density, 6 to 12 script-registered racers and 6 to 12 police.
+    const size_t streamed_cap = size_t(std::lround(density * 100));
+    const size_t rival_cap = 6 + size_t(std::lround(density * 6));
     std::printf("DENSITY %.1f total=%zu day=%zu normal=%zu\n", density, total,
                 days, total - days);
-    SLRR_REQUIRE(total - days <= streamed_cap && days <= rival_cap);
+    SLRR_REQUIRE(days <= rival_cap && total - days <= streamed_cap + rival_cap);
+    SLRR_REQUIRE(days >= 6);  // racers whatever the density
     if (streamed_cap)
       SLRR_REQUIRE(total - days >= streamed_cap / 2);
-    else
-      SLRR_REQUIRE(total == 0);
     if (density > .5f)
-      SLRR_REQUIRE(total > 20);
+      SLRR_REQUIRE(total > 50);
     if (density == .2f) {
       auto begin = std::chrono::steady_clock::now();
       traffic_step(f.vm, 1);

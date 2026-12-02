@@ -67,6 +67,9 @@ struct Registration {
   bool pooled = false;
   // Clock time until which a lane car stays stopped after a hit.
   double hit_until = -1;
+  // A police patrol car (the career's cars/misc/Police model): physical, with
+  // its own count (#620).
+  bool police = false;
 };
 struct Seed {
   Model model;
@@ -591,14 +594,29 @@ void maybe_back_on_rails(Registration &r, const GameRefState &n, const RoadRoute
   if (clock_seconds - r.settled_since >= 1)
     back_on_rails(r, *lane, speed);
 }
+// The career's police model (City.GRI_POLICECAR, cars/misc/Police:0x0006), or 0.
+uint32_t police_model() {
+  static const RpkIndex *cached_for = nullptr;
+  static uint32_t type = 0;
+  if (resources != cached_for) {
+    cached_for = resources;
+    type = 0;
+    if (resources) {
+      const auto pack = resources->open_lib("cars/misc/Police.rpk");
+      if (pack >= 0)
+        type = RpkIndex::make_full_id(pack, 6);
+    }
+  }
+  return type;
+}
 // Streamed traffic is recycled (#620). Each streamed car is a complete Java
 // part assembly: destroying the ones that drove out of range and building
 // new ones left thousands of objects a minute to the collector, and its full
 // collections froze career Valo City for about 230 ms every ten seconds or
-// so. A car that leaves range untouched waits hidden on its lane, and the next
-// spawn of its model takes it back. Cars physics took over (maybe damaged)
-// are still destroyed.
-constexpr size_t kTrafficPoolSize = 48;
+// so. A car that leaves range unhit waits hidden, and the next spawn of its
+// model takes it back: lane cars, and police patrols. Cars that were hit, or
+// went through the solver to learn a ride height, are destroyed.
+constexpr size_t kTrafficPoolSize = 128;
 size_t pooled_cars() {
   size_t count = 0;
   for (const auto &entry : registrations)
@@ -672,7 +690,8 @@ int32_t add_car(const RpkIndex &rpk, void *ground, Object *car, Object *where,
   }
   // Traffic drives on its lane without the solver (#620); physics takes a
   // car over when a physical car comes near it.
-  r.kinematic = r.rails_only || (traffic_on_rails() && owned);
+  r.police = owned && r.type && r.type == police_model();
+  r.kinematic = r.rails_only || (traffic_on_rails() && owned && !r.police);
   if (r.kinematic)
     part_set_external_motion(r.car, true);
   if (auto p = point(where)) {
@@ -1132,10 +1151,10 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
   }
   auto *focus_car = part_controlled_chassis();
   const auto focus = focus_car ? position(focus_car) : RoadPoint{};
-  // The density slider bounds what the engine can carry (#620): at most 40
-  // streamed cars (it allowed 100) and, apart from them, 6 racers and police
-  // cars that keep their physics.
-  constexpr int kMaxStreamed = 40, kMaxRivals = 6;
+  // Three populations (#620), from the density slider: 0 to 100 streamed
+  // cars on rails, and apart from them, whatever the density, 6 to 12 racers
+  // (script-registered cars) and 6 to 12 police patrol cars, both physical.
+  constexpr int kMaxStreamed = 100, kMinRivals = 6, kMaxRivals = 12;
   const float density = host_game_options().traffic_density;
   const float share = std::isfinite(density) ? std::clamp(density, 0.f, 1.f) : 0.f;
   const int traffic_cap = int(std::round(share * kMaxStreamed));
@@ -1167,8 +1186,12 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // Each original addTrafficCar entry has weight one, just like upstream's
     // catalog. It does not reserve half the population ahead of road traffic.
     (void)model_weight;
-    const int rival_cap = std::min(registered, int(std::round(share * kMaxRivals)));
-    int visible = 0, rivals = 0;
+    const int extra = int(std::round(share * (kMaxRivals - kMinRivals)));
+    const int rival_cap = std::min(registered, kMinRivals + extra);
+    // Patrols where the career's City runs: it declares traffic models and
+    // always registers racers.
+    const int police_cap = police_model() && registered > 0 && !p->models.empty() ? kMinRivals + extra : 0;
+    int visible = 0, rivals = 0, police = 0;
     for (auto id : ids) {
       auto it = registrations.find(id);
       if (it == registrations.end())
@@ -1188,18 +1211,20 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       const bool far = road_distance(where, focus) > (r.owned ? 220 : 380) &&
                        !(unseen && seen(r, where));
       if (r.visible &&
-          ((r.owned ? visible - rivals >= traffic_cap : rivals >= rival_cap) || far ||
+          ((!r.owned ? rivals >= rival_cap : r.police ? police >= police_cap : visible - rivals - police >= traffic_cap) ||
+           far ||
            blocked(*p, graph->traffic_edges()[r.edge]))) {
         queue(r, false);
         r.visible = false;
         n->streamed_hidden = true;
         // A hidden car waits on its lane, out of the solver (#620).
-        if (!r.kinematic && !r.rails_only && traffic_on_rails()) {
+        if (!r.kinematic && !r.rails_only && !r.police && traffic_on_rails()) {
           part_set_external_motion(r.car, true);
           r.kinematic = true;
         }
         if (r.owned) {
-          if (r.physical_since < 0 && r.kinematic && pooled_cars() < kTrafficPoolSize)
+          if (!part_was_hit(r.car) && pooled_cars() < kTrafficPoolSize &&
+              (r.police || (r.physical_since < 0 && r.kinematic)))
             r.pooled = true;
           else
             remove(id);
@@ -1211,6 +1236,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         ++visible;
         if (!r.owned)
           ++rivals;
+        else if (r.police)
+          ++police;
       }
     }
     for (auto id : ids) {
@@ -1282,7 +1309,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       // its ride height) goes back on its lane once settled, alone (#620).
       // Lane cars stay on their lanes: they meet other cars as kinematic
       // contact bodies that take the damage, so nothing switches near them.
-      if (r.visible && r.owned && !r.rails_only && traffic_on_rails()) {
+      if (r.visible && r.owned && !r.police && !r.rails_only && traffic_on_rails()) {
         if (!r.kinematic) {
           const double held = clock_seconds - r.physical_since;
           const bool known = ride_offsets.contains(r.type);
@@ -1409,7 +1436,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // Positioned reinsertion is a finite request, never a permanent model
     // weight.
     for (auto &seed : p->seeds)
-      while (seed.remaining > 0 && visible - rivals < traffic_cap) {
+      while (seed.remaining > 0 &&
+             (seed.model.type == police_model() ? police < police_cap : visible - rivals - police < traffic_cap)) {
         auto projected = graph->traffic_project(seed.position);
         if (!projected || blocked(*p, graph->traffic_edges()[projected->edge]))
           break;
@@ -1437,6 +1465,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
           race_set_traffic_mode(*resources, car);
         queue(r, true);
         ++visible;
+        police += r.police;
         --seed.remaining;
       }
     std::erase_if(p->seeds,
@@ -1444,7 +1473,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // Original Java model weights choose appearance; the user density bounds
     // the active host population independently, as in the v221 stream model.
     // Unseen road can run short; retry next frame rather than search on.
-    for (int attempt = 0, misses = 0; visible - rivals < traffic_cap && !p->models.empty() &&
+    for (int attempt = 0, misses = 0; visible - rivals - police < traffic_cap && !p->models.empty() &&
                                       attempt < traffic_cap * 3 && (!unseen || misses < 8);
          ++attempt) {
       float total = 0;
@@ -1511,7 +1540,40 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // One car every half second far ahead in view, fading in over a second
     // (#620), while the population is short: the unseen search above finds
     // nothing on open roads.
-    if (unseen && visible - rivals < traffic_cap && !p->models.empty() && clock_seconds >= p->next_far_spawn) {
+    // Police patrol cars (#620), up to two a tick, on unseen spots like the
+    // rest of traffic. City tracks them by their model (car_add).
+    for (int made = 0, attempt = 0; police < police_cap && made < 2 && attempt < 6; ++attempt) {
+      Registration candidate;
+      if (!place(candidate, *graph, *p, focus, true, unseen))
+        continue;
+      auto id = take_pooled(key, police_model());
+      Object *car = id ? registrations.at(id).car
+                       : part_create(vm, *resources, static_cast<Object *>(key), police_model(), "streamed traffic");
+      if (!car)
+        break;
+      if (!id)
+        id = add_car(*resources, key, car, nullptr, true);
+      auto it = registrations.find(id);
+      if (it == registrations.end()) {
+        part_destroy(car);
+        break;
+      }
+      auto &r = it->second;
+      r.edge = candidate.edge;
+      r.along = candidate.along;
+      r.unplaced = false;
+      publish(r, *graph, r.along);
+      r.visible = true;
+      if (auto *n = gameref_get(car))
+        n->streamed_hidden = false;
+      if (!r.kinematic)
+        race_set_traffic_mode(*resources, car);
+      queue(r, true);
+      ++visible;
+      ++police;
+      ++made;
+    }
+    if (unseen && visible - rivals - police < traffic_cap && !p->models.empty() && clock_seconds >= p->next_far_spawn) {
       p->next_far_spawn = clock_seconds + .5;
       float total = 0;
       for (const auto &m : p->models)

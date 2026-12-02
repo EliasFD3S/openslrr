@@ -164,6 +164,8 @@ struct Record {
   // A car on its traffic lane was hit as a kinematic contact body (#620);
   // traffic reads and clears it (part_take_lane_hit).
   bool lane_hit = false;
+  // Any hit over 1 m/s since it was built: a recycled car must be clean.
+  bool ever_hit = false;
   // SLRR_rev TrafficNative/TrafficVehicle distinguishes native stock templates
   // from full Java mechanical vehicles, independently of wheel mesh layout.
   bool native_vehicle = false;
@@ -9013,6 +9015,7 @@ void commit_batch(SimBatch& batch) {
     if (!current(car)) continue;
     damage_chassis(car.chassis, *car.rec, impact.body, impact.hit, car.controlled, released);
     if (car.kinematic && impact.hit.speed > 1) car.rec->lane_hit = true;
+    if (impact.hit.speed > 1) car.rec->ever_hit = true;
     if (car.controlled && impact.hit.speed > 1) {
       // A hit on the left of the car drags that side back: the wheel turns
       // left. 10 m/s and harder is a full jolt.
@@ -11169,6 +11172,10 @@ void part_take_over(Object *object, const float *velocity) {
   rec->physics_released = true;
   rec->published_frame = node_local(chassis);
   std::copy(velocity, velocity + 3, node->vel);
+}
+bool part_was_hit(Object *car) {
+  const auto *rec = record(as_part(car));
+  return rec && rec->ever_hit;
 }
 bool part_take_lane_hit(Object *car) {
   auto *rec = record(as_part(car));
