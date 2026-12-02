@@ -8888,6 +8888,9 @@ void commit_batch(SimBatch& batch) {
     auto* node = current(car);
     if (!node) continue;
     auto& rec = *car.rec;
+    // Traffic put back on its lane while this batch ran (#620): the lane
+    // pose has authority, not the solver's last step.
+    if (rec.external_motion) continue;
     rec.dynamics = car.dynamics;
     rec.physics_ready = car.ready;
     rec.physics_released = car.released;
@@ -11082,6 +11085,48 @@ void part_animate_external_wheels(Object *car, float metres, float steer) {
       std::copy(local.begin(), local.end(), n->local_matrix);
       n->matrix_override = true;
     }
+  }
+}
+void part_take_over(Object *object, const float *velocity) {
+  Object *chassis = as_part(object);
+  auto *rec = record(chassis);
+  auto *node = gameref_get(chassis);
+  if (!rec || !node || rec->config->native_kind != "car") return;
+  rec->external_motion = false;
+  rec->physics_ready = false;
+  PartMatrix frame;
+  // The lane pose already holds the parked, loaded wheel lengths
+  // (park_chassis): keep them, or the released springs throw the body up.
+  if (!scene_instances_script_matrix(chassis, frame.data()) ||
+      !dynamics_configure(chassis, *rec, frame, true))
+    return;
+  rec->dynamics.body.velocity = {velocity[0], velocity[1], velocity[2]};
+  rec->dynamics.body.set_omega({0, 0, 0});
+  rec->physics_suspended = false;
+  rec->physics_pending_placement = false;
+  rec->physics_released = true;
+  rec->published_frame = node_local(chassis);
+  std::copy(velocity, velocity + 3, node->vel);
+}
+void part_physical_cars(std::vector<PartMotion> &out) {
+  out.clear();
+  for (auto &[chassis, rec] : records) {
+    if (rec.external_motion || !rec.physics_ready || rec.config->native_kind != "car" || rec.state.parent ||
+        !contact_visible(chassis))
+      continue;
+    const auto &body = rec.dynamics.body;
+    const auto half = (body.maximum - body.minimum) * .5;
+    PartMotion motion;
+    motion.car = chassis;
+    motion.position[0] = float(body.position.x);
+    motion.position[1] = float(body.position.y);
+    motion.position[2] = float(body.position.z);
+    motion.velocity[0] = float(body.velocity.x);
+    motion.velocity[1] = float(body.velocity.y);
+    motion.velocity[2] = float(body.velocity.z);
+    motion.radius = half.finite() ? float(std::hypot(half.x, half.z)) : 2.5f;
+    if (!std::isfinite(motion.position[0]) || !std::isfinite(motion.velocity[0])) continue;
+    out.push_back(motion);
   }
 }
 void part_set_external_motion(Object *car, bool external) {

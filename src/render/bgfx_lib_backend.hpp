@@ -745,6 +745,7 @@ class LibBgfxBackend final : public IRenderBackend {
   float emissive_gain() const;
   bgfx::UniformHandle u_color_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle vehicle_program_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle u_vehicle_fade_ = BGFX_INVALID_HANDLE;  // fs_vehicle fade-in (#620)
   // Particles and textured skid marks (#454, vs/fs_particle.sc).
   bgfx::ProgramHandle particle_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_particle_sun_ = BGFX_INVALID_HANDLE, u_particle_sun_color_ = BGFX_INVALID_HANDLE,

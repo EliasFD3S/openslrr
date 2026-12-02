@@ -282,6 +282,13 @@ void main()
 #define SAMPLE_BASE(uv) texture2D(s_texColor, uv)
 #define SAMPLE_MIX(uv) texture2D(s_meshMix, uv)
 #endif
+	// A negative tint alpha is a traffic car fading in (#620): -alpha of it is
+	// drawn, dithered; it is otherwise opaque.
+	if (matColor.a < 0.0) {
+		if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= -matColor.a)
+			discard;
+		matColor.a = 1.0;
+	}
 	if (u_cloudSky.w > 0.5) {
 		gl_FragColor = vec4(renderSky(normalize(v_worldPos - u_cloudSky.xyz), gl_FragCoord.xy), 1.0);
 		return;

@@ -22,6 +22,8 @@ struct SceneInstance {
   // Column-major renderer matrix; script meters, with the SCX Z reflection.
   std::array<float, 16> transform{};
   float opacity = 1.f;
+  // Dithered fade-in (#620): the product of its node's and ancestors' fade.
+  float fade = 1.f;
   bool sky = false;
   bool emissive_overlay = false;  // authored night facade, drawn after opaque geometry
   uint32_t color = 0xffffff;
@@ -187,6 +189,12 @@ std::string scene_instances_daylight_flare_texture();
 // instances outside the active world are ignored. Null when the ray only
 // starts inside a volume (the garage shell around the camera).
 void *scene_instances_pick(const float origin[3], const float direction[3], float* point = nullptr);
+// The same pick against the static occluders only (no cars, characters,
+// sky, or meshes under 6 m across such as posts and signs),
+// from a list kept until the world or its collision changes (#620): for
+// occlusion rays, where a fresh world collection cost about 3 ms.
+void *scene_instances_pick_static(const float origin[3], const float direction[3],
+                                  float *point = nullptr);
 // The same pick, with the hit surface: the mesh drawn there, its paint slot
 // (or -1) and the hit point and face normal in the mesh's scaled local frame
 // (script metres before the render reflection), the normal facing the ray.

@@ -1388,6 +1388,9 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         bind_point_light(!preview && !instance.light_flags);
         bind_ambient_occlusion(!preview && !transparent && !instance.light_flags && ao_receiver_view(view_id));
         enc()->setUniform(u_diffuse_,diffuse);
+        // Traffic fading in far ahead (#620): the share still hidden, dithered.
+        const float fade[4] = {1.f - std::clamp(instance.fade, 0.f, 1.f), 0.f, 0.f, 0.f};
+        enc()->setUniform(u_vehicle_fade_, fade);
         const float spec[4] = {group.specular[0], group.specular[1], group.specular[2],
                                group.shininess > 0.f ? group.shininess : 1.f};
         enc()->setUniform(u_spec_, spec);
@@ -1500,6 +1503,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const uint32_t color = preview || instance.cull_backfaces ? instance.color : 0xffffffu;
       float tint[4]={((color>>16)&255)/255.f,((color>>8)&255)/255.f,(color&255)/255.f,1};
       tint[3] *= instance.opacity;
+      // A traffic car fading in (#620): fs_mesh dithers a negative alpha.
+      if (instance.fade < .999f) tint[3] = -std::max(instance.fade, .001f);
       if (group && part.geo.info.version == 3 && texture_index == 0xffff)
         for (int i = 0; i < 4; ++i) tint[i] *= group->diffuse[i];
       if (material_mix)
