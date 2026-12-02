@@ -65,6 +65,8 @@ struct Registration {
   std::vector<float> ride_samples;  // solver heights over the floor while learning
   // A streamed car kept hidden for reuse instead of destroyed (#620).
   bool pooled = false;
+  // Clock time until which a lane car stays stopped after a hit.
+  double hit_until = -1;
 };
 struct Seed {
   Model model;
@@ -525,9 +527,9 @@ bool place(Registration &r, const RoadRoutes &graph, const Population &p,
 }
 // Traffic on rails (#620). Every traffic car ran the player's solver at
 // 1000 Hz: about 100 cars took the physics thread to 23 ms a frame on the
-// Valo City drive. A car now follows its lane (the kinematic path below) and
-// physics takes it over only when a physical car comes near; it goes back on
-// its lane once it is upright, on a lane and alone again.
+// Valo City drive. A streamed car now follows its lane (the kinematic path
+// below) and meets other cars as a kinematic contact body that takes the
+// damage. Racers and police keep their physics.
 // SLRR_TRAFFIC_FULL_PHYSICS=1 keeps every capable car in the solver, as before.
 bool g_traffic_rails = [] {
   const char *full = std::getenv("SLRR_TRAFFIC_FULL_PHYSICS");
@@ -536,19 +538,6 @@ bool g_traffic_rails = [] {
 bool traffic_on_rails() { return g_traffic_rails; }
 // This tick's cars with a live solver body.
 std::vector<PartMotion> physical_cars;
-// A physical car reaches this one within about 0.4 s, or stands beside it.
-bool threatened(Object *car, const RoadPoint &where, const float *velocity) {
-  constexpr float kRailsRadius = 2.6f, kMargin = 1.5f, kLookahead = .4f;
-  for (const auto &other : physical_cars) {
-    if (other.car == car || std::fabs(other.position[1] - where[1]) > 4)
-      continue;
-    const float dx = other.position[0] - where[0], dz = other.position[2] - where[2];
-    const float rel = std::hypot(other.velocity[0] - velocity[0], other.velocity[2] - velocity[2]);
-    if (std::hypot(dx, dz) < other.radius + kRailsRadius + kMargin + rel * kLookahead)
-      return true;
-  }
-  return false;
-}
 // Hands a lane car to the solver at its lane speed; its traffic brain then
 // drives it physically.
 void take_over(Registration &r, GameRefState &n) {
@@ -662,6 +651,8 @@ int32_t add_car(const RpkIndex &rpk, void *ground, Object *car, Object *where,
   auto cfg = load_part_config(rpk, uint32_t(c->type_id));
   r.type = uint32_t(c->type_id);
   r.rails_only = !part_chassis(r.car) || cfg.wheels.size() != 4;
+  // Racers and police (registered by the scripts, not streamed) keep their
+  // physics; streamed traffic drives on its lanes (#620).
   if (cfg.wheels.size() == 4) {
     float front = INFINITY, rear = -INFINITY;
     for (int i = 0; i < 4; ++i) {
@@ -681,7 +672,7 @@ int32_t add_car(const RpkIndex &rpk, void *ground, Object *car, Object *where,
   }
   // Traffic drives on its lane without the solver (#620); physics takes a
   // car over when a physical car comes near it.
-  r.kinematic = r.rails_only || traffic_on_rails();
+  r.kinematic = r.rails_only || (traffic_on_rails() && owned);
   if (r.kinematic)
     part_set_external_motion(r.car, true);
   if (auto p = point(where)) {
@@ -1141,9 +1132,13 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
   }
   auto *focus_car = part_controlled_chassis();
   const auto focus = focus_car ? position(focus_car) : RoadPoint{};
+  // The density slider bounds what the engine can carry (#620): at most 40
+  // streamed cars (it allowed 100) and, apart from them, 6 racers and police
+  // cars that keep their physics.
+  constexpr int kMaxStreamed = 40, kMaxRivals = 6;
   const float density = host_game_options().traffic_density;
-  const int cap =
-      std::isfinite(density) ? int(std::clamp(density, 0.f, 1.f) * 100) : 0;
+  const float share = std::isfinite(density) ? std::clamp(density, 0.f, 1.f) : 0.f;
+  const int traffic_cap = int(std::round(share * kMaxStreamed));
   std::vector<void *> ground_keys;
   for (const auto &e : populations)
     ground_keys.push_back(e.first);
@@ -1171,10 +1166,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         ++registered;
     // Each original addTrafficCar entry has weight one, just like upstream's
     // catalog. It does not reserve half the population ahead of road traffic.
-    const int rival_cap =
-        model_weight > 0
-            ? int(std::round(cap * registered / (model_weight + registered)))
-            : std::min(cap, registered);
+    (void)model_weight;
+    const int rival_cap = std::min(registered, int(std::round(share * kMaxRivals)));
     int visible = 0, rivals = 0;
     for (auto id : ids) {
       auto it = registrations.find(id);
@@ -1195,7 +1188,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       const bool far = road_distance(where, focus) > (r.owned ? 220 : 380) &&
                        !(unseen && seen(r, where));
       if (r.visible &&
-          (visible >= cap || (!r.owned && rivals >= rival_cap) || far ||
+          ((r.owned ? visible - rivals >= traffic_cap : rivals >= rival_cap) || far ||
            blocked(*p, graph->traffic_edges()[r.edge]))) {
         queue(r, false);
         r.visible = false;
@@ -1262,7 +1255,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
           }
         }
       }
-      if (!r.visible && !r.owned && visible < cap && rivals < rival_cap) {
+      if (!r.visible && !r.owned && rivals < rival_cap) {
         if (r.unplaced && !place(r, *graph, *p, focus, true, unseen))
           continue;
         if (road_distance(position(r.car), focus) > 300 ||
@@ -1285,13 +1278,12 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       // A car that appeared far ahead fades in over a second (#620).
       if (n->fade < 1)
         n->fade = r.visible ? std::min(1.f, n->fade + std::max(seconds, 0.f)) : 1.f;
-      // Physics takes a lane car over when a physical car comes near, and
-      // hands it back once it has settled on a lane, alone (#620).
-      if (r.visible && !r.rails_only && traffic_on_rails()) {
-        if (r.kinematic) {
-          if (threatened(r.car, position(r.car), n->vel))
-            take_over(r, *n);
-        } else {
+      // A streamed car in the solver (the first of a model, settling to learn
+      // its ride height) goes back on its lane once settled, alone (#620).
+      // Lane cars stay on their lanes: they meet other cars as kinematic
+      // contact bodies that take the damage, so nothing switches near them.
+      if (r.visible && r.owned && !r.rails_only && traffic_on_rails()) {
+        if (!r.kinematic) {
           const double held = clock_seconds - r.physical_since;
           const bool known = ride_offsets.contains(r.type);
           // Learn the model's ride height once it has settled (1.5 s on,
@@ -1330,6 +1322,29 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         continue;
       const auto &e = graph->traffic_edges()[r.edge];
       float desired = r.cruise;
+      // Hit as a contact body: it took the damage and stays where it stopped.
+      if (part_take_lane_hit(r.car))
+        r.hit_until = clock_seconds + 4;
+      if (clock_seconds < r.hit_until) {
+        desired = 0;
+        r.speed = 0;
+      }
+      // It keeps its distance behind a physical car on its lane (the player,
+      // a racer, a learning car), as behind a lane peer.
+      {
+        const auto here = road_at(e.points, r.along);
+        const auto ahead = road_at(e.points, std::min(e.length, r.along + 1));
+        const float dx = ahead[0] - here[0], dz = ahead[2] - here[2], dl = std::hypot(dx, dz);
+        if (dl > 1e-3f)
+          for (const auto &other : physical_cars) {
+            if (other.car == r.car || std::fabs(other.position[1] - here[1]) > 3)
+              continue;
+            const float rx = other.position[0] - here[0], rz = other.position[2] - here[2];
+            const float along = (rx * dx + rz * dz) / dl, across = std::fabs(rx * dz - rz * dx) / dl;
+            if (along > 0 && along < 35 && across < 2.2f)
+              desired = std::min(desired, std::sqrt(8 * std::max(0.f, along - 7)));
+          }
+      }
       // The physical driver's stop rule, on the car's own lane (#620).
       float stop = 0;
       const bool halted = lane_halted(*p, *graph, r.edge, r.along, r.speed, &r, stop);
@@ -1394,7 +1409,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // Positioned reinsertion is a finite request, never a permanent model
     // weight.
     for (auto &seed : p->seeds)
-      while (seed.remaining > 0 && visible < cap) {
+      while (seed.remaining > 0 && visible - rivals < traffic_cap) {
         auto projected = graph->traffic_project(seed.position);
         if (!projected || blocked(*p, graph->traffic_edges()[projected->edge]))
           break;
@@ -1429,8 +1444,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // Original Java model weights choose appearance; the user density bounds
     // the active host population independently, as in the v221 stream model.
     // Unseen road can run short; retry next frame rather than search on.
-    for (int attempt = 0, misses = 0; visible < cap && !p->models.empty() &&
-                                      attempt < cap * 3 && (!unseen || misses < 8);
+    for (int attempt = 0, misses = 0; visible - rivals < traffic_cap && !p->models.empty() &&
+                                      attempt < traffic_cap * 3 && (!unseen || misses < 8);
          ++attempt) {
       float total = 0;
       for (const auto &m : p->models)
@@ -1496,7 +1511,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // One car every half second far ahead in view, fading in over a second
     // (#620), while the population is short: the unseen search above finds
     // nothing on open roads.
-    if (unseen && visible < cap && !p->models.empty() && clock_seconds >= p->next_far_spawn) {
+    if (unseen && visible - rivals < traffic_cap && !p->models.empty() && clock_seconds >= p->next_far_spawn) {
       p->next_far_spawn = clock_seconds + .5;
       float total = 0;
       for (const auto &m : p->models)

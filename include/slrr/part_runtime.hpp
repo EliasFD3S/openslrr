@@ -182,6 +182,10 @@ void part_physical_cars(std::vector<PartMotion> &out);
 // Hands a car in external motion to the solver where it stands, with its
 // parked wheel lengths and `velocity` (#620: traffic taken off its lane).
 void part_take_over(Object *car, const float *velocity);
+// A car in external motion takes part in the solver's car contacts as a
+// kinematic body: it keeps its pose and velocity and takes the damage. True
+// once after it was hit (#620).
+bool part_take_lane_hit(Object *car);
 // The chassis local matrix physics published last; false before physics
 // runs, while suspended, or for a car in external motion (#358).
 bool part_published_local(Object* car, float* local16);

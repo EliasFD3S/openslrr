@@ -86,7 +86,7 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 
 `--renderer auto|d3d11|d3d12|vulkan` (#479) runs on another bgfx backend; `auto` is Direct3D 11, the default and the fastest here (docs/rendering/backend.md). `SLRR_RENDERER` does the same for the GPU test executables, and `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs. `scripts/perf_baseline.ps1 -Renderers auto,d3d12,vulkan` adds them to the benchmark matrix.
 
-`--bench-traffic 0..1` sets the city traffic density for a benchmark; `scripts/perf_baseline.ps1 -Traffic 1` passes it (the stock save has 0: no traffic). Traffic follows its lanes outside the solver and physics takes a car over when a physical car comes near (#620, docs/world/traffic-races.md). `SLRR_TRAFFIC_FULL_PHYSICS=1` keeps every traffic car in the solver, as before #620.
+`--bench-traffic 0..1` sets the city traffic density for a benchmark; `scripts/perf_baseline.ps1 -Traffic 1` passes it (the stock save has 0: no traffic). Streamed traffic follows its lanes outside the solver and meets other cars as kinematic contact bodies; the slider spans up to 40 streamed cars plus 6 physical racers and police (#620, docs/world/traffic-races.md). `SLRR_TRAFFIC_FULL_PHYSICS=1` keeps every traffic car in the solver, as before #620.
 
 That straight run leaves the road after about 12 s. For measurements, replay a
 recorded drive instead: play normally with `--record-path drive.path`, then

@@ -159,7 +159,7 @@ silently replacing it with a collision-filter toggle.
 | AI fields / splines | Behavior mode and trailing model values are stored without tuning. The host parses AI_spline width but does not translate width/key speed metadata/opponent ID into driving policy; AI_race's opponent ID is not used. Refreshed upstream has no AI_spline/AI_params implementation to port. Original Bot command text confirms argument order, not native semantics. |
 | Day/night/ROC | Existing route/physics fixtures do not exercise the complete challenge, meeting, countdown, result and return state machines. Native registrations or a reached ROC gate are not those flows' acceptance. Preserve the consolidated issue's unchecked gameplay items. |
 
-## Traffic on rails with physics takeover (#620)
+## Traffic on rails, kinematic contacts (#620)
 
 With city traffic at its maximum (`perf_baseline.ps1 -Traffic 1`, about 100
 cars), the recorded Valo City drive ran at 40 FPS against 181 without
@@ -194,25 +194,46 @@ signals, closed crossings and missing-lamp STOP (stop, wait 5 s, go).
   kerb set a whole model floating. On the drive the models learnt +0.006 to
   +0.016 m, and the test Taxi +0.114 m.
 
-**Takeover.** Each traffic tick, `part_physical_cars` lists the cars with a
-live solver body. The controlled car always counts, even when a replay or a
-script moves it. A car on rails that a physical car reaches within about
-0.4 s (footprint radii plus 1.5 m plus 0.4 s of relative speed), or that one
-stands beside, goes to physics at its lane velocity: `part_take_over`, then
-the traffic brain (`race_set_traffic_mode`). `part_take_over` keeps the lane
-pose's parked wheel lengths. `part_apply_state` released the springs, which
-threw the body up as physics started. A crash is then the usual
-solver contact, and the cars it hits are taken over in turn.
+**Kinematic contact bodies.** A streamed car never switches to the solver.
+An earlier version handed a car to physics when a physical car came near. That
+gave a small bump as the car switched, and physics for a nearby car added
+nothing a deformable obstacle does not give.
 
-**Back on rails.** At least 2 s after a takeover, a physical traffic car goes
-back on its lane once it has stayed for 1 s:
+`prepare_batch` now lists every car in external motion as a kinematic
+`SimCar`:
+- **Contact body.** Its body is configured once (`dynamics_configure` keeps a
+  per-file cache of chassis bounds), posed from the lane each tick and moved
+  along its lane velocity each step.
+- **Contacts.** The pair loop resolves its contacts as if it weighed a thousand
+  times more, then restores its pose and velocity. The other car bounces off,
+  and two kinematic cars ignore each other.
+- **Damage.** The impact still damages it (`damage_chassis`) and sets
+  `lane_hit`. Traffic reads that flag (`part_take_lane_hit`) and stops the
+  car on its lane for 4 s.
+- **Commit.** `commit_batch` never writes a kinematic car back.
+
+A lane car also keeps its distance behind a physical car on its lane (within
+35 m ahead and 2.2 m across), as behind a lane peer.
+
+`part_take_over` remains only for the first car of a model, which settles in
+the solver out of sight to learn its ride height. It keeps the lane pose's
+parked wheel lengths: `part_apply_state` released the springs and threw the
+body up. That car goes back on its lane once it has stayed for 1 s:
 - upright;
 - within 1.5 m of a lane and along it;
 - under 90 km/h;
 - with no physical car within 20 m.
 
-A hidden car always waits on rails. `commit_batch` skips a car put back on
-rails while its batch ran, so the lane pose keeps authority.
+A hidden car always waits on rails.
+
+**Racers and police.** Script-registered cars (`addTrafficCar`: the career's
+racers and police) keep their physics, apart from the streamed population.
+
+**Density bounds.** The density slider spanned up to 100 streamed cars, beyond
+what the engine carries on a modest PC. It now spans:
+- up to 40 streamed cars (`kMaxStreamed`);
+- apart from them, up to 6 racers and police (`kMaxRivals`), at most the
+  registered ones.
 
 **Cars ahead on open roads.** After the first fill no car may appear inside
 the camera's view. In town buildings hide spots ahead, but on the ramp and
@@ -235,10 +256,9 @@ collection about every ten seconds:
   finalized;
 - each collection froze a frame for 250 to 320 ms.
 
-A streamed car that leaves range untouched (never taken over by physics, on
-rails) now waits hidden, up to 48 of them. The next spawn of its model reuses
-it (`take_pooled`). Cars that physics took over, maybe damaged, are still
-destroyed.
+A streamed car that leaves range untouched (never in the solver, on rails)
+now waits hidden, up to 48 of them. The next spawn of its model reuses it
+(`take_pooled`). Cars that went through the solver are still destroyed.
 
 Results on the same career run:
 - worst frames from 250-320 to 70-120 ms;
@@ -281,22 +301,29 @@ Recorded Valo City drive, day, scattered, all cores, same session:
 | Traffic, full physics | 40 | 27.96 | 31.15 | 22.10 | 0.50 | 2.66 | 8.59 | 1,206 |
 | Traffic on rails | 125 | 8.20 | 9.77 | 1.76 | 1.46 | 2.55 | 5.03 | 1,200 |
 | Rails, lane pose and ride heights | 123 | 8.38 | | 1.84 | 1.58 | | 4.67 | 1,198 |
+| Kinematic contacts, density bounds (40 + 6 cars) | 139 | 7.24 | | 1.72 | 0.93 | | 4.65 | 883 |
+
+Career Valo City (save e-1, recorded drive): 104 FPS against 89 with recycling
+alone. Worst frames 43-59 ms against 90-122, GC 0.03 ms a frame.
 
 The full-physics row already has the pick and spawn fixes. Before them, its
 traffic tick took 3.5 ms and the run 36 FPS. The bench's player car is a
 replay, outside the solver: crashes into traffic were not exercised there.
-`rails_takeover_and_return` checks the takeover and the return beside a parked
-player car, and that the car comes back on its lane at the ride height the
-solver settled it at (0.950 m, within 3 cm). traffic_runtime (11), race_brain, road_routes and race_vehicle
-pass. Not yet validated in game.
+`rails_contact_body` checks:
+- a lane car stays out of the solver beside the player's car;
+- a Taxi thrown at it from the side stops against it;
+- the lane car keeps its pose and stops on its lane.
+
+The density test checks the new bounds. traffic_runtime (11), race_brain,
+road_routes and race_vehicle pass. Not yet validated in game.
 
 Remaining:
 - About 1,000 car draws: traffic cars draw part by part, with no merging or
   instancing.
 - The traffic tick's own 1.5 ms, mostly `part_park_chassis` in `publish`
   (about 16 µs a car).
-- Bot-driven racers are not in `part_physical_cars` until they are released
-  into the solver.
+- Garbage collections still pause 40-60 ms in career (other sources than
+  traffic: scripts, events).
 
 ## Verification record and remaining evidence
 

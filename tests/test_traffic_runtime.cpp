@@ -646,17 +646,18 @@ void inline_wheel_contact_and_population() {
               focus) <= 165)
         ++local;
     SLRR_REQUIRE(local == total);
-    size_t cap = size_t(std::lround(density * 100));
+    // #620: the slider spans up to 40 streamed cars, and apart from them up
+    // to 6 script-registered racers and police.
+    const size_t streamed_cap = size_t(std::lround(density * 40)), rival_cap = size_t(std::lround(density * 6));
     std::printf("DENSITY %.1f total=%zu day=%zu normal=%zu\n", density, total,
                 days, total - days);
-    SLRR_REQUIRE(total <= cap &&
-                 days <= size_t(std::lround(cap * 100. / 1100)));
-    if (cap)
-      SLRR_REQUIRE(total - days >= cap / 2);
+    SLRR_REQUIRE(total - days <= streamed_cap && days <= rival_cap);
+    if (streamed_cap)
+      SLRR_REQUIRE(total - days >= streamed_cap / 2);
     else
       SLRR_REQUIRE(total == 0);
     if (density > .5f)
-      SLRR_REQUIRE(total > 50);
+      SLRR_REQUIRE(total > 20);
     if (density == .2f) {
       auto begin = std::chrono::steady_clock::now();
       traffic_step(f.vm, 1);
@@ -674,10 +675,10 @@ void inline_wheel_contact_and_population() {
     part_destroy(car);
   part_destroy(f.player);
 }
-// #620: a traffic car follows its lane outside the solver, physics takes it
-// over when the player's car comes alongside, and it goes back on its lane
-// once the player has left.
-void rails_takeover_and_return() {
+// #620: a traffic car follows its lane outside the solver, even beside the
+// player's car. Hit, it is a kinematic contact body: it keeps its pose, the
+// player's car bounces off it, and it stops on its lane.
+void rails_contact_body() {
   RaceFixture f;
   f.packs.open_all();
   f.ground.class_name = "java.util.resource.GroundRef";
@@ -713,45 +714,53 @@ void rails_takeover_and_return() {
     if (p.chassis != f.player && race_traffic_pointer(p.chassis))
       car = p.chassis;
   SLRR_REQUIRE(car);
-  const auto ticks = [&] {
+  const auto stepped = [&] {
     PartPhysicsState state;
-    return part_physics_state(car, state) && state.active ? state.ticks : uint64_t(0);
+    return part_physics_state(car, state) ? state.ticks : uint64_t(0);
   };
   traffic_step(f.vm, 1);
   auto *n = gameref_get(car);
   const RoadPoint before{n->pos[0], n->pos[1], n->pos[2]};
   traffic_step(f.vm, 1);
-  // On rails: it drives, the solver does not step it.
-  SLRR_REQUIRE(ticks() == 0 && road_distance(before, {n->pos[0], n->pos[1], n->pos[2]}) > .5f);
-  // Height over the floor under the car: the road itself rises and falls.
-  const auto clearance = [&] {
-    SceneFloorHit floor;
-    return scene_instances_sample_floor(n->pos[0], n->pos[2], n->pos[1] + 2, car, floor) ? n->pos[1] - floor.height
-                                                                                           : 0.f;
-  };
+  SLRR_REQUIRE(stepped() == 0 && road_distance(before, {n->pos[0], n->pos[1], n->pos[2]}) > .5f);
+  // Alongside the player's car it stays on its lane: nothing switches.
   park_player(n->pos[0] + 3.5f, n->pos[2] + 3.5f);
-  traffic_step(f.vm, 2);
-  const auto taken = ticks();
-  const float settled_clearance = clearance();
-  std::printf("RAILS takeover ticks=%llu settled clearance %.3f\n", static_cast<unsigned long long>(taken),
-              settled_clearance);
-  SLRR_REQUIRE(taken > 0);
-  park_player(n->pos[0] + 70, n->pos[2] + 70);
-  traffic_step(f.vm, 8);
-  const auto settled = ticks();
   traffic_step(f.vm, 1);
-  // Back on its lane at the solver's own ride height, which it learnt while
-  // taken over: the next takeover starts where the solver holds the car.
-  const float lane_clearance = clearance();
-  std::printf("RAILS back on lane ticks=%llu then %llu hidden=%d clearance %.3f\n",
-              static_cast<unsigned long long>(settled), static_cast<unsigned long long>(ticks()), n->streamed_hidden,
-              lane_clearance);
-  SLRR_REQUIRE(!n->streamed_hidden && ticks() == 0 && std::fabs(lane_clearance - settled_clearance) < .03f);
+  SLRR_REQUIRE(stepped() == 0);
+  // A real Taxi thrown at it from the left at 12 m/s (the fixture's player
+  // car has no body to throw).
+  park_player(start[0] + 70, start[2] + 70);
+  PartMatrix frame;
+  SLRR_REQUIRE(scene_instances_script_matrix(car, frame.data()));
+  // From the left: the right of the lane is the kerb.
+  const float side[2] = {-frame[0], -frame[2]};
+  auto *missile = part_create(f.vm, f.packs, &f.ground, uint32_t(gameref_get(car)->type_id), "contact probe", {}, true);
+  SLRR_REQUIRE(missile);
+  {
+    const float x = n->pos[0] + side[0] * 7, z = n->pos[2] + side[1] * 7;
+    SceneFloorHit floor;
+    const float y = scene_instances_sample_floor(x, z, n->pos[1] + 5, missile, floor) ? floor.height : n->pos[1];
+    gameref_set_matrix(missile, x, y, z, std::atan2(side[0], side[1]), 0, 0);
+  }
+  const float throw_velocity[3] = {-side[0] * 12, 0, -side[1] * 12};
+  const float no_spin[3] = {0, 0, 0};
+  part_apply_state(missile, throw_velocity, no_spin);
+  const RoadPoint struck{n->pos[0], n->pos[1], n->pos[2]};
+  traffic_step(f.vm, 1.5f);
+  auto *thrown = gameref_get(missile);
+  const float toward = -(thrown->vel[0] * side[0] + thrown->vel[2] * side[1]);
+  const float lane_speed = std::hypot(n->vel[0], n->vel[2]);
+  std::printf("RAILS contact: thrown car's speed toward the car %.2f m/s, lane car moved %.2f m, speed %.2f, stepped %llu\n",
+              toward, road_distance(struck, {n->pos[0], n->pos[1], n->pos[2]}), lane_speed,
+              static_cast<unsigned long long>(stepped()));
+  // The thrown car no longer drives into it, the lane car never entered the
+  // solver and stopped where it was hit.
+  SLRR_REQUIRE(toward < 4 && stepped() == 0 && lane_speed < .1f && !n->streamed_hidden);
+  part_destroy(missile);
   f.call("delTraffic", "()V");
   part_destroy(f.player);
-  std::puts("PASS traffic on rails: physics takes the car over beside the player, then hands it back");
-}
-void missing_lamp_stop_releases() {
+  std::puts("PASS traffic on rails: no switch beside the player; a hit lane car is a kinematic contact body");
+}void missing_lamp_stop_releases() {
   RaceFixture f;
   f.packs.open_all();
   f.ground.class_name = "java.util.resource.GroundRef";
@@ -917,7 +926,7 @@ void native_stock_car_uses_native_drive() {
 int main() {
   const standalone::Test tests[] = {
       native_stock_car_uses_native_drive, slow_frames_preserve_signal_period, unavailable_spawn_does_not_allocate,
-      missing_lamp_stop_releases, rails_takeover_and_return, inline_wheel_contact_and_population,
+      missing_lamp_stop_releases, rails_contact_body, inline_wheel_contact_and_population,
       native_day_racer_staging,   actual_city_turns_and_wheels,
       lifecycle_and_stream,       red_light_stop_and_release,
       shared_signal_render_cache};

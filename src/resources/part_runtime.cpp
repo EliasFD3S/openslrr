@@ -161,6 +161,9 @@ struct SfxItem {
 };
 struct Record {
   bool external_motion = false;
+  // A car on its traffic lane was hit as a kinematic contact body (#620);
+  // traffic reads and clears it (part_take_lane_hit).
+  bool lane_hit = false;
   // SLRR_rev TrafficNative/TrafficVehicle distinguishes native stock templates
   // from full Java mechanical vehicles, independently of wheel mesh layout.
   bool native_vehicle = false;
@@ -3157,16 +3160,24 @@ bool dynamics_configure(Object *chassis, Record &rec, const PartMatrix &frame,
     if (std::filesystem::exists(scx))
       path = scx;
   }
-  auto geometry = load_scx_geometry(path.string());
-  if (!geometry.info.ok)
-    return unavailable("unreadable chassis geometry");
-  const double scale = geometry.position_scale;
-  physics::Vec3 lo{geometry.info.bbox_min[0] * scale,
-                   geometry.info.bbox_min[1] * scale,
-                   geometry.info.bbox_min[2] * scale};
-  physics::Vec3 hi{geometry.info.bbox_max[0] * scale,
-                   geometry.info.bbox_max[1] * scale,
-                   geometry.info.bbox_max[2] * scale};
+  // The chassis render's bounds, read once per file (#620: every traffic car
+  // configures a contact body; reading the mesh each time cost a disk load).
+  static std::unordered_map<std::string, std::pair<physics::Vec3, physics::Vec3>> bounds_cache;
+  auto cached = bounds_cache.find(path.string());
+  if (cached == bounds_cache.end()) {
+    auto geometry = load_scx_geometry(path.string());
+    if (!geometry.info.ok)
+      return unavailable("unreadable chassis geometry");
+    const double scale = geometry.position_scale;
+    cached = bounds_cache
+                 .emplace(path.string(),
+                          std::pair{physics::Vec3{geometry.info.bbox_min[0] * scale, geometry.info.bbox_min[1] * scale,
+                                                  geometry.info.bbox_min[2] * scale},
+                                    physics::Vec3{geometry.info.bbox_max[0] * scale, geometry.info.bbox_max[1] * scale,
+                                                  geometry.info.bbox_max[2] * scale}})
+                 .first;
+  }
+  const physics::Vec3 lo = cached->second.first, hi = cached->second.second;
   // A changed assembly (a part broke off) keeps the body's velocity and spin,
   // not its angular momentum, as SLRR_rev 77b0fb6 does after a detach
   // (vehicle-3d.ts advance: setMass, then setAngularVelocity(omega)).
@@ -7392,6 +7403,10 @@ struct SimShell {
 };
 
 struct SimCar {
+  // A car moved by its owner (traffic on its lane, a replay), #620: a contact
+  // body that keeps its pose and velocity, as if of far greater mass, and
+  // takes the damage of its hits. The solver never steps it.
+  bool kinematic = false;
   Object* chassis = nullptr;
   Record* rec = nullptr;  // for the host only, before and after the batch
   uint64_t incarnation = 0;
@@ -8339,6 +8354,13 @@ void simulate_step(SimBatch& batch) {
         car.dynamics.drive.nitro = 0;
         car.render_blend = false;
       }
+      if (car.kinematic) {
+        // Along its owner's velocity; the pair sweep starts where it was.
+        car.previous = car.dynamics.body;
+        car.dynamics.body.position = car.dynamics.body.position +
+                                     car.dynamics.body.velocity * physics::VehicleDynamics::timestep;
+        continue;
+      }
       if (car.suspended && !car.pending) continue;
       if (substep == 0 && tick > 0 && car.configured)
         sim_refresh_drive(car, substeps * physics::VehicleDynamics::timestep);
@@ -8354,7 +8376,7 @@ void simulate_step(SimBatch& batch) {
     for (size_t i = 0; i < batch.cars.size(); ++i) {
       auto& car = batch.cars[i];
       if (car.listed || car.fault_reported || (!car.ready && car.pending)) continue;
-      car.previous = car.dynamics.body;
+      if (!car.kinematic) car.previous = car.dynamics.body;
       try { physics::validate_vehicle_contact_body(car.dynamics.body); }
       catch (const std::exception& error) { sim_suspend_contact(car, error.what()); continue; }
       car.listed = true;
@@ -8375,15 +8397,23 @@ void simulate_step(SimBatch& batch) {
       for (size_t j = i + 1; j < vehicles.size(); ++j) {
         if (!sim_live(a)) break;
         auto& b = batch.cars[vehicles[j]];
-        if (!sim_live(b) || (!a.released && !b.released)) continue;
+        if (!sim_live(b) || (!a.released && !b.released && !a.kinematic && !b.kinematic) ||
+            (a.kinematic && b.kinematic))
+          continue;
         const double reach = spheres[i].radius + spheres[j].radius;
         if ((spheres[i].center - spheres[j].center).length() > reach * 1.001 + 1e-6) continue;
         auto& body_a = a.dynamics.body;
         auto& body_b = b.dynamics.body;
         const auto before_a = body_a, before_b = body_b;
+        // A kinematic body answers as one a thousand times heavier, then keeps
+        // the pose and velocity its owner gave (#620).
+        if (a.kinematic) body_a.mass *= 1000;
+        if (b.kinematic) body_b.mass *= 1000;
         std::optional<physics::VehicleContact> hit;
         try {
           hit = physics::resolve_swept_vehicle_contact(body_a, body_b, a.previous, b.previous);
+          if (a.kinematic) body_a = before_a;
+          if (b.kinematic) body_b = before_b;
           if (hit) {
             script_motion(body_a, a.parent);
             script_motion(body_b, b.parent);
@@ -8409,12 +8439,13 @@ void simulate_step(SimBatch& batch) {
         if (hit->normal_impulse > 1) {
           a.stride = b.stride = 1;  // an impact: both on every step
           for (auto* car : {&a, &b}) {
+            if (car->kinematic) continue;
             car->released = true;
             car->suspended = false;
             car->pending = false;
           }
-          sim_publish(a, false);
-          sim_publish(b, false);
+          if (!a.kinematic) sim_publish(a, false);
+          if (!b.kinematic) sim_publish(b, false);
           sim_impact(batch, vehicles[i],
                      body_pair_impact(before_a, body_a, hit->point, hit->normal,
                                       hit->normal_impulse, hit->speed),
@@ -8430,7 +8461,7 @@ void simulate_step(SimBatch& batch) {
     sim_free_bodies(batch, vehicles);
     for (size_t index : vehicles) {
       auto& car = batch.cars[index];
-      if (!sim_live(car)) continue;
+      if (!sim_live(car) || car.kinematic) continue;
       try {
         physics::validate_vehicle_contact_body(car.dynamics.body);
         car.dynamics.sync_wheels();
@@ -8575,8 +8606,38 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       rec.dynamics.drive.nitro = 0;
       rec.render_blend = false;
     };
-    if (rec.external_motion || rec.config->native_kind != "car" || rec.state.parent) {
+    if (rec.config->native_kind != "car" || rec.state.parent) {
       ineligible();
+      continue;
+    }
+    if (rec.external_motion) {
+      // Kinematic contact body (#620): the pose and velocity its owner gave.
+      ineligible();
+      auto* node = gameref_get(chassis);
+      PartMatrix frame;
+      if (!node || !contact_visible(chassis) || !scene_instances_script_matrix(chassis, frame.data()) ||
+          !finite_frame(frame))
+        continue;
+      if (!rec.physics_ready && !dynamics_configure(chassis, rec, frame, true))
+        continue;
+      SimCar car;
+      car.kinematic = true;
+      car.chassis = chassis;
+      car.rec = &rec;
+      car.incarnation = node->incarnation;
+      car.resource = rec.state.resource;
+      car.world = frame;
+      car.dynamics = rec.dynamics;
+      try {
+        car.dynamics.body.set_frame(frame);
+      } catch (const std::exception&) {
+        continue;
+      }
+      car.dynamics.body.velocity = {node->vel[0], node->vel[1], node->vel[2]};
+      car.dynamics.body.set_omega({0, 0, 0});
+      car.ready = true;
+      parked.push_back(batch.cars.size());
+      batch.cars.push_back(std::move(car));
       continue;
     }
     auto* node = gameref_get(chassis);
@@ -8951,6 +9012,7 @@ void commit_batch(SimBatch& batch) {
     const auto& car = batch.cars[impact.car];
     if (!current(car)) continue;
     damage_chassis(car.chassis, *car.rec, impact.body, impact.hit, car.controlled, released);
+    if (car.kinematic && impact.hit.speed > 1) car.rec->lane_hit = true;
     if (car.controlled && impact.hit.speed > 1) {
       // A hit on the left of the car drags that side back: the wheel turns
       // left. 10 m/s and harder is a full jolt.
@@ -11107,6 +11169,12 @@ void part_take_over(Object *object, const float *velocity) {
   rec->physics_released = true;
   rec->published_frame = node_local(chassis);
   std::copy(velocity, velocity + 3, node->vel);
+}
+bool part_take_lane_hit(Object *car) {
+  auto *rec = record(as_part(car));
+  if (!rec || !rec->lane_hit) return false;
+  rec->lane_hit = false;
+  return true;
 }
 void part_physical_cars(std::vector<PartMotion> &out) {
   out.clear();
