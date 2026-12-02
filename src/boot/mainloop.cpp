@@ -2,6 +2,7 @@
 #include "slrr/gc_roots.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/mainloop.hpp"
+#include "slrr/script_contract.hpp"
 #include "slrr/script_threads.hpp"
 #include "slrr/script_events.hpp"
 #include "slrr/scene_ambience.hpp"
@@ -124,7 +125,7 @@ static void apply_mechanic_infoline(Jvm& jvm, Object* mechanic) {
 }
 
 void mainloop_adopt_section(Jvm& jvm, SectionMachine& sections) {
-  Value av = jvm.get_static("java.game.GameLogic", "actualState");
+  Value av = script_contract::read_static(jvm, "java.game.GameLogic", "actualState");
   if (av.tag != ValueTag::Obj) return;
   sections.adopt_actual(av.v.o);
 }
@@ -517,8 +518,8 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   resource_loading_pump();
   host_music_update();
   host_game_options_update(jvm);
-  const auto game_time = jvm.get_static("java.game.GameLogic", "time");
-  const auto factor = jvm.get_static("java.game.GameLogic", "timeFactor");
+  const auto game_time = script_contract::read_static(jvm, "java.game.GameLogic", "time");
+  const auto factor = script_contract::read_static(jvm, "java.game.GameLogic", "timeFactor");
   static float last_clock = -1.f;
   static float clock_elapsed = 0.f;
   if (game_time.tag == ValueTag::Float || game_time.tag == ValueTag::Int) {
@@ -878,22 +879,23 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   }
 
   // Compatibility tick only without a running Java time refresher.
-  Value refresher=jvm.get_static("java.game.GameLogic","timeRefresher");
+  Value refresher=script_contract::read_static(jvm,"java.game.GameLogic","timeRefresher");
   if(!script_thread_alive(jvm,refresher.tag==ValueTag::Obj?refresher.v.o:nullptr)) {
     auto text_of = [](const Value& v) -> Object* {
       return (v.tag == ValueTag::Obj) ? v.v.o : nullptr;
     };
-    Object* day_txt = text_of(jvm.get_static("java.game.GameLogic", "dayTxt"));
+    Object* day_txt =
+        text_of(script_contract::read_static(jvm, "java.game.GameLogic", "dayTxt"));
     Object* time_txt =
-        text_of(jvm.get_static("java.game.GameLogic", "timeTxt"));
+        text_of(script_contract::read_static(jvm, "java.game.GameLogic", "timeTxt"));
     if (day_txt || time_txt) {
       int32_t day = 1;
-      Value dv = jvm.get_static("java.game.GameLogic", "day");
+      Value dv = script_contract::read_static(jvm, "java.game.GameLogic", "day");
       if (dv.tag == ValueTag::Int) day = dv.v.i;
       else if (dv.tag == ValueTag::Float)
         day = static_cast<int32_t>(dv.v.f);
       float time = 12.f * 3600.f;
-      Value tv = jvm.get_static("java.game.GameLogic", "time");
+      Value tv = script_contract::read_static(jvm, "java.game.GameLogic", "time");
       if (tv.tag == ValueTag::Float) time = tv.v.f;
       else if (tv.tag == ValueTag::Int) time = static_cast<float>(tv.v.i);
       static int32_t shown_day = -1;

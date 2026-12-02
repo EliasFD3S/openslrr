@@ -1,5 +1,7 @@
 #include "slrr/section_machine.hpp"
 #include "slrr/host_game_options.hpp"
+#include "slrr/script_contract.hpp"
+#include "../ui/ui_contract.hpp"
 
 #include <cstdio>
 
@@ -17,13 +19,14 @@ Object* object_field(Object* object, const char* name) {
 
 void begin_selector_preview(Jvm& jvm, Object* selector) {
   if (!selector || selector->class_name != "java.game.CarSelect") return;
+  ui_require_fields(jvm, selector->class_name, {"Mode", "player", "TakeButton"});
   const auto mode = selector->fields.find("Mode");
   auto* player = object_field(selector, "player");
   if (!player || object_field(selector, kSelectorOwner) ||
       mode == selector->fields.end() || mode->second.tag != ValueTag::Int ||
       mode->second.v.i != 0)
     return;
-  const Value career = jvm.get_static("java.game.GameLogic", "player");
+  const Value career = script_contract::read_static(jvm, "java.game.GameLogic", "player");
   if (career.tag != ValueTag::Obj || career.v.o != player) return;
   // MWM's standalone selector uses player.car as its preview slot. Keep the
   // career player available to the menu and its automatic saves.
@@ -60,29 +63,23 @@ void call_lifecycle(Jvm* jvm, Object* target, const char* method, Object* other)
 }
 
 Object* ensure_player(Jvm* jvm, const std::string& player_name) {
-  Object* player = nullptr;
-  Value pv = jvm->get_static("java.game.GameLogic", "player");
-  if (pv.tag == ValueTag::Obj) player = pv.v.o;
+  using namespace script_contract;
+  Object* player = read_static_object(*jvm, "java.game.GameLogic", "player");
   if (!player) {
     player = jvm->new_object("java.game.Player");
-    jvm->set_static("java.game.GameLogic", "player", Value::make_obj(player));
+    write_static(*jvm, "java.game.GameLogic", "player", Value::make_obj(player));
   }
-  player->fields["name"] = Value::make_obj(jvm->new_string(player_name));
+  write_field(*jvm, player, "name", Value::make_obj(jvm->new_string(player_name)));
   // Racer.java defaults — needed for garage HUD (money / prestige strings).
-  if (!player->fields.count("money") ||
-      player->fields["money"].tag != ValueTag::Int)
-    player->fields["money"] = Value::make_int(20000);  // INITIAL_PLAYER_MONEY
-  if (!player->fields.count("prestige") ||
-      player->fields["prestige"].tag != ValueTag::Float)
-    player->fields["prestige"] = Value::make_float(0.3f);
-  if (!player->fields.count("club") ||
-      player->fields["club"].tag != ValueTag::Int)
-    player->fields["club"] = Value::make_int(0);
-  if (!player->fields.count("controller") ||
-      player->fields["controller"].tag != ValueTag::Obj ||
-      !player->fields["controller"].v.o) {
+  if (read_field(*jvm, player, "money").tag != ValueTag::Int)
+    write_field(*jvm, player, "money", Value::make_int(20000));  // INITIAL_PLAYER_MONEY
+  if (read_field(*jvm, player, "prestige").tag != ValueTag::Float)
+    write_field(*jvm, player, "prestige", Value::make_float(0.3f));
+  if (read_field(*jvm, player, "club").tag != ValueTag::Int)
+    write_field(*jvm, player, "club", Value::make_int(0));
+  if (!read_field_object(*jvm, player, "controller")) {
     Object* ctl = jvm->new_object("java.io.Controller");
-    player->fields["controller"] = Value::make_obj(ctl);
+    write_field(*jvm, player, "controller", Value::make_obj(ctl));
   }
   return player;
 }
@@ -94,7 +91,7 @@ SectionMachine::SectionMachine(Jvm* jvm) : jvm_(jvm) {}
 void SectionMachine::set_garage(Object* g) {
   garage_ = g;
   if (jvm_ && g)
-    jvm_->set_static("java.game.GameLogic", "garage", Value::make_obj(g));
+    script_contract::write_static(*jvm_, "java.game.GameLogic", "garage", Value::make_obj(g));
 }
 
 Object* SectionMachine::seed_player(const std::string& player_name) {
@@ -122,6 +119,8 @@ void SectionMachine::dispatch_osd_command(Object* handler, int32_t command) {
       return;
   }
   if (host_commit_video_dialog(*jvm_, handler, command)) return;
+  ui_require_member(*jvm_, handler->class_name, "osdCommand", UiMemberKind::Method,
+                    "(I)V");
   jvm_->invoke(handler->class_name, "osdCommand", "(I)V",
                {Value::make_obj(handler), Value::make_int(command)}, false);
 }
@@ -137,8 +136,8 @@ void SectionMachine::change_active_section(Object* next) {
   }
   actual_ = next;
   actual_name_ = next ? next->class_name : "(null)";
-  jvm_->set_static("java.game.GameLogic", "actualState",
-                   Value::make_obj(actual_));
+  script_contract::write_static(*jvm_, "java.game.GameLogic", "actualState",
+                                Value::make_obj(actual_));
   std::printf("[section] actual=%s\n", actual_name_.c_str());
   if (actual_) {
     std::printf("[section] enter %s\n", actual_->class_name.c_str());
@@ -171,17 +170,19 @@ bool SectionMachine::auto_new_career(const std::string& player_name) {
     mmd = jvm_->new_object("java.game.MainMenuDialog");
     menu->fields["mmd"] = Value::make_obj(mmd);
   }
+  ui_require_member(*jvm_, menu->class_name, "mmd", UiMemberKind::Field);
+  ui_require_member(*jvm_, mmd->class_name, "osdCommand", UiMemberKind::Method, "(I)V");
   mmd->fields["player"] = Value::make_obj(player);
   // Preferred name for StringRequesterDialog.display host leaf.
-  jvm_->set_static("java.game.GameLogic", "_autoNewPlayerName",
-                   Value::make_obj(jvm_->new_string(player_name)));
+  script_contract::write_static(*jvm_, "java.game.GameLogic", "_autoNewPlayerName",
+                                Value::make_obj(jvm_->new_string(player_name)));
 
   jvm_->invoke("java.game.MainMenuDialog", "osdCommand", "(I)V",
                {Value::make_obj(mmd), Value::make_int(kCmdNew)}, false);
 
   const bool ok =
       actual_ && actual_->class_name.find("Garage") != std::string::npos;
-  Value cip = jvm_->get_static("java.game.GameLogic", "carrerInProgress");
+  Value cip = script_contract::read_static(*jvm_, "java.game.GameLogic", "carrerInProgress");
   std::printf("[section] CMD_NEW→Garage section=%s career=%d ok=%d\n",
               actual_name_.c_str(),
               cip.tag == ValueTag::Int ? cip.v.i : -1, ok ? 1 : 0);

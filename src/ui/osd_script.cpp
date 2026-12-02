@@ -2,6 +2,7 @@
 #include "slrr/osd_registry.hpp"
 #include "slrr/object.hpp"
 #include "slrr/script_threads.hpp"
+#include "ui_contract.hpp"
 #include <memory>
 #include <algorithm>
 #include <cmath>
@@ -44,6 +45,8 @@ void install_osd_script_hover(Jvm& jvm) {
     const float t=std::clamp((local-x0)/(x1-x0),0.f,1.f);
     const float a=number(slider,"a",0.f), b=number(slider,"b",1.f);
     const float before=number(slider,"value",0.f);
+    ui_require_fields(jvm,slider->class_name,{"a","b","x0","x1","value","osd","handler","cmd"});
+    ui_require_member(jvm,slider->class_name,"setValue",UiMemberKind::Method);
     jvm.invoke_by_name(slider->class_name,"setValue",
                       {Value::make_obj(slider),Value::make_float(a+(b-a)*t)},false);
     const float value=number(slider,"value",before);
@@ -69,6 +72,7 @@ void install_osd_script_hover(Jvm& jvm) {
            {Value::make_obj(handler),Value::make_obj(event)},false);
       }
     } else if(handler) {
+      ui_require_member(jvm,handler->class_name,"osdCommand",UiMemberKind::Method,"(I)V");
       jvm.invoke_by_name(handler->class_name,"osdCommand",
          {Value::make_obj(handler),Value::make_int(cmd)},false);
     }

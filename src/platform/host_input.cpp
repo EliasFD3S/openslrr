@@ -7,6 +7,7 @@
 
 #include "slrr/jvm.hpp"
 #include "slrr/osd_registry.hpp"
+#include "slrr/script_contract.hpp"
 
 #include <algorithm>
 #include <array>
@@ -558,11 +559,8 @@ void host_input_flush_hotkeys(Object* controller) {
 }
 
 Object* host_input_player_controller(Jvm& jvm) {
-  const Value player = jvm.get_static("java.game.GameLogic", "player");
-  if (player.tag != ValueTag::Obj || !player.v.o) return nullptr;
-  const auto it = player.v.o->fields.find("controller");
-  return it != player.v.o->fields.end() && it->second.tag == ValueTag::Obj
-      ? it->second.v.o : nullptr;
+  Object* player = script_contract::read_static_object(jvm, "java.game.GameLogic", "player");
+  return script_contract::read_field_object(jvm, player, "controller");
 }
 
 }  // namespace slrr

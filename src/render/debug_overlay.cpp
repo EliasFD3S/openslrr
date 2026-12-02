@@ -9,6 +9,7 @@
 #include "slrr/osd_registry.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/scene_presentation.hpp"
+#include "slrr/script_contract.hpp"
 #include "slrr/section_machine.hpp"
 #include "slrr/tire_model.hpp"
 #include "slrr/weather.hpp"
@@ -79,14 +80,16 @@ void draw_render_session(Jvm* vm) {
     const int minutes = static_cast<int>(hour * 60.f);
     ImGui::Text("Game time %02d:%02d", minutes / 60, minutes % 60);
     if (ImGui::SliderFloat("Time of day", &hour, 0.f, 23.999f, "%.2f h")) {
-      vm->invoke("java.game.GameLogic", "setTime", "(F)V",
-                 {Value::make_float(hour * 3600.f)}, true);
+      script_contract::call_static(*vm, "java.game.GameLogic", "setTime", "(F)V",
+                                   {Value::make_float(hour * 3600.f)});
       scene_sun_set_time(hour * 3600.f);
     }
-    const auto time_factor = vm->get_static("java.game.GameLogic", "timeFactor");
+    const auto time_factor =
+        script_contract::read_static(*vm, "java.game.GameLogic", "timeFactor");
     float rate = time_factor.tag == ValueTag::Float ? time_factor.v.f : 4.f;
     if (ImGui::SliderFloat("Clock speed", &rate, 0.f, 240.f, "%.1fx"))
-      vm->set_static("java.game.GameLogic", "timeFactor", Value::make_float(rate));
+      script_contract::write_static(*vm, "java.game.GameLogic", "timeFactor",
+                                    Value::make_float(rate));
   }
   // Weather (#612): presets blend over the transition time (0 = at once,
   // the default, so a choice shows immediately); the sliders edit the target
@@ -940,12 +943,10 @@ void DebugOverlay::set_context(Jvm& jvm, const SectionMachine& sections) {
 void DebugOverlay::draw_vehicle_tab(std::span<Object* const> vehicles) {
   Object* player_chassis = nullptr;
   if (vehicles.empty() && jvm_) {
-    const auto player = jvm_->get_static("java.game.GameLogic", "player");
-    if (player.tag == ValueTag::Obj && player.v.o) {
-      const auto field = player.v.o->fields.find("car");
-      if (field != player.v.o->fields.end() && field->second.tag == ValueTag::Obj)
-        player_chassis = part_debug_chassis(field->second.v.o);
-    }
+    Object* player =
+        script_contract::read_static_object(*jvm_, "java.game.GameLogic", "player");
+    if (Object* car = script_contract::read_field_object(*jvm_, player, "car"))
+      player_chassis = part_debug_chassis(car);
     if (player_chassis) vehicles = std::span<Object* const>(&player_chassis, 1);
   }
   auto selected = std::find_if(vehicles.begin(), vehicles.end(),
