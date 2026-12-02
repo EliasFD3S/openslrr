@@ -88,13 +88,17 @@ void draw_render_session(Jvm* vm) {
     if (ImGui::SliderFloat("Clock speed", &rate, 0.f, 240.f, "%.1fx"))
       vm->set_static("java.game.GameLogic", "timeFactor", Value::make_float(rate));
   }
-  // Weather (#612): presets blend over the transition time; the sliders
-  // edit the target directly.
-  static float transition = 20.f;
+  // Weather (#612): presets blend over the transition time (0 = at once,
+  // the default, so a choice shows immediately); the sliders edit the target
+  // directly.
+  static float transition = 0.f;
   static int preset = int(WeatherPreset::Scattered);
   const auto& now = weather_current();
   ImGui::Text("Weather: cover %.2f | haze %.2f | wind %.1f m/s %.0f deg", now.cloud_cover,
               now.haze, now.wind_speed, now.wind_heading);
+  if (weather_changing())
+    ImGui::Text("Changing to cover %.2f, haze %.2f", weather_target().cloud_cover,
+                weather_target().haze);
   const char* names[int(WeatherPreset::Count)];
   for (int i = 0; i < int(WeatherPreset::Count); ++i)
     names[i] = weather_preset_name(WeatherPreset(i));
