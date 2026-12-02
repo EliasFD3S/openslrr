@@ -91,8 +91,11 @@ float cloudDensity(vec3 p)
 {
 	vec3 samplePos = (p - vec3(u_cloudWind.x, 0.0, u_cloudWind.y)) * vec3(0.0019, 0.0032, 0.0019);
 	float shape = cloudNoise(samplePos) * 0.72 + cloudNoise(samplePos * 2.7) * 0.28;
-	// Smaller separated puffs leave clear sky between the formations.
-	return smoothstep(0.52, 0.72, shape) * sin(3.14159 * saturate((p.y - 650.0) / 480.0));
+	// The weather's cloud cover (u_cloudWind.z, #612) lowers the threshold:
+	// 0.45 gives the separated puffs of the pre-weather sky (0.52 .. 0.72),
+	// 1.0 closes the layer.
+	float low = 0.86 - 0.75 * u_cloudWind.z;
+	return smoothstep(low, low + 0.2, shape) * sin(3.14159 * saturate((p.y - 650.0) / 480.0));
 }
 
 // Two grids whose scales are not multiples, with a drift that leaves the cell,
@@ -134,16 +137,26 @@ vec3 renderSky(vec3 ray, vec2 pixel)
 	float luminance = daylightDistribution(ray.y, dot(ray, sun)) /
 	                  max(daylightDistribution(1.0, sun.y), 0.05);
 	sky *= mix(1.0, clamp(sqrt(luminance), 0.65, 1.75), day);
+	// Weather (#612): overcast turns the dome into a flat grey, a little
+	// brighter overhead; haze whitens the horizon.
+	float cover = u_cloudWind.z;
+	float overcast = smoothstep(0.55, 1.0, cover);
+	vec3 greyDome = mix(vec3(0.035, 0.04, 0.05), vec3(0.56, 0.59, 0.63), day)
+	              * mix(0.82, 1.08, sqrt(saturate(ray.y)));
+	sky = mix(sky, greyDome, overcast * 0.85);
+	vec3 hazeColor = mix(vec3(0.05, 0.06, 0.08), vec3(0.74, 0.77, 0.8), day);
+	float hazeBand = pow(1.0 - saturate(ray.y), 4.0);
+	sky = mix(sky, hazeColor, saturate(u_cloudWind.w * (0.35 + 0.65 * hazeBand)));
 	vec2 sphere = vec2(atan2(ray.z, ray.x), asin(clamp(ray.y, -1.0, 1.0)));
 	float stars = starField(sphere, vec2(210.0, 97.0), 61.0)
 	            + starField(sphere, vec2(347.0, 151.0), 19.0);
-	stars *= (1.0 - smoothstep(-0.04, 0.22, sun.y)) * smoothstep(0.02, 0.16, ray.y);
+	stars *= (1.0 - smoothstep(-0.04, 0.22, sun.y)) * smoothstep(0.02, 0.16, ray.y) * (1.0 - overcast);
 	sky += vec3(0.73, 0.82, 1.0) * stars;
 	float alignment = dot(ray, sun);
 	float disc = smoothstep(0.99990, 0.99996, alignment);
 	float glow = pow(saturate(alignment), 96.0);
-	sky += u_sunDiff.rgb * (disc * 4.0 + glow * 0.45) * smoothstep(-0.04, 0.16, sun.y);
-	if (u_cloudSky.w < 1.5 || ray.y < 0.04) return sky;
+	sky += u_sunDiff.rgb * (disc * 4.0 + glow * 0.45) * smoothstep(-0.04, 0.16, sun.y) * (1.0 - overcast);
+	if (u_cloudSky.w < 1.5 || ray.y < 0.04 || cover < 0.02) return sky;
 	float start = max(0.0, (650.0 - u_cloudSky.y) / ray.y);
 	float stop = min(12000.0, (1130.0 - u_cloudSky.y) / ray.y);
 	// Sample the entire layer even at oblique angles. Capping the step
@@ -156,7 +169,8 @@ vec3 renderSky(vec3 ray, vec2 pixel)
 	for (int i = 0; i < 48; ++i) {
 		vec3 p = u_cloudSky.xyz + ray * (start + (float(i) + jitter) * stepLength);
 		float density = cloudDensity(p);
-		float alpha = 1.0 - exp(-density * stepLength * 0.006);
+		// Heavy cover is thicker as well as wider: darker, flatter bases.
+		float alpha = 1.0 - exp(-density * stepLength * 0.006 * (1.0 + 1.5 * overcast));
 		float sunExposure = 1.0 - cloudDensity(p + sun * 120.0);
 		// Keep scattering highlights bounded as direct ground sunlight grows.
 		// Otherwise saturated white clouds merge into an overcast blanket.

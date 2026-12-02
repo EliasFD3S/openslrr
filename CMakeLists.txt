@@ -91,6 +91,7 @@ add_executable(slrr_host
   src/natives/natives_renderref.cpp
   src/natives/natives_resref.cpp
   src/natives/natives_script.cpp
+  src/natives/natives_weather.cpp
   src/natives/natives_painter.cpp
   src/natives/natives_lights.cpp
   src/natives/natives_particles.cpp
@@ -102,6 +103,7 @@ add_executable(slrr_host
   src/resources/rpk_index.cpp
   src/resources/script_cfg.cpp
   src/resources/scene_sun.cpp
+  src/resources/weather.cpp
   src/resources/part_config.cpp
   src/resources/part_runtime.cpp
   src/resources/skid_marks.cpp

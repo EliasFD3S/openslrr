@@ -14,6 +14,7 @@
 #include "slrr/ptx_image.hpp"
 #include "slrr/slrr_font.hpp"
 #include "slrr/video_fmv.hpp"
+#include "slrr/weather.hpp"
 
 #include <bx/math.h>
 
@@ -1075,10 +1076,12 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
     set_uniform(u_local_light_, no_sky);
     set_uniform(u_cloud_sky_, sky ? sky : no_sky);
     if (sky) {
-      // Noon is the reference field from the early procedural sky.
-      // Keep animation without starting every day kilometres downwind.
-      const float cloud_time = scene_sun_time() - 12.f * 3600.f;
-      const float wind[4] = {cloud_time * 1.5f, cloud_time * .55f, 0.f, 0.f};
+      // xy: cloud field offset (noon is the reference field of the early
+      // procedural sky); zw: cloud cover and haze from the weather (#612).
+      float offset[2];
+      weather_cloud_offset(offset);
+      const auto& weather = weather_current();
+      const float wind[4] = {offset[0], offset[1], weather.cloud_cover, weather.haze};
       set_uniform(u_cloud_wind_, wind);
     }
     float direction[4]{};

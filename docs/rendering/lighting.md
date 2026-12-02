@@ -909,3 +909,41 @@ and chose two shadows per object.
   set the option to 6 themselves; the car tile test now expects at most one
   tile per shadowed lamp (2 tiles with 7 lamps reaching the car, 1449 shadow
   pixels); the budget test expects 2 car tiles under a budget of 3.
+
+## Weather controller and cloud cover (#612)
+
+- `include/slrr/weather.hpp`, `src/resources/weather.cpp`: host weather
+  state (`cloud_cover`, `haze`, `wind_speed`, `wind_heading`; `rain`, `snow`,
+  `thunder` stored for later steps, no effect yet), presets Clear (0),
+  Few clouds (.25), Scattered (.45, the default and the pre-#612 sky),
+  Broken (.7) and Overcast (.97), and smoothstep transitions in real
+  seconds. `mainloop_frame` calls `weather_tick(dt)` after the clock update.
+- Clouds move with the game clock: `weather_tick` integrates the wind over
+  clock steps, and a jump of 900 s or more (time set from a menu) puts the
+  field back where the clock alone puts it, so an hour always shows the same
+  clouds. `weather_cloud_offset` keeps the old formula until the first tick
+  (tests, tools).
+- Light: `scene_sun_apply_day_cycle_at` ends with `weather_apply_to_sun`.
+  Above a cover of .5 the direct sun drops to 22 % at full cover, specular
+  likewise, and 30 % of the lost luminance comes back as a cool grey ambient
+  (the ambient also desaturates). It is applied to the noon reference as
+  well, so `SceneSunState::direct` and the street lamps keep following the
+  hour, not the clouds. Below .5 nothing changes.
+- Sky (`fs_mesh.sc`): `u_cloudWind.zw` carry cover and haze. The cloud
+  threshold is `0.86 - 0.75 * cover` (.45 gives the old 0.52 .. 0.72),
+  extinction grows by up to 2.5x with overcast, the dome blends to a flat
+  grey (a little brighter overhead), stars and the sun disc fade out, and
+  haze whitens the horizon. Cover below .02 skips the raymarch.
+- Control: debug menu (Session: Weather preset, transition time, cover,
+  haze, wind), `--weather clear|few|scattered|broken|overcast` on the command
+  line, and the `java.game.Weather` natives (docs/scripting/natives.md).
+- Validation: `sun_cycle` (default leaves the light unchanged, overcast dims
+  the sun and greys the ambient, night unchanged, transitions),
+  `weather_natives`, and Tsukuba 13:00 captures per preset (`--weather`).
+  The start pose is not deterministic, so the captures only compare the sky
+  and the light, not identical views.
+- Not done yet (later steps of #612): Pure-like cloud shapes and lighting
+  (eroded multi-octave noise, Henyey-Greenstein phase, powder, multiple
+  scattering, cirrus), a physical atmosphere, cloud shadows on the ground,
+  rain, snow and thunder. The aerodynamic wind (`--wind`) is separate from
+  the cloud wind.

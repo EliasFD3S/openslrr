@@ -635,3 +635,22 @@ The patched `system/Scripts/lang/Math.java` declares, besides the stock
 
 `tests/test_script_safety.cpp` calls the natives and runs a script compiled
 against the shipped `Math.class` that reads `Math.PI` and calls the helpers.
+
+### Weather (#612)
+
+`java.game.Weather` (`patch/sl/Scripts/game/src/Weather.java`, class
+compiled with `compile_game_sources`; natives in
+`src/natives/natives_weather.cpp`) drives the host WeatherController. Every
+setter changes one field of the target weather and blends to it over
+`seconds` of real time (0 = at once):
+
+- `setPreset(int preset, float seconds)`: `CLEAR`, `FEW_CLOUDS`,
+  `SCATTERED` (default), `BROKEN`, `OVERCAST`; unknown values are ignored.
+- `setCloudCover`/`getCloudCover`, `setHaze`/`getHaze`: 0 .. 1 (clamped).
+- `setWind(float speed, float heading, float seconds)`, `getWindSpeed`,
+  `getWindHeading`: cloud drift in m/s of game time, heading in degrees.
+- `setRain`/`setSnow`/`setThunder` and their getters: stored, no effect yet.
+- `isChanging()`: 1 while a transition runs.
+
+Getters return the current (blended) value. The weather is not saved with
+the career yet. Test: `scripts/run_save_io_tests.ps1 -Suite weather_natives`.

@@ -1,4 +1,5 @@
 #include "slrr/scene_sun.hpp"
+#include "slrr/weather.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -97,5 +98,8 @@ void scene_sun_apply_day_cycle_at(SceneSun& light, float seconds) {
     light.specular[i] *= daylight * std::max(gain, 1.f);
     light.ambient[i] = night[i] + (std::max(light.ambient[i], night[i]) - night[i]) * twilight;
   }
+  // Cloud cover (#612). Applied to the noon reference as well, so street
+  // lamps keep following the hour rather than the clouds.
+  weather_apply_to_sun(light, weather_current());
 }
 }  // namespace slrr

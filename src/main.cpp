@@ -9,6 +9,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/vehicle_dynamics.hpp"
+#include "slrr/weather.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -34,6 +35,7 @@ void usage() {
       "           [--perf-log CSV|-] [--bench-map TRACK] [--bench-drive SECONDS]\n"
       "           [--bench-career SAVE_DIRECTORY] [--bench-realtime] [--bench-traffic 0..1]\n"
       "           [--bench-time HOUR] [--bench-shots DIR]\n"
+      "           [--weather clear|few|scattered|broken|overcast]\n"
       "           [--record-path FILE] [--replay-path FILE]\n"
       "           [--wind M/S[,HEADING]]\n"
       "           [--no-vsync] [--debug-overlay] [--physics-inline] [--physics-batch] [--physics-hz HZ]\n"
@@ -156,6 +158,19 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(a, "--bench-time") == 0 && i + 1 < argc) {
       opt.bench_hour = static_cast<float>(std::atof(argv[++i]));
+      continue;
+    }
+    if (std::strcmp(a, "--weather") == 0 && i + 1 < argc) {
+      // Starting weather (#612), set at once.
+      const std::string name = argv[++i];
+      static constexpr const char* kNames[] = {"clear", "few", "scattered", "broken", "overcast"};
+      bool known = false;
+      for (int p = 0; p < int(std::size(kNames)); ++p)
+        if (name == kNames[p]) {
+          weather_set_preset(WeatherPreset(p), 0.f);
+          known = true;
+        }
+      if (!known) std::fprintf(stderr, "Unknown --weather %s\n", name.c_str());
       continue;
     }
     if (std::strcmp(a, "--bench-shots") == 0 && i + 1 < argc) {
