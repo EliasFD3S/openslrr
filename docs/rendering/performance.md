@@ -732,3 +732,30 @@ costs more CPU than it saves. Read this before retrying occlusion culling.
   Worker submission rose by 0.05 to 0.16 ms: each cascade culls the slightly
   larger cached set. A first measurement with another game running on the
   GPU read all-core frames as slower; it was discarded.
+
+## Weather sky, cloud shadows and fog shafts (#612)
+
+Recorded Valo City drive, day, all cores, saved options (RTX 4080,
+i7-13700KF), `scripts/perf_baseline.ps1 -Scenes day -Cpus all -Presets saved
+-ReplayPath assetsalidation\perf-baseline\drive.path` with the new
+`-Weather` option; the reference is the last #609 build (b9eefe33). Same
+session, back to back. ms are means over the drive.
+
+| Run | GPU total | GPU world | Frame (CPU) | Frame p95 |
+| --- | --- | --- | --- | --- |
+| Before #612 | 4.36 | 1.97 | 5.12 | 5.84 |
+| Scattered (default) | 4.67 | 2.30 | 5.25 | 6.07 |
+| Broken | 4.82 | 2.55 | 5.27 | 6.01 |
+| Fog | 5.00 | 2.91 | 5.37 | 6.23 |
+| Clear (first session) | 4.00 | 1.44 | 5.46 | 6.20 |
+
+- The frame stays CPU-bound on this machine; the weather adds GPU time:
+  +0.3 ms scattered, +0.45 ms broken, +0.65 ms fog (light shafts), almost
+  all in the world pass (sky raymarch, cloud shadows on every receiver,
+  shafts). Clear skips the raymarch and costs less than before #612. On a
+  GPU four to six times slower this would be 1.5-4 ms.
+- A hash without sine in the cloud noise, two sun samples per cloud step
+  instead of three and three cloud-shadow samples instead of four changed
+  the totals by about 0.1 ms, within noise: ALU in the noise is not the
+  bottleneck. Remaining levers, not done: the sky and clouds in a reduced
+  resolution target, fewer shaft taps, a cloud/shaft quality option.

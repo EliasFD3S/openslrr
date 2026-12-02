@@ -5,9 +5,13 @@
 // sky, 1: a closed layer).
 uniform vec4 u_cloudShadow; // xy wind offset, z cover, w shadow strength (0 = off)
 
+// Hash without sine (Dave Hoskins): a few multiply-adds instead of sin(),
+// which the cloud raymarch calls thousands of times per pixel (#612 perf).
 float cloudHash(vec3 p)
 {
-	return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+	p = fract(p * 0.1031);
+	p += dot(p, p.zyx + 31.32);
+	return fract((p.x + p.y) * p.z);
 }
 
 float cloudNoise(vec3 p)
@@ -53,7 +57,7 @@ float cloudDetailDensity(vec3 p, vec2 wind, float cover)
 	return saturate((coverage - erosion) / max(1.0 - erosion, 0.05));
 }
 
-// Share of the sun reaching `world` through the cloud layer: four samples
+// Share of the sun reaching `world` through the cloud layer: three samples
 // along the sun ray, the sky's extinction. The weather fades the strength out
 // as the sky closes (overcast dims the sun evenly instead).
 float cloudShadow(vec3 world, vec3 sun)
@@ -61,9 +65,9 @@ float cloudShadow(vec3 world, vec3 sun)
 	if (u_cloudShadow.w <= 0.0 || sun.y < 0.05) return 1.0;
 	float start = max(0.0, (650.0 - world.y) / sun.y);
 	float stop = max(start, (1130.0 - world.y) / sun.y);
-	float stepLength = (stop - start) * 0.25;
+	float stepLength = (stop - start) / 3.0;
 	float depth = 0.0;
-	for (int i = 0; i < 4; ++i) {
+	for (int i = 0; i < 3; ++i) {
 		vec3 p = world + sun * (start + (float(i) + 0.5) * stepLength);
 		depth += cloudDensityAt(p, u_cloudShadow.xy, u_cloudShadow.z);
 	}

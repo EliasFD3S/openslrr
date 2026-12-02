@@ -20,6 +20,7 @@
     msaa4  MSAA 4x            noao    AO off
     hard   shadow smoothing 0 norefl  dynamic reflections off
   The first and second CSV rows (warm-up) are left out of the averages.
+  -Weather picks the starting weather of builds since #612.
 
 .EXAMPLE
   powershell -File scripts\perf_baseline.ps1 -SourceRoot game -Out assets\validation\perf-baseline\run1
@@ -35,7 +36,10 @@ param(
   # A --record-path recording to replay instead of the straight
   # full-throttle drive; the drive then lasts the recording.
   [string] $ReplayPath = "",
-  [int] $Seed = 3
+  [int] $Seed = 3,
+  # Starting weather (#612): clear, few, scattered, broken, overcast, mist or
+  # fog; empty keeps the build's default (and works with builds before #612).
+  [string] $Weather = ""
 )
 $ErrorActionPreference = "Stop"
 # powershell -File passes "day,night" as one string: split it here.
@@ -75,6 +79,7 @@ function Write-Preset([string] $root, [string] $preset) {
 }
 
 $drive = if ($ReplayPath) { @("--replay-path", (Resolve-Path $ReplayPath).Path) } else { @("--bench-drive", "$DriveSeconds") }
+if ($Weather) { $drive += @("--weather", $Weather) }
 $rows = @()
 $me = [Diagnostics.Process]::GetCurrentProcess()
 $fullMask = $me.ProcessorAffinity

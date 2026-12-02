@@ -213,9 +213,8 @@ vec3 renderSkyClouds(vec3 ray, vec2 pixel)
 		float density = cloudDetailDensity(p, u_cloudWind.xy, cover);
 		if (density > 0.002) {
 			float alpha = 1.0 - exp(-density * stepLength * extinction);
-			// Optical depth toward the sun: three samples of the base field.
-			float toSun = cloudDensity(p + sun * 40.0) * 80.0 + cloudDensity(p + sun * 140.0) * 120.0 +
-			              cloudDensity(p + sun * 320.0) * 240.0;
+			// Optical depth toward the sun: two samples of the base field.
+			float toSun = cloudDensity(p + sun * 60.0) * 140.0 + cloudDensity(p + sun * 260.0) * 300.0;
 			// Softer toward the sun: light leaks around the denser cores.
 			float od = toSun * extinction * 0.5;
 			// Multiple scattering: weaker, wider, less attenuated octaves.
