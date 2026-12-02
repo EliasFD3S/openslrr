@@ -412,9 +412,36 @@ class LibBgfxBackend final : public IRenderBackend {
   void draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass);
   // `shadow_local` < 0 reads static_shadow_local_; 0 / 1 override it, so a
   // worker pass never toggles a member the host thread reads (#270).
+  // skip_cell_opaque (#613): in a depth pass that drew the static depth
+  // cells, draw only the alpha-cutout sections of the meshes they hold.
   void draw_prop_batches(uint16_t view_id, const std::vector<SceneBatch>& batches,
                          bool shadow, bool conservative = false, bool reversed_depth = false,
-                         int shadow_local = -1);
+                         int shadow_local = -1, bool skip_cell_opaque = false);
+  // Static depth cells (#613): every opaque section of the world's map props,
+  // in world space, positions only, merged per 128 m cell; one draw per
+  // visible cell in the sun cascades and the AO prepass. Built on the API
+  // thread when the world changes (ensure_depth_cells), read-only afterwards.
+  struct DepthCell {
+    bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
+    bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
+    uint32_t index_count = 0;
+    float lower[3] = {}, upper[3] = {};
+  };
+  std::vector<DepthCell> depth_cells_;
+  std::unordered_set<const ScxGeometry*> depth_cell_meshes_;
+  void* depth_cells_world_ = nullptr;
+  size_t depth_cell_bytes_ = 0;
+  bgfx::ProgramHandle depth_program_ = BGFX_INVALID_HANDLE;
+  bgfx::VertexLayout depth_layout_;
+  void ensure_depth_cells();
+  void destroy_depth_cells();
+  bool depth_cells_ready() const {
+    return !depth_cells_.empty() && bgfx::isValid(depth_program_) && render_debug().depth_cells;
+  }
+  // `offset` is subtracted from the world positions (the shadow origin), or
+  // null; `frustum` is in world space.
+  void draw_depth_cells(uint16_t view_id, const SceneFrustum& frustum, const float* offset,
+                        uint64_t state);
   // Map props that draw_prop_batches cannot take, instanced per mesh in the
   // world view (#264): night overlays (`emissive`, from night_batches_) and
   // props with a blended section (grouped from instances_). Same material

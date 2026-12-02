@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <unordered_map>
 #include <cstring>
 
 #include "slrr/part_runtime.hpp"
@@ -1233,6 +1234,154 @@ std::array<float, 3> LibBgfxBackend::shadow_sun_direction(const SceneSun& sun) {
   return current;
 }
 
+// Static depth cells (#613). The sun cascades and the AO prepass drew the map
+// props as instanced batches: about one draw per visible distinct mesh, ~900
+// draws a day frame on Valo City. Depth needs no texture for opaque sections,
+// so they are merged once per world, in world space, per 128 m cell, with
+// positions only (Valo City: about 3.6 M vertices, 64 MB). Cutout sections
+// still draw from the batches (draw_prop_batches skip_cell_opaque).
+void LibBgfxBackend::destroy_depth_cells() {
+  for (auto& cell : depth_cells_) {
+    if (bgfx::isValid(cell.vbh)) bgfx::destroy(cell.vbh);
+    if (bgfx::isValid(cell.ibh)) bgfx::destroy(cell.ibh);
+  }
+  depth_cells_.clear();
+  depth_cell_meshes_.clear();
+  depth_cells_world_ = nullptr;
+  depth_cell_bytes_ = 0;
+}
+
+void LibBgfxBackend::ensure_depth_cells() {
+  void* const world = scene_instances_world();
+  if (world == depth_cells_world_ && (world == nullptr || !depth_cells_.empty())) return;
+  destroy_depth_cells();
+  depth_cells_world_ = world;
+  if (!world || !bgfx::isValid(depth_program_)) return;
+  std::vector<SceneBatch> all;
+  scene_instances_collect_batches(nullptr, all);
+  if (all.empty()) {
+    depth_cells_world_ = nullptr;  // the world's props may not be loaded yet
+    return;
+  }
+  constexpr float kCell = 128.f;
+  struct Building {
+    std::vector<float> positions;
+    std::vector<uint32_t> indices;
+    float lower[3] = {1e30f, 1e30f, 1e30f}, upper[3] = {-1e30f, -1e30f, -1e30f};
+  };
+  std::unordered_map<uint64_t, Building> cells;
+  // Per mesh: the vertices its opaque sections use, and those sections'
+  // indices remapped onto them.
+  struct Opaque {
+    std::vector<uint32_t> vertices;
+    std::vector<uint32_t> indices;
+  };
+  std::unordered_map<const ScxGeometry*, Opaque> opaque_of;
+  for (const auto& batch : all) {
+    if (!batch.geometry || batch.instances.empty()) continue;
+    const auto& geo = *batch.geometry;
+    auto [entry, fresh] = opaque_of.try_emplace(&geo);
+    auto& opaque = entry->second;
+    if (fresh) {
+      std::vector<uint32_t> raw;
+      const size_t vertex_count = geo.positions.size() / 3;
+      if (geo.groups.empty()) {
+        raw = geo.indices;
+      } else {
+        for (const auto& group : geo.groups) {
+          const auto surface = scx_surface(geo.info.version, group);
+          if (surface.blend || surface.cutout) continue;
+          if (uint64_t(group.index_start) + group.index_count > geo.indices.size()) continue;
+          raw.insert(raw.end(), geo.indices.begin() + group.index_start,
+                     geo.indices.begin() + group.index_start + group.index_count);
+        }
+      }
+      std::vector<uint32_t> remap(vertex_count, UINT32_MAX);
+      bool valid = true;
+      for (uint32_t index : raw) {
+        if (index >= vertex_count) { valid = false; break; }
+        if (remap[index] == UINT32_MAX) {
+          remap[index] = uint32_t(opaque.vertices.size());
+          opaque.vertices.push_back(index);
+        }
+        opaque.indices.push_back(remap[index]);
+      }
+      if (!valid) { opaque.vertices.clear(); opaque.indices.clear(); }
+    }
+    if (opaque.indices.empty()) continue;
+    depth_cell_meshes_.insert(&geo);
+    const float unit = geo.position_scale;
+    for (const auto& instance : batch.instances) {
+      const auto& m = instance.transform;
+      const auto cx = int32_t(std::floor(m[12] / kCell)), cz = int32_t(std::floor(m[14] / kCell));
+      auto& cell = cells[(uint64_t(uint32_t(cx)) << 32) | uint32_t(cz)];
+      const uint32_t base = uint32_t(cell.positions.size() / 3);
+      for (uint32_t v : opaque.vertices) {
+        // upload_part's vertex: scaled, Z reflected; then the placement.
+        const float x = geo.positions[v * 3] * unit, y = geo.positions[v * 3 + 1] * unit,
+                    z = -geo.positions[v * 3 + 2] * unit;
+        for (int row = 0; row < 3; ++row) {
+          const float w = m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row];
+          cell.positions.push_back(w);
+          cell.lower[row] = std::min(cell.lower[row], w);
+          cell.upper[row] = std::max(cell.upper[row], w);
+        }
+      }
+      for (uint32_t index : opaque.indices) cell.indices.push_back(base + index);
+    }
+  }
+  for (auto& [key, cell] : cells) {
+    if (cell.indices.empty()) continue;
+    DepthCell out;
+    out.vbh = bgfx::createVertexBuffer(
+        bgfx::copy(cell.positions.data(), uint32_t(cell.positions.size() * sizeof(float))), depth_layout_);
+    out.ibh = bgfx::createIndexBuffer(
+        bgfx::copy(cell.indices.data(), uint32_t(cell.indices.size() * sizeof(uint32_t))),
+        BGFX_BUFFER_INDEX32);
+    if (!bgfx::isValid(out.vbh) || !bgfx::isValid(out.ibh)) {
+      if (bgfx::isValid(out.vbh)) bgfx::destroy(out.vbh);
+      if (bgfx::isValid(out.ibh)) bgfx::destroy(out.ibh);
+      continue;
+    }
+    out.index_count = uint32_t(cell.indices.size());
+    std::copy(std::begin(cell.lower), std::end(cell.lower), out.lower);
+    std::copy(std::begin(cell.upper), std::end(cell.upper), out.upper);
+    depth_cell_bytes_ += cell.positions.size() * sizeof(float) + cell.indices.size() * sizeof(uint32_t);
+    depth_cells_.push_back(out);
+  }
+  std::printf("[render] static depth cells: %zu cells, %zu meshes, %.1f MB\n", depth_cells_.size(),
+              depth_cell_meshes_.size(), depth_cell_bytes_ / 1048576.);
+}
+
+void LibBgfxBackend::draw_depth_cells(uint16_t view_id, const SceneFrustum& frustum,
+                                      const float* offset, uint64_t state) {
+  float transform[16];
+  bx::mtxIdentity(transform);
+  if (offset)
+    for (int axis = 0; axis < 3; ++axis) transform[12 + axis] = -offset[axis];
+  set_draw_kind(DrawKind::Batched);
+  for (const auto& cell : depth_cells_) {
+    float center[3], extent[3];
+    for (int i = 0; i < 3; ++i) {
+      center[i] = (cell.lower[i] + cell.upper[i]) * .5f;
+      extent[i] = (cell.upper[i] - cell.lower[i]) * .5f;
+    }
+    bool visible = true;
+    for (const auto& p : frustum)
+      if (p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3] <
+          -(std::abs(p[0]) * extent[0] + std::abs(p[1]) * extent[1] + std::abs(p[2]) * extent[2])) {
+        visible = false;
+        break;
+      }
+    if (!visible) continue;
+    enc()->setTransform(transform);
+    enc()->setVertexBuffer(0, cell.vbh);
+    enc()->setIndexBuffer(cell.ibh, 0, cell.index_count);
+    enc()->setState(state);
+    submit_counted(view_id, depth_program_);
+  }
+}
+
 void LibBgfxBackend::update_static_shadow_inner(const float *eye,
                                           const VideoOptions &video) {
   const uint16_t point_shadow_tile=local_shadow_resolution();
@@ -1608,9 +1757,15 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
         if(shadow_bounds_visible(*batch.geometry,instance.transform,frustum)) filtered.instances.push_back(instance);
       if(!filtered.instances.empty()) shadow_batches.push_back(std::move(filtered));
     }
+    // Static depth cells (#613) hold the props' opaque sections.
+    const bool cells = depth_cells_ready();
+    if (cells)
+      draw_depth_cells(view_id, frustum, origin.data(),
+                       BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
+                           (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
     // Not a lamp-local field: pass that explicitly rather than reading
     // static_shadow_local_ from a worker (#270 rule).
-    draw_prop_batches(view_id, shadow_batches, true, conservative, false, 0);
+    draw_prop_batches(view_id, shadow_batches, true, conservative, false, 0, cells);
     if(bgfx::isValid(ao_skin_depth_program_) && render_debug().skinned_casters)
       for(size_t i=0;i<skinned_casters.size();++i) {
         // Skinned bounds describe the rest pose, not the animated limbs. Cull

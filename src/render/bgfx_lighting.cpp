@@ -1771,7 +1771,7 @@ bool same_batch_light(const SceneSun& a, const SceneSun& b) {
 void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
                                        const std::vector<SceneBatch>& zone_batches,
                                        bool shadow, bool conservative, bool reversed_depth,
-                                       int shadow_local) {
+                                       int shadow_local, bool skip_cell_opaque) {
   const bool local = shadow_local < 0 ? static_shadow_local_ : shadow_local != 0;
   const auto program = shadow ? inst_shadow_program_ : inst_program_;
   if (!bgfx::isValid(program) || zone_batches.empty()) return;
@@ -1814,6 +1814,14 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     const auto& part = found->second;
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh)) return nullptr;
     if (shadow && part.shadow_groups.empty()) return nullptr;
+    // The depth cells drew this mesh's opaque sections: nothing left unless
+    // it has alpha cutouts.
+    if (skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get())) {
+      bool cutout = false;
+      for (const auto& group : part.shadow_groups)
+        cutout = cutout || scx_surface(part.geo.info.version, group).cutout;
+      if (!cutout) return nullptr;
+    }
     return &part;
   };
   // One transient allocation for the whole list (#270): bgfx takes its
@@ -1859,8 +1867,10 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
         dst[i].color[2] = (src.color & 255) / 255.f;
         dst[i].color[3] = 1.f;
       }
+      const bool cell_opaque = skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get());
       for (uint32_t group_index = 0; group_index < group_count; ++group_index) {
         const ScxGroup* group = groups.empty() ? nullptr : &groups[group_index];
+        if (cell_opaque && (!group || !scx_surface(part.geo.info.version, *group).cutout)) continue;
         const uint32_t first = group ? group->index_start : 0;
         const uint32_t index_count = group ? group->index_count
                                            : static_cast<uint32_t>(part.geo.index_count);

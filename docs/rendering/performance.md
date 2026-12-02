@@ -831,3 +831,40 @@ The adjacent-run merge of `shadow_draw_groups` already left most meshes at
 one or two depth sections: the depth passes now cost about one draw per
 visible distinct mesh. Going lower means merging different meshes (static
 depth meshes per world cell).
+
+Static depth cells (#613, third step). The depth passes still cost about one
+draw per visible distinct mesh, so the map props' opaque sections are merged
+across meshes for depth:
+
+- `ensure_depth_cells` (bgfx_shadows.cpp, on the API thread each frame
+  before the depth jobs, rebuilt when `scene_instances_world()` changes)
+  collects every map batch (`scene_instances_collect_batches(nullptr)`),
+  keeps each mesh's opaque, non-blended sections, compacts their vertices and
+  writes every placement in world space, positions only (`depth_layout_`, 12
+  bytes), into 128 m cells keyed by the placement's x/z. Valo City: 356
+  cells, 504 meshes, 53.8 MB.
+- `vs_depth.sc`/`fs_depth.sc` (`depth_program_`): position only, the model
+  transform kept apart from the view-projection like vs_shadow.
+- The sun cascades and the AO prepass draw the cells that intersect their
+  world-space frustum (`draw_depth_cells`, offset by the shadow origin in the
+  cascades), then `draw_prop_batches(..., skip_cell_opaque)` draws only the
+  alpha-cutout sections of the meshes the cells hold (`depth_cell_meshes_`).
+  Lamp and car tiles are unchanged.
+- Debug menu Passes: "Static depth cells (cascades, AO prepass)" turns them
+  off (`render_debug().depth_cells`).
+
+Recorded Valo City drive, day, scattered, same session, cells off then on:
+
+| | Frame ms | p95 ms | Render thread ms | GPU ms | Draws | Cascade draws |
+| --- | --- | --- | --- | --- | --- | --- |
+| Off, all cores | 5.53 | 6.27 | 2.35 | 4.69 | 2,310 | 594 |
+| On, all cores | 5.30 | 6.01 | 1.95 | 4.70 | 1,857 | 263 |
+| Off, 4 E-cores | 8.53 | 9.47 | 3.50 | 5.46 | 2,320 | 598 |
+| On, 4 E-cores | 7.80 | 8.61 | 2.84 | 5.07 | 1,865 | 268 |
+
+The 4 E-core frame is 9 % faster; the GPU time does not change. The t00
+captures of both runs match except for under 0.5 % of the pixels (foliage
+cutouts and the car's rear, at most 73/255), which differ between any two
+runs. scene_shadow_gpu 29/29, render_programs_gpu pass.
+
+#613 so far (draws per day frame): 2,589 to 1,857, -28 %.

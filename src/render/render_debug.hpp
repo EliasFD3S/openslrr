@@ -110,6 +110,9 @@ struct RenderDebugOverrides {
   float shadow_crossfade = .75f;
   // Reuse the sun's outer-frustum map props across frames (#359).
   bool sun_batch_cache = true;
+  // Static depth cells (#613): map props merged per 128 m cell for the sun
+  // cascades and the AO prepass.
+  bool depth_cells = true;
   float ao_resolution_scale = 1.f; // multiplies the half-res AO buffer (0.25-2, 2 = full)
   bool ao_reference = false;       // AO pass 1 samples the full-res depth (pre-#256)
   float lod_bias = 1.f;            // map prop LOD distance multiplier (>1: lower detail sooner)
