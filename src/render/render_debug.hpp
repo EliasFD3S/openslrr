@@ -94,6 +94,9 @@ struct RenderDebugOverrides {
   // Budgets. Negative or zero means "renderer default" where noted.
   int lamp_budget = -1;            // frustum-selected lamps, default 40
   float lamp_distance = -1.f;      // metres, default 500
+  // Seconds a street lamp takes to reach its new intensity when the lit
+  // set changes (#608), as the lamp shadow slots fade; 0 switches at once.
+  float lamp_fade = .8f;
   int shadowed_lamps = -1;         // scenery lamp shadow slots, default 6
   int car_tiles = -1;              // car-only tiles, default 16
   int headlight_tiles = -1;        // headlight shadow tiles, default 6

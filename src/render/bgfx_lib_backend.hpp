@@ -732,6 +732,16 @@ class LibBgfxBackend final : public IRenderBackend {
   // Scenery lamps (#237), outside garages. kSceneryLamps matches the arrays
   // in shaders/scene_shadow.sh (3 x 64 vec4 of the fragment constants).
   static constexpr size_t kSceneryLamps=64;
+  // Street lamp fade (#608): each lit lamp's displayed intensity moves to its
+  // target over render_debug().lamp_fade; lamps that left the selection keep
+  // fading out in the quarter of the budget kept for them.
+  struct LampFade {
+    LampLight lamp;
+    float shown = 0.f, target = 0.f, peak = 0.f;
+  };
+  std::unordered_map<const void*, LampFade> lamp_fades_;
+  double lamp_fade_clock_ = -1.0;
+  uint64_t lamp_fade_generation_ = 0;  // scenery_lights_generation() of lamp_fades_
   std::vector<LampLight> scenery_lamps_;
   // Car lights (#279) lead the unshadowed part of scenery_lamps_: at most
   // kCarLights, the followed car's first, then by distance to the eye.

@@ -1144,7 +1144,10 @@ struct SceneShadowRegression {
     const unsigned partial_count=darker(partial,unshadowed,0,width);
     SLRR_REQUIRE(partial_count>0 && partial_count<left+right);
     // Budget: ten lamps in view, at most kLampShadows shadowed, the nearest.
+    // The saved option defaults to 2 since #608; this checks the ceiling.
     {
+      const int saved_shadowed=host_enhanced_graphics().shadowed_lamps;
+      host_enhanced_graphics().shadowed_lamps=int(LibBgfxBackend::kLampShadows);
       auto many=std::make_shared<std::vector<SceneryLight>>();
       for(int i=0;i<10;++i){auto l=lamp;l.position={-20.f+4.f*i,7.8f,float(i%2)*6.f};many->push_back(l);}
       SLRR_REQUIRE(scenery_lights_attach(&shell,many));
@@ -1160,6 +1163,7 @@ struct SceneShadowRegression {
         else nearest_unshadowed=std::min(nearest_unshadowed,d);
       }
       SLRR_REQUIRE(farthest_shadowed<=nearest_unshadowed+1e-3f);
+      host_enhanced_graphics().shadowed_lamps=saved_shadowed;
       // GPU cost: road 8 layers at 1920x1080 plus re-rendering every shadow
       // tile each frame (the car moves), for 0 and kLampShadows shadowed lamps.
       constexpr uint16_t big_w=1920,big_h=1080;
@@ -1234,6 +1238,8 @@ struct SceneShadowRegression {
     const auto saved=host_enhanced_graphics();const float old_time=scene_sun_time();
     host_enhanced_graphics().local_lights=host_enhanced_graphics().dynamic_lighting=true;
     host_enhanced_graphics().shadow_quality=0;
+    // Slot stability with the full ceiling (the saved default is 2 since #608).
+    host_enhanced_graphics().shadowed_lamps=int(LibBgfxBackend::kLampShadows);
     b.garage_=false;b.outdoor_lighting_=true;b.fixture_shadow_active_=false;b.fixture_lights_.clear();
     b.instances_.clear();
     scene_sun_set_time(22*3600.f);
@@ -1302,8 +1308,9 @@ struct SceneShadowRegression {
     gameref_remove(&shell);gameref_remove(&world);scene_instances_set_resources(nullptr);
     std::puts("PASS lamp shadows ignore camera rotation and reassign with hysteresis while driving");
   }
-  // #237: the followed car casts a shadow from every lamp whose light reaches
-  // it (car-only tiles). Seen from a fixed top-down observer, the car's
+  // #237: the followed car casts a shadow from each shadowed lamp whose light
+  // reaches it (car-only tiles; #608: no longer from every lamp reaching it,
+  // which multiplied its shadow). Seen from a fixed top-down observer, the car's
   // shadow must not change while the game camera orbits the parked car, and
   // must change only gradually while the car drives slowly past lamps.
   static void car_lamp_shadows(LibBgfxBackend& b) {
@@ -1410,7 +1417,9 @@ struct SceneShadowRegression {
                                       kSceneryLightMaxRange+LibBgfxBackend::kCarShadowCover) ++reach;
     std::printf("CAR SHADOW parked: car tiles=%zu lamps reaching the car=%zu shadow pixels=%zu\n",
                 tiles,reach,reference_pixels);
-    SLRR_REQUIRE(tiles==std::min(reach,LibBgfxBackend::kCarShadowTiles) && tiles>LibBgfxBackend::kLampShadows);
+    const size_t shadowed=size_t(std::clamp(host_enhanced_graphics().shadowed_lamps,0,
+                                            int(LibBgfxBackend::kLampShadows)));
+    SLRR_REQUIRE(reach>shadowed && tiles>0 && tiles<=shadowed);
     SLRR_REQUIRE(reference_pixels>200);
     // Orbit the game camera twice around the parked car.
     size_t worst=0;
@@ -1509,7 +1518,7 @@ struct SceneShadowRegression {
     b.instances_.clear();b.outdoor_lighting_=false;
     b.parts_=std::move(saved_parts);b.prop_batches_=std::move(saved_batches);
     gameref_remove(&shell);gameref_remove(&world);scene_instances_set_resources(nullptr);
-    std::puts("PASS car casts a shadow from every lamp reaching it, fixed under camera orbit, smooth while driving");
+    std::puts("PASS car casts a shadow from each shadowed lamp reaching it, fixed under camera orbit, smooth while driving");
   }
   // #243: renderer debug overrides. Defaults equal normal behaviour; each
   // pass toggle removes its views (no GPU time) and restores them; budgets
@@ -1653,7 +1662,8 @@ struct SceneShadowRegression {
     o.shadowed_lamps=2;o.car_tiles=3;o.lamp_budget=5;o.lamp_distance=60.f;
     run(10);
     size_t wanted=0;for(const auto& slot:b.lamp_shadow_slots_) wanted+=slot.source&&slot.wanted;
-    SLRR_REQUIRE(wanted==2 && b.car_shadow_tiles_.size()==3);
+    // Car tiles follow the shadowed lamps (#608): 2, under the budget of 3.
+    SLRR_REQUIRE(wanted==2 && b.car_shadow_tiles_.size()==2);
     // Lit lamps: at most 5 frustum lamps within 60 m, plus the shadowed/car ones.
     size_t frustum_only=b.scenery_lamps_.size()-b.lamp_shadow_count_;
     SLRR_REQUIRE(frustum_only<=5);

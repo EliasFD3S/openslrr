@@ -856,3 +856,56 @@ dynamic reflections off changed nothing.
 - Validation: `scene_shadow_gpu` passes (29) with unchanged colour sums
   (vehicle lit 534); a Tsukuba 20:12 capture from the same view loses the
   trunk patch and the white mirrors.
+
+## Street lamps fade in and out (#608)
+
+Reported by Elias: at night street lamps switched on and off abruptly while
+driving or turning the camera.
+
+- Cause: `update_scenery_lights` kept the nearest lamps in the view up to the
+  budget every frame; `scenery_lights_select` only fades them in space near
+  the distance cut, and that cut is recomputed each frame from the frustum
+  and the count. When it jumped, the lamps beyond it changed at once. The
+  lamp shadow slots already had priority, hysteresis and a 0.8 s fade.
+- Fix: `LibBgfxBackend::lamp_fades_` keeps, per `LampLight::source`, the last
+  lamp, its displayed intensity, its target and its peak. The displayed
+  intensity moves to the target by peak * dt / `render_debug().lamp_fade`
+  (0.8 s, debug Passes "Street lamp fade (s)"; 0 switches at once). A lamp
+  that left the selection keeps fading out; the selection takes three
+  quarters of the budget so those lamps have room (picks first, nearest
+  first, then fading lamps, brightest first). The first lit frame after a
+  map load, nightfall or the option turning on starts at full.
+- `scenery_lights_generation()` (`src/resources/script_lights.cpp`) changes
+  when a parent's list is attached or removed; the fades reset then, since a
+  freed SceneryLight address could be reused by a new lamp. Forgetting a
+  GameRef without lamps does not change it.
+- dt is real time, or `lamp_shadow_dt_override_` when a test sets it, as for
+  the lamp shadow fade.
+- Validation: Release build; `scene_shadow_gpu` passes (29); `scenery_lights`
+  5 passed, 1 failed (test 3, a light resource count on the patched game
+  folder; same on main); Valo City 22:00 bench drive of 15 s ran to the end.
+  The visual fade is for Elias to check in game.
+
+### Two lamp shadows per object (#608)
+
+Elias saw cars and characters with several sharp shadows in different
+directions under street lamps (unchanged with "Car lamp shadow tiles" off)
+and chose two shadows per object.
+
+- Every shadowed lamp casts its own shadow of every caster, as real lamps do;
+  with up to 6 shadowed lamps of the same intensity they read as copies. The
+  saved option `shadowed_lamps` (LAMP SHADOWS) now defaults to 2 (0-6 kept).
+  An existing options file keeps its saved value, and OptionsDialog's High
+  and Ultra presets still set 6.
+- Car tiles (`update_lamp_shadows`) were given to every lamp reaching the
+  followed car, up to 16, so the car kept many shadows whatever the option.
+  They now go only to lamps holding a scenery shadow slot, and a tile's
+  strength is its distance fade times the slot's weight, so the car's two
+  tiles appear and fade with the two scenery shadows.
+- Priority stays "nearest to the followed car": a map's street lamps share
+  intensity and attenuation, so the nearest one is the one lighting the car
+  most.
+- `scene_shadow_gpu` (29) passes; the slot-ceiling and slot-stability tests
+  set the option to 6 themselves; the car tile test now expects at most one
+  tile per shadowed lamp (2 tiles with 7 lamps reaching the car, 1449 shadow
+  pixels); the budget test expects 2 car tiles under a budget of 3.
