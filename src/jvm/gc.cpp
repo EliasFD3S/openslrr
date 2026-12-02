@@ -2,7 +2,10 @@
 #include "slrr/osd_registry.hpp"
 #include "slrr/slrr_font.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <unordered_map>
 #include <limits>
 
 namespace slrr {
@@ -30,6 +33,28 @@ int Jvm::request_gc() {
 void Jvm::gc_safe_point() {
   if (gc_pending_ || gc_allocated_ >= gc_threshold_)
     collect_garbage();
+  else
+    release_garbage(kGcReleaseBudgetMs);
+}
+size_t Jvm::release_garbage(double budget_ms) {
+  // Swept objects are unreachable and already gone from the membership index
+  // and every native registry; only their C++ destructors remain.
+  if (gc_graveyard_.empty())
+    return 0;
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  size_t released = 0;
+  while (!gc_graveyard_.empty()) {
+    for (int i = 0; i < 64 && !gc_graveyard_.empty(); ++i, ++released)
+      gc_graveyard_.pop_back();
+    if (budget_ms >= 0 &&
+        std::chrono::duration<double, std::milli>(Clock::now() - start)
+                .count() >= budget_ms)
+      break;
+  }
+  if (gc_graveyard_.empty())
+    gc_graveyard_.shrink_to_fit();
+  return released;
 }
 bool Jvm::needs_finalizer(const std::string &name) {
   // Array descriptors are not classes and cannot declare a finalizer.
@@ -73,6 +98,11 @@ int Jvm::collect_garbage() {
   } guard{gc_running_};
   const bool requested = gc_pending_;
   gc_pending_ = false;
+  using Clock = std::chrono::steady_clock;
+  const auto ms = [](Clock::time_point a, Clock::time_point b) {
+    return std::chrono::duration<double, std::milli>(b - a).count();
+  };
+  const auto t0 = Clock::now();
   osd_compact_widgets();
   const size_t before = heap_.size();
   const size_t lookups_before = gc_finalizer_lookups_;
@@ -117,7 +147,9 @@ int Jvm::collect_garbage() {
     }
   };
   mark_roots();
+  const auto t_roots = Clock::now();
   trace();
+  const auto t_mark = Clock::now();
   std::vector<Object *> finalizers;
   // Finalizer lookup can allocate/load classes, but cannot sweep recursively.
   // Indexing a fixed prefix avoids copying every pointer into a snapshot.
@@ -129,10 +161,22 @@ int Jvm::collect_garbage() {
     if (needs_finalizer(o->class_name))
       finalizers.push_back(o);
   }
+  // SLRR_GC_STATS: per-class finalizer time, freed classes and strings.
+  static const bool stats = std::getenv("SLRR_GC_STATS") != nullptr;
+  std::unordered_map<std::string, std::pair<size_t, double>> finalize_ms;
   for (Object *o : finalizers) {
     o->gc_finalized = true;
+    const auto f0 = Clock::now();
     invoke(o->class_name, "finalize", "()V", {Value::make_obj(o)}, false);
+    if (stats) {
+      auto &e = finalize_ms[o->class_name];
+      ++e.first;
+      e.second += ms(f0, Clock::now());
+    }
   }
+  for (const auto &[name, e] : finalize_ms)
+    std::printf("[gc-stats] finalize %zu %.2fms %s\n", e.first, e.second,
+                name.c_str());
   // A finalizer may resurrect an object, change native roots or allocate.
   // Trace again and keep this cycle's new allocations alive until next time.
   if (!finalizers.empty() || heap_.size() != before) {
@@ -141,30 +185,63 @@ int Jvm::collect_garbage() {
       mark(heap_[i].get());
     trace();
   }
+  const auto t_final = Clock::now();
+  if (stats) {
+    std::unordered_map<std::string, size_t> by_class, by_text;
+    for (const auto &o : heap_)
+      if (o->gc_mark_epoch != gc_epoch_) {
+        ++by_class[o->class_name];
+        if (o->class_name == "java.lang.String")
+          ++by_text[o->str.substr(0, 48)];
+      }
+    auto top = [](const std::unordered_map<std::string, size_t> &m,
+                  const char *label) {
+      std::vector<std::pair<size_t, std::string>> v;
+      for (const auto &[k, n] : m)
+        v.emplace_back(n, k);
+      std::sort(v.rbegin(), v.rend());
+      for (size_t i = 0; i < v.size() && i < 25; ++i)
+        std::printf("[gc-stats] %s %zu %s\n", label, v[i].first,
+                    v[i].second.c_str());
+    };
+    top(by_class, "class");
+    top(by_text, "string");
+  }
+  const auto t_stats = Clock::now();
   const size_t sweep_size = heap_.size();
-  heap_.erase(std::remove_if(heap_.begin(), heap_.end(),
-                             [&](const auto &o) {
-                               if (o->gc_mark_epoch == gc_epoch_)
-                                 return false;
-                               heap_members_.erase(o.get());
-                               osd_forget(o.get());
-                               slrr_font_forget(o.get());
-                               host_input_forget(o.get());
-                               return true;
-                             }),
-              heap_.end());
+  size_t kept = 0;
+  for (size_t i = 0; i < sweep_size; ++i) {
+    auto &o = heap_[i];
+    if (o->gc_mark_epoch == gc_epoch_) {
+      if (kept != i)
+        heap_[kept] = std::move(o);
+      ++kept;
+      continue;
+    }
+    heap_members_.erase(o.get());
+    osd_forget(o.get());
+    slrr_font_forget(o.get());
+    host_input_forget(o.get());
+    // Destruction (field maps, strings) is deferred to later safe points.
+    gc_graveyard_.push_back(std::move(o));
+  }
+  heap_.resize(kept);
   gc_last_freed_ = sweep_size - heap_.size();
   if (requested) {
     gc_report_ = static_cast<int>(std::min(
         gc_last_freed_, static_cast<size_t>(std::numeric_limits<int>::max())));
     gc_report_ready_ = true;
   }
+  const auto t_sweep = Clock::now();
   gc_allocated_ = 0;
   gc_threshold_ = std::max<size_t>(8192, heap_.size() / 2);
   std::printf("[gc] before=%zu alive=%zu freed=%zu finalized=%zu "
-              "finalizer_lookups=%zu\n",
+              "finalizer_lookups=%zu ms=%.2f roots=%.2f trace=%.2f "
+              "finalize=%.2f sweep=%.2f\n",
               before, heap_.size(), gc_last_freed_, finalizers.size(),
-              gc_finalizer_lookups_ - lookups_before);
+              gc_finalizer_lookups_ - lookups_before,
+              ms(t0, t_sweep) - ms(t_final, t_stats), ms(t0, t_roots),
+              ms(t_roots, t_mark), ms(t_mark, t_final), ms(t_stats, t_sweep));
   return static_cast<int>(std::min(
       gc_last_freed_, static_cast<size_t>(std::numeric_limits<int>::max())));
 }

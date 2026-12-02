@@ -2,6 +2,7 @@
 
 #include "slrr/native_registry.hpp"
 #include "slrr/object.hpp"
+#include "slrr/pointer_set.hpp"
 #include "slrr/tree_eval.hpp"
 #include "slrr/tufa.hpp"
 #include "slrr/gc_roots.hpp"
@@ -79,6 +80,11 @@ class Jvm : public TreeHost {
   int request_gc(); // -1: queued/busy; collection runs at the host safe point.
   int collect_garbage();
   void gc_safe_point();
+  // Destroys swept objects for up to budget_ms (negative: all). Safe points
+  // call it between collections so one frame never pays every destructor.
+  size_t release_garbage(double budget_ms);
+  static constexpr double kGcReleaseBudgetMs = 0.5;
+  size_t gc_unreleased() const { return gc_graveyard_.size(); }
   size_t heap_size() const { return heap_.size(); }
   size_t gc_last_freed() const { return gc_last_freed_; }
   size_t gc_finalizer_lookups() const { return gc_finalizer_lookups_; }
@@ -128,7 +134,7 @@ class Jvm : public TreeHost {
   uint32_t gc_next_identity_ = 1;
   uint64_t gc_epoch_ = 0;
   // Membership must be checked before dereferencing a native/foreign address.
-  std::unordered_set<const void*> heap_members_;
+  PointerSet heap_members_;
   std::unordered_map<std::string, bool> gc_finalizer_cache_;
   size_t gc_native_count_ = 0, gc_finalizer_lookups_ = 0;
   bool needs_finalizer(const std::string& class_name);
@@ -175,6 +181,8 @@ class Jvm : public TreeHost {
   std::unordered_set<std::string> loaded_paths_;
   std::unordered_map<std::string, std::vector<std::string>> file_classes_;
   std::vector<std::unique_ptr<Object>> heap_;
+  // Unreachable, unindexed objects awaiting destruction (release_garbage).
+  std::vector<std::unique_ptr<Object>> gc_graveyard_;
   std::unordered_map<std::string, std::unordered_map<std::string, Value>>
       statics_;
   // Immutable initializer metadata, initialized once per class for this VM.

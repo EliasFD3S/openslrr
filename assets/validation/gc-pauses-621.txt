@@ -1,0 +1,42 @@
+#621 Java VM collection pauses, career Valo City (2026-12-02)
+
+Repro (copy of the game, main 2d553784 without the #620 traffic changes):
+  slrr_host.exe --game --window --root <copy> --no-vsync --bench-career save/carrer/e-1
+    --bench-map ValoCity --bench-time 13 --seed 3 --perf-log perf.csv
+    --replay-path assets\validation\perf-baseline\drive.path
+Machine: i7-13700KF, RTX 4080, all cores. Same build tree, back to back.
+
+Phase breakdown before the fix (instrumented original collector):
+  [gc] before=28725 alive=21087 freed=7638  finalized=576  ms=56.27  roots=2.21 trace=3.89 finalize=47.86  sweep=2.31
+  [gc] before=34928 alive=23223 freed=11705 finalized=1229 ms=234.65 roots=2.55 trace=4.11 finalize=223.85 sweep=4.14
+  [gc] before=35046 alive=23052 freed=11994 finalized=1740 ms=348.00 roots=2.08 trace=3.18 finalize=339.12 sweep=3.62
+  Finalizers were 90-97 % of the pause: ~200 us per finalized RenderRef/Part/GameRef.
+
+Section timers inside the finalizers (temporary, removed):
+  gameref_remove full g_refs scan          dominant before the alias index
+  after the alias index, per GC cycle:     gameref_remove 23.5 ms, of which character_forget 21.1 ms
+  after the bone-link/animation index:     gameref_remove 2.3 ms, character_forget 0.2 ms
+
+After the fix:
+  [gc] before=28721 alive=21087 freed=7634  finalized=576  ms=11.26 roots=1.59 trace=2.83 finalize=6.21  sweep=0.63
+  [gc] before=34940 alive=23217 freed=11723 finalized=1259 ms=16.37 roots=1.85 trace=2.95 finalize=10.61 sweep=0.97
+  [gc] before=34945 alive=22736 freed=12209 finalized=1689 ms=16.65 roots=1.60 trace=2.68 finalize=11.42 sweep=0.96
+
+perf.csv, seconds 3+ (frame_max_ms of the seconds that contain a collection):
+                    min    median  max     worst non-GC second
+  before (main)     67.7   278.2   364.9   72.2
+  after             35.0    48.9    71.7   69.9
+After the fix the GC seconds are no worse than the other seconds: their worst
+frames on this branch come from traffic/streaming (fixed separately by #620).
+Average frame time is unchanged (33.13 vs 33.12 ms).
+
+Freed objects per run (~2 min, before): Vector3 44.8k, String 29.8k, Ypr 29.7k,
+RenderRef 7.6k, Object[] 3.1k, Vector 2.9k, Part 2.9k, TrafficTracker 1.1k,
+GameRef 1.0k. Top freed strings: " " 5.6k, "<unnamed>" 4.3k,
+"<description not available yet>" 4.3k (Part field initialisers), "car_add" 3.2k,
+"car_rem" 2.0k (traffic command events). Vector3/Ypr come from position
+natives the scripts call; Java semantics need a fresh object per call.
+
+gc_runtime fixture (60,000 mixed objects): collect 2.2-2.9 ms on the safe point
+plus 7.0-7.6 ms of deferred destruction spread over later frames (#110 recorded
+about 11 ms for the whole collection in one go; not re-measured here).
