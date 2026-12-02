@@ -947,3 +947,48 @@ and chose two shadows per object.
   scattering, cirrus), a physical atmosphere, cloud shadows on the ground,
   rain, snow and thunder. The aerodynamic wind (`--wind`) is separate from
   the cloud wind.
+
+## Weather fog and the sun flare (#612)
+
+- Fog (`shaders/fog.sh`, used by `fs_mesh`, `fs_vehicle` and `fs_particle`):
+  the driving camera's aerial fade (`Camera.setFog` near/far, 1500-3000 m by
+  default) times an exponential height fog. `weather_fog` turns the weather's
+  `fog` (0..1) and `haze` into an extinction at the base height (Koschmieder,
+  visibility = 3.912 / extinction: 30 km with no fog, about 60 m at fog 1)
+  and a falloff (layer height 250 m down to 35 m). The base height is 1.5 m
+  under the camera. The optical depth is integrated in closed form along
+  the view ray; the sky gets the height part along a 20 km ray
+  (`applySkyFog`). The fog color is the sky-derived color, half Scene.java's
+  `GroundRef.setFog` color, greyed by overcast and fog, plus the sun's
+  forward scattering (Henyey-Greenstein, g = 0.6, 8 % of the rendered sun
+  times the fog amount). Cars are fogged now (they were not). Lit facades
+  and self-lit fixtures fade too; the OSD and flares do not.
+- Presets Mist (fog .35) and Fog (fog .8); `Weather.setFog`; debug slider.
+- Every outdoor world view gets fog (`refresh_distance_fog`). Before #612
+  only a camera with `Camera.setFog` did, and only the host's cockpit camera
+  calls it, so the chase camera had no fog at all. Fog is limited to the main
+  world views (`fog_view`: 5 and the opaque split views 151-154); the GPS
+  map, previews and reflection faces look from elsewhere. Foliage
+  (`u_alphaTest.y` 0.5) is fogged too; it was skipped before.
+- The flare is also dimmed by the height fog toward the sun (closed form
+  for an infinite ray), so mist dims it and fog hides it.
+- Material overrides: `load_scx_geometry` reads `<mesh>.materials` next to a
+  mesh (texture name, then material flags) and replaces the flags of the
+  sections using that texture. Tsukuba (addon map, SCX3) authored its trees,
+  grass, bushes, rails and wires as blended sections (0x101), which this
+  renderer draws full bright (no sun, night or fog): the trees glowed at
+  night. `patch/maps/Addon_Maps/Tsukuba_Circuit/Meshes/Render/Tsukuba.materials`
+  turns them into SCX3 cutouts (0x1), as Cote d'Arbroz authors its bushes
+  (SCX4 cutout); 101 sections change.
+- Sun flare: `draw_sun_flare` loads `openslrr_flares.png` next to the stock
+  `Flares.ptx` (scripts/build_flare_atlas.py, same layout: glow, four beams,
+  eight ghosts), else the stock texture. Each ray uses its own beam row
+  (all used the first, blue row) and the star turns with the sun's screen
+  position (`lf_ray_rotating`). Visibility comes from two occlusion queries
+  on a small quad over the sun (`probe_sun_visibility`): one depth-tested
+  (sky only) whose fragments `fs_mesh` discards by the cloud transmittance
+  toward the sun (`cloudTransmittance`, `u_alphaTest.y = 6`), one reference.
+  Their smoothed ratio fades the whole flare, which no longer uses the depth
+  test per sprite. When the sun leaves the screen the last value is kept.
+- Not done: volumetric light shafts in the fog (raymarching the sun shadow),
+  cloud shadows on the ground, god rays.

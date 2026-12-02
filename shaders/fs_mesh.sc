@@ -37,10 +37,7 @@ uniform vec4 u_lightmapUv;
 // Diffuse and mix maps. scale 0,0 means the draw did not set a transform.
 uniform vec4 u_meshBaseUv;
 uniform vec4 u_meshMixUv;
-// rgb: horizon colour. a > 0.5 fades world meshes between u_fogRange.xy.
-uniform vec4 u_fogColor;
-uniform vec4 u_fogRange;
-uniform vec4 u_fogEye;
+#include "fog.sh"
 
 vec2 uvSet(float channel, vec2 uv0, vec2 uv1, vec2 uv2)
 {
@@ -114,7 +111,28 @@ float starField(vec2 sphere, vec2 scale, float seed)
 	return spark * step(0.994, cloudHash(vec3(cell, seed))) * bright;
 }
 
-vec3 renderSky(vec3 ray, vec2 pixel)
+// Share of the light along `ray` that crosses the cloud layer (#612): the
+// sky's density without its lighting, in fewer steps. The sun probe uses it.
+float cloudTransmittance(vec3 ray, float jitter)
+{
+	float cover = u_cloudWind.z;
+	if (ray.y < 0.04 || cover < 0.02) return 1.0;
+	float overcast = smoothstep(0.55, 1.0, cover);
+	float start = max(0.0, (650.0 - u_cloudSky.y) / ray.y);
+	float stop = min(12000.0, (1130.0 - u_cloudSky.y) / ray.y);
+	float stepLength = (stop - start) / 24.0;
+	if (stepLength <= 0.0) return 1.0;
+	float transmission = 1.0;
+	for (int i = 0; i < 24; ++i) {
+		vec3 p = u_cloudSky.xyz + ray * (start + (float(i) + jitter) * stepLength);
+		transmission *= exp(-cloudDensity(p) * stepLength * 0.006 * (1.0 + 1.5 * overcast));
+		if (transmission < 0.01) break;
+	}
+	// renderSky fades the clouds out toward the horizon; match it.
+	return mix(1.0, transmission, smoothstep(0.08, 0.24, ray.y));
+}
+
+vec3 renderSkyClouds(vec3 ray, vec2 pixel)
 {
 	vec3 sun = u_sunDir.w > 0.5 ? normalize(u_sunDir.xyz) : normalize(vec3(0.3, 0.8, 0.2));
 	// Elevation, not the sun colour. The colour is already multiplied by a
@@ -185,10 +203,27 @@ vec3 renderSky(vec3 ray, vec2 pixel)
 	return mix(sky, cloud + sky * transmission, smoothstep(0.08, 0.24, ray.y));
 }
 
+// The sky with the weather's height fog over it (fog.sh, #612).
+vec3 renderSky(vec3 ray, vec2 pixel)
+{
+	return applySkyFog(renderSkyClouds(ray, pixel), ray);
+}
+
 void main()
 {
 	if (u_cloudSky.w > 0.5) {
 		gl_FragColor = vec4(renderSky(normalize(v_worldPos - u_cloudSky.xyz), gl_FragCoord.xy), 1.0);
+		return;
+	}
+	if (u_alphaTest.y > 4.5) {
+		// Sun probe (#612): an occlusion query counts the samples of a small
+		// quad on the sun that pass the depth test (sky only) and survive this
+		// discard, dithered by the cloud transmittance toward the sun.
+		float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+		float clear = u_alphaTest.x > 0.5
+		    ? cloudTransmittance(normalize(v_worldPos - u_cloudSky.xyz), jitter) : 1.0;
+		if (clear <= jitter) discard;
+		gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
     if(u_alphaTest.y>3.5) {
@@ -320,12 +355,10 @@ void main()
 	// carry their HDR gain in u_emissive, set right before each of their
 	// draws; every other draw ignores it, whatever value it last held.
 	if (u_alphaTest.y > 1.5 || abs(u_alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
-	// Sky and OSD set u_alphaTest.y. Their fragments stay sharp.
-	if (u_fogColor.a > 0.5 && u_alphaTest.y < 0.5) {
-		float span = max(u_fogRange.y - u_fogRange.x, 1.0);
-		float t = saturate((length(v_worldPos - u_fogEye.xyz) - u_fogRange.x) / span);
-		t = t * t * (3.0 - 2.0 * t);
-		shaded = mix(shaded, u_fogColor.rgb, t);
-	}
+	// Fog (fog.sh). The OSD and flares (y = 1) stay sharp; foliage (y = 0.5),
+	// lit facades (y = 2) and self-lit fixtures (y = 1.25) fade like the rest
+	// of the world.
+	if (u_alphaTest.y < 0.9 || (u_alphaTest.y > 1.1 && u_alphaTest.y < 2.5))
+		shaded = applyFog(shaded, v_worldPos);
 	gl_FragColor = vec4(shaded, outA * u_color.a);
 }

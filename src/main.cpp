@@ -35,7 +35,7 @@ void usage() {
       "           [--perf-log CSV|-] [--bench-map TRACK] [--bench-drive SECONDS]\n"
       "           [--bench-career SAVE_DIRECTORY] [--bench-realtime] [--bench-traffic 0..1]\n"
       "           [--bench-time HOUR] [--bench-shots DIR]\n"
-      "           [--weather clear|few|scattered|broken|overcast]\n"
+      "           [--weather clear|few|scattered|broken|overcast|mist|fog]\n"
       "           [--record-path FILE] [--replay-path FILE]\n"
       "           [--wind M/S[,HEADING]]\n"
       "           [--no-vsync] [--debug-overlay] [--physics-inline] [--physics-batch] [--physics-hz HZ]\n"
@@ -163,7 +163,8 @@ int main(int argc, char** argv) {
     if (std::strcmp(a, "--weather") == 0 && i + 1 < argc) {
       // Starting weather (#612), set at once.
       const std::string name = argv[++i];
-      static constexpr const char* kNames[] = {"clear", "few", "scattered", "broken", "overcast"};
+      static constexpr const char* kNames[] = {"clear", "few", "scattered", "broken", "overcast",
+                                               "mist", "fog"};
       bool known = false;
       for (int p = 0; p < int(std::size(kNames)); ++p)
         if (name == kNames[p]) {

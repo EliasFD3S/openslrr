@@ -11,6 +11,8 @@ public class Weather
 	public final static int	SCATTERED	= 2;	// the default
 	public final static int	BROKEN		= 3;
 	public final static int	OVERCAST	= 4;
+	public final static int	MIST		= 5;
+	public final static int	FOG		= 6;
 
 	public static native void setPreset( int preset, float seconds );
 
@@ -21,6 +23,10 @@ public class Weather
 	// 0 .. 1, milky horizon.
 	public static native void setHaze( float haze, float seconds );
 	public static native float getHaze();
+
+	// 0 .. 1, ground fog (1 is about 60 m of visibility).
+	public static native void setFog( float fog, float seconds );
+	public static native float getFog();
 
 	// Cloud drift in m/s of game time; heading in degrees.
 	public static native void setWind( float speed, float heading, float seconds );

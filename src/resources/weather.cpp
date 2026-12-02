@@ -32,6 +32,7 @@ WeatherState blend(const WeatherState& a, const WeatherState& b, float t) {
   WeatherState s;
   s.cloud_cover = lerp(a.cloud_cover, b.cloud_cover, t);
   s.haze = lerp(a.haze, b.haze, t);
+  s.fog = lerp(a.fog, b.fog, t);
   s.wind_speed = lerp(a.wind_speed, b.wind_speed, t);
   // Shortest way round.
   float turn = std::fmod(b.wind_heading - a.wind_heading + 540.f, 360.f) - 180.f;
@@ -57,6 +58,8 @@ const char* weather_preset_name(WeatherPreset preset) {
     case WeatherPreset::Scattered: return "Scattered";
     case WeatherPreset::Broken: return "Broken";
     case WeatherPreset::Overcast: return "Overcast";
+    case WeatherPreset::Mist: return "Mist";
+    case WeatherPreset::Fog: return "Fog";
     default: return "?";
   }
 }
@@ -69,6 +72,8 @@ WeatherState weather_preset(WeatherPreset preset) {
     case WeatherPreset::Scattered: break;
     case WeatherPreset::Broken: s.cloud_cover = .7f; s.haze = .12f; s.wind_speed = 2.4f; break;
     case WeatherPreset::Overcast: s.cloud_cover = .97f; s.haze = .3f; s.wind_speed = 3.f; break;
+    case WeatherPreset::Mist: s.cloud_cover = .6f; s.haze = .35f; s.fog = .35f; s.wind_speed = .8f; break;
+    case WeatherPreset::Fog: s.cloud_cover = .9f; s.haze = .5f; s.fog = .8f; s.wind_speed = .4f; break;
     default: break;
   }
   return s;
@@ -78,6 +83,7 @@ void weather_set_target(const WeatherState& target, float seconds) {
   g_target = target;
   g_target.cloud_cover = std::clamp(target.cloud_cover, 0.f, 1.f);
   g_target.haze = std::clamp(target.haze, 0.f, 1.f);
+  g_target.fog = std::clamp(target.fog, 0.f, 1.f);
   g_target.wind_speed = std::max(target.wind_speed, 0.f);
   if (!(seconds > 0.f)) {
     g_current = g_from = g_target;
@@ -129,6 +135,19 @@ void weather_cloud_offset(float out[2]) {
   }
   out[0] = g_offset[0];
   out[1] = g_offset[1];
+}
+
+WeatherFog weather_fog(const WeatherState& state) {
+  WeatherFog fog;
+  // Koschmieder: visibility = 3.912 / extinction. No fog keeps 30 km of
+  // clear air; full fog comes down to about 60 m at the base.
+  const float f = std::clamp(state.fog, 0.f, 1.f);
+  const float visibility = 1.f / (1.f / 30000.f + f * f / 60.f);
+  fog.density = 3.912f / visibility + std::clamp(state.haze, 0.f, 1.f) * 3.912f / 6000.f;
+  // Thick fog hugs the ground; light haze reaches higher.
+  fog.falloff = 1.f / lerp(250.f, 35.f, f);
+  fog.sun = std::clamp(f + .5f * state.haze, 0.f, 1.f);
+  return fog;
 }
 
 float weather_sun_factor(const WeatherState& state) {

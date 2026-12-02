@@ -35,6 +35,20 @@ int main() {
   call("setWind", "(FFF)V", {Value::make_float(5.f), Value::make_float(90.f), Value::make_float(0.f)});
   check(std::abs(get("getWindSpeed") - 5.f) < 1e-6f && std::abs(get("getWindHeading") - 90.f) < 1e-6f,
         "setWind");
+  call("setFog", "(FF)V", {Value::make_float(.6f), Value::make_float(0.f)});
+  check(std::abs(get("getFog") - .6f) < 1e-6f, "setFog");
+  call("setPreset", "(IF)V", {Value::make_int(6), Value::make_float(0.f)});
+  check(std::abs(get("getFog") - .8f) < 1e-6f, "FOG preset");
+  {
+    const auto thick = slrr::weather_fog(slrr::weather_current());
+    slrr::WeatherState clear;
+    const auto thin = slrr::weather_fog(clear);
+    // Koschmieder visibility 3.912 / extinction.
+    check(3.912f / thick.density < 120.f && 3.912f / thin.density > 20000.f,
+          "fog visibility from about 90 m to 30 km");
+    check(thick.falloff > thin.falloff, "thick fog hugs the ground");
+  }
+  call("setCloudCover", "(FF)V", {Value::make_float(.2f), Value::make_float(0.f)});
   call("setRain", "(FF)V", {Value::make_float(.5f), Value::make_float(0.f)});
   check(std::abs(get("getRain") - .5f) < 1e-6f, "rain stored");
   call("setPreset", "(IF)V", {Value::make_int(42), Value::make_float(0.f)});
