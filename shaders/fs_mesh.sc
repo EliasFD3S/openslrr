@@ -53,22 +53,7 @@ vec2 mapUv(vec2 uv, vec4 xf)
 	return uv * scale + xf.zw;
 }
 
-float cloudHash(vec3 p)
-{
-	return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
-}
-
-float cloudNoise(vec3 p)
-{
-	vec3 cell = floor(p);
-	vec3 f = fract(p);
-	f = f*f*(3.0 - 2.0*f);
-	float a = mix(cloudHash(cell), cloudHash(cell + vec3(1.0, 0.0, 0.0)), f.x);
-	float b = mix(cloudHash(cell + vec3(0.0, 1.0, 0.0)), cloudHash(cell + vec3(1.0, 1.0, 0.0)), f.x);
-	float c = mix(cloudHash(cell + vec3(0.0, 0.0, 1.0)), cloudHash(cell + vec3(1.0, 0.0, 1.0)), f.x);
-	float d = mix(cloudHash(cell + vec3(0.0, 1.0, 1.0)), cloudHash(cell + vec3(1.0, 1.0, 1.0)), f.x);
-	return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
-}
+#include "clouds.sh"
 
 // Perez luminance distribution, as used by bgfx example 36-sky.
 float daylightDistribution(float cosZenith, float cosSun)
@@ -86,13 +71,8 @@ float daylightDistribution(float cosZenith, float cosSun)
 
 float cloudDensity(vec3 p)
 {
-	vec3 samplePos = (p - vec3(u_cloudWind.x, 0.0, u_cloudWind.y)) * vec3(0.0019, 0.0032, 0.0019);
-	float shape = cloudNoise(samplePos) * 0.72 + cloudNoise(samplePos * 2.7) * 0.28;
-	// The weather's cloud cover (u_cloudWind.z, #612) lowers the threshold:
-	// 0.45 gives the separated puffs of the pre-weather sky (0.52 .. 0.72),
-	// 1.0 closes the layer.
-	float low = 0.86 - 0.75 * u_cloudWind.z;
-	return smoothstep(low, low + 0.2, shape) * sin(3.14159 * saturate((p.y - 650.0) / 480.0));
+	// The sky's field: wind offset and the weather's cover (clouds.sh).
+	return cloudDensityAt(p, u_cloudWind.xy, u_cloudWind.z);
 }
 
 // Two grids whose scales are not multiples, with a drift that leaves the cell,
@@ -308,8 +288,10 @@ void main()
 	}
 	float sunVisibility = u_staticShadowParams.w > 0.5 ? 1.0 : visibility;
 	float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
-	vec3 illumination = vec3(light, light, light) * sunVisibility * mix(0.55, 1.0, carVisibility) *
-	                    mix(0.55, 1.0, smokeTransmit);
+	// Cloud shadows (#612): the sky's clouds between this point and the sun.
+	float cloudTransmit = u_sunDir.w > 0.5 ? cloudShadow(v_worldPos, normalize(u_sunDir.xyz)) : 1.0;
+	vec3 illumination = vec3(light, light, light) * sunVisibility * cloudTransmit *
+	                    mix(0.55, 1.0, carVisibility) * mix(0.55, 1.0, smokeTransmit);
 	if (u_sunDir.w < -0.5) illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy);
 	else if (u_sunDir.w > 0.5 && use < 0.5) {
 		vec3 sun = normalize(u_sunDir.xyz);
@@ -325,7 +307,7 @@ void main()
 			if (across * dot(sun, f) < 0.0) sunNormal = n - 2.0 * across * f;
 		}
 		float direct = max(dot(sunNormal, sun), 0.0);
-		illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct * min(sunVisibility, carVisibility) * smokeTransmit;
+		illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct * min(sunVisibility, carVisibility) * smokeTransmit * cloudTransmit;
 	}
 	if (u_localLight.w > 0.0) {
 		vec3 delta = u_localLight.xyz - v_worldPos;

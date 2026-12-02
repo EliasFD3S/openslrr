@@ -1126,6 +1126,18 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
     if (smoke) set_uniform(u_smoke_shadow_mtx_, smoke_shadow_matrix_.data(), 16);
     set_texture(14, s_smoke_shadow_, smoke ? smoke_shadow_tex_ : white_tex_,
                 BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    // Cloud shadows (#612, clouds.sh): the sky's field, outdoors with the
+    // volumetric clouds on. They fade out as the sky closes, where the
+    // weather dims the sun evenly instead.
+    const auto& weather = weather_current();
+    const bool clouds = enabled && outdoor_lighting_ && host_enhanced_graphics().volumetric_clouds &&
+                        render_debug().clouds && weather.cloud_cover >= .02f;
+    float offset[2];
+    weather_cloud_offset(offset);
+    const float closing = std::clamp((weather.cloud_cover - .55f) / .45f, 0.f, 1.f);
+    const float cloud_shadow[4] = {offset[0], offset[1], weather.cloud_cover,
+                                   clouds ? 1.f - closing * closing * (3.f - 2.f * closing) : 0.f};
+    set_uniform(u_cloud_shadow_, cloud_shadow);
 }
 
 bool LibBgfxBackend::bind_point_light(bool enabled) {

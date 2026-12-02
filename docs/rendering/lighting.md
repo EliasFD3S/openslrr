@@ -990,5 +990,16 @@ and chose two shadows per object.
   toward the sun (`cloudTransmittance`, `u_alphaTest.y = 6`), one reference.
   Their smoothed ratio fades the whole flare, which no longer uses the depth
   test per sprite. When the sun leaves the screen the last value is kept.
+- Cloud shadows: `shaders/clouds.sh` holds the cloud field shared by the
+  sky and the receivers (`cloudDensityAt`). `cloudShadow` samples it four
+  times along the sun ray through the 650-1130 m layer from each world and
+  car fragment (fs_mesh, fs_vehicle) and dims the direct sun, down to a
+  third of it under a thick cloud (clouds scatter light down). The shadows
+  are the visible clouds and move with the wind. `bind_scene_shadow` sets
+  `u_cloudShadow` (wind offset, cover, strength) for every sun receiver,
+  outdoors with the volumetric clouds on; the strength fades out from cover
+  .55 to 1, where `weather_apply_to_sun` already dims the sun evenly.
+  Validation: Tsukuba, scattered, 13:03 / 13:06 / 13:09 / 13:12 (the field
+  moves about 480 m per 5 game minutes): full sun, sun, part shade, full sun.
 - Not done: volumetric light shafts in the fog (raymarching the sun shadow),
-  cloud shadows on the ground, god rays.
+  god rays.

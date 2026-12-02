@@ -642,6 +642,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle u_fog_range_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_fog_eye_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_fog_sun_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle u_cloud_shadow_ = BGFX_INVALID_HANDLE;  // clouds.sh (#612)
   bgfx::UniformHandle u_fog_sun_dir_ = BGFX_INVALID_HANDLE;
   // Weather height fog (#612, fog.sh): base density, falloff (1/m), base
   // height; sun light it scatters (rgb, phase g) and the sun direction.
