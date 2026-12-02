@@ -2433,6 +2433,8 @@ void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   const float length = std::sqrt(sun.direction[0] * sun.direction[0] +
                                  sun.direction[1] * sun.direction[1] +
                                  sun.direction[2] * sun.direction[2]);
+  // w: light shafts on (high sky quality, fog_shafts.sh).
+  fog_sun_dir_[3] = host_enhanced_graphics().sky_quality > 0 ? 1.f : 0.f;
   if (sun.has_direction && length > 1e-5f) {
     fog_sun_dir_[0] = -sun.direction[0] / length;
     fog_sun_dir_[1] = -sun.direction[1] / length;

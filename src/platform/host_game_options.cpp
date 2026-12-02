@@ -92,6 +92,8 @@ const HostOption kOptions[] = {
     SLRR_GRAPHICS_INT(41, tonemap, 0, 3),
     SLRR_GRAPHICS_BOOL(42, auto_exposure),
     SLRR_GRAPHICS_INT(43, exposure, 25, 400),
+    // Sky quality (#612).
+    SLRR_GRAPHICS_INT(44, sky_quality, 0, 1),
     // Spatial audio (#390).
     SLRR_AUDIO_BOOL(22, "audio_positioning", positioning),
     SLRR_AUDIO_BOOL(23, "audio_doppler", doppler),

@@ -11,7 +11,7 @@ uniform vec4 u_fogColor;   // rgb fog colour; a > 0.5 enables fog
 uniform vec4 u_fogRange;   // x near, y far (aerial), z base density, w height falloff
 uniform vec4 u_fogEye;     // xyz eye; w base height
 uniform vec4 u_fogSun;     // rgb sun light scattered by the fog; w phase g
-uniform vec4 u_fogSunDir;  // xyz toward the sun (world space)
+uniform vec4 u_fogSunDir;  // xyz toward the sun (world space); w light shafts on
 
 float fogHeightDepth(vec3 eye, vec3 delta, float len)
 {

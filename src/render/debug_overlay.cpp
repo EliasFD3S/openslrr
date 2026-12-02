@@ -573,6 +573,7 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   ImGui::Combo("Shadow smoothing",&enhanced.shadow_smoothing,"Sharp\0Soft\0Very soft\0");
   ImGui::Combo("Tonemap", &enhanced.tonemap, "None\0ACES\0Shoulder\0GT7\0");
   ImGui::SliderInt("Exposure (%)", &enhanced.exposure, 25, 400);
+  ImGui::Combo("Sky quality", &enhanced.sky_quality, "Low\0High\0");
   ImGui::Checkbox("Auto exposure", &enhanced.auto_exposure);
   ImGui::Checkbox("Bloom", &enhanced.bloom);
   ImGui::SameLine();

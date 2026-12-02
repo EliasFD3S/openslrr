@@ -1181,7 +1181,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const auto& weather = weather_current();
       const float wind[4] = {offset[0], offset[1], weather.cloud_cover, weather.haze};
       set_uniform(u_cloud_wind_, wind);
-      const float params[4] = {weather.cirrus, 0.f, 0.f, 0.f};
+      const float params[4] = {weather.cirrus,
+                               float(std::clamp(host_enhanced_graphics().sky_quality, 0, 1)), 0.f, 0.f};
       set_uniform(u_cloud_params_, params);
     }
     float direction[4]{};

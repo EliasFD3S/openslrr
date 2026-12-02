@@ -41,6 +41,9 @@ struct EnhancedGraphics {
   int tonemap = 3;
   bool auto_exposure = false;
   int exposure = 100;
+  // Sky (#612): 1 high (48-step eroded clouds, fog light shafts), 0 low
+  // (24 steps, base shapes, one sun sample, no shafts).
+  int sky_quality = 1;
   bool operator==(const EnhancedGraphics&) const = default;
 };
 EnhancedGraphics& host_enhanced_graphics();

@@ -21,7 +21,7 @@ uniform vec4 u_sunDir;
 // xyz: camera position, w: 0 textured, 1 clear, 2 volumetric.
 uniform vec4 u_cloudSky;
 uniform vec4 u_cloudWind;
-uniform vec4 u_cloudParams; // x cirrus amount (#612)
+uniform vec4 u_cloudParams; // x cirrus amount, y sky quality (1 high, 0 low) (#612)
 // x: legacy cutout when positive, or -(reference + 1) / 255 for SCX4
 // y: unlit (skip ndl — OSD icons)
 // z: 0 opaque, 1 texture alpha for blending, 2 alpha-to-coverage;
@@ -196,7 +196,10 @@ vec3 renderSkyClouds(vec3 ray, vec2 pixel)
 	float stop = min(12000.0, (1130.0 - u_cloudSky.y) / ray.y);
 	// Sample the entire layer even at oblique angles. Capping the step
 	// length truncates the volume near the horizon into a flat sheet.
-	float stepLength = (stop - start) / 48.0;
+	// Low sky quality: half the steps, base shapes, one sun sample.
+	bool high = u_cloudParams.y > 0.5;
+	float steps = high ? 48.0 : 24.0;
+	float stepLength = (stop - start) / steps;
 	float jitter = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
 	if (stepLength <= 0.0) return sky;
 	vec3 cloud = vec3(0.0, 0.0, 0.0);
@@ -209,12 +212,15 @@ vec3 renderSkyClouds(vec3 ray, vec2 pixel)
 	// soft back lobe.
 	float phase = min(mix(cloudPhase(mu, 0.45), cloudPhase(mu, -0.2), 0.35), 3.0);
 	for (int i = 0; i < 48; ++i) {
+		if (float(i) >= steps) break;
 		vec3 p = u_cloudSky.xyz + ray * (start + (float(i) + jitter) * stepLength);
-		float density = cloudDetailDensity(p, u_cloudWind.xy, cover);
+		float density = high ? cloudDetailDensity(p, u_cloudWind.xy, cover) : cloudDensity(p);
 		if (density > 0.002) {
 			float alpha = 1.0 - exp(-density * stepLength * extinction);
 			// Optical depth toward the sun: two samples of the base field.
-			float toSun = cloudDensity(p + sun * 60.0) * 140.0 + cloudDensity(p + sun * 260.0) * 300.0;
+			float toSun = high
+			    ? cloudDensity(p + sun * 60.0) * 140.0 + cloudDensity(p + sun * 260.0) * 300.0
+			    : cloudDensity(p + sun * 150.0) * 440.0;
 			// Softer toward the sun: light leaks around the denser cores.
 			float od = toSun * extinction * 0.5;
 			// Multiple scattering: weaker, wider, less attenuated octaves.

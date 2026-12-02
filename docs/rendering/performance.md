@@ -759,3 +759,16 @@ session, back to back. ms are means over the drive.
   the totals by about 0.1 ms, within noise: ALU in the noise is not the
   bottleneck. Remaining levers, not done: the sky and clouds in a reduced
   resolution target, fewer shaft taps, a cloud/shaft quality option.
+
+Sky quality option (host option 44, docs/rendering/backend.md), same drive,
+one session (GPU timings drifted about 10 % from the session above; compare
+only within this table). `perf_baseline.ps1 -Presets saved,skylow`; the
+script's option variants now edit `openslrr_options.json` (they still wrote
+the retired key=value file).
+
+| Weather | High: GPU / world | Low: GPU / world | Saved |
+| --- | --- | --- | --- |
+| Scattered | 5.18 / 2.58 | 4.84 / 2.26 | 0.34 ms |
+| Fog | 5.16 / 3.00 | 4.70 / 2.08 | 0.46 ms (world 0.92) |
+
+Low brings the fog world pass back to about its pre-#612 cost.

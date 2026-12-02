@@ -24,7 +24,8 @@ float fogShadowTap(vec3 world, float distanceToEye)
 // Sunlit share of the fog light along `view` over `len` metres.
 float fogSunLit(vec3 view, float len, float density, vec2 pixel)
 {
-	if (u_fogColor.a < 0.5 || u_staticShadowParams.x <= 0.0 || u_shadowRanges.x <= 0.0) return 1.0;
+	if (u_fogColor.a < 0.5 || u_fogSunDir.w < 0.5 || u_staticShadowParams.x <= 0.0 ||
+	    u_shadowRanges.x <= 0.0) return 1.0;
 	if (dot(u_fogSun.rgb, vec3(1.0, 1.0, 1.0)) < 1e-4) return 1.0;
 	float reach = min(len, u_shadowRanges.w);
 	// Too little fog over the shadowed range to show a shaft.
