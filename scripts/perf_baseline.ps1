@@ -19,7 +19,9 @@
   Single-setting variants of saved, for the GPU pass costs (#362):
     msaa4  MSAA 4x            noao    AO off
     hard   shadow smoothing 0 norefl  dynamic reflections off
+    skylow sky quality low (#612)
   The first and second CSV rows (warm-up) are left out of the averages.
+  -Weather picks the starting weather of builds since #612.
 
 .EXAMPLE
   powershell -File scripts\perf_baseline.ps1 -SourceRoot game -Out assets\validation\perf-baseline\run1
@@ -35,7 +37,10 @@ param(
   # A --record-path recording to replay instead of the straight
   # full-throttle drive; the drive then lasts the recording.
   [string] $ReplayPath = "",
-  [int] $Seed = 3
+  [int] $Seed = 3,
+  # Starting weather (#612): clear, few, scattered, broken, overcast, mist or
+  # fog; empty keeps the build's default (and works with builds before #612).
+  [string] $Weather = ""
 )
 $ErrorActionPreference = "Stop"
 # powershell -File passes "day,night" as one string: split it here.
@@ -49,17 +54,32 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $out = (Resolve-Path $Out).Path
 $work = Join-Path (Split-Path $exe) "perf-roots"
 
+# Host options live in save\game\openslrr_options.json (the key=value
+# openslrr_options file is gone). Edit the text: a boolean keeps true/false,
+# and a key the file does not have yet goes at the top of "video".
 function Set-Options([string] $root, [hashtable] $set) {
-  $file = Join-Path $root "save\game\openslrr_options"
-  $lines = Get-Content $file | ForEach-Object {
-    $k = ($_ -split "=")[0]; if ($set.ContainsKey($k)) { "$k=$($set[$k])" } else { $_ } }
-  $lines | Set-Content $file -Encoding ascii
+  $file = Join-Path $root "save\game\openslrr_options.json"
+  $text = [IO.File]::ReadAllText($file)
+  foreach ($k in $set.Keys) {
+    $pattern = '("' + $k + '":\s*)(true|false|-?[0-9.]+)'
+    $m = [regex]::Match($text, $pattern)
+    if ($m.Success) {
+      $value = if ($m.Groups[2].Value -in @("true", "false")) { if ($set[$k]) { "true" } else { "false" } } else { "$($set[$k])" }
+      $text = $text.Substring(0, $m.Groups[2].Index) + $value + $text.Substring($m.Groups[2].Index + $m.Groups[2].Length)
+    } else {
+      $at = $text.IndexOf('"video": {')
+      if ($at -lt 0) { throw "no video section in $file" }
+      $at += '"video": {'.Length
+      $text = $text.Substring(0, $at) + "`n    `"$k`": $($set[$k])," + $text.Substring($at)
+    }
+  }
+  [IO.File]::WriteAllText($file, $text)
 }
 
 function Write-Preset([string] $root, [string] $preset) {
   if ($preset -eq "saved") { return }
   $variants = @{ msaa4 = @{ msaa = 2 }; noao = @{ ao_method = 0 }; hard = @{ shadow_smoothing = 0 };
-                 norefl = @{ dynamic_reflections = 0 } }
+                 norefl = @{ dynamic_reflections = 0 }; skylow = @{ sky_quality = 0 } }
   if ($variants.ContainsKey($preset)) { Set-Options $root $variants[$preset]; return }
   if ($preset -ne "low") { throw "unknown preset $preset" }
   $raw = Join-Path $root "save\game\options"
@@ -75,6 +95,7 @@ function Write-Preset([string] $root, [string] $preset) {
 }
 
 $drive = if ($ReplayPath) { @("--replay-path", (Resolve-Path $ReplayPath).Path) } else { @("--bench-drive", "$DriveSeconds") }
+if ($Weather) { $drive += @("--weather", $Weather) }
 $rows = @()
 $me = [Diagnostics.Process]::GetCurrentProcess()
 $fullMask = $me.ProcessorAffinity

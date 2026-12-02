@@ -418,6 +418,14 @@ class LibBgfxBackend final : public IRenderBackend {
   // just before the world view.
   void apply_base_view_order();
   void draw_sun_flare(const float* view, const float* projection, uint16_t view_id);
+  // Sun visibility for the flare (#612): two occlusion queries on a small
+  // quad over the sun, one through the depth test and the clouds, one
+  // without; their ratio, smoothed, fades the whole flare.
+  float probe_sun_visibility(const float* inverse, float aspect, float x, float y,
+                             const float* camera_position, uint16_t view_id);
+  bgfx::OcclusionQueryHandle sun_query_ = BGFX_INVALID_HANDLE;
+  bgfx::OcclusionQueryHandle sun_ref_query_ = BGFX_INVALID_HANDLE;
+  float sun_visibility_ = 1.f;
   void draw_nitro_flares(const float* view, const float* projection, uint16_t view_id);
   void draw_skid_marks(uint16_t view_id);
   // Tyre smoke and ground dust (#454): volumetric impostors, after the marks.
@@ -633,6 +641,20 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle u_fog_color_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_fog_range_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_fog_eye_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle u_fog_sun_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle u_cloud_shadow_ = BGFX_INVALID_HANDLE;  // clouds.sh (#612)
+  bgfx::UniformHandle u_cloud_params_ = BGFX_INVALID_HANDLE;  // x cirrus (#612)
+  bgfx::UniformHandle u_fog_sun_dir_ = BGFX_INVALID_HANDLE;
+  // Weather height fog (#612, fog.sh): base density, falloff (1/m), base
+  // height; sun light it scatters (rgb, phase g) and the sun direction.
+  float fog_density_ = 0.f, fog_falloff_ = 1.f / 250.f, fog_base_ = 0.f;
+  // Fog belongs to the main world view (and its opaque split views); the
+  // GPS map, previews and reflection faces look from elsewhere.
+  static bool fog_view(uint16_t view) {
+    return view == kWorldView || (view >= kWorldOpaqueView && view < kWorldOpaqueView + kWorldOpaqueViews);
+  }
+  float fog_sun_[4] = {0.f, 0.f, 0.f, .6f};
+  float fog_sun_dir_[4] = {0.f, 1.f, 0.f, 0.f};
   bool fog_enabled_ = false;
   float fog_near_ = 1500.f;
   float fog_far_ = 3000.f;

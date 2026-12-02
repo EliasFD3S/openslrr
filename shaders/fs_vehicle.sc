@@ -12,6 +12,9 @@ SAMPLER2D(s_sunAperture, 8);
 SAMPLER2D(s_glassCrack, 15);
 #include "scene_shadow.sh"
 #include "ambient_occlusion.sh"
+#include "fog.sh"
+#include "clouds.sh"
+#include "fog_shafts.sh"
 uniform vec4 u_dynamicReflection; // x: reflection mode, y: two-sided material
 uniform vec4 u_reflectionProbe;
 uniform vec4 u_reflectionBoxMin;
@@ -204,7 +207,8 @@ void main()
     float sunUp = u_sunSpec.a > 0.5
         ? saturate(4.0 * dot(u_sunSpec.rgb, vec3(0.2126, 0.7152, 0.0722))) : 1.0;
     float sunVisibility = (u_staticShadowParams.w > 0.5 ? 1.0 : visibility) *
-                          smokeShadowTransmit(v_worldPos);
+                          smokeShadowTransmit(v_worldPos) *
+                          (u_sunDir.w > 0.5 ? cloudShadow(v_worldPos, normalize(u_sunDir.xyz)) : 1.0);
     float sunHighlight = sunVisibility * sunUp;
     float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
     vec3 illum = u_sunDir.w < -0.5 ? u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) : u_sunDiff.a > 0.5
@@ -366,5 +370,6 @@ void main()
         vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunHighlight + 0.2;
         color = mix(color, shard, max(crack.x * 0.55, crack.y * 0.5));
     }
-    gl_FragColor = vec4(color, base.a*u_vehicleDiffuse.a);
+    // Cars fade into the fog like the world (#612).
+    gl_FragColor = vec4(applyFogShafts(color, v_worldPos, gl_FragCoord.xy), base.a*u_vehicleDiffuse.a);
 }

@@ -11,6 +11,7 @@
 #include "slrr/scene_presentation.hpp"
 #include "slrr/section_machine.hpp"
 #include "slrr/tire_model.hpp"
+#include "slrr/weather.hpp"
 #include "render_debug.hpp"
 
 #include <imgui/imgui.h>
@@ -87,6 +88,31 @@ void draw_render_session(Jvm* vm) {
     if (ImGui::SliderFloat("Clock speed", &rate, 0.f, 240.f, "%.1fx"))
       vm->set_static("java.game.GameLogic", "timeFactor", Value::make_float(rate));
   }
+  // Weather (#612): presets blend over the transition time (0 = at once,
+  // the default, so a choice shows immediately); the sliders edit the target
+  // directly.
+  static float transition = 0.f;
+  static int preset = int(WeatherPreset::Scattered);
+  const auto& now = weather_current();
+  ImGui::Text("Weather: cover %.2f | haze %.2f | fog %.2f | wind %.1f m/s %.0f deg",
+              now.cloud_cover, now.haze, now.fog, now.wind_speed, now.wind_heading);
+  if (weather_changing())
+    ImGui::Text("Changing to cover %.2f, haze %.2f", weather_target().cloud_cover,
+                weather_target().haze);
+  const char* names[int(WeatherPreset::Count)];
+  for (int i = 0; i < int(WeatherPreset::Count); ++i)
+    names[i] = weather_preset_name(WeatherPreset(i));
+  if (ImGui::Combo("Weather", &preset, names, int(WeatherPreset::Count)))
+    weather_set_preset(WeatherPreset(preset), transition);
+  ImGui::SliderFloat("Weather transition", &transition, 0.f, 120.f, "%.0f s");
+  WeatherState target = weather_target();
+  bool changed = ImGui::SliderFloat("Cloud cover", &target.cloud_cover, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Haze", &target.haze, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Fog", &target.fog, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Cirrus", &target.cirrus, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Wind speed", &target.wind_speed, 0.f, 20.f, "%.1f m/s");
+  changed |= ImGui::SliderFloat("Wind heading", &target.wind_heading, 0.f, 360.f, "%.0f deg");
+  if (changed) weather_set_target(target, 0.f);
 }
 
 // Rolling window for the renderer timings (#243): 120 frames.
@@ -547,6 +573,7 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   ImGui::Combo("Shadow smoothing",&enhanced.shadow_smoothing,"Sharp\0Soft\0Very soft\0");
   ImGui::Combo("Tonemap", &enhanced.tonemap, "None\0ACES\0Shoulder\0GT7\0");
   ImGui::SliderInt("Exposure (%)", &enhanced.exposure, 25, 400);
+  ImGui::Combo("Sky quality", &enhanced.sky_quality, "Low\0High\0");
   ImGui::Checkbox("Auto exposure", &enhanced.auto_exposure);
   ImGui::Checkbox("Bloom", &enhanced.bloom);
   ImGui::SameLine();

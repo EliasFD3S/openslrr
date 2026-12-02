@@ -21,6 +21,7 @@ uniform vec4 u_sunDir;
 // xyz: camera position, w: 0 textured, 1 clear, 2 volumetric.
 uniform vec4 u_cloudSky;
 uniform vec4 u_cloudWind;
+uniform vec4 u_cloudParams; // x cirrus amount, y sky quality (1 high, 0 low) (#612)
 // x: legacy cutout when positive, or -(reference + 1) / 255 for SCX4
 // y: unlit (skip ndl — OSD icons)
 // z: 0 opaque, 1 texture alpha for blending, 2 alpha-to-coverage;
@@ -37,10 +38,7 @@ uniform vec4 u_lightmapUv;
 // Diffuse and mix maps. scale 0,0 means the draw did not set a transform.
 uniform vec4 u_meshBaseUv;
 uniform vec4 u_meshMixUv;
-// rgb: horizon colour. a > 0.5 fades world meshes between u_fogRange.xy.
-uniform vec4 u_fogColor;
-uniform vec4 u_fogRange;
-uniform vec4 u_fogEye;
+#include "fog.sh"
 
 vec2 uvSet(float channel, vec2 uv0, vec2 uv1, vec2 uv2)
 {
@@ -56,22 +54,8 @@ vec2 mapUv(vec2 uv, vec4 xf)
 	return uv * scale + xf.zw;
 }
 
-float cloudHash(vec3 p)
-{
-	return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
-}
-
-float cloudNoise(vec3 p)
-{
-	vec3 cell = floor(p);
-	vec3 f = fract(p);
-	f = f*f*(3.0 - 2.0*f);
-	float a = mix(cloudHash(cell), cloudHash(cell + vec3(1.0, 0.0, 0.0)), f.x);
-	float b = mix(cloudHash(cell + vec3(0.0, 1.0, 0.0)), cloudHash(cell + vec3(1.0, 1.0, 0.0)), f.x);
-	float c = mix(cloudHash(cell + vec3(0.0, 0.0, 1.0)), cloudHash(cell + vec3(1.0, 0.0, 1.0)), f.x);
-	float d = mix(cloudHash(cell + vec3(0.0, 1.0, 1.0)), cloudHash(cell + vec3(1.0, 1.0, 1.0)), f.x);
-	return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
-}
+#include "clouds.sh"
+#include "fog_shafts.sh"
 
 // Perez luminance distribution, as used by bgfx example 36-sky.
 float daylightDistribution(float cosZenith, float cosSun)
@@ -89,10 +73,8 @@ float daylightDistribution(float cosZenith, float cosSun)
 
 float cloudDensity(vec3 p)
 {
-	vec3 samplePos = (p - vec3(u_cloudWind.x, 0.0, u_cloudWind.y)) * vec3(0.0019, 0.0032, 0.0019);
-	float shape = cloudNoise(samplePos) * 0.72 + cloudNoise(samplePos * 2.7) * 0.28;
-	// Smaller separated puffs leave clear sky between the formations.
-	return smoothstep(0.52, 0.72, shape) * sin(3.14159 * saturate((p.y - 650.0) / 480.0));
+	// The sky's field: wind offset and the weather's cover (clouds.sh).
+	return cloudDensityAt(p, u_cloudWind.xy, u_cloudWind.z);
 }
 
 // Two grids whose scales are not multiples, with a drift that leaves the cell,
@@ -111,7 +93,53 @@ float starField(vec2 sphere, vec2 scale, float seed)
 	return spark * step(0.994, cloudHash(vec3(cell, seed))) * bright;
 }
 
-vec3 renderSky(vec3 ray, vec2 pixel)
+// Henyey-Greenstein, normalised so the sphere average is 1.
+float cloudPhase(float mu, float g)
+{
+	return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * mu, 1e-4), 1.5);
+}
+
+// High cirrus (#612): a thin sheet at 8 km of noise stretched along the wind,
+// lit by the sun with strong forward scattering.
+vec3 addCirrus(vec3 sky, vec3 ray, vec3 sun, vec3 sunColour, vec3 ambient, float day)
+{
+	float amount = u_cloudParams.x;
+	if (amount <= 0.0 || ray.y < 0.02) return sky;
+	float t = (8000.0 - u_cloudSky.y) / ray.y;
+	vec2 at = u_cloudSky.xz + ray.xz * t - u_cloudWind.xy * 2.5;
+	vec2 along = normalize(u_cloudWind.xy + vec2(1e-3, 0.0));
+	vec2 uv = vec2(dot(at, along), dot(at, vec2(-along.y, along.x))) * vec2(0.0001, 0.0004);
+	float n = cloudNoise(vec3(uv, 1.7)) * 0.5 + cloudNoise(vec3(uv * 2.1, 3.1)) * 0.25 +
+	          cloudNoise(vec3(uv * 4.3, 5.3)) * 0.15 + cloudNoise(vec3(uv * 9.7, 7.9)) * 0.1;
+	float sheet = smoothstep(mix(0.68, 0.38, amount), 0.85, n) * min(amount * 1.8, 1.0);
+	sheet *= smoothstep(0.02, 0.2, ray.y);
+	float mu = dot(ray, sun);
+	vec3 lit = ambient * 1.1 + sunColour * (0.35 + 0.25 * cloudPhase(mu, 0.75)) * day;
+	return mix(sky, lit, sheet * 0.65);
+}
+
+// Share of the light along `ray` that crosses the cloud layer (#612): the
+// sky's density without its lighting, in fewer steps. The sun probe uses it.
+float cloudTransmittance(vec3 ray, float jitter)
+{
+	float cover = u_cloudWind.z;
+	if (ray.y < 0.04 || cover < 0.02) return 1.0;
+	float overcast = smoothstep(0.55, 1.0, cover);
+	float start = max(0.0, (650.0 - u_cloudSky.y) / ray.y);
+	float stop = min(12000.0, (1130.0 - u_cloudSky.y) / ray.y);
+	float stepLength = (stop - start) / 24.0;
+	if (stepLength <= 0.0) return 1.0;
+	float transmission = 1.0;
+	for (int i = 0; i < 24; ++i) {
+		vec3 p = u_cloudSky.xyz + ray * (start + (float(i) + jitter) * stepLength);
+		transmission *= exp(-cloudDensity(p) * stepLength * 0.006 * (1.0 + 1.5 * overcast));
+		if (transmission < 0.01) break;
+	}
+	// renderSky fades the clouds out toward the horizon; match it.
+	return mix(1.0, transmission, smoothstep(0.08, 0.24, ray.y));
+}
+
+vec3 renderSkyClouds(vec3 ray, vec2 pixel)
 {
 	vec3 sun = u_sunDir.w > 0.5 ? normalize(u_sunDir.xyz) : normalize(vec3(0.3, 0.8, 0.2));
 	// Elevation, not the sun colour. The colour is already multiplied by a
@@ -134,47 +162,105 @@ vec3 renderSky(vec3 ray, vec2 pixel)
 	float luminance = daylightDistribution(ray.y, dot(ray, sun)) /
 	                  max(daylightDistribution(1.0, sun.y), 0.05);
 	sky *= mix(1.0, clamp(sqrt(luminance), 0.65, 1.75), day);
+	// Weather (#612): overcast turns the dome into a flat grey, a little
+	// brighter overhead; haze whitens the horizon.
+	float cover = u_cloudWind.z;
+	float overcast = smoothstep(0.55, 1.0, cover);
+	vec3 greyDome = mix(vec3(0.035, 0.04, 0.05), vec3(0.56, 0.59, 0.63), day)
+	              * mix(0.82, 1.08, sqrt(saturate(ray.y)));
+	sky = mix(sky, greyDome, overcast * 0.85);
+	vec3 hazeColor = mix(vec3(0.05, 0.06, 0.08), vec3(0.74, 0.77, 0.8), day);
+	float hazeBand = pow(1.0 - saturate(ray.y), 4.0);
+	sky = mix(sky, hazeColor, saturate(u_cloudWind.w * (0.35 + 0.65 * hazeBand)));
 	vec2 sphere = vec2(atan2(ray.z, ray.x), asin(clamp(ray.y, -1.0, 1.0)));
 	float stars = starField(sphere, vec2(210.0, 97.0), 61.0)
 	            + starField(sphere, vec2(347.0, 151.0), 19.0);
-	stars *= (1.0 - smoothstep(-0.04, 0.22, sun.y)) * smoothstep(0.02, 0.16, ray.y);
+	stars *= (1.0 - smoothstep(-0.04, 0.22, sun.y)) * smoothstep(0.02, 0.16, ray.y) * (1.0 - overcast);
 	sky += vec3(0.73, 0.82, 1.0) * stars;
 	float alignment = dot(ray, sun);
 	float disc = smoothstep(0.99990, 0.99996, alignment);
 	float glow = pow(saturate(alignment), 96.0);
-	sky += u_sunDiff.rgb * (disc * 4.0 + glow * 0.45) * smoothstep(-0.04, 0.16, sun.y);
-	if (u_cloudSky.w < 1.5 || ray.y < 0.04) return sky;
+	sky += u_sunDiff.rgb * (disc * 4.0 + glow * 0.45) * smoothstep(-0.04, 0.16, sun.y) * (1.0 - overcast);
+	if (u_cloudSky.w < 1.5) return sky;
+	// Bounded sun colour: saturated white clouds would merge into a blanket.
+	float sunPeak = max(max(u_sunDiff.r, u_sunDiff.g), u_sunDiff.b);
+	vec3 cloudSun = u_sunDiff.rgb / max(sunPeak, 1.0);
+	// Sky light on the clouds: the dome above, a darker bounce below.
+	// Twilight tints the dome orange-pink; the clouds take a paler share of it.
+	vec3 dome = mix(horizon, zenith, 0.5);
+	float domeLuma = dot(dome, vec3(0.2126, 0.7152, 0.0722));
+	vec3 skyLight = mix(mix(dome, vec3(domeLuma, domeLuma, domeLuma), 0.45), greyDome, overcast) * 1.15;
+	sky = addCirrus(sky, ray, sun, cloudSun, skyLight, day);
+	if (ray.y < 0.04 || cover < 0.02) return sky;
 	float start = max(0.0, (650.0 - u_cloudSky.y) / ray.y);
 	float stop = min(12000.0, (1130.0 - u_cloudSky.y) / ray.y);
 	// Sample the entire layer even at oblique angles. Capping the step
 	// length truncates the volume near the horizon into a flat sheet.
-	float stepLength = (stop - start) / 48.0;
+	// Low sky quality: half the steps, base shapes, one sun sample.
+	bool high = u_cloudParams.y > 0.5;
+	float steps = high ? 48.0 : 24.0;
+	float stepLength = (stop - start) / steps;
 	float jitter = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
 	if (stepLength <= 0.0) return sky;
 	vec3 cloud = vec3(0.0, 0.0, 0.0);
 	float transmission = 1.0;
+	// Denser than the shadow field: opaque bodies with crisp edges, so the
+	// erosion and the sunlit/shaded sides read.
+	float extinction = 0.02 * (1.0 + 1.5 * overcast);
+	float mu = dot(ray, sun);
+	// Two lobes: a bright forward lobe (silver lining toward the sun) and a
+	// soft back lobe.
+	float phase = min(mix(cloudPhase(mu, 0.45), cloudPhase(mu, -0.2), 0.35), 3.0);
 	for (int i = 0; i < 48; ++i) {
+		if (float(i) >= steps) break;
 		vec3 p = u_cloudSky.xyz + ray * (start + (float(i) + jitter) * stepLength);
-		float density = cloudDensity(p);
-		float alpha = 1.0 - exp(-density * stepLength * 0.006);
-		float sunExposure = 1.0 - cloudDensity(p + sun * 120.0);
-		// Keep scattering highlights bounded as direct ground sunlight grows.
-		// Otherwise saturated white clouds merge into an overcast blanket.
-		float sunPeak = max(max(u_sunDiff.r, u_sunDiff.g), u_sunDiff.b);
-		vec3 cloudSun = u_sunDiff.rgb / max(sunPeak, 1.0);
-		vec3 light = min(u_sunAmb.rgb, vec3(0.22, 0.22, 0.22))
-		           + cloudSun * (0.28 + 0.62 * sunExposure);
-		cloud += light * alpha * transmission;
-		transmission *= 1.0 - alpha;
-		if (transmission < 0.015) break;
+		float density = high ? cloudDetailDensity(p, u_cloudWind.xy, cover) : cloudDensity(p);
+		if (density > 0.002) {
+			float alpha = 1.0 - exp(-density * stepLength * extinction);
+			// Optical depth toward the sun: two samples of the base field.
+			float toSun = high
+			    ? cloudDensity(p + sun * 60.0) * 140.0 + cloudDensity(p + sun * 260.0) * 300.0
+			    : cloudDensity(p + sun * 150.0) * 440.0;
+			// Softer toward the sun: light leaks around the denser cores.
+			float od = toSun * extinction * 0.5;
+			// Multiple scattering: weaker, wider, less attenuated octaves.
+			float energy = exp(-od) * phase + 0.5 * exp(-od * 0.25) * mix(1.0, phase, 0.4) +
+			               0.3 * exp(-od * 0.08);
+			// Powder: thin edges facing the sun stay darker than the body.
+			float powder = 1.0 - exp(-density * 6.0);
+			energy *= mix(1.0, powder, 0.5 * (1.0 - saturate(mu)) + 0.25);
+			float h = saturate((p.y - 650.0) / 480.0);
+			vec3 ambient = skyLight * mix(0.6, 1.0, h);
+			vec3 light = ambient * 0.7 + cloudSun * min(energy, 3.0) * 0.55;
+			cloud += light * alpha * transmission;
+			transmission *= 1.0 - alpha;
+			if (transmission < 0.015) break;
+		}
 	}
 	return mix(sky, cloud + sky * transmission, smoothstep(0.08, 0.24, ray.y));
+}
+
+// The sky with the weather's height fog over it (fog.sh, #612).
+vec3 renderSky(vec3 ray, vec2 pixel)
+{
+	return applySkyFogShafts(renderSkyClouds(ray, pixel), ray, pixel);
 }
 
 void main()
 {
 	if (u_cloudSky.w > 0.5) {
 		gl_FragColor = vec4(renderSky(normalize(v_worldPos - u_cloudSky.xyz), gl_FragCoord.xy), 1.0);
+		return;
+	}
+	if (u_alphaTest.y > 4.5) {
+		// Sun probe (#612): an occlusion query counts the samples of a small
+		// quad on the sun that pass the depth test (sky only) and survive this
+		// discard, dithered by the cloud transmittance toward the sun.
+		float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+		float clear = u_alphaTest.x > 0.5
+		    ? cloudTransmittance(normalize(v_worldPos - u_cloudSky.xyz), jitter) : 1.0;
+		if (clear <= jitter) discard;
+		gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
     if(u_alphaTest.y>3.5) {
@@ -259,8 +345,10 @@ void main()
 	}
 	float sunVisibility = u_staticShadowParams.w > 0.5 ? 1.0 : visibility;
 	float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
-	vec3 illumination = vec3(light, light, light) * sunVisibility * mix(0.55, 1.0, carVisibility) *
-	                    mix(0.55, 1.0, smokeTransmit);
+	// Cloud shadows (#612): the sky's clouds between this point and the sun.
+	float cloudTransmit = u_sunDir.w > 0.5 ? cloudShadow(v_worldPos, normalize(u_sunDir.xyz)) : 1.0;
+	vec3 illumination = vec3(light, light, light) * sunVisibility * cloudTransmit *
+	                    mix(0.55, 1.0, carVisibility) * mix(0.55, 1.0, smokeTransmit);
 	if (u_sunDir.w < -0.5) illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy);
 	else if (u_sunDir.w > 0.5 && use < 0.5) {
 		vec3 sun = normalize(u_sunDir.xyz);
@@ -276,7 +364,7 @@ void main()
 			if (across * dot(sun, f) < 0.0) sunNormal = n - 2.0 * across * f;
 		}
 		float direct = max(dot(sunNormal, sun), 0.0);
-		illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct * min(sunVisibility, carVisibility) * smokeTransmit;
+		illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct * min(sunVisibility, carVisibility) * smokeTransmit * cloudTransmit;
 	}
 	if (u_localLight.w > 0.0) {
 		vec3 delta = u_localLight.xyz - v_worldPos;
@@ -306,12 +394,10 @@ void main()
 	// carry their HDR gain in u_emissive, set right before each of their
 	// draws; every other draw ignores it, whatever value it last held.
 	if (u_alphaTest.y > 1.5 || abs(u_alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
-	// Sky and OSD set u_alphaTest.y. Their fragments stay sharp.
-	if (u_fogColor.a > 0.5 && u_alphaTest.y < 0.5) {
-		float span = max(u_fogRange.y - u_fogRange.x, 1.0);
-		float t = saturate((length(v_worldPos - u_fogEye.xyz) - u_fogRange.x) / span);
-		t = t * t * (3.0 - 2.0 * t);
-		shaded = mix(shaded, u_fogColor.rgb, t);
-	}
+	// Fog (fog.sh). The OSD and flares (y = 1) stay sharp; foliage (y = 0.5),
+	// lit facades (y = 2) and self-lit fixtures (y = 1.25) fade like the rest
+	// of the world.
+	if (u_alphaTest.y < 0.9 || (u_alphaTest.y > 1.1 && u_alphaTest.y < 2.5))
+		shaded = applyFogShafts(shaded, v_worldPos, gl_FragCoord.xy);
 	gl_FragColor = vec4(shaded, outA * u_color.a);
 }

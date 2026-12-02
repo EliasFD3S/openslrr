@@ -2,6 +2,7 @@
 #include "slrr/scene_presentation.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/weather.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/scene_sun.hpp"
 #include "slrr/script_lights.hpp"
@@ -313,6 +314,10 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     u_fog_color_ = bgfx::createUniform("u_fogColor", bgfx::UniformType::Vec4);
     u_fog_range_ = bgfx::createUniform("u_fogRange", bgfx::UniformType::Vec4);
     u_fog_eye_ = bgfx::createUniform("u_fogEye", bgfx::UniformType::Vec4);
+    u_fog_sun_ = bgfx::createUniform("u_fogSun", bgfx::UniformType::Vec4);
+    u_cloud_shadow_ = bgfx::createUniform("u_cloudShadow", bgfx::UniformType::Vec4);
+    u_cloud_params_ = bgfx::createUniform("u_cloudParams", bgfx::UniformType::Vec4);
+    u_fog_sun_dir_ = bgfx::createUniform("u_fogSunDir", bgfx::UniformType::Vec4);
     u_sun_dir_ = bgfx::createUniform("u_sunDir", bgfx::UniformType::Vec4);
     u_point_light_color_ =
         bgfx::createUniform("u_pointLightColor", bgfx::UniformType::Vec4);
@@ -422,6 +427,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       if (bgfx::isValid(kv.second)) bgfx::destroy(kv.second);
     }
     font_tex_.clear();
+    if (bgfx::isValid(sun_query_)) bgfx::destroy(sun_query_);
+    if (bgfx::isValid(sun_ref_query_)) bgfx::destroy(sun_ref_query_);
+    sun_query_ = sun_ref_query_ = BGFX_INVALID_HANDLE;
     if (bgfx::isValid(white_tex_)) {
       bgfx::destroy(white_tex_);
       white_tex_ = BGFX_INVALID_HANDLE;
@@ -571,7 +579,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       if (bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
-    for (auto* handle : {&s_mix_, &s_env_, &s_bake_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &u_glass_crack_, &u_glass_axis_, &s_glass_crack_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
+    for (auto* handle : {&s_mix_, &s_env_, &s_bake_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &u_fog_sun_, &u_fog_sun_dir_, &u_cloud_shadow_, &u_cloud_params_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &u_glass_crack_, &u_glass_axis_, &s_glass_crack_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
       if(bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
@@ -2332,6 +2340,8 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
 
 void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* projection) {
     perf::Scope perf_scope(perf::Zone::World);
+    // The view of this draw: fog_view() and the per-view caches read it.
+    BindingScope binding(*this, view_id);
     if (bgfx::getAvailTransientVertexBuffer(6, layout_) < 6) return;
     bgfx::TransientVertexBuffer vertices;
     bgfx::allocTransientVertexBuffer(&vertices, 6, layout_);
@@ -2354,7 +2364,9 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
     if (!outdoor_lighting_) scene_sun_apply_day_cycle(sun);
     const float sky[4] = {camera[12], camera[13], camera[14],
                           host_enhanced_graphics().volumetric_clouds && render_debug().clouds ? 2.f : 1.f};
-    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, &sun, sky);
+    // The sun's shadow cascades are bound for the sky too: its fog shafts
+    // (fog_shafts.sh) read them toward the sun.
+    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, true, &sun, sky);
     const float sky_mode[4]={0,1,0,0};enc()->setUniform(u_alpha_test_,sky_mode);
     enc()->setTransform(identity);
     enc()->setVertexBuffer(0, &vertices);
@@ -2364,10 +2376,12 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
 
 void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   fog_enabled_ = false;
+  // Every outdoor world view has fog since #612 (the weather's ground fog
+  // must not depend on the camera). Only the host's cockpit camera calls
+  // Camera.setFog; its near/far drive the aerial fade, else 1500-3000 m.
   auto* camera = fullscreen_script_camera();
-  if (!camera || !camera->follow_vehicle || !camera->fog_set || !outdoor_lighting_ ||
-      !render_eye)
-    return;
+  if (!outdoor_lighting_ || !render_eye) return;
+  const bool camera_fog = camera && camera->follow_vehicle && camera->fog_set;
   const auto sun = scene_instances_light();
   const float elevation = sun.has_direction ? -sun.direction[1] : 0.8f;
   const auto smooth = [](float edge0, float edge1, float value) {
@@ -2378,15 +2392,54 @@ void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   const float twilight = smooth(-0.16f, 0.02f, elevation) *
                          (1.f - smooth(0.04f, 0.38f, elevation));
   const float orange[3] = {0.95f, 0.42f, 0.14f};
-  fog_color_[0] = std::lerp(std::lerp(0.07f, 0.57f, day), orange[0], twilight);
-  fog_color_[1] = std::lerp(std::lerp(0.09f, 0.73f, day), orange[1], twilight);
-  fog_color_[2] = std::lerp(std::lerp(0.14f, 0.86f, day), orange[2], twilight);
-  camera->fog_color = (static_cast<int32_t>(fog_color_[0] * 255.f) << 16) |
-                      (static_cast<int32_t>(fog_color_[1] * 255.f) << 8) |
-                      static_cast<int32_t>(fog_color_[2] * 255.f);
-  fog_near_ = camera->fog_near;
-  fog_far_ = camera->fog_far;
+  for (int i = 0; i < 3; ++i) {
+    const float day_colour[3] = {0.57f, 0.73f, 0.86f};
+    const float night_colour[3] = {0.07f, 0.09f, 0.14f};
+    fog_color_[i] = std::lerp(std::lerp(night_colour[i], day_colour[i], day), orange[i], twilight);
+  }
+  // Scene.java's time-of-day fog (GroundRef.setFog) tints it: half the
+  // authored colour, which also darkens it at night and warms the dusk.
+  int32_t map_colour = 0;
+  if (gameref_get_fog(&map_colour, nullptr, nullptr)) {
+    const float authored[3] = {float((map_colour >> 16) & 255) / 255.f,
+                               float((map_colour >> 8) & 255) / 255.f,
+                               float(map_colour & 255) / 255.f};
+    for (int i = 0; i < 3; ++i) fog_color_[i] = std::lerp(fog_color_[i], authored[i], .5f);
+  }
+  // Weather (#612): overcast fog is grey, and dense fog is lit by the dome:
+  // a flat grey a little under the sky's brightness.
+  const auto& weather = weather_current();
+  const float overcast = smooth(.55f, 1.f, weather.cloud_cover);
+  const float luma = fog_color_[0] * .2126f + fog_color_[1] * .7152f + fog_color_[2] * .0722f;
+  const float grey = std::clamp(overcast * .8f + weather.fog * .6f, 0.f, 1.f);
+  for (int i = 0; i < 3; ++i) fog_color_[i] = std::lerp(fog_color_[i], luma * (.95f + .05f * i), grey);
+  if (camera_fog)
+    camera->fog_color = (static_cast<int32_t>(fog_color_[0] * 255.f) << 16) |
+                        (static_cast<int32_t>(fog_color_[1] * 255.f) << 8) |
+                        static_cast<int32_t>(fog_color_[2] * 255.f);
+  fog_near_ = camera_fog ? camera->fog_near : 1500.f;
+  fog_far_ = camera_fog ? camera->fog_far : 3000.f;
   std::memcpy(fog_eye_, render_eye, sizeof(fog_eye_));
+  const auto fog = weather_fog(weather);
+  fog_density_ = fog.density;
+  fog_falloff_ = fog.falloff;
+  // The ground under the driving camera, roughly: the fog sits on the road.
+  fog_base_ = render_eye[1] - 1.5f;
+  // Forward scattering of the sun (its rendered colour, already dimmed by
+  // clouds and the hour). Game space to render space flips z.
+  const float scatter = .15f * fog.sun;
+  for (int i = 0; i < 3; ++i) fog_sun_[i] = sun.diffuse[i] * scatter;
+  fog_sun_[3] = .6f;
+  const float length = std::sqrt(sun.direction[0] * sun.direction[0] +
+                                 sun.direction[1] * sun.direction[1] +
+                                 sun.direction[2] * sun.direction[2]);
+  // w: light shafts on (high sky quality, fog_shafts.sh).
+  fog_sun_dir_[3] = host_enhanced_graphics().sky_quality > 0 ? 1.f : 0.f;
+  if (sun.has_direction && length > 1e-5f) {
+    fog_sun_dir_[0] = -sun.direction[0] / length;
+    fog_sun_dir_[1] = -sun.direction[1] / length;
+    fog_sun_dir_[2] = sun.direction[2] / length;
+  }
   fog_enabled_ = true;
 }
 

@@ -442,4 +442,16 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
   refreshed after a preset. OptionsDialog is not edited (it will be
   removed). The class was recompiled after HEAD's sources rebuilt the
   shipped OsdxOptions and OptionsDialog byte for byte.
-- Every host option now has an OsdxOptions entry (ids 0-43).
+- Every host option now has an OsdxOptions entry (ids 0-44).
+
+## Sky quality option (#612)
+
+- Host option 44 `sky_quality` (0 low, 1 high, default high), saved in
+  `openslrr_options.json`. High: 48-step eroded clouds with two sun samples
+  per step and fog light shafts. Low: 24 steps, base cloud shapes, one sun
+  sample, no shafts (`u_cloudParams.y`, `u_fogSunDir.w`). Cirrus and cloud
+  shadows are the same in both.
+- OsdxOptions: SKY QUALITY (LOW/HIGH) under CLOUDS, command 1606, applied
+  with `OptionsDialog.setRendererOption(44, v)`; debug menu Options (saved).
+  The graphics presets (OptionsDialog) do not set it yet: OptionsDialog is
+  not edited (it will be removed).

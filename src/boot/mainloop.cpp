@@ -23,6 +23,7 @@
 #include "slrr/object.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/slrr_font.hpp"
+#include "slrr/weather.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -531,6 +532,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     const float rate = factor.tag == ValueTag::Float ? factor.v.f : 4.f;
     scene_sun_set_time(seconds + clock_elapsed * rate);
   }
+  weather_tick(static_cast<float>(dt));
   {
     perf::Scope scope(perf::Zone::Scripts);
     script_threads_tick(jvm);

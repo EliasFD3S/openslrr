@@ -51,6 +51,8 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 	final static int	CMD_TONEMAP		= 1603;
 	final static int	CMD_AUTO_EXPOSURE	= 1604;
 	final static int	CMD_BRIGHTNESS	= 1605;
+	// Sky quality (#612): host option 44, 0 low, 1 high.
+	final static int	CMD_SKY_QUALITY	= 1606;
 
 	// Car keys per device class (#405): the keyboard page is SUB_CAR, the pad
 	// and wheel pages follow the files; then the force feedback page.
@@ -89,6 +91,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 	MultiChoice		aniso;
 	MultiChoice		refl;
 	MultiChoice		clouds;
+	MultiChoice		skyQuality;
 	MultiChoice		ao;
 	MultiChoice		aoq;
 	MultiChoice		shadows;
@@ -327,6 +330,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		aniso = m.addToggle( "ANISOTROPIC", OptionsDialog.CMD_ANISOTROPIC, option(6), "Keeps road textures sharp at grazing angles." );
 		refl = m.addToggle( "REFLECTIONS", OptionsDialog.CMD_RENDERER_FIRST+1, option(1), "Environment reflections on car paint and glass." );
 		clouds = m.addToggle( "CLOUDS", OptionsDialog.CMD_RENDERER_FIRST+2, option(2), "Volumetric clouds in the sky." );
+		skyQuality = m.addItem( "SKY QUALITY", CMD_SKY_QUALITY, option(44), list( "LOW", "HIGH", null ), "Detail of the clouds and the light shafts in fog. LOW is lighter on the graphics card." );
 		m.addToggle( "SUN FLARE", OptionsDialog.CMD_FLARES, Config.flares, "Lens flare when looking towards the sun." );
 	}
 
@@ -1349,6 +1353,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		aa.setValue( option(0) );
 		refl.setValue( option(1) );
 		clouds.setValue( option(2) );
+		skyQuality.setValue( option(44) );
 		aniso.setValue( option(6) );
 		ao.setValue( option(7) );
 		aoq.setValue( option(8) );
@@ -1518,7 +1523,7 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 			return;
 		}
 
-		if( cmd >= CMD_SHADOW_RES && cmd <= CMD_BRIGHTNESS )
+		if( cmd >= CMD_SHADOW_RES && cmd <= CMD_SKY_QUALITY )
 		{
 			int id = 38;
 			if( cmd == CMD_BLOOM )
@@ -1531,6 +1536,8 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 				id = 42;
 			if( cmd == CMD_BRIGHTNESS )
 				id = 43;
+			if( cmd == CMD_SKY_QUALITY )
+				id = 44;
 			if( e.gadget instanceof Slider )
 				OptionsDialog.setRendererOption( id, (int)((Slider)e.gadget).value );
 			else

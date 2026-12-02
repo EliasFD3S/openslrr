@@ -68,6 +68,43 @@ class DescriptorTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "src/probe.cpp:1: slash-form"):
                     coverage.host_registrations()
 
+    def scan(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "src"
+            source.mkdir()
+            (source / "probe.cpp").write_text(text, encoding="utf-8")
+            with patch.object(coverage, "ROOT", root), patch.object(coverage, "SOURCE_DIR", source):
+                return coverage.host_registrations()
+
+    def test_scanner_reads_function_pointer_helpers(self):
+        # natives_lang.cpp: auto register_unary = [&](const char* name, double (*fn)(double)).
+        found = self.scan(
+            'auto reg = [&jvm](const char* name, double (*fn)(double)) {\n'
+            '  jvm.natives().register_method("java.lang.Math", name, "(F)F", [fn](Object*, A) { return fn; });\n'
+            '};\nreg("sin", std::sin);\nreg("cos", std::cos);\n')
+        self.assertEqual(found, {("java.lang.Math", "sin", "(F)F"): "body",
+                                 ("java.lang.Math", "cos", "(F)F"): "body"})
+
+    def test_scanner_skips_raw_strings(self):
+        # race_runtime.cpp: a raw-string regex holds a quote and brackets.
+        found = self.scan(
+            'const std::regex p(R"(maps[\\\\/][^\\s,";]+\\.trc)");\n'
+            '// a comment with an apostrophe: don\'t\n'
+            'r.register_method("java.lang.Probe", "probe", "()I", [](Object*, A) { return 0; });\n')
+        self.assertEqual(found, {("java.lang.Probe", "probe", "()I"): "body"})
+
+    def test_scanner_expands_multi_call_helpers(self):
+        # natives_weather.cpp: one helper registers setX and getX.
+        found = self.scan(
+            'constexpr const char* kClass = "java.game.Weather";\n'
+            'const auto field = [&](const char* name, float S::*member) {\n'
+            '  n.register_method(kClass, std::string("set") + name, "(FF)V", [member](Object*, A) { return 0; });\n'
+            '  n.register_method(kClass, std::string("get") + name, "()F", [member](Object*, A) { return 0; });\n'
+            '};\nfield("Fog", &S::fog);\n')
+        self.assertEqual(found, {("java.game.Weather", "setFog", "(FF)V"): "body",
+                                 ("java.game.Weather", "getFog", "()F"): "body"})
+
     def test_check_fails_before_writing_outputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

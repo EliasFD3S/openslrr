@@ -91,6 +91,7 @@ add_executable(slrr_host
   src/natives/natives_renderref.cpp
   src/natives/natives_resref.cpp
   src/natives/natives_script.cpp
+  src/natives/natives_weather.cpp
   src/natives/natives_painter.cpp
   src/natives/natives_lights.cpp
   src/natives/natives_particles.cpp
@@ -102,6 +103,7 @@ add_executable(slrr_host
   src/resources/rpk_index.cpp
   src/resources/script_cfg.cpp
   src/resources/scene_sun.cpp
+  src/resources/weather.cpp
   src/resources/part_config.cpp
   src/resources/part_runtime.cpp
   src/resources/skid_marks.cpp
@@ -405,9 +407,13 @@ bgfx_compile_shaders(
 foreach(_shadow_receiver IN ITEMS mesh vehicle)
   add_custom_command(
     OUTPUT "${SLRR_SHADER_OUT}/dxbc/fs_${_shadow_receiver}.sc.bin.h"
-    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_shafts.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh"
   )
 endforeach()
+add_custom_command(
+  OUTPUT "${SLRR_SHADER_OUT}/dxbc/fs_particle.sc.bin.h"
+  APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh"
+)
 
 target_sources(slrr_host PRIVATE
   src/render/bgfx_lib_backend.cpp
