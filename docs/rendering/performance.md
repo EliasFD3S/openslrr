@@ -918,3 +918,67 @@ times vary by about 0.3 ms from run to run (the world pass alone moved by
 0.34 ms between runs), more than the gain, so they do not show it on their
 own. The far-LOD swap brings almost all of the gain; the caster skip alone
 saved 0.07 ms. Not yet validated by a tester in game.
+
+## Map props from texture arrays and multi-draw indirect (#619)
+
+The batched props still cost one instanced submit per mesh section in the
+colour pass: about 450 of a Valo City day frame's 1,720 draws. A bake per
+cell would not help. Valo City's props use 252 textures (all 64-1024 px,
+DXT1/3/5), so a cell would still need one draw per texture it holds.
+Instead, the engine groups the textures and the meshes once per world:
+
+- **Texture arrays** (`ensure_prop_arrays`, `src/render/bgfx_prop_arrays.cpp`).
+  Every texture the batched meshes use is read again on the job pool and
+  copied as a layer of an array per format, size and mip chain. The DXT
+  blocks are copied as they are, not re-encoded. Arrays get at least two
+  layers, since bgfx makes a single layer a plain 2D texture. Valo City:
+  23 arrays, 30 MB with the buffers below, built in about 40 ms.
+- **One shared vertex/index buffer**. Each section's vertices are copied,
+  carrying the row of their material in a small RGBA32F table
+  (`s_propMaterials`, six rows: the `u_alphaTest` values, uv sets, base
+  and mix uv transforms, tint, layers). A mesh's sections are sorted into
+  one run per key: base array, mix array, and state (two-sided, foliage
+  coverage). Valo City: 535 meshes (every LOD level), 22 keys,
+  161 materials.
+- **Per frame** (`prepare_prop_arrays`, host thread, before the passes).
+  The world's prop batches become one instance list per mesh (same 80-byte
+  matrix and colour as before) and one command per mesh run, grouped by
+  key. A compute pass (`cs_prop_indirect.sc`, view `kPropComputeView` 190,
+  ordered before every other view) copies the commands into the indirect
+  buffer. bgfx lets only the GPU write an indirect buffer; the commands go
+  through a uint32 index buffer because this bgfx gives compute shaders a
+  float view of vertex buffers.
+- **Drawing** (`draw_prop_arrays`, called from `draw_prop_batches` for
+  `prop_batches_`). One indirect submit per key draws every visible mesh of
+  it. On D3D11, bgfx turns it into one NVAPI/AGS multi-draw where the
+  driver offers it, a loop of indirect draws otherwise. `fs_mesh_arr.sc`
+  is `fs_mesh_body.sh` (the former `fs_mesh.sc`) with `PROP_ARRAY`: the
+  material comes from the table row (`v_material`, from `vs_mesh_arr.sc`)
+  and the maps from the arrays.
+- **What stays on the per-mesh path**. Sections with a missing, paint-stub
+  or unsupported texture (8 on Valo City), batches under another light than
+  the first, and every other pass: shadows and AO use the depth cells,
+  reflections their own lists. Debug menu Passes: "Map props from texture
+  arrays (indirect)" (`render_debug().prop_arrays`).
+
+Recorded Valo City drive, day, scattered, arrays off then on (all cores
+once, 4 E-cores in two interleaved pairs):
+
+| | Draws | Render thread ms | GPU ms | World GPU ms | Frame ms |
+| --- | --- | --- | --- | --- | --- |
+| Off, all cores | 1,718 | 1.84 | 4.43 | 2.28 | 5.22 |
+| On, all cores | 1,269 | 1.40 | 4.28 | 2.09 | 5.27 |
+| Off, 4 E-cores | 1,766 / 1,726 | 2.82 / 2.63 | 4.97 / 4.72 | 2.43 / 2.29 | 8.23 / 7.66 |
+| On, 4 E-cores | 1,281 / 1,273 | 2.03 / 1.97 | 4.71 / 4.55 | 2.18 / 2.11 | 7.98 / 7.37 |
+
+The render thread drops by a quarter and the world pass by about 0.2 ms
+of GPU. The 4 E-core frame is 3-4 % faster; the all-core frame does not
+move, since it is bound elsewhere. The cascade timer reads 0.08-0.17 ms
+more with the arrays on. It probably takes the compute dispatch that runs
+just before cascade 0; the total GPU time still drops.
+
+The t00/t30/t60/t100 captures match the per-mesh path except for the
+pedestrians, which stand elsewhere in each run. Vulkan and D3D12 build
+the same arrays and render the props alike. scene_shadow_gpu,
+render_programs_gpu and scene_mesh_cache pass. Not yet validated by a
+tester in game.

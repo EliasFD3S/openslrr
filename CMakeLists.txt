@@ -383,7 +383,7 @@ target_include_directories(slrr_host PRIVATE
 
 bgfx_compile_shaders(
   TYPE VERTEX
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -393,7 +393,7 @@ bgfx_compile_shaders(
 )
 bgfx_compile_shaders(
   TYPE FRAGMENT
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -402,12 +402,24 @@ bgfx_compile_shaders(
   OUT_FILES_VAR SLRR_FS_SHADER_HEADERS
 )
 
+# Map props from texture arrays (#619): the indirect draw arguments.
+bgfx_compile_shaders(
+  TYPE COMPUTE
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cs_prop_indirect.sc"
+  VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
+  OUTPUT_DIR "${SLRR_SHADER_OUT}"
+  INCLUDE_DIRS "${_bgfx_shader_inc}"
+  AS_HEADERS
+  PROFILES s_5_0 s_6_0 430 spirv
+  OUT_FILES_VAR SLRR_CS_SHADER_HEADERS
+)
+
 # bgfx's helper tracks the input and varying definition, not local includes.
 # Append to the first output of each receiver's multi-profile compile rule.
-foreach(_shadow_receiver IN ITEMS mesh vehicle)
+foreach(_shadow_receiver IN ITEMS mesh mesh_arr vehicle)
   add_custom_command(
     OUTPUT "${SLRR_SHADER_OUT}/dxbc/fs_${_shadow_receiver}.sc.bin.h"
-    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_shafts.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_shafts.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_body.sh"
   )
 endforeach()
 add_custom_command(
@@ -419,13 +431,15 @@ target_sources(slrr_host PRIVATE
   src/render/bgfx_lib_backend.cpp
   src/render/bgfx_lighting.cpp
   src/render/bgfx_shadows.cpp
+  src/render/bgfx_prop_arrays.cpp
   src/render/bgfx_ao.cpp
   src/render/bgfx_osd.cpp
   ${SLRR_VS_SHADER_HEADERS}
   ${SLRR_FS_SHADER_HEADERS}
+  ${SLRR_CS_SHADER_HEADERS}
 )
 set_source_files_properties(
-  ${SLRR_VS_SHADER_HEADERS} ${SLRR_FS_SHADER_HEADERS}
+  ${SLRR_VS_SHADER_HEADERS} ${SLRR_FS_SHADER_HEADERS} ${SLRR_CS_SHADER_HEADERS}
   PROPERTIES GENERATED TRUE HEADER_FILE_ONLY TRUE
 )
 target_include_directories(slrr_host PRIVATE

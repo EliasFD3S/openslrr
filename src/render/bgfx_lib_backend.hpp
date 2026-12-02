@@ -442,6 +442,80 @@ class LibBgfxBackend final : public IRenderBackend {
   // null; `frustum` is in world space.
   void draw_depth_cells(uint16_t view_id, const SceneFrustum& frustum, const float* offset,
                         uint64_t state);
+  // Map props from texture arrays (#619, bgfx_prop_arrays.cpp). The batched
+  // props' textures are layers of arrays grouped by format and size, their
+  // meshes one shared vertex/index buffer whose vertices carry a row of the
+  // material table. Each (array pair, state) key draws every visible mesh
+  // with one indirect submit; a compute pass (kPropComputeView) writes the
+  // frame's arguments. Sections the arrays cannot take (missing or paint-stub
+  // textures, odd formats) stay on draw_prop_batches' per-mesh path.
+  struct PropArrayKey {
+    uint16_t base = 0, mix = 0xffff;  // indices into prop_arrays_; 0xffff: no mix
+    uint8_t state = 0;                // kPropTwoSided | kPropFoliage
+    bool operator==(const PropArrayKey&) const = default;
+  };
+  static constexpr uint8_t kPropTwoSided = 1, kPropFoliage = 2;
+  struct PropArrayRun {
+    uint16_t key = 0;
+    uint32_t first_index = 0, index_count = 0;
+  };
+  struct PropArrayMesh {
+    std::vector<PropArrayRun> runs;  // one per key, contiguous in prop_array_ibh_
+    std::vector<uint8_t> legacy;     // per part.geo group: still drawn per mesh
+    bool any_legacy = false;
+  };
+  struct PropMaterialSource {
+    float alpha_test = 0.f, vertex_mix = 0.f, two_sided = 0.f, material_mix = 0.f;
+    bool foliage = false;
+    float base_channel = 0.f, mix_channel = 0.f;
+    float base_uv[4] = {1.f, 1.f, 0.f, 0.f}, mix_uv[4] = {1.f, 1.f, 0.f, 0.f};
+    float tint[3] = {1.f, 1.f, 1.f};
+    float base_layer = 0.f, mix_layer = 0.f;
+  };
+  static constexpr uint16_t kPropComputeView = 190;
+  std::vector<bgfx::TextureHandle> prop_arrays_;
+  std::vector<PropArrayKey> prop_array_keys_;
+  std::vector<PropMaterialSource> prop_materials_;
+  std::unordered_map<const ScxGeometry*, PropArrayMesh> prop_array_meshes_;
+  bgfx::TextureHandle prop_material_tex_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle prop_white_array_ = BGFX_INVALID_HANDLE;
+  bgfx::VertexBufferHandle prop_array_vbh_ = BGFX_INVALID_HANDLE;
+  bgfx::IndexBufferHandle prop_array_ibh_ = BGFX_INVALID_HANDLE;
+  bgfx::DynamicVertexBufferHandle prop_instance_dvb_ = BGFX_INVALID_HANDLE;
+  bgfx::DynamicIndexBufferHandle prop_command_dib_ = BGFX_INVALID_HANDLE;
+  bgfx::IndirectBufferHandle prop_indirect_ = BGFX_INVALID_HANDLE;
+  uint32_t prop_indirect_capacity_ = 0;
+  bgfx::ProgramHandle prop_array_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle prop_indirect_program_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_prop_materials_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle u_prop_command_count_ = BGFX_INVALID_HANDLE;
+  bgfx::VertexLayout prop_array_layout_, prop_instance_layout_;
+  void* prop_arrays_world_ = nullptr;
+  bool prop_material_msaa_ = false;
+  size_t prop_array_bytes_ = 0;
+  // This frame's draws, prepared on the host before the worker passes.
+  struct PropArrayDraw {
+    uint16_t key = 0;
+    uint32_t first = 0, count = 0;  // commands in prop_indirect_
+  };
+  std::vector<PropArrayDraw> prop_array_draws_;
+  SceneSun prop_array_light_{};
+  uint32_t prop_array_instances_ = 0, prop_array_commands_ = 0;
+  int64_t prop_array_frame_ = -1;
+  static std::vector<MeshVertex> build_mesh_vertices(const ScxGeometry& source);
+  void create_prop_array_programs(bgfx::RendererType::Enum renderer);
+  void ensure_prop_arrays();
+  void destroy_prop_arrays();
+  void upload_prop_materials();
+  void prepare_prop_arrays();
+  bool prop_arrays_this_frame() const { return prop_array_frame_ == int64_t(frames_); }
+  void draw_prop_arrays(uint16_t view_id);
+  // submit_bound for an indirect draw: the same texture-stage bookkeeping.
+  void submit_bound_indirect(uint16_t view, bgfx::ProgramHandle program, bgfx::IndirectBufferHandle indirect,
+                             uint32_t first, uint32_t count);
+  // Whether a batch of this mesh under `light` is drawn by draw_prop_arrays
+  // this frame, and which of its sections (part.geo groups) are not.
+  const PropArrayMesh* prop_array_mesh(const ScxGeometry* geometry, const SceneSun& light) const;
   // Map props that draw_prop_batches cannot take, instanced per mesh in the
   // world view (#264): night overlays (`emissive`, from night_batches_) and
   // props with a blended section (grouped from instances_). Same material

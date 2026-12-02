@@ -19,3 +19,5 @@ vec4 i_data3 : TEXCOORD28;
 vec4 i_data4 : TEXCOORD27;
 vec3 v_staticShadow : TEXCOORD5 = vec3(0.0, 0.0, 0.0);
 vec4 v_tint : TEXCOORD7 = vec4(1.0, 1.0, 1.0, 1.0);
+vec2 a_texcoord3 : TEXCOORD3;
+float v_material : TEXCOORD6 = 0.0;

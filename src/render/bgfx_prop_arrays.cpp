@@ -1,0 +1,591 @@
+// Map props from texture arrays and multi-draw indirect (#619).
+//
+// The batched map props drew one instanced submit per mesh section: about
+// 400 a day frame on Valo City (230 meshes, 723 sections, 252 textures).
+// Here their textures become layers of a few arrays (one per format, size and
+// mip chain; the DXT blocks are copied, not re-encoded), their meshes one
+// shared vertex/index buffer whose vertices carry a row of a material table,
+// and each (base array, mix array, state) key draws every visible mesh with
+// one indirect submit. The host writes the frame's commands; a compute pass
+// copies them into the indirect buffer, which bgfx only lets the GPU write.
+#include <bgfx/bgfx.h>
+// The profiles the build compiles, as in bgfx_lib_backend.cpp.
+#define BGFX_PLATFORM_SUPPORTS_DXIL 1
+#define BGFX_PLATFORM_SUPPORTS_ESSL 0
+#define BGFX_PLATFORM_SUPPORTS_SPIRV 1
+#define BGFX_PLATFORM_SUPPORTS_WGSL 0
+#define BGFX_PLATFORM_SUPPORTS_METAL 0
+#define BGFX_PLATFORM_SUPPORTS_PSSL 0
+#define BGFX_PLATFORM_SUPPORTS_NVN 0
+#include <bgfx/embedded_shader.h>
+#include "dxbc/vs_mesh_arr.sc.bin.h"
+#include "dxil/vs_mesh_arr.sc.bin.h"
+#include "glsl/vs_mesh_arr.sc.bin.h"
+#include "spirv/vs_mesh_arr.sc.bin.h"
+#include "dxbc/fs_mesh_arr.sc.bin.h"
+#include "dxil/fs_mesh_arr.sc.bin.h"
+#include "glsl/fs_mesh_arr.sc.bin.h"
+#include "spirv/fs_mesh_arr.sc.bin.h"
+#include "dxbc/cs_prop_indirect.sc.bin.h"
+#include "dxil/cs_prop_indirect.sc.bin.h"
+#include "glsl/cs_prop_indirect.sc.bin.h"
+#include "spirv/cs_prop_indirect.sc.bin.h"
+
+#include "bgfx_lib_backend.hpp"
+#include "bgfx_program.hpp"
+#include "scene_mesh_data.hpp"
+#include "slrr/frame_profiler.hpp"
+#include "slrr/job_system.hpp"
+#include "slrr/ptx_image.hpp"
+
+#include <bx/math.h>
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstring>
+#include <map>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace slrr {
+namespace {
+const bgfx::EmbeddedShader k_prop_arrays[] = {
+    BGFX_EMBEDDED_SHADER(vs_mesh_arr), BGFX_EMBEDDED_SHADER(fs_mesh_arr),
+    BGFX_EMBEDDED_SHADER(cs_prop_indirect), BGFX_EMBEDDED_SHADER_END()};
+
+// Rows of a material in s_propMaterials, as fs_mesh_body.sh reads them:
+// 0 the u_alphaTest values, 1 the uv sets (u_lightmap), 2 base uv transform,
+// 3 mix uv transform, 4 tint (u_color), 5 base and mix layers.
+constexpr uint16_t kPropMaterialRows = 6;
+
+struct PropArrayVertex {
+  MeshVertex vertex;
+  float material = 0.f, unused = 0.f;
+};
+static_assert(sizeof(PropArrayVertex) == sizeof(MeshVertex) + 8);
+
+struct PropInstance {
+  float matrix[16];
+  float color[4];
+};
+static_assert(sizeof(PropInstance) == 80);
+
+struct TextureBucket {
+  bgfx::TextureFormat::Enum format = bgfx::TextureFormat::Unknown;
+  uint32_t width = 0, height = 0;
+  bool mips = false;
+  bool operator<(const TextureBucket& o) const {
+    return std::tie(format, width, height, mips) < std::tie(o.format, o.width, o.height, o.mips);
+  }
+};
+
+bool same_prop_light(const SceneSun& a, const SceneSun& b) {
+  return a.set == b.set && a.has_direction == b.has_direction &&
+         std::equal(std::begin(a.diffuse), std::end(a.diffuse), std::begin(b.diffuse)) &&
+         std::equal(std::begin(a.ambient), std::end(a.ambient), std::begin(b.ambient)) &&
+         std::equal(std::begin(a.specular), std::end(a.specular), std::begin(b.specular)) &&
+         std::equal(std::begin(a.direction), std::end(a.direction), std::begin(b.direction));
+}
+
+std::string lower_path(std::string path) {
+  for (char& c : path) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return path;
+}
+
+// load_part_textures' paint placeholders (g1Auto.dds and lime DXT1 fills),
+// which it replaces with white: those sections stay on the per-mesh path.
+bool paint_stub(const std::string& path, const DdsImage& image) {
+  if (lower_path(path).find("auto.dds") != std::string::npos) return true;
+  if (!image.ok || image.format != DdsFormat::DXT1 || image.data.size() < 8) return false;
+  const uint8_t* b = image.data.data();
+  const uint16_t c0 = static_cast<uint16_t>(b[0] | (static_cast<uint16_t>(b[1]) << 8));
+  const int r = ((c0 >> 11) & 31) * 255 / 31, g = ((c0 >> 5) & 63) * 255 / 63, bl = (c0 & 31) * 255 / 31;
+  return g > 140 && r > 100 && bl < 40 && g >= r;
+}
+
+// The bgfx format load_part_textures gives the image, or Unknown.
+bgfx::TextureFormat::Enum texture_format(const std::string& path, const DdsImage& image) {
+  switch (image.format) {
+    case DdsFormat::DXT1: return bgfx::TextureFormat::BC1;
+    case DdsFormat::DXT3: return bgfx::TextureFormat::BC2;
+    case DdsFormat::DXT5: return bgfx::TextureFormat::BC3;
+    case DdsFormat::RGBA8: {
+      const auto low = lower_path(path);
+      return low.size() >= 4 && low.compare(low.size() - 4, 4, ".dds") == 0 ? bgfx::TextureFormat::BGRA8
+                                                                              : bgfx::TextureFormat::RGBA8;
+    }
+    default: return bgfx::TextureFormat::Unknown;
+  }
+}
+}  // namespace
+
+void LibBgfxBackend::create_prop_array_programs(bgfx::RendererType::Enum renderer) {
+  constexpr uint64_t kNeeded = BGFX_CAPS_DRAW_INDIRECT | BGFX_CAPS_COMPUTE | BGFX_CAPS_INDEX32;
+  const auto* caps = bgfx::getCaps();
+  if (!caps || (caps->supported & kNeeded) != kNeeded) {
+    std::printf("[render] prop texture arrays unavailable on this renderer\n");
+    return;
+  }
+  prop_array_program_ = create_owned_program(bgfx::createEmbeddedShader(k_prop_arrays, renderer, "vs_mesh_arr"),
+                                             bgfx::createEmbeddedShader(k_prop_arrays, renderer, "fs_mesh_arr"));
+  const auto compute = bgfx::createEmbeddedShader(k_prop_arrays, renderer, "cs_prop_indirect");
+  if (bgfx::isValid(compute)) prop_indirect_program_ = bgfx::createProgram(compute, true);
+  if (!bgfx::isValid(prop_array_program_) || !bgfx::isValid(prop_indirect_program_)) {
+    std::fprintf(stderr, "[bgfx] program prop_arrays failed to link\n");
+    if (bgfx::isValid(prop_array_program_)) bgfx::destroy(prop_array_program_);
+    if (bgfx::isValid(prop_indirect_program_)) bgfx::destroy(prop_indirect_program_);
+    prop_array_program_ = prop_indirect_program_ = BGFX_INVALID_HANDLE;
+    return;
+  }
+  s_prop_materials_ = bgfx::createUniform("s_propMaterials", bgfx::UniformType::Sampler);
+  u_prop_command_count_ = bgfx::createUniform("u_propCommandCount", bgfx::UniformType::Vec4);
+  // layout_ plus the material row in TexCoord3.
+  prop_array_layout_.begin()
+      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord1, 2, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord2, 2, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+      .add(bgfx::Attrib::TexCoord3, 2, bgfx::AttribType::Float)
+      .end();
+  // Only the stride matters: 80 bytes, the instance matrix and colour.
+  prop_instance_layout_.begin()
+      .add(bgfx::Attrib::TexCoord7, 4, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord6, 4, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord5, 4, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord4, 4, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord3, 4, bgfx::AttribType::Float)
+      .end();
+  // Arrays need two layers to be arrays at all (bgfx makes one layer a 2D
+  // texture); the white one stands for an absent mix map.
+  const uint32_t white[2] = {0xffffffffu, 0xffffffffu};
+  prop_white_array_ = bgfx::createTexture2D(1, 1, false, 2, bgfx::TextureFormat::RGBA8, 0,
+                                            bgfx::copy(white, sizeof(white)));
+}
+
+void LibBgfxBackend::destroy_prop_arrays() {
+  for (auto& array : prop_arrays_)
+    if (bgfx::isValid(array)) bgfx::destroy(array);
+  prop_arrays_.clear();
+  for (auto* texture : {&prop_material_tex_})
+    if (bgfx::isValid(*texture)) {
+      bgfx::destroy(*texture);
+      *texture = BGFX_INVALID_HANDLE;
+    }
+  if (bgfx::isValid(prop_array_vbh_)) bgfx::destroy(prop_array_vbh_);
+  if (bgfx::isValid(prop_array_ibh_)) bgfx::destroy(prop_array_ibh_);
+  if (bgfx::isValid(prop_instance_dvb_)) bgfx::destroy(prop_instance_dvb_);
+  if (bgfx::isValid(prop_command_dib_)) bgfx::destroy(prop_command_dib_);
+  if (bgfx::isValid(prop_indirect_)) bgfx::destroy(prop_indirect_);
+  prop_array_vbh_ = BGFX_INVALID_HANDLE;
+  prop_array_ibh_ = BGFX_INVALID_HANDLE;
+  prop_instance_dvb_ = BGFX_INVALID_HANDLE;
+  prop_command_dib_ = BGFX_INVALID_HANDLE;
+  prop_indirect_ = BGFX_INVALID_HANDLE;
+  prop_indirect_capacity_ = 0;
+  prop_array_keys_.clear();
+  prop_materials_.clear();
+  prop_array_meshes_.clear();
+  prop_array_draws_.clear();
+  prop_arrays_world_ = nullptr;
+  prop_array_bytes_ = 0;
+  prop_array_frame_ = -1;
+}
+
+void LibBgfxBackend::upload_prop_materials() {
+  if (!bgfx::isValid(prop_material_tex_) || prop_materials_.empty()) return;
+  std::vector<float> rows(prop_materials_.size() * kPropMaterialRows * 4, 0.f);
+  for (size_t m = 0; m < prop_materials_.size(); ++m) {
+    const auto& source = prop_materials_[m];
+    float* row = rows.data() + m * kPropMaterialRows * 4;
+    // The world views draw cutout foliage with alpha to coverage under MSAA
+    // (draw_prop_batches' foliage_coverage), and discard it otherwise.
+    const float coverage = source.foliage && prop_material_msaa_ ? 2.f : 0.f;
+    const float values[kPropMaterialRows][4] = {
+        {source.alpha_test, source.vertex_mix, source.two_sided + coverage, source.material_mix},
+        {0.f, source.base_channel, 1.f, source.mix_channel},
+        {source.base_uv[0], source.base_uv[1], source.base_uv[2], source.base_uv[3]},
+        {source.mix_uv[0], source.mix_uv[1], source.mix_uv[2], source.mix_uv[3]},
+        {source.tint[0], source.tint[1], source.tint[2], 1.f},
+        {source.base_layer, source.mix_layer, 0.f, 0.f}};
+    std::memcpy(row, values, sizeof(values));
+  }
+  bgfx::updateTexture2D(prop_material_tex_, 0, 0, 0, 0, kPropMaterialRows, uint16_t(prop_materials_.size()),
+                        bgfx::copy(rows.data(), uint32_t(rows.size() * sizeof(float))));
+}
+
+void LibBgfxBackend::ensure_prop_arrays() {
+  void* const world = scene_instances_world();
+  if (world == prop_arrays_world_ && (world == nullptr || bgfx::isValid(prop_array_vbh_))) return;
+  destroy_prop_arrays();
+  prop_arrays_world_ = world;
+  if (!world || !bgfx::isValid(prop_array_program_)) return;
+  std::vector<SceneBatch> all;
+  scene_instances_collect_batches(nullptr, all);
+  if (all.empty()) {
+    prop_arrays_world_ = nullptr;  // the world's props may not be loaded yet
+    return;
+  }
+  const auto started = std::chrono::steady_clock::now();
+  std::vector<std::shared_ptr<const ScxGeometry>> meshes;
+  {
+    std::unordered_set<const ScxGeometry*> seen;
+    for (const auto& batch : all)
+      if (batch.geometry && seen.insert(batch.geometry.get()).second) meshes.push_back(batch.geometry);
+  }
+  // Every texture a mesh section uses, read once on the job pool.
+  std::vector<std::vector<std::string>> mesh_paths(meshes.size());
+  std::vector<std::string> files;
+  std::unordered_map<std::string, size_t> file_of;
+  for (size_t i = 0; i < meshes.size(); ++i) {
+    mesh_paths[i] = part_texture_paths(*meshes[i]);
+    for (const auto& path : mesh_paths[i])
+      if (!path.empty() && file_of.try_emplace(lower_path(path), files.size()).second) files.push_back(path);
+  }
+  std::vector<DdsImage> images(files.size());
+  jobs_parallel_for(files.size(), [&](size_t i) { images[i] = load_texture_file(files[i]); });
+
+  // Layer of each usable file in its bucket's array.
+  struct Layer {
+    int32_t bucket = -1;
+    uint32_t layer = 0;
+  };
+  std::vector<Layer> layer_of(files.size());
+  std::map<TextureBucket, std::vector<size_t>> buckets;
+  for (size_t f = 0; f < files.size(); ++f) {
+    const auto& image = images[f];
+    const auto format = texture_format(files[f], image);
+    if (!image.ok || format == bgfx::TextureFormat::Unknown || paint_stub(files[f], image) ||
+        image.width == 0 || image.height == 0 || image.width > 4096 || image.height > 4096)
+      continue;
+    const bool mips = image.complete_mip_size != 0;
+    if (image.data.size() < (mips ? image.complete_mip_size : image.mip0_size)) continue;
+    buckets[{format, image.width, image.height, mips}].push_back(f);
+  }
+  const auto* caps = bgfx::getCaps();
+  const uint32_t max_layers = std::max<uint32_t>(2, caps->limits.maxTextureLayers);
+  for (const auto& [bucket, list] : buckets) {
+    // Split a bucket past the layer limit; pad a single texture to two layers.
+    for (size_t begin = 0; begin < list.size(); begin += max_layers) {
+      const size_t end = std::min(list.size(), begin + max_layers);
+      std::vector<uint8_t> data;
+      for (size_t k = begin; k < end; ++k) {
+        const auto& image = images[list[k]];
+        const uint32_t size = bucket.mips ? image.complete_mip_size : image.mip0_size;
+        data.insert(data.end(), image.data.begin(), image.data.begin() + size);
+        layer_of[list[k]] = {int32_t(prop_arrays_.size()), uint32_t(k - begin)};
+      }
+      uint16_t layers = uint16_t(end - begin);
+      if (layers == 1) {
+        const std::vector<uint8_t> copy = data;
+        data.insert(data.end(), copy.begin(), copy.end());
+        layers = 2;
+      }
+      const auto handle = bgfx::createTexture2D(uint16_t(bucket.width), uint16_t(bucket.height), bucket.mips,
+                                                layers, bucket.format, 0,
+                                                bgfx::copy(data.data(), uint32_t(data.size())));
+      if (!bgfx::isValid(handle)) {
+        for (size_t k = begin; k < end; ++k) layer_of[list[k]] = {};
+        continue;
+      }
+      prop_array_bytes_ += data.size();
+      prop_arrays_.push_back(handle);
+    }
+  }
+
+  // The shared buffer: each section's vertices (copied per section, since
+  // each carries its material row) and indices, sorted into one run per key.
+  std::vector<PropArrayVertex> vertices;
+  std::vector<uint32_t> indices;
+  std::map<std::vector<float>, uint32_t> material_ids;
+  const auto material_id = [&](const PropMaterialSource& source) {
+    const std::vector<float> key = {source.alpha_test, source.vertex_mix, source.two_sided, source.material_mix,
+                                    source.foliage ? 1.f : 0.f, source.base_channel, source.mix_channel,
+                                    source.base_uv[0], source.base_uv[1], source.base_uv[2], source.base_uv[3],
+                                    source.mix_uv[0], source.mix_uv[1], source.mix_uv[2], source.mix_uv[3],
+                                    source.tint[0], source.tint[1], source.tint[2],
+                                    source.base_layer, source.mix_layer};
+    const auto [found, added] = material_ids.try_emplace(key, uint32_t(prop_materials_.size()));
+    if (added) prop_materials_.push_back(source);
+    return found->second;
+  };
+  const auto key_id = [&](const PropArrayKey& key) {
+    const auto found = std::find(prop_array_keys_.begin(), prop_array_keys_.end(), key);
+    if (found != prop_array_keys_.end()) return uint16_t(found - prop_array_keys_.begin());
+    prop_array_keys_.push_back(key);
+    return uint16_t(prop_array_keys_.size() - 1);
+  };
+  size_t array_sections = 0, legacy_sections = 0;
+  for (size_t i = 0; i < meshes.size(); ++i) {
+    const auto& source = *meshes[i];
+    // The same groups and index order as cache_scene_mesh gives a map prop.
+    auto upload = prepare_scene_mesh(source, true);
+    const auto& geo = upload.metadata;
+    const auto& mesh_indices = upload.indices(source);
+    PropArrayMesh mesh;
+    mesh.legacy.assign(geo.groups.size(), 1);
+    if (geo.groups.empty() || source.positions.size() < 3) {
+      mesh.any_legacy = true;
+      prop_array_meshes_.emplace(meshes[i].get(), std::move(mesh));
+      continue;
+    }
+    const auto& paths = mesh_paths[i];
+    const auto layer_for = [&](uint16_t slot) -> Layer {
+      if (slot >= paths.size() || paths[slot].empty()) return {};
+      const auto found = file_of.find(lower_path(paths[slot]));
+      return found == file_of.end() ? Layer{} : layer_of[found->second];
+    };
+    const bool v4 = geo.info.version == 4;
+    struct Section {
+      size_t group;
+      uint16_t key;
+      uint32_t material;
+    };
+    std::vector<Section> sections;
+    for (size_t g = 0; g < geo.groups.size(); ++g) {
+      const auto& group = geo.groups[g];
+      const auto surface = scx_surface(geo.info.version, group);
+      const Layer base = layer_for(group.texture_index);
+      if (surface.blend || base.bucket < 0 || !group.index_count ||
+          uint64_t(group.index_start) + group.index_count > mesh_indices.size()) {
+        ++legacy_sections;
+        continue;
+      }
+      // draw_prop_batches' per-section values.
+      Layer mix;
+      if (geo.position_scale == 1.f && group.mix_index != 0xffff) mix = layer_for(group.mix_index);
+      const uint32_t flags = group.material_flags;
+      const bool cut = surface.cutout || (geo.info.version != 3 && !v4);
+      PropMaterialSource material;
+      material.alpha_test = !cut ? 0.f : v4 ? -(1.f + group.alpha_reference) / 255.f : 1.f;
+      material.vertex_mix = group.mix_vertex_color ? 1.f : 0.f;
+      material.two_sided = v4 && (flags & 0x02000000u) ? 4.f : 0.f;
+      material.foliage = cut && v4 && (flags & 0x02000000u) != 0;
+      material.material_mix = surface.color_mix ? -2.f : group.mix_vertex_color ? -1.f : 0.f;
+      material.base_channel = float(group.base_map.channel);
+      material.mix_channel = mix.bucket >= 0 ? 1.f + float(group.mix_map.channel) : 0.f;
+      const float base_uv[4] = {group.base_map.scale_u, group.base_map.scale_v, group.base_map.offset_u,
+                                group.base_map.offset_v};
+      const float mix_uv[4] = {group.mix_map.scale_u, group.mix_map.scale_v, group.mix_map.offset_u,
+                               group.mix_map.offset_v};
+      std::copy(std::begin(base_uv), std::end(base_uv), material.base_uv);
+      std::copy(std::begin(mix_uv), std::end(mix_uv), material.mix_uv);
+      if (surface.color_mix)
+        for (int c = 0; c < 3; ++c) material.tint[c] = group.diffuse[c];
+      material.base_layer = float(base.layer);
+      material.mix_layer = mix.bucket >= 0 ? float(mix.layer) : 0.f;
+      PropArrayKey key;
+      key.base = uint16_t(base.bucket);
+      key.mix = mix.bucket >= 0 ? uint16_t(mix.bucket) : uint16_t(0xffff);
+      key.state = uint8_t(((flags & 0x02000000u) ? kPropTwoSided : 0) | (material.foliage ? kPropFoliage : 0));
+      sections.push_back({g, key_id(key), material_id(material)});
+      mesh.legacy[g] = 0;
+      ++array_sections;
+    }
+    for (const auto flag : mesh.legacy) mesh.any_legacy = mesh.any_legacy || flag;
+    std::stable_sort(sections.begin(), sections.end(),
+                     [](const Section& a, const Section& b) { return a.key < b.key; });
+    if (!sections.empty()) {
+      const auto base_vertices = build_mesh_vertices(source);
+      for (const auto& section : sections) {
+        if (mesh.runs.empty() || mesh.runs.back().key != section.key)
+          mesh.runs.push_back({section.key, uint32_t(indices.size()), 0});
+        const auto& group = geo.groups[section.group];
+        std::unordered_map<uint32_t, uint32_t> remap;
+        for (uint32_t k = 0; k < group.index_count; ++k) {
+          const uint32_t index = mesh_indices[group.index_start + k];
+          if (index >= base_vertices.size()) continue;
+          const auto [found, added] = remap.try_emplace(index, uint32_t(vertices.size()));
+          if (added) vertices.push_back({base_vertices[index], float(section.material), 0.f});
+          indices.push_back(found->second);
+        }
+        mesh.runs.back().index_count = uint32_t(indices.size()) - mesh.runs.back().first_index;
+      }
+    }
+    prop_indirect_capacity_ += uint32_t(mesh.runs.size());
+    prop_array_meshes_.emplace(meshes[i].get(), std::move(mesh));
+  }
+  if (vertices.empty() || indices.empty() || prop_materials_.empty()) {
+    std::printf("[render] prop texture arrays: nothing to draw\n");
+    return;
+  }
+  prop_array_vbh_ = bgfx::createVertexBuffer(
+      bgfx::copy(vertices.data(), uint32_t(vertices.size() * sizeof(PropArrayVertex))), prop_array_layout_);
+  prop_array_ibh_ = bgfx::createIndexBuffer(bgfx::copy(indices.data(), uint32_t(indices.size() * sizeof(uint32_t))),
+                                            BGFX_BUFFER_INDEX32);
+  prop_material_tex_ = bgfx::createTexture2D(kPropMaterialRows, uint16_t(prop_materials_.size()), false, 1,
+                                             bgfx::TextureFormat::RGBA32F,
+                                             BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+  prop_instance_dvb_ = bgfx::createDynamicVertexBuffer(1024, prop_instance_layout_, BGFX_BUFFER_ALLOW_RESIZE);
+  prop_command_dib_ = bgfx::createDynamicIndexBuffer(std::max<uint32_t>(8, prop_indirect_capacity_ * 8),
+                                                     BGFX_BUFFER_INDEX32 | BGFX_BUFFER_COMPUTE_READ |
+                                                         BGFX_BUFFER_ALLOW_RESIZE);
+  prop_indirect_ = bgfx::createIndirectBuffer(std::max<uint32_t>(1, prop_indirect_capacity_));
+  if (!bgfx::isValid(prop_array_vbh_) || !bgfx::isValid(prop_array_ibh_) || !bgfx::isValid(prop_material_tex_) ||
+      !bgfx::isValid(prop_instance_dvb_) || !bgfx::isValid(prop_command_dib_) || !bgfx::isValid(prop_indirect_)) {
+    std::printf("[render] prop texture arrays: buffer creation failed\n");
+    void* keep = prop_arrays_world_;
+    destroy_prop_arrays();
+    prop_arrays_world_ = keep;  // do not retry every frame
+    return;
+  }
+  prop_material_msaa_ = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
+  upload_prop_materials();
+  prop_array_bytes_ += vertices.size() * sizeof(PropArrayVertex) + indices.size() * sizeof(uint32_t) +
+                       prop_materials_.size() * kPropMaterialRows * 16;
+  const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  std::printf("[render] prop texture arrays: %zu meshes, %zu sections (%zu per mesh), %zu arrays, %zu keys, "
+              "%zu materials, %.1f MB, %.0f ms\n",
+              meshes.size(), array_sections, legacy_sections, prop_arrays_.size(), prop_array_keys_.size(),
+              prop_materials_.size(), prop_array_bytes_ / 1048576., ms);
+}
+
+void LibBgfxBackend::prepare_prop_arrays() {
+  perf::Scope perf_scope(perf::Zone::World);
+  prop_array_frame_ = -1;
+  prop_array_draws_.clear();
+  prop_array_instances_ = prop_array_commands_ = 0;
+  if (!render_debug().prop_arrays || !bgfx::isValid(prop_array_vbh_) || !bgfx::isValid(prop_indirect_program_) ||
+      prop_batches_.empty())
+    return;
+  const bool msaa = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
+  if (msaa != prop_material_msaa_) {
+    prop_material_msaa_ = msaa;
+    upload_prop_materials();
+  }
+  // Each mesh's placements under one light: the first array batch's. Batches
+  // under another light stay whole on draw_prop_batches' path.
+  thread_local std::unordered_map<const ScxGeometry*, size_t> slot_of;
+  thread_local std::vector<std::pair<const PropArrayMesh*, std::vector<const SceneBatchInstance*>>> visible;
+  slot_of.clear();
+  for (auto& entry : visible) entry.second.clear();
+  size_t used = 0;
+  bool light_set = false;
+  for (const auto& batch : prop_batches_) {
+    if (batch.instances.empty() || !batch.geometry) continue;
+    const auto mesh = prop_array_meshes_.find(batch.geometry.get());
+    if (mesh == prop_array_meshes_.end() || mesh->second.runs.empty()) continue;
+    if (!light_set) {
+      prop_array_light_ = batch.lighting;
+      light_set = true;
+    } else if (!same_prop_light(prop_array_light_, batch.lighting)) {
+      continue;
+    }
+    auto [slot, added] = slot_of.try_emplace(batch.geometry.get(), used);
+    if (added) {
+      if (visible.size() <= used) visible.emplace_back();
+      visible[used].first = &mesh->second;
+      visible[used].second.clear();
+      ++used;
+    }
+    auto& list = visible[slot->second].second;
+    for (const auto& instance : batch.instances) list.push_back(&instance);
+  }
+  if (!used) return;
+  // Instances per mesh, then the commands key by key.
+  std::vector<PropInstance> instances;
+  std::vector<std::vector<uint32_t>> per_key(prop_array_keys_.size());
+  for (size_t v = 0; v < used; ++v) {
+    const auto& [mesh, list] = visible[v];
+    const uint32_t first_instance = uint32_t(instances.size());
+    for (const auto* instance : list) {
+      PropInstance out;
+      std::memcpy(out.matrix, instance->transform.data(), sizeof(out.matrix));
+      out.color[0] = ((instance->color >> 16) & 255) / 255.f;
+      out.color[1] = ((instance->color >> 8) & 255) / 255.f;
+      out.color[2] = (instance->color & 255) / 255.f;
+      out.color[3] = 1.f;
+      instances.push_back(out);
+    }
+    for (const auto& run : mesh->runs) {
+      auto& commands = per_key[run.key];
+      // drawIndexedIndirect's layout: count, instances, first index, base
+      // vertex; first instance.
+      const uint32_t command[8] = {run.index_count, uint32_t(list.size()), run.first_index, 0u,
+                                   first_instance, 0u, 0u, 0u};
+      commands.insert(commands.end(), std::begin(command), std::end(command));
+    }
+  }
+  std::vector<uint32_t> commands;
+  for (size_t k = 0; k < per_key.size(); ++k) {
+    if (per_key[k].empty()) continue;
+    const uint32_t first = uint32_t(commands.size() / 8);
+    commands.insert(commands.end(), per_key[k].begin(), per_key[k].end());
+    prop_array_draws_.push_back({uint16_t(k), first, uint32_t(commands.size() / 8) - first});
+  }
+  const uint32_t count = uint32_t(commands.size() / 8);
+  if (!count || count > prop_indirect_capacity_) {
+    prop_array_draws_.clear();
+    return;
+  }
+  bgfx::update(prop_instance_dvb_, 0, bgfx::copy(instances.data(), uint32_t(instances.size() * sizeof(PropInstance))));
+  bgfx::update(prop_command_dib_, 0, bgfx::copy(commands.data(), uint32_t(commands.size() * sizeof(uint32_t))));
+  const float count_value[4] = {float(count), 0.f, 0.f, 0.f};
+  bgfx::setUniform(u_prop_command_count_, count_value);
+  bgfx::setBuffer(0, prop_command_dib_, bgfx::Access::Read);
+  bgfx::setBuffer(1, prop_indirect_, bgfx::Access::Write);
+  bgfx::dispatch(kPropComputeView, prop_indirect_program_, (count + 63) / 64, 1, 1);
+  prop_array_instances_ = uint32_t(instances.size());
+  prop_array_commands_ = count;
+  prop_array_frame_ = frames_;
+}
+
+void LibBgfxBackend::draw_prop_arrays(uint16_t view_id) {
+  if (!prop_arrays_this_frame() || prop_array_draws_.empty()) return;
+  set_draw_kind(DrawKind::Batched);
+  BindingScope binding(*this, view_id);
+  float identity[16];
+  bx::mtxIdentity(identity);
+  const auto& graphics = host_enhanced_graphics();
+  const bool msaa = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
+  for (const auto& draw : prop_array_draws_) {
+    const auto& key = prop_array_keys_[draw.key];
+    enc()->setTransform(identity);
+    enc()->setVertexBuffer(0, prop_array_vbh_);
+    enc()->setIndexBuffer(prop_array_ibh_);
+    enc()->setInstanceDataBuffer(prop_instance_dvb_, 0, prop_array_instances_);
+    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, true,
+                     outdoor_lighting_ && graphics.dynamic_lighting ? &prop_array_light_ : nullptr, nullptr);
+    set_texture(0, s_tex_, prop_arrays_[key.base], world_sampler());
+    set_texture(2, s_mesh_mix_, key.mix != 0xffff ? prop_arrays_[key.mix] : prop_white_array_, world_sampler());
+    set_texture(15, s_prop_materials_, prop_material_tex_,
+                BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    bind_ambient_occlusion(ao_receiver_view(view_id));
+    uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA | BGFX_STATE_WRITE_Z |
+                     BGFX_STATE_DEPTH_TEST_GREATER;
+    if ((key.state & kPropFoliage) && msaa && view_id < 72) state |= BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
+    if (!(key.state & kPropTwoSided)) state |= BGFX_STATE_CULL_CW;
+    enc()->setState(state);
+    submit_bound_indirect(view_id, prop_array_program_, prop_indirect_, draw.first, draw.count);
+  }
+}
+
+const LibBgfxBackend::PropArrayMesh* LibBgfxBackend::prop_array_mesh(const ScxGeometry* geometry,
+                                                                     const SceneSun& light) const {
+  if (!prop_arrays_this_frame()) return nullptr;
+  const auto found = prop_array_meshes_.find(geometry);
+  if (found == prop_array_meshes_.end() || found->second.runs.empty()) return nullptr;
+  return same_prop_light(prop_array_light_, light) ? &found->second : nullptr;
+}
+
+void LibBgfxBackend::submit_bound_indirect(uint16_t view, bgfx::ProgramHandle program,
+                                           bgfx::IndirectBufferHandle indirect, uint32_t first, uint32_t count) {
+  auto& st = bind();
+  uint8_t flags = BGFX_DISCARD_ALL;
+  if (st.texture_run) {
+    uint32_t kept = 0;
+    for (size_t i = 0; i < kTextureStages; ++i)
+      if (st.texture_bindings[i].valid) kept |= 1u << i;
+    if (kept & ~st.texture_set_mask) forget_textures();
+    else flags = BGFX_DISCARD_ALL & ~BGFX_DISCARD_BINDINGS;
+  }
+  count_draw(view);
+  enc()->submit(view, program, indirect, first, count, 0, flags);
+  st.texture_set_mask = 0;
+  st.uniform_pending = false;
+}
+
+}  // namespace slrr

@@ -1797,6 +1797,13 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   }
   const std::vector<SceneBatch>& batches = merged;
   if (batches.empty()) return;
+  // The world's prop batches go through the texture arrays first (#619);
+  // this path then draws only the sections they could not take.
+  const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();
+  if (arrays) draw_prop_arrays(view_id);
+  const auto array_mesh = [&](const SceneBatch& batch) -> const PropArrayMesh* {
+    return arrays ? prop_array_mesh(batch.geometry.get(), batch.lighting) : nullptr;
+  };
   set_draw_kind(DrawKind::Batched);
   BindingScope binding(*this, view_id);
   float identity[16];
@@ -1814,6 +1821,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     const auto& part = found->second;
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh)) return nullptr;
     if (shadow && part.shadow_groups.empty()) return nullptr;
+    if (const auto* mesh = array_mesh(batch); mesh && !mesh->any_legacy) return nullptr;
     // The depth cells drew this mesh's opaque sections: nothing left unless
     // it has alpha cutouts.
     if (skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get())) {
@@ -1868,9 +1876,11 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
         dst[i].color[3] = 1.f;
       }
       const bool cell_opaque = skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get());
+      const PropArrayMesh* in_arrays = array_mesh(batch);
       for (uint32_t group_index = 0; group_index < group_count; ++group_index) {
         const ScxGroup* group = groups.empty() ? nullptr : &groups[group_index];
         if (cell_opaque && (!group || !scx_surface(part.geo.info.version, *group).cutout)) continue;
+        if (in_arrays && group_index < in_arrays->legacy.size() && !in_arrays->legacy[group_index]) continue;
         const uint32_t first = group ? group->index_start : 0;
         const uint32_t index_count = group ? group->index_count
                                            : static_cast<uint32_t>(part.geo.index_count);
