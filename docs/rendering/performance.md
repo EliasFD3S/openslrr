@@ -868,3 +868,53 @@ cutouts and the car's rear, at most 73/255), which differ between any two
 runs. scene_shadow_gpu 29/29, render_programs_gpu pass.
 
 #613 so far (draws per day frame): 2,589 to 1,857, -28 %.
+
+## Generated map trees and their sun shadows (#613 follow-up)
+
+The stock trees (fa03a, fa06a_03/_04, fa12a_03/_04 and their LODs lod_fa3,
+lod_fa6, lod_fa12) are replaced by generated oaks and ashes:
+
+- `tools/tree_gen/gen.mjs` (Node, EZ-Tree 1.1.0 and three 0.187.0, MIT,
+  `npm install` in that folder; `node_modules` is git-ignored) builds each
+  mesh from an EZ-Tree preset, scales it to the stock height and writes JSON.
+  Near meshes: 1,740 to 4,320 triangles, about 70 % leaf cards; far LODs:
+  300 to 380 triangles, crossed leaf cards. Leaf normals point out of the
+  crown's box ("rounded normals").
+- `scripts/build_trees.py <json folder> <patch root>` writes the SCX v4
+  meshes (centimetres, Z mirrored like the stock ones; leaves cutout and
+  two-sided with alpha reference 128) and the DDS textures Lomb3, Lomb4,
+  tree04tru and fa_lod (DXT5, alpha mips that keep the cutout coverage).
+
+Denser crowns cost the sun cascades: the cascade GPU time rose from 0.72 to
+0.97 ms on the recorded drive, nearly all of it in the two coarse cascades
+(turning the props off per cascade: 0.04, 0.09, 0.16 and 0.33 ms). Two
+general changes bring it back down; they apply to every map prop:
+
+- **Far LOD in the coarse cascades.** `scene_instances_shadow_proxy` maps the
+  near mesh of a LOD chain (one render at its nearest level, one at its
+  farthest, the same far mesh for every placement) to its far mesh and the
+  relative render pose. `sun_prop_batches` builds a second batch list with
+  those swaps (`sun_far_batch_cache_`); cascades 2 and 3 (0.4 m and 1 m
+  texels) draw it. Debug menu Passes: "Far LOD meshes in the coarse
+  cascades" (`render_debug().cascade_far_lod`).
+- **Casters a finer cascade covers.** Receivers pick their cascade by eye
+  distance and blend into the next one from 85 % of the radius. A caster
+  whose shadow (its box swept along the sun until it has dropped its own
+  height plus 2 m) stays within 85 % of the finer radius is skipped
+  (`shadow_inside_finer_cascade`). A low sun stretches the sweep and keeps
+  the caster. Debug menu Passes: "Skip casters a finer cascade covers"
+  (`render_debug().cascade_caster_skip`).
+
+Recorded Valo City drive, day, scattered, all cores, both changes off then
+on, two interleaved pairs:
+
+| | Cascade GPU ms | GPU ms | Frame ms |
+| --- | --- | --- | --- |
+| Off | 0.99 / 0.99 | 5.41 / 5.61 | 5.69 / 5.74 |
+| On | 0.58 / 0.58 | 5.56 / 5.27 | 5.72 / 5.43 |
+
+The cascade time drops by 0.41 ms in both pairs. The total GPU and frame
+times vary by about 0.3 ms from run to run (the world pass alone moved by
+0.34 ms between runs), more than the gain, so they do not show it on their
+own. The far-LOD swap brings almost all of the gain; the caster skip alone
+saved 0.07 ms. Not yet validated by a tester in game.

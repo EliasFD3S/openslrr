@@ -79,6 +79,43 @@ inline bool shadow_bounds_visible(const ScxGeometry &mesh,
       return false;
   return true;
 }
+// Whether a caster's whole shadow falls where the receivers read a finer
+// cascade (#613). Receivers pick the cascade by their distance to the eye and
+// blend into the next one from 85 % of a cascade's radius, so a caster whose
+// shadow stays within 85 % of the finer radius is never sampled in this one.
+// The shadow is bounded by sweeping the caster's box along the sun until it
+// has dropped its own height plus `drop_margin` (a caster stands on what it
+// shades); a low sun stretches that sweep and keeps the caster. `eye` and
+// `sun` are in the space of `m` (render space); `sun` need not be unit.
+inline bool shadow_inside_finer_cascade(const ScxGeometry &mesh, const std::array<float, 16> &m,
+                                        const float eye[3], const float sun[3],
+                                        float finer_radius, float drop_margin = 2.f) {
+  if (!std::isfinite(mesh.position_scale) || mesh.position_scale <= 0) return false;
+  float center[3]{}, extent[3]{};
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(mesh.info.bbox_min[i]) || !std::isfinite(mesh.info.bbox_max[i]) ||
+        mesh.info.bbox_max[i] < mesh.info.bbox_min[i])
+      return false;
+    const float c = (mesh.info.bbox_min[i] + mesh.info.bbox_max[i]) * .5f *
+                    mesh.position_scale * (i == 2 ? -1.f : 1.f);
+    const float e = (mesh.info.bbox_max[i] - mesh.info.bbox_min[i]) * .5f * mesh.position_scale;
+    for (int row = 0; row < 3; ++row) {
+      center[row] += m[i * 4 + row] * c;
+      extent[row] += std::abs(m[i * 4 + row]) * e;
+    }
+  }
+  const float vertical = std::abs(sun[1]);
+  const float horizontal = std::sqrt(sun[0] * sun[0] + sun[2] * sun[2]);
+  if (vertical < 1e-3f) return false;
+  const float reach = (2.f * extent[1] + drop_margin) * horizontal / vertical;
+  float distance = 0.f;
+  for (int i = 0; i < 3; ++i) {
+    const float d = center[i] + m[12 + i] - eye[i];
+    distance += d * d;
+  }
+  const float box = std::sqrt(extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]);
+  return std::sqrt(distance) + box + reach < finer_radius * .85f;
+}
 inline void shadow_rebase_origin(std::array<float,3>& origin,const float focus[3],const float direction[3], uint16_t resolution = 2048) {
   const float delta[3]={focus[0]-origin[0],focus[1]-origin[1],focus[2]-origin[2]};
   if(std::hypot(delta[0],delta[1],delta[2])<256.f) return;

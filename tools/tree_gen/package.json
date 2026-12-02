@@ -1,0 +1,10 @@
+{
+  "name": "openslrr-tree-gen",
+  "private": true,
+  "type": "module",
+  "description": "Generates the map trees from EZ-Tree presets (#613 follow-up).",
+  "dependencies": {
+    "@dgreenheck/ez-tree": "1.1.0",
+    "three": "0.187.0"
+  }
+}

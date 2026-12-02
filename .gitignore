@@ -10,6 +10,7 @@
 /tools/*
 !/tools/compile_game_sources.cpp
 !/tools/physics_lab.cpp
+!/tools/tree_gen/
 cmake-build-*/
 CMakeFiles/
 CMakeCache.txt
@@ -95,3 +96,6 @@ desktop.ini
 
 # Captures locales, non lues par le host.
 /_mm_*.jpg
+
+# Tree generator dependencies (tools/tree_gen)
+node_modules/

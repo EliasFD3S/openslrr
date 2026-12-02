@@ -113,6 +113,11 @@ struct RenderDebugOverrides {
   // Static depth cells (#613): map props merged per 128 m cell for the sun
   // cascades and the AO prepass.
   bool depth_cells = true;
+  // Casters whose whole shadow lies where a finer cascade is read skip the
+  // coarser cascades (#613).
+  bool cascade_caster_skip = true;
+  // The two coarse cascades draw map props' near meshes as their far LOD (#613).
+  bool cascade_far_lod = true;
   float ao_resolution_scale = 1.f; // multiplies the half-res AO buffer (0.25-2, 2 = full)
   bool ao_reference = false;       // AO pass 1 samples the full-res depth (pre-#256)
   float lod_bias = 1.f;            // map prop LOD distance multiplier (>1: lower detail sooner)
@@ -178,6 +183,9 @@ inline std::string render_debug_overrides_text(const RenderDebugOverrides &o) {
   flag("shadow caching", o.shadow_caching, d.shadow_caching);
   flag("cascade alternation", o.cascade_alternation, d.cascade_alternation);
   flag("sun prop cache", o.sun_batch_cache, d.sun_batch_cache);
+  flag("static depth cells", o.depth_cells, d.depth_cells);
+  flag("cascade caster skip", o.cascade_caster_skip, d.cascade_caster_skip);
+  flag("cascade far LOD", o.cascade_far_lod, d.cascade_far_lod);
   flag("worker encoders", o.worker_encoders, d.worker_encoders);
   flag("character casters", o.skinned_casters, d.skinned_casters);
   flag("garage fixture shadows", o.fixture_shadows, d.fixture_shadows);

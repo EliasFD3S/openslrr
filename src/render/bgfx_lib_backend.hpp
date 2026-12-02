@@ -1036,6 +1036,9 @@ class LibBgfxBackend final : public IRenderBackend {
   void update_shadow_crossfade(const std::array<float,3>& sun_direction, uint16_t size);
   // Sun outer-frustum map props reused across frames (#359).
   std::shared_ptr<const std::vector<SceneBatch>> sun_batch_cache_;
+  // The same batches for the two coarse cascades, near meshes swapped for
+  // their far LOD (#613); rebuilt with sun_batch_cache_.
+  std::shared_ptr<const std::vector<SceneBatch>> sun_far_batch_cache_;
   std::array<float,3> sun_batch_focus_{}, sun_batch_direction_{}, sun_batch_origin_{};
   void* sun_batch_world_ = nullptr;
   int32_t sun_batch_frame_ = 0;

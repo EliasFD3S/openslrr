@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <cstring>
 
+#include "slrr/part_config.hpp"
 #include "slrr/part_runtime.hpp"
 
 namespace slrr {
@@ -1202,6 +1203,29 @@ std::shared_ptr<const std::vector<SceneBatch>> LibBgfxBackend::sun_prop_batches(
   // previous one.
   auto batches = std::make_shared<std::vector<SceneBatch>>();
   scene_instances_collect_batches(&frustum, *batches);
+  // The coarse cascades (#613) draw each near mesh of a LOD chain as its far
+  // LOD: their texels (0.4 m and 1 m) do not resolve the near mesh's leaves,
+  // and a near tree costs about ten of its far meshes.
+  auto swapped_batches = std::make_shared<std::vector<SceneBatch>>();
+  std::unordered_map<const ScxGeometry*, size_t> far_slots;
+  for (const auto& batch : *batches) {
+    SceneShadowProxy proxy;
+    if (!batch.geometry || !scene_instances_shadow_proxy(batch.geometry.get(), proxy)) {
+      swapped_batches->push_back(batch);
+      continue;
+    }
+    const auto [slot, added] = far_slots.try_emplace(proxy.geometry.get(), swapped_batches->size());
+    if (added) {
+      SceneBatch swapped;
+      swapped.geometry = proxy.geometry;
+      swapped.lighting = batch.lighting;
+      swapped_batches->push_back(std::move(swapped));
+    }
+    auto& target = (*swapped_batches)[slot->second].instances;
+    for (const auto& instance : batch.instances)
+      target.push_back({part_matrix_multiply(instance.transform, proxy.relative), instance.color});
+  }
+  sun_far_batch_cache_ = std::move(swapped_batches);
   sun_batch_cache_ = std::move(batches);
   sun_batch_focus_ = focus;
   sun_batch_direction_ = light;
@@ -1584,6 +1608,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   struct SunCasters {
     std::vector<SceneInstance> casters;
     std::shared_ptr<const std::vector<SceneBatch>> batches;
+    std::shared_ptr<const std::vector<SceneBatch>> far_batches;  // cascades 2 and 3
     std::vector<const SceneInstance*> skinned;
     std::vector<float> skinned_distance;
   };
@@ -1592,6 +1617,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     perf::Scope collect_scope(perf::Zone::SunCollect);
     sun_casters->casters=scene_instances_collect(&outer_frustum,nullptr,false);
     sun_casters->batches=sun_prop_batches(relative_focus,direction,resolution);
+    sun_casters->far_batches=render_debug().cascade_far_lod && sun_far_batch_cache_ ? sun_far_batch_cache_
+                                                                                     : sun_casters->batches;
   }
   const auto& casters=sun_casters->casters;
   const auto& outer_batches=*sun_casters->batches;
@@ -1604,6 +1631,10 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   for(const auto& batch:outer_batches) if(batch.geometry) {
     shadow_meshes_.insert(batch.geometry.get());cache_scene_mesh(batch.geometry,nullptr,true);
   }
+  if(sun_casters->far_batches!=sun_casters->batches)
+    for(const auto& batch:*sun_casters->far_batches) if(batch.geometry) {
+      shadow_meshes_.insert(batch.geometry.get());cache_scene_mesh(batch.geometry,nullptr,true);
+    }
   // Skinned pedestrians/drivers cast from the main-view records, whose bone
   // palettes are already complete. The outer collection deliberately skips
   // palette completion; recomputing it for off-camera characters would bring
@@ -1695,9 +1726,17 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     // mesh cache (filled above, before any job runs) and its own copies.
     const auto origin=shadow_origin_;
     const float cascade_radius=cascade_radii()[cascade];
-    queue_or_run([this,sun_casters,frustum,view_id,origin,cascade_radius,conservative] {
+    // Receivers nearer than 85 % of the finer cascade's radius never read
+    // this one (#613): casters whose shadow stays there are skipped.
+    const float finer_radius=cascade>0 && render_debug().cascade_caster_skip ? cascade_radii()[cascade-1] : 0.f;
+    const std::array<float,3> eye_at{focus[0],focus[1],focus[2]},sun_at{direction[0],direction[1],direction[2]};
+    queue_or_run([this,sun_casters,frustum,view_id,origin,cascade_radius,conservative,finer_radius,eye_at,sun_at,cascade] {
+    const auto covered=[&](const ScxGeometry& geometry,const std::array<float,16>& transform) {
+      return finer_radius>0.f &&
+             shadow_inside_finer_cascade(geometry,transform,eye_at.data(),sun_at.data(),finer_radius);
+    };
     const auto& casters=sun_casters->casters;
-    const auto& outer_batches=*sun_casters->batches;
+    const auto& outer_batches=cascade>=2 ? *sun_casters->far_batches : *sun_casters->batches;
     const auto& skinned_casters=sun_casters->skinned;
     const auto& skinned_distance=sun_casters->skinned_distance;
     enc()->touch(view_id);
@@ -1711,7 +1750,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           instance.gpu_skin || instance.light_flags ||
           instance.emissive_overlay)
         continue;
-      if(!shadow_bounds_visible(*instance.geometry,instance.transform,frustum)) continue;
+      if(!shadow_bounds_visible(*instance.geometry,instance.transform,frustum) ||
+         covered(*instance.geometry,instance.transform)) continue;
       const auto found = instance_meshes_.find(instance.geometry.get());
       if (found == instance_meshes_.end())
         continue;
@@ -1754,7 +1794,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     for(const auto& batch:outer_batches) {
       SceneBatch filtered;filtered.geometry=batch.geometry;filtered.lighting=batch.lighting;
       for(const auto& instance:batch.instances)
-        if(shadow_bounds_visible(*batch.geometry,instance.transform,frustum)) filtered.instances.push_back(instance);
+        if(shadow_bounds_visible(*batch.geometry,instance.transform,frustum) &&
+           !covered(*batch.geometry,instance.transform)) filtered.instances.push_back(instance);
       if(!filtered.instances.empty()) shadow_batches.push_back(std::move(filtered));
     }
     // Static depth cells (#613) hold the props' opaque sections.
