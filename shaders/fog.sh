@@ -22,15 +22,16 @@ float fogHeightDepth(vec3 eye, vec3 delta, float len)
 	return u_fogRange.z * len * base * shape;
 }
 
-vec3 fogInscatter(vec3 view)
+// `lit`: sunlit share of the ray (fog_shafts.sh); 1 without shafts.
+vec3 fogInscatter(vec3 view, float lit)
 {
 	float g = u_fogSun.w;
 	float mu = dot(view, u_fogSunDir.xyz);
 	float phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * mu, 1e-4), 1.5);
-	return u_fogColor.rgb + u_fogSun.rgb * phase;
+	return u_fogColor.rgb + u_fogSun.rgb * phase * lit;
 }
 
-vec3 applyFog(vec3 colour, vec3 world)
+vec3 applyFogLit(vec3 colour, vec3 world, float lit)
 {
 	if (u_fogColor.a < 0.5) return colour;
 	vec3 delta = world - u_fogEye.xyz;
@@ -39,15 +40,25 @@ vec3 applyFog(vec3 colour, vec3 world)
 	float aerial = saturate((len - u_fogRange.x) / span);
 	aerial = aerial * aerial * (3.0 - 2.0 * aerial);
 	float transmit = exp(-min(fogHeightDepth(u_fogEye.xyz, delta, len), 30.0)) * (1.0 - aerial);
-	return mix(fogInscatter(delta / max(len, 1e-3)), colour, transmit);
+	return mix(fogInscatter(delta / max(len, 1e-3), lit), colour, transmit);
+}
+
+vec3 applyFog(vec3 colour, vec3 world)
+{
+	return applyFogLit(colour, world, 1.0);
 }
 
 // The sky: only the height fog, along a long ray (the aerial fade would grey
 // the whole dome).
-vec3 applySkyFog(vec3 colour, vec3 ray)
+vec3 applySkyFogLit(vec3 colour, vec3 ray, float lit)
 {
 	if (u_fogColor.a < 0.5 || u_fogRange.z <= 0.0) return colour;
 	float len = 20000.0;
 	float transmit = exp(-min(fogHeightDepth(u_fogEye.xyz, ray * len, len), 30.0));
-	return mix(fogInscatter(ray), colour, transmit);
+	return mix(fogInscatter(ray, lit), colour, transmit);
+}
+
+vec3 applySkyFog(vec3 colour, vec3 ray)
+{
+	return applySkyFogLit(colour, ray, 1.0);
 }

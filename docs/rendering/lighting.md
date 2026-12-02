@@ -1021,5 +1021,20 @@ and chose two shadows per object.
   13:00 scattered, 15:00 broken, 07:00 and 16:30 scattered, 13:00 clear.
   Close clouds keep soft edges (detail noise about 80 m); finer detail and
   performance are for later.
-- Not done: volumetric light shafts in the fog (raymarching the sun shadow),
-  god rays.
+- Fog light shafts (`shaders/fog_shafts.sh`, fs_mesh world and sky, fs_vehicle):
+  the sun light the fog scatters (`fogInscatter`'s `lit`) is weighted by the
+  sunlit share of the view ray: twelve jittered single taps of the sun's
+  shadow cascades (`fogShadowTap`, no receiver gradient) over the shadowed
+  range (`u_shadowRanges.w`), times the cloud shadow at its middle, mixed by
+  that segment's share of the fog's light. Skipped where the fog over that
+  range is under 0.05 optical depth (clear days cost nothing) and without
+  cascades. The sky draw now binds the cascades (`draw_sky` passes
+  receive = true) and opens a `BindingScope`: without it `fog_view` read a
+  stale view and the sky lost its fog after the minimap fix. The fog's sun
+  scattering went from 8 % to 15 % of the rendered sun times the fog amount.
+  Particles keep the plain fog. Validation: a temporary colour-coded `lit`
+  output (green lit, red shadowed) showed long building shadows at 06:30 and
+  a lit field at 07:30; normal captures at 06:48 mist toward the sun show
+  the warm glow cut by the bridge's shadow. The shafts are subtle; judge in
+  game facing the sun.
+- Not done: screen-space god rays toward the sun (outside fog).

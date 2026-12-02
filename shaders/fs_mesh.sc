@@ -55,6 +55,7 @@ vec2 mapUv(vec2 uv, vec4 xf)
 }
 
 #include "clouds.sh"
+#include "fog_shafts.sh"
 
 // Perez luminance distribution, as used by bgfx example 36-sky.
 float daylightDistribution(float cosZenith, float cosSun)
@@ -237,7 +238,7 @@ vec3 renderSkyClouds(vec3 ray, vec2 pixel)
 // The sky with the weather's height fog over it (fog.sh, #612).
 vec3 renderSky(vec3 ray, vec2 pixel)
 {
-	return applySkyFog(renderSkyClouds(ray, pixel), ray);
+	return applySkyFogShafts(renderSkyClouds(ray, pixel), ray, pixel);
 }
 
 void main()
@@ -392,6 +393,6 @@ void main()
 	// lit facades (y = 2) and self-lit fixtures (y = 1.25) fade like the rest
 	// of the world.
 	if (u_alphaTest.y < 0.9 || (u_alphaTest.y > 1.1 && u_alphaTest.y < 2.5))
-		shaded = applyFog(shaded, v_worldPos);
+		shaded = applyFogShafts(shaded, v_worldPos, gl_FragCoord.xy);
 	gl_FragColor = vec4(shaded, outA * u_color.a);
 }

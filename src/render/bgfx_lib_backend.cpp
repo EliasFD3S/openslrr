@@ -2340,6 +2340,8 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
 
 void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* projection) {
     perf::Scope perf_scope(perf::Zone::World);
+    // The view of this draw: fog_view() and the per-view caches read it.
+    BindingScope binding(*this, view_id);
     if (bgfx::getAvailTransientVertexBuffer(6, layout_) < 6) return;
     bgfx::TransientVertexBuffer vertices;
     bgfx::allocTransientVertexBuffer(&vertices, 6, layout_);
@@ -2362,7 +2364,9 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
     if (!outdoor_lighting_) scene_sun_apply_day_cycle(sun);
     const float sky[4] = {camera[12], camera[13], camera[14],
                           host_enhanced_graphics().volumetric_clouds && render_debug().clouds ? 2.f : 1.f};
-    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, &sun, sky);
+    // The sun's shadow cascades are bound for the sky too: its fog shafts
+    // (fog_shafts.sh) read them toward the sun.
+    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, true, &sun, sky);
     const float sky_mode[4]={0,1,0,0};enc()->setUniform(u_alpha_test_,sky_mode);
     enc()->setTransform(identity);
     enc()->setVertexBuffer(0, &vertices);
@@ -2423,7 +2427,7 @@ void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   fog_base_ = render_eye[1] - 1.5f;
   // Forward scattering of the sun (its rendered colour, already dimmed by
   // clouds and the hour). Game space to render space flips z.
-  const float scatter = .08f * fog.sun;
+  const float scatter = .15f * fog.sun;
   for (int i = 0; i < 3; ++i) fog_sun_[i] = sun.diffuse[i] * scatter;
   fog_sun_[3] = .6f;
   const float length = std::sqrt(sun.direction[0] * sun.direction[0] +
