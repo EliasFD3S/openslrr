@@ -4,9 +4,10 @@ namespace slrr {
 
 struct SceneSun;
 
-// Weather controller (#612). Host-side state that the sky shader and the sun
-// read; the scripts do not drive it yet. Rain, snow and thunder are reserved
-// for later steps and have no effect yet.
+// Weather controller (#612). Host-side state that the sky, the fog, the sun
+// and the flare read; scripts drive it through java.game.Weather
+// (src/natives/natives_weather.cpp). Rain, snow and thunder are stored but
+// have no effect yet.
 struct WeatherState {
   float cloud_cover = .45f;   // 0 clear .. 1 overcast; .45 is the pre-#612 sky
   float haze = 0.f;           // 0 .. 1, milky horizon

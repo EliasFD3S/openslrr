@@ -82,7 +82,7 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
   --perf-log city.csv
 ```
 
-`--weather clear|few|scattered|broken|overcast` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
+`--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
 That straight run leaves the road after about 12 s. For measurements, replay a
 recorded drive instead: play normally with `--record-path drive.path`, then
