@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -12,6 +13,27 @@
       throw std::runtime_error(std::string(#expression) + " at " + __FILE__ +      \
                                ":" + std::to_string(__LINE__));                     \
   } while (false)
+
+// A SLRR_REQUIRE that escapes main() ends in std::terminate. The default
+// handler calls abort(), which on Windows is a fail-fast (exit code
+// 0xC0000409) that prints nothing and drops buffered stdout. Report the
+// failed expression and exit with 1 instead.
+inline const bool kReportUncaughtFailures = [] {
+  std::set_terminate([] {
+    std::fflush(stdout);
+    try {
+      if (const auto error = std::current_exception()) std::rethrow_exception(error);
+      std::fputs("terminate called without an exception\n", stderr);
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "uncaught failure: %s\n", error.what());
+    } catch (...) {
+      std::fputs("uncaught failure of unknown type\n", stderr);
+    }
+    std::fflush(stderr);
+    std::_Exit(1);
+  });
+  return true;
+}();
 
 namespace slrr::standalone {
 using Test = void (*)();
