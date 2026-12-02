@@ -371,6 +371,7 @@ bool bgfx_request_renderer(const std::string& name) {
     depth_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_depth"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_depth"));
+    create_prop_array_programs(rt);
     s_static_shadow_ = bgfx::createUniform("s_staticShadow", bgfx::UniformType::Sampler);
     u_static_shadow_mtx_ = bgfx::createUniform("u_staticShadowMtx", bgfx::UniformType::Mat4);
     u_static_shadow_params_ = bgfx::createUniform("u_staticShadowParams", bgfx::UniformType::Vec4);
@@ -616,6 +617,17 @@ bool bgfx_request_renderer(const std::string& name) {
       inst_shadow_program_ = BGFX_INVALID_HANDLE;
     }
     destroy_depth_cells();
+    destroy_prop_arrays();
+    for (auto* handle : {&prop_array_program_, &prop_indirect_program_})
+      if (bgfx::isValid(*handle)) {
+        bgfx::destroy(*handle);
+        *handle = BGFX_INVALID_HANDLE;
+      }
+    for (auto* handle : {&s_prop_materials_, &u_prop_command_count_})
+      if (bgfx::isValid(*handle)) {
+        bgfx::destroy(*handle);
+        *handle = BGFX_INVALID_HANDLE;
+      }
     if (bgfx::isValid(depth_program_)) {
       bgfx::destroy(depth_program_);
       depth_program_ = BGFX_INVALID_HANDLE;
@@ -896,6 +908,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       refresh_distance_fog(render_eye);
       // Before any depth job of this frame reads them (#613).
       if (outdoor_lighting_) ensure_depth_cells();
+      ensure_prop_arrays();
     } else {
       fog_enabled_ = false;
     }
@@ -2591,6 +2604,9 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     // drawing into the same target; it takes over the world view's clear.
     // The host submits the blended part (pass 1, night overlays) to the world
     // view meanwhile. Only for kWorldView (not a world drawn over a video).
+    // Map props from texture arrays (#619): this frame's instances and
+    // indirect arguments, on the host before any pass draws them.
+    if (world_view == kWorldView) prepare_prop_arrays();
     const bool split = world_view == kWorldView && parallel_submission_ready();
     if (split) {
       // The opaque world in serial order, cut into consecutive views run in
@@ -2731,8 +2747,10 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::apply_base_view_order()
 {
     // Reset each frame: closing the map must restore normal world/OSD order.
-    std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
+    std::array<uint16_t, 152 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
     size_t base_slot = 0;
+    // The props' indirect arguments (#619) before any view draws them.
+    base_order[base_slot++] = kPropComputeView;
     for (uint16_t i = 0; i < 64; ++i) {
       if (i == kWorldView) {
         for(uint16_t f=128;f<151;++f) base_order[base_slot++]=f;
@@ -2765,8 +2783,9 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
       });
-      std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
+      std::array<uint16_t, 152 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
       size_t slot = 0;
+      order[slot++] = kPropComputeView;
       for (uint16_t i = 0; i < kWorldView; ++i) order[slot++] = i;
       for(uint16_t f=128;f<151;++f) order[slot++]=f;
       if (point_shadow_active_) order[slot++] = 64;
@@ -2897,8 +2916,29 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     auto upload = prepare_scene_mesh(source, part.merge_groups);
     part.geo = std::move(upload.metadata);
     part.shadow_groups = shadow_draw_groups(part.geo);
+    if (source.positions.size() < 3 || source.indices.empty()) return;
+    const auto verts = build_mesh_vertices(source);
+    const bgfx::Memory* vmem = bgfx::copy(
+        verts.data(), static_cast<uint32_t>(verts.size() * sizeof(MeshVertex)));
+    part.vbh = bgfx::createVertexBuffer(vmem, layout_);
+    const auto& indices = upload.indices(source);
+    const bgfx::Memory* imem = bgfx::copy(
+        indices.data(), static_cast<uint32_t>(indices.size() * sizeof(uint32_t)));
+    part.ibh = bgfx::createIndexBuffer(imem, BGFX_BUFFER_INDEX32);
+    std::vector<uint32_t> depth_indices;
+    auto depth_groups = depth_draw_groups(part.geo, indices, depth_indices);
+    if (!depth_groups.empty() && !depth_indices.empty()) {
+      const bgfx::Memory* dmem = bgfx::copy(
+          depth_indices.data(), static_cast<uint32_t>(depth_indices.size() * sizeof(uint32_t)));
+      part.depth_ibh = bgfx::createIndexBuffer(dmem, BGFX_BUFFER_INDEX32);
+      if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(depth_groups);
+    }
+  }
+  // upload_part's vertices: scaled, Z reflected (#619 builds the shared prop
+  // buffer from the same ones).
+  std::vector<MeshVertex> LibBgfxBackend::build_mesh_vertices(const ScxGeometry& source)
+{
     const size_t n = source.positions.size() / 3;
-    if (n == 0 || source.indices.empty()) return;
     bool reverse_tread = false;
     if (source.textures.size() == 1) {
       std::string path = source.textures.front();
@@ -2940,21 +2980,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
                         ((argb >> 16) & 0xffu);
       }
     }
-    const bgfx::Memory* vmem = bgfx::copy(
-        verts.data(), static_cast<uint32_t>(verts.size() * sizeof(MeshVertex)));
-    part.vbh = bgfx::createVertexBuffer(vmem, layout_);
-    const auto& indices = upload.indices(source);
-    const bgfx::Memory* imem = bgfx::copy(
-        indices.data(), static_cast<uint32_t>(indices.size() * sizeof(uint32_t)));
-    part.ibh = bgfx::createIndexBuffer(imem, BGFX_BUFFER_INDEX32);
-    std::vector<uint32_t> depth_indices;
-    auto depth_groups = depth_draw_groups(part.geo, indices, depth_indices);
-    if (!depth_groups.empty() && !depth_indices.empty()) {
-      const bgfx::Memory* dmem = bgfx::copy(
-          depth_indices.data(), static_cast<uint32_t>(depth_indices.size() * sizeof(uint32_t)));
-      part.depth_ibh = bgfx::createIndexBuffer(dmem, BGFX_BUFFER_INDEX32);
-      if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(depth_groups);
-    }
+    return verts;
   }
   void LibBgfxBackend::upload_skin(ScenePart& part)
 {

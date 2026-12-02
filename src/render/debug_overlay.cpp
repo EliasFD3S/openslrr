@@ -493,6 +493,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Static depth cells (cascades, AO prepass)", &o.depth_cells);
   ImGui::Checkbox("Skip casters a finer cascade covers", &o.cascade_caster_skip);
   ImGui::Checkbox("Far LOD meshes in the coarse cascades", &o.cascade_far_lod);
+  ImGui::Checkbox("Map props from texture arrays (indirect)", &o.prop_arrays);
   ImGui::Checkbox("Worker encoders (AO prepass, car tiles, sun cascades, reflections)", &o.worker_encoders);
   ImGui::Checkbox("Headlight shadows", &o.headlight_shadows);
   ImGui::Checkbox("Map shadows", &options.map_shadows);
