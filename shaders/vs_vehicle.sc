@@ -1,5 +1,5 @@
 $input a_position, a_normal, a_texcoord0, a_texcoord1, a_texcoord2
-$output v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_viewPos, v_worldPos, v_staticShadow
+$output v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_viewPos, v_worldPos, v_staticShadow, v_tint
 #include <bgfx_shader.sh>
 uniform mat4 u_staticShadowMtx;
 void main()
@@ -17,4 +17,6 @@ void main()
     v_texcoord0 = a_texcoord0;
     v_texcoord1 = a_texcoord1;
     v_texcoord2 = a_texcoord2;
+    // No per-instance paint or fade: u_vehicleDiffuse and u_vehicleFade hold them.
+    v_tint = vec4(-1.0, -1.0, -1.0, 0.0);
 }

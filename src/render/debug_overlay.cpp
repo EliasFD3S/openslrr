@@ -380,6 +380,7 @@ void draw_render_timings() {
   ImGui::Text("Draws %.0f | primitives %.0f | instances %u | batches %u (%u placements)",
               t.draws.average(), t.triangles.average(), s.instances, s.batches,
               s.batch_instances);
+  ImGui::Text("Instanced car parts: %u batches drawing %u parts", s.car_batches, s.car_batch_parts);
   // Draws by kind x pass (#613), last frame.
   if (ImGui::TreeNode("Draws by kind and pass")) {
     static const char* const kinds[] = {"Batched props", "Props", "Pedestrians", "Cars", "Other"};
@@ -494,6 +495,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Skip casters a finer cascade covers", &o.cascade_caster_skip);
   ImGui::Checkbox("Far LOD meshes in the coarse cascades", &o.cascade_far_lod);
   ImGui::Checkbox("Map props from texture arrays (indirect)", &o.prop_arrays);
+  ImGui::Checkbox("Instanced identical car parts", &o.car_instancing);
   ImGui::Checkbox("Worker encoders (AO prepass, car tiles, sun cascades, reflections)", &o.worker_encoders);
   ImGui::Checkbox("Headlight shadows", &o.headlight_shadows);
   ImGui::Checkbox("Map shadows", &options.map_shadows);

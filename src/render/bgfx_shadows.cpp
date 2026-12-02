@@ -509,9 +509,26 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       float identity[16];
       bx::mtxIdentity(identity);
       bgfx::setViewTransform(kCarShadowView, identity, identity);
+      // Identical car parts (car draw reduction): a batch's members in the
+      // cover sphere go in one instanced submit per section and tile.
+      std::vector<std::vector<const SceneInstance *>> casters;
+      {
+        std::unordered_map<const CarBatch *, size_t> slot_of;
+        const bool batched = bgfx::isValid(inst_shadow_program_);
+        for (const auto *car : cars) {
+          const auto *batch = batched ? car_batch_of(*car) : nullptr;
+          if (!batch) {
+            casters.push_back({car});
+            continue;
+          }
+          const auto [slot, added] = slot_of.try_emplace(batch, casters.size());
+          if (added) casters.emplace_back();
+          casters[slot->second].push_back(car);
+        }
+      }
       // The tile draws are one job (#270): it may run on a worker encoder.
       const bool bottom_left = caps->originBottomLeft;
-      queue_or_run([this, cars, tile, half, bottom_left] {
+      queue_or_run([this, casters, tile, half, bottom_left] {
       enc()->touch(kCarShadowView);
       for (size_t k = 0; k < car_shadow_tiles_.size(); ++k) {
         const auto &tile_info = car_shadow_tiles_[k];
@@ -526,9 +543,14 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
         float view_proj[16], to_tile[16];
         bx::mtxMul(view_proj, tile_info.view.data(), tile_info.proj.data());
         bx::mtxMul(to_tile, view_proj, remap);
-        for (const auto *instance : cars) {
+        for (const auto &caster : casters) {
+          const auto *instance = caster.front();
+          const bool instanced = car_batch_of(*instance) != nullptr;
           float model[16];
           bx::mtxMul(model, instance->transform.data(), to_tile);
+          bgfx::InstanceDataBuffer idb{};
+          if (instanced && !car_instance_data(idb, caster.data(), caster.size(), to_tile, false))
+            continue;
           const auto &part = instance_meshes_.at(instance->geometry.get());
           for (const auto &group : part.shadow_groups) {
             const auto surface = scx_surface(part.geo.info.version, group);
@@ -536,7 +558,8 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
             const float params[4] = {0, -1.f, 0, 0};
             set_uniform(u_static_shadow_params_, params);
             enc()->setTexture(0, s_tex_, white_tex_);
-            enc()->setTransform(model);
+            if (instanced) enc()->setInstanceDataBuffer(&idb, 0, idb.num);
+            else enc()->setTransform(model);
             enc()->setVertexBuffer(0, part.vbh);
             enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
             enc()->setScissor(uint16_t(column * half), uint16_t(2 * tile + row * half), half, half);
@@ -546,7 +569,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
             // tile, so those texels shadowed it in scattered blocks at night.
             enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
             set_draw_kind(DrawKind::Car);
-            submit_counted(kCarShadowView, static_shadow_program_);
+            submit_counted(kCarShadowView, instanced ? inst_shadow_program_ : static_shadow_program_);
           }
         }
       }
@@ -1899,23 +1922,48 @@ void LibBgfxBackend::update_car_depth(const float* position, const VideoOptions&
   bgfx::setViewTransform(id, view, proj);
   enc()->touch(id);
 
-  for (const auto& instance : instances_) {
-    if (!instance.vehicle_material || instance.light_flags) continue;
+  // The map covers 28 m around the followed car: the other cars of the frame
+  // (all the visible traffic) used to be drawn into it as well. With car
+  // instancing on, parts outside its box are culled and a batch's visible
+  // members go in one submit per section.
+  const bool reduce = render_debug().car_instancing;
+  const auto frustum = view_frustum(view, proj);
+  const bool batched = reduce && bgfx::isValid(inst_shadow_program_);
+  std::vector<const SceneInstance*> members;
+  for (size_t index = 0; index < instances_.size(); ++index) {
+    const auto& instance = instances_[index];
+    if (!instance.vehicle_material || instance.light_flags || !instance.geometry) continue;
     const auto found = instance_meshes_.find(instance.geometry.get());
     if (found == instance_meshes_.end()) continue;
     const auto& part = found->second;
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh)) continue;
+    const auto* batch = batched ? car_batch_at(index) : nullptr;
+    members.clear();
+    if (batch) {
+      if (batch->leader != index) continue;
+      for (const uint32_t member : batch->members) {
+        const auto& other = instances_[member];
+        if (shadow_bounds_visible(*other.geometry, other.transform, frustum))
+          members.push_back(&other);
+      }
+      if (members.empty()) continue;
+    } else if (reduce && !shadow_bounds_visible(*instance.geometry, instance.transform, frustum)) {
+      continue;
+    }
+    bgfx::InstanceDataBuffer idb{};
+    if (batch && !car_instance_data(idb, members.data(), members.size(), nullptr, false)) continue;
     for (const auto& group : part.geo.groups) {
       if ((group.material_flags & 0x40000000u) || group.diffuse[3] < .99f) continue;
       const float opaque[4] = {0.f, -1.f, 0.f, 0.f};
       set_uniform(u_static_shadow_params_, opaque);
       enc()->setTexture(0, s_tex_, white_tex_);
-      enc()->setTransform(instance.transform.data());
+      if (batch) enc()->setInstanceDataBuffer(&idb, 0, idb.num);
+      else enc()->setTransform(instance.transform.data());
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
       set_draw_kind(DrawKind::Car);
-      submit_counted(id, static_shadow_program_);
+      submit_counted(id, batch ? inst_shadow_program_ : static_shadow_program_);
     }
   }
   car_depth_active_ = true;
