@@ -424,3 +424,22 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
 - Tsukuba bench captures with and without it: noon +2 % mean level; 21:00
   +41 % (at the 1.8 limit; the 21:00 average is log2 -8.19); the HUD is not
   affected.
+
+## Image options in the menu (#609)
+
+- The tonemap mode, auto exposure and the manual exposure moved from the
+  debug overrides to saved host options: 41 `tonemap` (0 none, 1 ACES,
+  2 shoulder, 3 GT7; default 3), 42 `auto_exposure` (off), 43 `exposure`
+  (percent, 25-400, default 100). `present_scene` and `update_auto_exposure`
+  read `host_enhanced_graphics()`. In the debug menu they sit under Options
+  (saved), which writes the file on change; their tuning (GT7 sliders,
+  shoulder knee, auto exposure target/limits/speed, grading) stays under
+  Passes.
+- `OsdxOptions` (VIDEO page, DISPLAY column, under VSYNC): TONEMAP,
+  BRIGHTNESS, AUTO EXPOSURE and BLOOM INTENSITY (host option 40, which had
+  no entry), commands 1602-1605, applied through
+  `OptionsDialog.setRendererOption` like BLOOM and SHADOW RESOLUTION, and
+  refreshed after a preset. OptionsDialog is not edited (it will be
+  removed). The class was recompiled after HEAD's sources rebuilt the
+  shipped OsdxOptions and OptionsDialog byte for byte.
+- Every host option now has an OsdxOptions entry (ids 0-43).

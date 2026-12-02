@@ -36,6 +36,11 @@ struct EnhancedGraphics {
   // Bloom on the HDR scene target (#599): on/off and strength in percent.
   bool bloom = true;
   int bloom_intensity = 100;
+  // Present pass (#609): tonemap 0 none, 1 ACES, 2 shoulder, 3 GT7 (default,
+  // #600); auto exposure (#605); manual exposure in percent.
+  int tonemap = 3;
+  bool auto_exposure = false;
+  int exposure = 100;
   bool operator==(const EnhancedGraphics&) const = default;
 };
 EnhancedGraphics& host_enhanced_graphics();
