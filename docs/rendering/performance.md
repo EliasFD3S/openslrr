@@ -772,3 +772,49 @@ the retired key=value file).
 | Fog | 5.16 / 3.00 | 4.70 / 2.08 | 0.46 ms (world 0.92) |
 
 Low brings the fog world pass back to about its pre-#612 cost.
+
+## Draws by kind and pass, prop batches merged per mesh (#613)
+
+Direct3D 12 and Vulkan do not lower the submission cost (#479), so the draw
+count has to come down. Every submit now records a kind and a pass:
+`count_draw` (via `submit_counted` and the direct submits) adds to an atomic
+counter per kind x pass; the kind is a thread-local set by the drawing loops
+(`set_draw_kind`: batched props, props, pedestrians from `gpu_skin`, cars
+from `vehicle_material`/`occupant`, other), the pass comes from the view id.
+Views outside the scene passes (OSD, previews) count as Other. The perf log
+gains `draws_<kind>` and `draws_<pass>` columns; the debug menu shows the
+matrix under "Draws by kind and pass".
+
+Recorded Valo City drive, day, all cores, scattered weather (per frame):
+
+| Kind | Draws | | Pass | Draws |
+| --- | --- | --- | --- | --- |
+| Batched props | 1,513 | | World | 1,016 |
+| Other (city meshes, sky, OSD) | 732 | | Sun cascades | 743 |
+| Cars | 192 | | AO prepass | 359 |
+| Pedestrians | 139 | | Reflections | 219 |
+| Single props | 9 | | Other views | 248 |
+
+- The two city meshes are already merged per material at upload
+  (`merge_scene_materials`: city 624 sections to 99, city2 748 to 69;
+  13-25 depth sections). Pedestrians are about 5 % of the draws.
+- The prop batches are the bulk: 852 batches for only 230 distinct meshes and
+  2,426 placements, because the collection splits a mesh's placements across
+  world list zones (#264, #266), and each batch costs one draw per section
+  (3,026 sections in all) in every pass.
+- `draw_prop_batches` now merges the batches of one mesh under the same light
+  into one before drawing (thread-local scratch, workers draw lists at once).
+
+Same session, merge off then on (all cores / 4 E-cores):
+
+| | Frame ms | Render thread ms | Draws | Batched draws |
+| --- | --- | --- | --- | --- |
+| Before, all | 5.45 | 2.40 | 2,589 | 1,500 |
+| After, all | 5.31 | 2.23 | 2,368 | 1,279 |
+| Before, e4 | 8.45 | 3.64 | 2,605 | 1,515 |
+| After, e4 | 8.36 | 3.46 | 2,378 | 1,289 |
+
+About 220 draws fewer: the zones of one mesh are less often visible together
+than the batch count suggested. The depth-only passes (sun cascades and AO,
+1,100 draws) are the next target: they need no textures for opaque sections,
+so the static props could be merged into a few depth meshes.

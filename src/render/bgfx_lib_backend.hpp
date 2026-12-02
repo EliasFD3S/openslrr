@@ -4,6 +4,7 @@
 // slrr/render_backend.hpp. Method bodies live in the sibling cpp files.
 
 #include "debug_overlay.hpp"
+#include <atomic>
 #include "osd_text_batch.hpp"
 #include "scene_mesh_data.hpp"
 #include "slrr/dds_image.hpp"
@@ -309,9 +310,50 @@ class LibBgfxBackend final : public IRenderBackend {
   // Draws submitted per view this frame (#264), for the debug snapshot.
   // Every bgfx::submit of the renderer goes through submit_counted.
   std::array<uint32_t, 256> view_draws_{};
+  // Draws per kind of object and per pass (#613), to see where the ~2,600
+  // draws of a day frame come from. The kind is per thread: the drawing
+  // loops set it from the instance (or Batched) before they submit.
+ public:
+  enum class DrawKind : uint8_t { Batched, Prop, Ped, Car, Other, Count };
+  enum class DrawPass : uint8_t { World, SunCascades, Ao, Reflections, LampTiles, Other, Count };
+  static constexpr size_t kDrawKinds = size_t(DrawKind::Count);
+  static constexpr size_t kDrawPasses = size_t(DrawPass::Count);
+  static const char* draw_kind_name(size_t kind);
+  static const char* draw_pass_name(size_t pass);
+  // Last frame's counts, kind-major.
+  std::array<uint32_t, kDrawKinds * kDrawPasses> draw_kind_counts() const { return kind_draws_last_; }
+ private:
+  static inline thread_local DrawKind t_draw_kind = DrawKind::Other;
+  static void set_draw_kind(DrawKind kind) { t_draw_kind = kind; }
+  // A map placement drawn on its own (no SceneInstance) counts as a prop.
+  static void set_draw_kind(const SceneInstance* instance) {
+    t_draw_kind = !instance ? DrawKind::Prop
+        : instance->gpu_skin ? DrawKind::Ped
+        : instance->vehicle_material || instance->occupant ? DrawKind::Car
+        : instance->ground_prop ? DrawKind::Prop : DrawKind::Other;
+  }
+  static DrawPass draw_pass_of(uint16_t view) {
+    if (view == kWorldView || (view >= kWorldOpaqueView && view < kWorldOpaqueView + kWorldOpaqueViews))
+      return DrawPass::World;
+    if (view == 0 || (view >= 2 && view <= 4)) return DrawPass::SunCascades;
+    if (view >= 140 && view <= 144) return DrawPass::Ao;
+    if (view >= 72 && view < 128) return DrawPass::Reflections;
+    if ((view >= 128 && view <= 136) || (view >= 145 && view <= 150)) return DrawPass::LampTiles;
+    return DrawPass::Other;
+  }
+  std::array<std::atomic<uint32_t>, kDrawKinds * kDrawPasses> kind_draws_{};
+  std::array<uint32_t, kDrawKinds * kDrawPasses> kind_draws_last_{};
+  void count_draw(uint16_t view) {
+    if (view < view_draws_.size()) ++view_draws_[view];
+    // Views outside the scene passes (OSD, previews, FMV) count as Other
+    // whatever kind the thread last drew.
+    const DrawPass pass = draw_pass_of(view);
+    const DrawKind kind = pass == DrawPass::Other ? DrawKind::Other : t_draw_kind;
+    kind_draws_[size_t(kind) * kDrawPasses + size_t(pass)].fetch_add(1, std::memory_order_relaxed);
+  }
   void submit_counted(uint16_t view, bgfx::ProgramHandle program,
                       uint8_t flags = BGFX_DISCARD_ALL) {
-    if (view < view_draws_.size()) ++view_draws_[view];
+    count_draw(view);
     enc()->submit(view, program, 0, flags);
   }
   // Worker encoders (#270). During a frame whose passes may run on workers,

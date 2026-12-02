@@ -153,6 +153,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                            ? part.tex[slot]
                            : white_tex_);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
+      set_draw_kind(object);
       submit_counted(140, skin ? ao_skin_depth_program_ : static_shadow_program_);
     }
   };

@@ -812,6 +812,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       ~FrameCache() { scene_instances_frame_cache(false); }
     } frame_cache;
     view_draws_.fill(0);
+    for (size_t i = 0; i < kind_draws_.size(); ++i)
+      kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
     auto video = host_game_options().video;
     const auto& debug_render = debug_overlay_.render_options();
     // Advanced video options (#377): 3 km by default.
@@ -1191,6 +1193,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       sample.gpu_ms = ms(stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq);
       sample.wait_render_ms = ms(stats->waitRender, stats->cpuTimerFreq);
       sample.draws = stats->numDraw;
+      for (size_t k = 0; k < kDrawKinds; ++k)
+        for (size_t p = 0; p < kDrawPasses; ++p) {
+          const uint32_t n = kind_draws_[k * kDrawPasses + p].load(std::memory_order_relaxed);
+          sample.kind_draws[k] += n;
+          sample.pass_draws[p] += n;
+        }
       for (const auto& instance : instances_) sample.instances += instance.sky ? 0u : 1u;
       for (const auto& batch : prop_batches_)
         sample.batch_instances += static_cast<uint32_t>(batch.instances.size());
@@ -1654,6 +1662,7 @@ void LibBgfxBackend::publish_debug_stats() {
     auto& stats = render_debug_stats();
     stats.instances = uint32_t(instances_.size());
     stats.view_draws = view_draws_;
+    stats.kind_draws = kind_draws_last_;
     stats.batches = 0;
     stats.batch_instances = 0;
     for (const auto& batch : prop_batches_) {
@@ -2445,6 +2454,7 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
     perf::Scope perf_scope(perf::Zone::World);
     // The view of this draw: fog_view() and the per-view caches read it.
     BindingScope binding(*this, view_id);
+    set_draw_kind(DrawKind::Other);
     if (bgfx::getAvailTransientVertexBuffer(6, layout_) < 6) return;
     bgfx::TransientVertexBuffer vertices;
     bgfx::allocTransientVertexBuffer(&vertices, 6, layout_);

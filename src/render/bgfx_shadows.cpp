@@ -543,6 +543,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
             // than the body. The body is caster and receiver of this tight
             // tile, so those texels shadowed it in scattered blocks at night.
             enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
+            set_draw_kind(DrawKind::Car);
             submit_counted(kCarShadowView, static_shadow_program_);
           }
         }
@@ -612,12 +613,15 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       if (found == instance_meshes_.end() || !bgfx::isValid(found->second.vbh) ||
           !bgfx::isValid(found->second.ibh))
         continue;
+      set_draw_kind(&instance);
       submit_groups(view_id, found->second, instance.transform, nullptr);
     }
     draw_prop_batches(view_id, slot.static_batches, true, conservative);
-    for (const auto *instance : dynamic)
+    for (const auto *instance : dynamic) {
+      set_draw_kind(instance);
       submit_groups(view_id, instance_meshes_.at(instance->geometry.get()), instance->transform,
                     instance->gpu_skin ? instance : nullptr);
+    }
     slot.stamps = std::move(stamps);
     slot.valid = true;
     ++lamp_shadow_redraws_;
@@ -831,6 +835,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
           enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
           enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                           (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
+          set_draw_kind(instance);
           submit_counted(view_id, skinned ? ao_skin_depth_program_ : static_shadow_program_);
         }
       }
@@ -1344,6 +1349,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           enc()->setVertexBuffer(0, part.vbh);
           enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
           enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
+          set_draw_kind(instance);
           submit_counted(view, static_shadow_program_);
         }
       }
@@ -1591,6 +1597,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
             conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0;
         enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                        coverage);
+        set_draw_kind(&instance);
         submit_counted(view_id, static_shadow_program_);
       }
     }
@@ -1629,6 +1636,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
           enc()->setState(BGFX_STATE_WRITE_Z|BGFX_STATE_DEPTH_TEST_LESS|
                          (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
+          set_draw_kind(DrawKind::Ped);
           submit_counted(view_id,ao_skin_depth_program_);
         }
       }
@@ -1710,6 +1718,7 @@ void LibBgfxBackend::update_car_depth(const float* position, const VideoOptions&
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
+      set_draw_kind(DrawKind::Car);
       submit_counted(id, static_shadow_program_);
     }
   }

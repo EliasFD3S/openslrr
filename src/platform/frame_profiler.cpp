@@ -35,6 +35,8 @@ struct State {
   std::vector<double> frame_ms;
   double render_thread = 0., gpu = 0., wait_render = 0.;
   double draws = 0., instances = 0., batch_instances = 0.;
+  std::array<double, 5> kind_draws{};
+  std::array<double, 6> pass_draws{};
   std::array<double, static_cast<size_t>(GpuPass::Count)> gpu_passes{};
   uint32_t render_samples = 0;
   uint32_t second = 0;
@@ -80,6 +82,10 @@ void enable(const std::string &csv_path) {
                           "instances,batch_instances");
       for (const char *name : kGpuPassNames)
         std::fprintf(s.csv, ",gpu_%s_ms", name);
+      for (const char *name : {"batched", "prop", "ped", "car", "other"})
+        std::fprintf(s.csv, ",draws_%s", name);
+      for (const char *name : {"world", "cascades", "ao", "reflections", "lamp_tiles", "other_pass"})
+        std::fprintf(s.csv, ",draws_%s", name);
       std::fprintf(s.csv, "\n");
       std::fflush(s.csv);
     } else {
@@ -100,6 +106,8 @@ void restart(int frames_per_window) {
   s.frame_ms.clear();
   s.render_thread = s.gpu = s.wait_render = 0.;
   s.draws = s.instances = s.batch_instances = 0.;
+  s.kind_draws.fill(0.);
+  s.pass_draws.fill(0.);
   s.gpu_passes.fill(0.);
   s.render_samples = 0;
   s.second = 0;
@@ -120,6 +128,8 @@ void set_render_sample(const RenderSample &sample) {
   s.draws += sample.draws;
   s.instances += sample.instances;
   s.batch_instances += sample.batch_instances;
+  for (size_t i = 0; i < s.kind_draws.size(); ++i) s.kind_draws[i] += sample.kind_draws[i];
+  for (size_t i = 0; i < s.pass_draws.size(); ++i) s.pass_draws[i] += sample.pass_draws[i];
   for (size_t i = 0; i < s.gpu_passes.size(); ++i)
     s.gpu_passes[i] += sample.gpu_pass_ms[i];
   ++s.render_samples;
@@ -186,6 +196,10 @@ void end_frame() {
                  s.instances / samples, s.batch_instances / samples);
     for (const double pass : s.gpu_passes)
       std::fprintf(s.csv, ",%.3f", pass / samples);
+    for (const double kind : s.kind_draws)
+      std::fprintf(s.csv, ",%.0f", kind / samples);
+    for (const double pass : s.pass_draws)
+      std::fprintf(s.csv, ",%.0f", pass / samples);
     std::fprintf(s.csv, "\n");
     std::fflush(s.csv);
   }
@@ -193,6 +207,8 @@ void end_frame() {
   s.window_zones.fill(0.);
   s.render_thread = s.gpu = s.wait_render = 0.;
   s.draws = s.instances = s.batch_instances = 0.;
+  s.kind_draws.fill(0.);
+  s.pass_draws.fill(0.);
   s.gpu_passes.fill(0.);
   s.render_samples = 0;
   s.window_start = now;
