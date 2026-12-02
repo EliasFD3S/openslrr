@@ -78,6 +78,14 @@
 #include "glsl/vs_vehicle.sc.bin.h"
 #include "glsl/fs_vehicle.sc.bin.h"
 #include "dxbc/vs_shadow.sc.bin.h"
+#include "dxbc/vs_depth.sc.bin.h"
+#include "glsl/vs_depth.sc.bin.h"
+#include "dxil/vs_depth.sc.bin.h"
+#include "spirv/vs_depth.sc.bin.h"
+#include "dxbc/fs_depth.sc.bin.h"
+#include "glsl/fs_depth.sc.bin.h"
+#include "dxil/fs_depth.sc.bin.h"
+#include "spirv/fs_depth.sc.bin.h"
 #include "glsl/vs_shadow.sc.bin.h"
 #include "dxbc/fs_static_shadow.sc.bin.h"
 #include "dxbc/vs_ao.sc.bin.h"
@@ -146,6 +154,7 @@ static const bgfx::EmbeddedShader k_vs[] = {
     BGFX_EMBEDDED_SHADER(vs_mesh),
     BGFX_EMBEDDED_SHADER(vs_mesh_inst),
     BGFX_EMBEDDED_SHADER(vs_shadow),
+    BGFX_EMBEDDED_SHADER(vs_depth),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_skin[] = {
     BGFX_EMBEDDED_SHADER(vs_skin),
@@ -153,6 +162,7 @@ static const bgfx::EmbeddedShader k_skin[] = {
 static const bgfx::EmbeddedShader k_fs[] = {
     BGFX_EMBEDDED_SHADER(fs_mesh),
     BGFX_EMBEDDED_SHADER(fs_static_shadow),
+    BGFX_EMBEDDED_SHADER(fs_depth),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_particle[] = {
     BGFX_EMBEDDED_SHADER(vs_particle), BGFX_EMBEDDED_SHADER(fs_particle),
@@ -358,6 +368,9 @@ bool bgfx_request_renderer(const std::string& name) {
     inst_shadow_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh_inst"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_static_shadow"));
+    depth_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vs, rt, "vs_depth"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_depth"));
     s_static_shadow_ = bgfx::createUniform("s_staticShadow", bgfx::UniformType::Sampler);
     u_static_shadow_mtx_ = bgfx::createUniform("u_staticShadowMtx", bgfx::UniformType::Mat4);
     u_static_shadow_params_ = bgfx::createUniform("u_staticShadowParams", bgfx::UniformType::Vec4);
@@ -455,7 +468,7 @@ bool bgfx_request_renderer(const std::string& name) {
         {"mesh", program_}, {"osd_text", text_program_}, {"skin", skin_program_},
         {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
-        {"inst_shadow", inst_shadow_program_}, {"vehicle", vehicle_program_},
+        {"inst_shadow", inst_shadow_program_}, {"depth", depth_program_}, {"vehicle", vehicle_program_},
         {"particle", particle_program_}};
     for (const auto& [name, handle] : programs)
       if (!bgfx::isValid(handle))
@@ -463,6 +476,9 @@ bool bgfx_request_renderer(const std::string& name) {
     text_layout_.begin()
         .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
         .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+        .end();
+    depth_layout_.begin()
+        .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
         .end();
     layout_.begin()
         .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
@@ -598,6 +614,11 @@ bool bgfx_request_renderer(const std::string& name) {
     if (bgfx::isValid(inst_shadow_program_)) {
       bgfx::destroy(inst_shadow_program_);
       inst_shadow_program_ = BGFX_INVALID_HANDLE;
+    }
+    destroy_depth_cells();
+    if (bgfx::isValid(depth_program_)) {
+      bgfx::destroy(depth_program_);
+      depth_program_ = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(skin_program_)) {
       bgfx::destroy(skin_program_);
@@ -812,6 +833,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       ~FrameCache() { scene_instances_frame_cache(false); }
     } frame_cache;
     view_draws_.fill(0);
+    for (size_t i = 0; i < kind_draws_.size(); ++i)
+      kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
     auto video = host_game_options().video;
     const auto& debug_render = debug_overlay_.render_options();
     // Advanced video options (#377): 3 km by default.
@@ -871,6 +894,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     if (world_cam) {
       const float render_eye[3] = {world_eye[0], world_eye[1], -world_eye[2]};
       refresh_distance_fog(render_eye);
+      // Before any depth job of this frame reads them (#613).
+      if (outdoor_lighting_) ensure_depth_cells();
     } else {
       fog_enabled_ = false;
     }
@@ -1191,6 +1216,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       sample.gpu_ms = ms(stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq);
       sample.wait_render_ms = ms(stats->waitRender, stats->cpuTimerFreq);
       sample.draws = stats->numDraw;
+      for (size_t k = 0; k < kDrawKinds; ++k)
+        for (size_t p = 0; p < kDrawPasses; ++p) {
+          const uint32_t n = kind_draws_[k * kDrawPasses + p].load(std::memory_order_relaxed);
+          sample.kind_draws[k] += n;
+          sample.pass_draws[p] += n;
+        }
       for (const auto& instance : instances_) sample.instances += instance.sky ? 0u : 1u;
       for (const auto& batch : prop_batches_)
         sample.batch_instances += static_cast<uint32_t>(batch.instances.size());
@@ -1324,9 +1355,12 @@ void LibBgfxBackend::cache_scene_mesh(
         bgfx::destroy(part.skin_vbh);
       if (bgfx::isValid(part.ibh))
         bgfx::destroy(part.ibh);
+      if (bgfx::isValid(part.depth_ibh))
+        bgfx::destroy(part.depth_ibh);
       part.vbh = BGFX_INVALID_HANDLE;
       part.skin_vbh = BGFX_INVALID_HANDLE;
       part.ibh = BGFX_INVALID_HANDLE;
+      part.depth_ibh = BGFX_INVALID_HANDLE;
       part.revision = source->revision;
       upload_part(part);
       if (textures_changed)
@@ -1654,6 +1688,7 @@ void LibBgfxBackend::publish_debug_stats() {
     auto& stats = render_debug_stats();
     stats.instances = uint32_t(instances_.size());
     stats.view_draws = view_draws_;
+    stats.kind_draws = kind_draws_last_;
     stats.batches = 0;
     stats.batch_instances = 0;
     for (const auto& batch : prop_batches_) {
@@ -2445,6 +2480,7 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
     perf::Scope perf_scope(perf::Zone::World);
     // The view of this draw: fog_view() and the per-view caches read it.
     BindingScope binding(*this, view_id);
+    set_draw_kind(DrawKind::Other);
     if (bgfx::getAvailTransientVertexBuffer(6, layout_) < 6) return;
     bgfx::TransientVertexBuffer vertices;
     bgfx::allocTransientVertexBuffer(&vertices, 6, layout_);
@@ -2811,6 +2847,8 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::destroy_part(ScenePart& p)
 {
     if (bgfx::isValid(p.ibh)) bgfx::destroy(p.ibh);
+    if (bgfx::isValid(p.depth_ibh)) bgfx::destroy(p.depth_ibh);
+    p.depth_ibh = BGFX_INVALID_HANDLE;
     if (bgfx::isValid(p.vbh)) bgfx::destroy(p.vbh);
     if (bgfx::isValid(p.skin_vbh)) bgfx::destroy(p.skin_vbh);
     for (size_t i = 0; i < p.tex.size(); ++i) {
@@ -2909,6 +2947,14 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     const bgfx::Memory* imem = bgfx::copy(
         indices.data(), static_cast<uint32_t>(indices.size() * sizeof(uint32_t)));
     part.ibh = bgfx::createIndexBuffer(imem, BGFX_BUFFER_INDEX32);
+    std::vector<uint32_t> depth_indices;
+    auto depth_groups = depth_draw_groups(part.geo, indices, depth_indices);
+    if (!depth_groups.empty() && !depth_indices.empty()) {
+      const bgfx::Memory* dmem = bgfx::copy(
+          depth_indices.data(), static_cast<uint32_t>(depth_indices.size() * sizeof(uint32_t)));
+      part.depth_ibh = bgfx::createIndexBuffer(dmem, BGFX_BUFFER_INDEX32);
+      if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(depth_groups);
+    }
   }
   void LibBgfxBackend::upload_skin(ScenePart& part)
 {

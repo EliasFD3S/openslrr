@@ -772,3 +772,149 @@ the retired key=value file).
 | Fog | 5.16 / 3.00 | 4.70 / 2.08 | 0.46 ms (world 0.92) |
 
 Low brings the fog world pass back to about its pre-#612 cost.
+
+## Draws by kind and pass, prop batches merged per mesh (#613)
+
+Direct3D 12 and Vulkan do not lower the submission cost (#479), so the draw
+count has to come down. Every submit now records a kind and a pass:
+`count_draw` (via `submit_counted` and the direct submits) adds to an atomic
+counter per kind x pass; the kind is a thread-local set by the drawing loops
+(`set_draw_kind`: batched props, props, pedestrians from `gpu_skin`, cars
+from `vehicle_material`/`occupant`, other), the pass comes from the view id.
+Views outside the scene passes (OSD, previews) count as Other. The perf log
+gains `draws_<kind>` and `draws_<pass>` columns; the debug menu shows the
+matrix under "Draws by kind and pass".
+
+Recorded Valo City drive, day, all cores, scattered weather (per frame):
+
+| Kind | Draws | | Pass | Draws |
+| --- | --- | --- | --- | --- |
+| Batched props | 1,513 | | World | 1,016 |
+| Other (city meshes, sky, OSD) | 732 | | Sun cascades | 743 |
+| Cars | 192 | | AO prepass | 359 |
+| Pedestrians | 139 | | Reflections | 219 |
+| Single props | 9 | | Other views | 248 |
+
+- The two city meshes are already merged per material at upload
+  (`merge_scene_materials`: city 624 sections to 99, city2 748 to 69;
+  13-25 depth sections). Pedestrians are about 5 % of the draws.
+- The prop batches are the bulk: 852 batches for only 230 distinct meshes and
+  2,426 placements, because the collection splits a mesh's placements across
+  world list zones (#264, #266), and each batch costs one draw per section
+  (3,026 sections in all) in every pass.
+- `draw_prop_batches` now merges the batches of one mesh under the same light
+  into one before drawing (thread-local scratch, workers draw lists at once).
+
+Same session, merge off then on (all cores / 4 E-cores):
+
+| | Frame ms | Render thread ms | Draws | Batched draws |
+| --- | --- | --- | --- | --- |
+| Before, all | 5.45 | 2.40 | 2,589 | 1,500 |
+| After, all | 5.31 | 2.23 | 2,368 | 1,279 |
+| Before, e4 | 8.45 | 3.64 | 2,605 | 1,515 |
+| After, e4 | 8.36 | 3.46 | 2,378 | 1,289 |
+
+About 220 draws fewer: the zones of one mesh are less often visible together
+than the batch count suggested. The depth-only passes (sun cascades and AO,
+1,100 draws) are the next target: they need no textures for opaque sections,
+so the static props could be merged into a few depth meshes.
+
+Depth index buffers (#613, second step): `upload_part` builds a second index
+buffer (`ScenePart::depth_ibh`, `depth_draw_groups` in scene_mesh_data.hpp)
+when it saves draws: every opaque section of a mesh in one run, the alpha
+cutouts one run per texture, channel, reference and flags. `shadow_groups`
+index it (`shadow_ibh()`); the nine depth loops (sun cascades, prop batches in
+depth, AO prepass, lamp and car tiles, interior sun) use it. Same session,
+off then on: draws 2,368 to 2,310, cascade draws 637 to 594, frame 5.16 to
+5.11 ms (all cores) and 8.21 to 8.17 ms (4 E-cores); scene_shadow_gpu 29/29.
+The adjacent-run merge of `shadow_draw_groups` already left most meshes at
+one or two depth sections: the depth passes now cost about one draw per
+visible distinct mesh. Going lower means merging different meshes (static
+depth meshes per world cell).
+
+Static depth cells (#613, third step). The depth passes still cost about one
+draw per visible distinct mesh, so the map props' opaque sections are merged
+across meshes for depth:
+
+- `ensure_depth_cells` (bgfx_shadows.cpp, on the API thread each frame
+  before the depth jobs, rebuilt when `scene_instances_world()` changes)
+  collects every map batch (`scene_instances_collect_batches(nullptr)`),
+  keeps each mesh's opaque, non-blended sections, compacts their vertices and
+  writes every placement in world space, positions only (`depth_layout_`, 12
+  bytes), into 128 m cells keyed by the placement's x/z. Valo City: 356
+  cells, 504 meshes, 53.8 MB.
+- `vs_depth.sc`/`fs_depth.sc` (`depth_program_`): position only, the model
+  transform kept apart from the view-projection like vs_shadow.
+- The sun cascades and the AO prepass draw the cells that intersect their
+  world-space frustum (`draw_depth_cells`, offset by the shadow origin in the
+  cascades), then `draw_prop_batches(..., skip_cell_opaque)` draws only the
+  alpha-cutout sections of the meshes the cells hold (`depth_cell_meshes_`).
+  Lamp and car tiles are unchanged.
+- Debug menu Passes: "Static depth cells (cascades, AO prepass)" turns them
+  off (`render_debug().depth_cells`).
+
+Recorded Valo City drive, day, scattered, same session, cells off then on:
+
+| | Frame ms | p95 ms | Render thread ms | GPU ms | Draws | Cascade draws |
+| --- | --- | --- | --- | --- | --- | --- |
+| Off, all cores | 5.53 | 6.27 | 2.35 | 4.69 | 2,310 | 594 |
+| On, all cores | 5.30 | 6.01 | 1.95 | 4.70 | 1,857 | 263 |
+| Off, 4 E-cores | 8.53 | 9.47 | 3.50 | 5.46 | 2,320 | 598 |
+| On, 4 E-cores | 7.80 | 8.61 | 2.84 | 5.07 | 1,865 | 268 |
+
+The 4 E-core frame is 9 % faster; the GPU time does not change. The t00
+captures of both runs match except for under 0.5 % of the pixels (foliage
+cutouts and the car's rear, at most 73/255), which differ between any two
+runs. scene_shadow_gpu 29/29, render_programs_gpu pass.
+
+#613 so far (draws per day frame): 2,589 to 1,857, -28 %.
+
+## Generated map trees and their sun shadows (#613 follow-up)
+
+The stock trees (fa03a, fa06a_03/_04, fa12a_03/_04 and their LODs lod_fa3,
+lod_fa6, lod_fa12) are replaced by generated oaks and ashes:
+
+- `tools/tree_gen/gen.mjs` (Node, EZ-Tree 1.1.0 and three 0.187.0, MIT,
+  `npm install` in that folder; `node_modules` is git-ignored) builds each
+  mesh from an EZ-Tree preset, scales it to the stock height and writes JSON.
+  Near meshes: 1,740 to 4,320 triangles, about 70 % leaf cards; far LODs:
+  300 to 380 triangles, crossed leaf cards. Leaf normals point out of the
+  crown's box ("rounded normals").
+- `scripts/build_trees.py <json folder> <patch root>` writes the SCX v4
+  meshes (centimetres, Z mirrored like the stock ones; leaves cutout and
+  two-sided with alpha reference 128) and the DDS textures Lomb3, Lomb4,
+  tree04tru and fa_lod (DXT5, alpha mips that keep the cutout coverage).
+
+Denser crowns cost the sun cascades: the cascade GPU time rose from 0.72 to
+0.97 ms on the recorded drive, nearly all of it in the two coarse cascades
+(turning the props off per cascade: 0.04, 0.09, 0.16 and 0.33 ms). Two
+general changes bring it back down; they apply to every map prop:
+
+- **Far LOD in the coarse cascades.** `scene_instances_shadow_proxy` maps the
+  near mesh of a LOD chain (one render at its nearest level, one at its
+  farthest, the same far mesh for every placement) to its far mesh and the
+  relative render pose. `sun_prop_batches` builds a second batch list with
+  those swaps (`sun_far_batch_cache_`); cascades 2 and 3 (0.4 m and 1 m
+  texels) draw it. Debug menu Passes: "Far LOD meshes in the coarse
+  cascades" (`render_debug().cascade_far_lod`).
+- **Casters a finer cascade covers.** Receivers pick their cascade by eye
+  distance and blend into the next one from 85 % of the radius. A caster
+  whose shadow (its box swept along the sun until it has dropped its own
+  height plus 2 m) stays within 85 % of the finer radius is skipped
+  (`shadow_inside_finer_cascade`). A low sun stretches the sweep and keeps
+  the caster. Debug menu Passes: "Skip casters a finer cascade covers"
+  (`render_debug().cascade_caster_skip`).
+
+Recorded Valo City drive, day, scattered, all cores, both changes off then
+on, two interleaved pairs:
+
+| | Cascade GPU ms | GPU ms | Frame ms |
+| --- | --- | --- | --- |
+| Off | 0.99 / 0.99 | 5.41 / 5.61 | 5.69 / 5.74 |
+| On | 0.58 / 0.58 | 5.56 / 5.27 | 5.72 / 5.43 |
+
+The cascade time drops by 0.41 ms in both pairs. The total GPU and frame
+times vary by about 0.3 ms from run to run (the world pass alone moved by
+0.34 ms between runs), more than the gain, so they do not show it on their
+own. The far-LOD swap brings almost all of the gain; the caster skip alone
+saved 0.07 ms. Not yet validated by a tester in game.

@@ -380,6 +380,30 @@ void draw_render_timings() {
   ImGui::Text("Draws %.0f | primitives %.0f | instances %u | batches %u (%u placements)",
               t.draws.average(), t.triangles.average(), s.instances, s.batches,
               s.batch_instances);
+  // Draws by kind x pass (#613), last frame.
+  if (ImGui::TreeNode("Draws by kind and pass")) {
+    static const char* const kinds[] = {"Batched props", "Props", "Pedestrians", "Cars", "Other"};
+    static const char* const passes[] = {"World", "Cascades", "AO", "Refl.", "Lamp tiles", "Other"};
+    if (ImGui::BeginTable("draw-kinds", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+      ImGui::TableSetupColumn("Kind");
+      for (const char* pass : passes) ImGui::TableSetupColumn(pass);
+      ImGui::TableSetupColumn("Total");
+      ImGui::TableHeadersRow();
+      for (size_t k = 0; k < std::size(kinds); ++k) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(kinds[k]);
+        uint32_t total = 0;
+        for (size_t p = 0; p < std::size(passes); ++p) {
+          const uint32_t n = s.kind_draws[k * std::size(passes) + p];
+          total += n;
+          ImGui::TableNextColumn(); ImGui::Text("%u", n);
+        }
+        ImGui::TableNextColumn(); ImGui::Text("%u", total);
+      }
+      ImGui::EndTable();
+    }
+    ImGui::TreePop();
+  }
   ImGui::Text("Textures %u (%.1f MB) | render targets %u (%.1f MB)", t.textures,
               t.texture_memory >= 0 ? t.texture_memory / 1048576. : 0., t.frame_buffers,
               t.target_memory >= 0 ? t.target_memory / 1048576. : 0.);
@@ -466,6 +490,9 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Shadow caching (off: redraw every frame)", &o.shadow_caching);
   ImGui::Checkbox("Far cascades on alternate frames while moving", &o.cascade_alternation);
   ImGui::Checkbox("Reuse the sun's map props across frames", &o.sun_batch_cache);
+  ImGui::Checkbox("Static depth cells (cascades, AO prepass)", &o.depth_cells);
+  ImGui::Checkbox("Skip casters a finer cascade covers", &o.cascade_caster_skip);
+  ImGui::Checkbox("Far LOD meshes in the coarse cascades", &o.cascade_far_lod);
   ImGui::Checkbox("Worker encoders (AO prepass, car tiles, sun cascades, reflections)", &o.worker_encoders);
   ImGui::Checkbox("Headlight shadows", &o.headlight_shadows);
   ImGui::Checkbox("Map shadows", &options.map_shadows);

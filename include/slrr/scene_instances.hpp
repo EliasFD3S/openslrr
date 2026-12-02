@@ -61,6 +61,17 @@ struct SceneBatch {
   std::vector<SceneBatchInstance> instances;
 };
 
+// The far LOD of a map prop's near mesh (#613). The coarse sun cascades draw
+// it in place of the near mesh: instance transform × `relative` (render
+// space) places it where the far LOD would stand.
+struct SceneShadowProxy {
+  std::shared_ptr<const ScxGeometry> geometry;
+  std::array<float, 16> relative{};
+};
+// False when `near` is not the near level of a LOD chain with one render per
+// end (or its map placements disagree on the far mesh).
+bool scene_instances_shadow_proxy(const ScxGeometry* near, SceneShadowProxy& out);
+
 struct SceneShadowDecal {
   bool present = false;
   float center[3] = {};

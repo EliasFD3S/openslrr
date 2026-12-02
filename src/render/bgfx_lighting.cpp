@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -33,6 +34,15 @@ namespace slrr {
 thread_local LibBgfxBackend::BindState* LibBgfxBackend::t_bind_ = nullptr;
 thread_local bgfx::Encoder* LibBgfxBackend::t_encoder_ = nullptr;
 bgfx::Encoder* LibBgfxBackend::host_encoder_ = nullptr;
+
+const char* LibBgfxBackend::draw_kind_name(size_t kind) {
+  static const char* const names[] = {"Batched props", "Props", "Pedestrians", "Cars", "Other"};
+  return kind < std::size(names) ? names[kind] : "?";
+}
+const char* LibBgfxBackend::draw_pass_name(size_t pass) {
+  static const char* const names[] = {"World", "Sun cascades", "AO", "Reflections", "Lamp tiles", "Other"};
+  return pass < std::size(names) ? names[pass] : "?";
+}
 
 LibBgfxBackend::BindingScope::BindingScope(LibBgfxBackend& b, uint16_t view) : backend(b) {
   auto& st = b.bind();
@@ -205,7 +215,7 @@ float LibBgfxBackend::probe_sun_visibility(const float* inverse, float aspect, f
     enc()->setState((pass == 0 ? BGFX_STATE_DEPTH_TEST_GREATER : BGFX_STATE_DEPTH_TEST_ALWAYS) |
                     BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE) |
                     BGFX_STATE_MSAA);
-    if (view_id < view_draws_.size()) ++view_draws_[view_id];
+    count_draw(view_id);
     enc()->submit(view_id, program_, pass == 0 ? sun_query_ : sun_ref_query_);
   }
   return sun_visibility_;
@@ -1237,6 +1247,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
   }
   void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass)
 {
+    set_draw_kind(&instance);
     // The view of this draw: per-view light arrays (#246), uniform values
     // and kept texture stages (#262).
     BindingScope binding(*this, view_id);
@@ -1591,6 +1602,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       !bgfx::isValid(part.ibh))
     return;
   BindingScope binding(*this, view_id);
+  set_draw_kind(DrawKind::Batched);
   float identity[16];
   bx::mtxIdentity(identity);
   const auto texture = [&](uint16_t slot) {
@@ -1746,13 +1758,46 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       draw(g.index_start, g.index_count, g.texture_index, g.material_flags, &g);
 }
 
+namespace {
+bool same_batch_light(const SceneSun& a, const SceneSun& b) {
+  return a.set == b.set && a.has_direction == b.has_direction &&
+         std::equal(std::begin(a.diffuse), std::end(a.diffuse), std::begin(b.diffuse)) &&
+         std::equal(std::begin(a.ambient), std::end(a.ambient), std::begin(b.ambient)) &&
+         std::equal(std::begin(a.specular), std::end(a.specular), std::begin(b.specular)) &&
+         std::equal(std::begin(a.direction), std::end(a.direction), std::begin(b.direction));
+}
+}  // namespace
+
 void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
-                                       const std::vector<SceneBatch>& batches,
+                                       const std::vector<SceneBatch>& zone_batches,
                                        bool shadow, bool conservative, bool reversed_depth,
-                                       int shadow_local) {
+                                       int shadow_local, bool skip_cell_opaque) {
   const bool local = shadow_local < 0 ? static_shadow_local_ : shadow_local != 0;
   const auto program = shadow ? inst_shadow_program_ : inst_program_;
-  if (!bgfx::isValid(program) || batches.empty()) return;
+  if (!bgfx::isValid(program) || zone_batches.empty()) return;
+  // The collection splits a mesh's placements across world list zones
+  // (#264, #266): 852 batches for 230 meshes on the Valo City drive, and every
+  // batch costs one draw per section in every pass. Draw each mesh's visible
+  // placements as one batch (#613). Same light only: batches of one mesh
+  // under different lights stay apart. Per thread: workers draw lists at once.
+  thread_local std::vector<SceneBatch> merged;
+  thread_local std::unordered_map<const ScxGeometry*, size_t> slot_of;
+  merged.clear();
+  slot_of.clear();
+  for (const auto& batch : zone_batches) {
+    if (batch.instances.empty() || !batch.geometry) continue;
+    const auto found = slot_of.find(batch.geometry.get());
+    if (found != slot_of.end() && same_batch_light(merged[found->second].lighting, batch.lighting)) {
+      auto& into = merged[found->second].instances;
+      into.insert(into.end(), batch.instances.begin(), batch.instances.end());
+      continue;
+    }
+    slot_of[batch.geometry.get()] = merged.size();
+    merged.push_back(batch);
+  }
+  const std::vector<SceneBatch>& batches = merged;
+  if (batches.empty()) return;
+  set_draw_kind(DrawKind::Batched);
   BindingScope binding(*this, view_id);
   float identity[16];
   bx::mtxIdentity(identity);
@@ -1769,6 +1814,14 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     const auto& part = found->second;
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh)) return nullptr;
     if (shadow && part.shadow_groups.empty()) return nullptr;
+    // The depth cells drew this mesh's opaque sections: nothing left unless
+    // it has alpha cutouts.
+    if (skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get())) {
+      bool cutout = false;
+      for (const auto& group : part.shadow_groups)
+        cutout = cutout || scx_surface(part.geo.info.version, group).cutout;
+      if (!cutout) return nullptr;
+    }
     return &part;
   };
   // One transient allocation for the whole list (#270): bgfx takes its
@@ -1814,8 +1867,10 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
         dst[i].color[2] = (src.color & 255) / 255.f;
         dst[i].color[3] = 1.f;
       }
+      const bool cell_opaque = skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get());
       for (uint32_t group_index = 0; group_index < group_count; ++group_index) {
         const ScxGroup* group = groups.empty() ? nullptr : &groups[group_index];
+        if (cell_opaque && (!group || !scx_surface(part.geo.info.version, *group).cutout)) continue;
         const uint32_t first = group ? group->index_start : 0;
         const uint32_t index_count = group ? group->index_count
                                            : static_cast<uint32_t>(part.geo.index_count);
@@ -1838,7 +1893,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
           set_texture(0, s_tex_, tex);
           enc()->setTransform(identity);
           enc()->setVertexBuffer(0, part.vbh);
-          enc()->setIndexBuffer(part.ibh, first, index_count);
+          enc()->setIndexBuffer(part.shadow_ibh(), first, index_count);
           // Like a single caster in update_static_shadow: both faces cast.
           uint64_t state = BGFX_STATE_WRITE_Z | (reversed_depth ? BGFX_STATE_DEPTH_TEST_GREATER : BGFX_STATE_DEPTH_TEST_LESS);
           if (conservative) state |= BGFX_STATE_CONSERVATIVE_RASTER;
