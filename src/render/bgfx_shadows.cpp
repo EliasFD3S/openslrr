@@ -141,7 +141,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
                              ? part.tex[slot]
                              : white_tex_);
         enc()->setVertexBuffer(0, part.vbh);
-        enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+        enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
         enc()->setTransform(stamp.transform.data());
         enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
         submit_counted(view, static_shadow_program_);
@@ -396,7 +396,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       } else {
         enc()->setVertexBuffer(0, part.vbh);
       }
-      enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+      enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                      (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
       submit_counted(view, skinned ? ao_skin_depth_program_ : static_shadow_program_);
@@ -536,7 +536,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
             enc()->setTexture(0, s_tex_, white_tex_);
             enc()->setTransform(model);
             enc()->setVertexBuffer(0, part.vbh);
-            enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+            enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
             enc()->setScissor(uint16_t(column * half), uint16_t(2 * tile + row * half), half, half);
             // No conservative raster here (#595): it writes every touched
             // texel with depth extrapolated off the triangle, nearer the lamp
@@ -832,7 +832,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
           } else {
             enc()->setVertexBuffer(0, part.vbh);
           }
-          enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+          enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
           enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                           (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
           set_draw_kind(instance);
@@ -1347,7 +1347,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           enc()->setTexture(0, s_tex_, texture);
           enc()->setTransform(matrix.data());
           enc()->setVertexBuffer(0, part.vbh);
-          enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+          enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
           enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
           set_draw_kind(instance);
           submit_counted(view, static_shadow_program_);
@@ -1590,7 +1590,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
         for(int axis=0;axis<3;++axis) relative[12+axis]-=origin[axis];
         enc()->setTransform(relative.data());
         enc()->setVertexBuffer(0, part.vbh);
-        enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+        enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
         // Preserve narrow casters that overlap a texel without covering its
         // centre.
         const uint64_t coverage =
@@ -1633,7 +1633,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           enc()->setTransform(relative.data());
           enc()->setUniform(u_skin_bones_,instance->skin.data(),48);
           enc()->setVertexBuffer(0,part.skin_vbh);
-          enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
+          enc()->setIndexBuffer(part.shadow_ibh(),group.index_start,group.index_count);
           enc()->setState(BGFX_STATE_WRITE_Z|BGFX_STATE_DEPTH_TEST_LESS|
                          (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
           set_draw_kind(DrawKind::Ped);

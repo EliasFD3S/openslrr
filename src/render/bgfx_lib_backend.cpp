@@ -1332,9 +1332,12 @@ void LibBgfxBackend::cache_scene_mesh(
         bgfx::destroy(part.skin_vbh);
       if (bgfx::isValid(part.ibh))
         bgfx::destroy(part.ibh);
+      if (bgfx::isValid(part.depth_ibh))
+        bgfx::destroy(part.depth_ibh);
       part.vbh = BGFX_INVALID_HANDLE;
       part.skin_vbh = BGFX_INVALID_HANDLE;
       part.ibh = BGFX_INVALID_HANDLE;
+      part.depth_ibh = BGFX_INVALID_HANDLE;
       part.revision = source->revision;
       upload_part(part);
       if (textures_changed)
@@ -2821,6 +2824,8 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::destroy_part(ScenePart& p)
 {
     if (bgfx::isValid(p.ibh)) bgfx::destroy(p.ibh);
+    if (bgfx::isValid(p.depth_ibh)) bgfx::destroy(p.depth_ibh);
+    p.depth_ibh = BGFX_INVALID_HANDLE;
     if (bgfx::isValid(p.vbh)) bgfx::destroy(p.vbh);
     if (bgfx::isValid(p.skin_vbh)) bgfx::destroy(p.skin_vbh);
     for (size_t i = 0; i < p.tex.size(); ++i) {
@@ -2919,6 +2924,14 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     const bgfx::Memory* imem = bgfx::copy(
         indices.data(), static_cast<uint32_t>(indices.size() * sizeof(uint32_t)));
     part.ibh = bgfx::createIndexBuffer(imem, BGFX_BUFFER_INDEX32);
+    std::vector<uint32_t> depth_indices;
+    auto depth_groups = depth_draw_groups(part.geo, indices, depth_indices);
+    if (!depth_groups.empty() && !depth_indices.empty()) {
+      const bgfx::Memory* dmem = bgfx::copy(
+          depth_indices.data(), static_cast<uint32_t>(depth_indices.size() * sizeof(uint32_t)));
+      part.depth_ibh = bgfx::createIndexBuffer(dmem, BGFX_BUFFER_INDEX32);
+      if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(depth_groups);
+    }
   }
   void LibBgfxBackend::upload_skin(ScenePart& part)
 {

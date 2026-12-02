@@ -1883,7 +1883,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
           set_texture(0, s_tex_, tex);
           enc()->setTransform(identity);
           enc()->setVertexBuffer(0, part.vbh);
-          enc()->setIndexBuffer(part.ibh, first, index_count);
+          enc()->setIndexBuffer(part.shadow_ibh(), first, index_count);
           // Like a single caster in update_static_shadow: both faces cast.
           uint64_t state = BGFX_STATE_WRITE_Z | (reversed_depth ? BGFX_STATE_DEPTH_TEST_GREATER : BGFX_STATE_DEPTH_TEST_LESS);
           if (conservative) state |= BGFX_STATE_CONSERVATIVE_RASTER;

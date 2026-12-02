@@ -146,7 +146,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       if (skin)
         enc()->setUniform(u_skin_bones_, object->skin.data(), 48);
       enc()->setVertexBuffer(0, skin ? part.skin_vbh : part.vbh);
-      enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+      enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
       const auto slot = group.texture_index;
       enc()->setTexture(0, s_tex_,
                        slot < part.tex.size() && bgfx::isValid(part.tex[slot])

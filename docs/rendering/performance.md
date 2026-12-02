@@ -818,3 +818,16 @@ About 220 draws fewer: the zones of one mesh are less often visible together
 than the batch count suggested. The depth-only passes (sun cascades and AO,
 1,100 draws) are the next target: they need no textures for opaque sections,
 so the static props could be merged into a few depth meshes.
+
+Depth index buffers (#613, second step): `upload_part` builds a second index
+buffer (`ScenePart::depth_ibh`, `depth_draw_groups` in scene_mesh_data.hpp)
+when it saves draws: every opaque section of a mesh in one run, the alpha
+cutouts one run per texture, channel, reference and flags. `shadow_groups`
+index it (`shadow_ibh()`); the nine depth loops (sun cascades, prop batches in
+depth, AO prepass, lamp and car tiles, interior sun) use it. Same session,
+off then on: draws 2,368 to 2,310, cascade draws 637 to 594, frame 5.16 to
+5.11 ms (all cores) and 8.21 to 8.17 ms (4 E-cores); scene_shadow_gpu 29/29.
+The adjacent-run merge of `shadow_draw_groups` already left most meshes at
+one or two depth sections: the depth passes now cost about one draw per
+visible distinct mesh. Going lower means merging different meshes (static
+depth meshes per world cell).

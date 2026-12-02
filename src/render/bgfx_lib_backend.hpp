@@ -154,6 +154,10 @@ class LibBgfxBackend final : public IRenderBackend {
     bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle skin_vbh = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
+    // Depth-pass order (#613): shadow_groups index this buffer when it is
+    // valid (opaque sections in one run, cutouts by texture), else ibh.
+    bgfx::IndexBufferHandle depth_ibh = BGFX_INVALID_HANDLE;
+    bgfx::IndexBufferHandle shadow_ibh() const { return bgfx::isValid(depth_ibh) ? depth_ibh : ibh; }
     std::vector<bgfx::TextureHandle> tex;
     std::vector<std::string> shared_texture_paths;
     uint32_t revision = 0;
