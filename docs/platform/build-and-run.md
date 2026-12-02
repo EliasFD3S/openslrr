@@ -84,6 +84,8 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
+`--renderer auto|d3d11|d3d12|vulkan` (#479) runs on another bgfx backend; `auto` is Direct3D 11, the default and the fastest here (docs/rendering/backend.md). `SLRR_RENDERER` does the same for the GPU test executables, and `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs. `scripts/perf_baseline.ps1 -Renderers auto,d3d12,vulkan` adds them to the benchmark matrix.
+
 That straight run leaves the road after about 12 s. For measurements, replay a
 recorded drive instead: play normally with `--record-path drive.path`, then
 run the benchmark with `--replay-path drive.path` (no `--bench-drive`; the
