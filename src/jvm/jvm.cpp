@@ -400,14 +400,38 @@ void Jvm::apply_field_defaults(Object* obj) {
   --field_init_depth_;
 }
 
-bool Jvm::load_class_file(const std::string& path) {
+namespace {
+std::string class_file_key(const std::string& path) {
   std::error_code error;
   auto absolute = std::filesystem::absolute(path, error);
-  std::string path_key = (error ? std::filesystem::path(path) : absolute).lexically_normal().string();
+  std::string key = (error ? std::filesystem::path(path) : absolute).lexically_normal().string();
 #ifdef _WIN32
-  std::transform(path_key.begin(), path_key.end(), path_key.begin(),
+  std::transform(key.begin(), key.end(), key.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 #endif
+  return key;
+}
+std::string lower_ascii(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+}  // namespace
+
+const TufaClass* Jvm::find_class_in_file(const std::string& path) const {
+  const auto it = file_classes_.find(class_file_key(path));
+  if (it == file_classes_.end() || it->second.empty()) return nullptr;
+  const std::string stem = lower_ascii(std::filesystem::path(path).stem().string());
+  for (const auto& name : it->second) {
+    const auto dot = name.find_last_of('.');
+    if (lower_ascii(dot == std::string::npos ? name : name.substr(dot + 1)) == stem)
+      return find_class(name);
+  }
+  return find_class(it->second.front());
+}
+
+bool Jvm::load_class_file(const std::string& path) {
+  const std::string path_key = class_file_key(path);
   if (loaded_paths_.contains(path_key)) return true;
   if (!loading_paths_.insert(path_key).second) return true;
   struct LoadingGuard {
@@ -423,8 +447,11 @@ bool Jvm::load_class_file(const std::string& path) {
                  err.c_str());
     return false;
   }
+  auto& defined = file_classes_[path_key];
+  defined.clear();
   for (auto& cls : blobs) {
     const std::string name = cls.name();
+    defined.push_back(name);
     // A class definition and its trees must outlive every executing/suspended
     // frame. A different container may still introduce unseen sibling classes.
     if (by_name_.contains(name)) continue;

@@ -521,6 +521,12 @@ public:
   // is created when the runtime supplies none. Contact is floor-only.
   std::array<Vec3, 8> body_supports{};
   std::size_t body_support_count = 0;
+  // The body's upper hull (#583), chassis coordinates: the highest and the
+  // widest point of each side's four lengthwise sectors, as it is dented.
+  // A car on its side or roof meets the ground at these instead of its box
+  // corners, so it rolls on its roof and pillars, not on corners in the air.
+  std::array<Vec3, 16> hull_points{};
+  std::size_t hull_count = 0;
   // Hanging engine hardware (exhausts, mufflers, the sump), body frame
   // (#467): they scrape rather than carry the car. Each gives on its
   // hangers or mounts first, then the pipe or the pan hits, sliding at metal

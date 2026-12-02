@@ -76,6 +76,7 @@ const HostOption kOptions[] = {
     SLRR_GRAPHICS_INT(12, ao_radius, 25, 300),
     SLRR_GRAPHICS_INT(9, shadow_quality, 0, 2),
     SLRR_GRAPHICS_INT(10, shadow_smoothing, 0, 2),
+    SLRR_GRAPHICS_INT(38, shadow_resolution, 0, 1),
     // Advanced video page (#377).
     SLRR_GRAPHICS_BOOL(13, vsync),
     SLRR_GRAPHICS_INT(14, view_distance, 500, 3000),
@@ -86,6 +87,15 @@ const HostOption kOptions[] = {
     SLRR_GRAPHICS_BOOL(19, street_lamps),
     SLRR_GRAPHICS_INT(20, shadowed_lamps, 0, 6),
     SLRR_GRAPHICS_INT(33, tyre_smoke_density, 0, 400),
+    // Bloom (#599).
+    SLRR_GRAPHICS_BOOL(39, bloom),
+    SLRR_GRAPHICS_INT(40, bloom_intensity, 0, 200),
+    // Image (#609).
+    SLRR_GRAPHICS_INT(41, tonemap, 0, 3),
+    SLRR_GRAPHICS_BOOL(42, auto_exposure),
+    SLRR_GRAPHICS_INT(43, exposure, 25, 400),
+    // Sky quality (#612).
+    SLRR_GRAPHICS_INT(44, sky_quality, 0, 1),
     // Spatial audio (#390).
     SLRR_AUDIO_BOOL(22, "audio_positioning", positioning),
     SLRR_AUDIO_BOOL(23, "audio_doppler", doppler),

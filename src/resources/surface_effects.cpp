@@ -103,6 +103,14 @@ uint16_t surface_backfire_cloud(const RpkIndex &rpk) {
               : uint16_t(0xffff);
 }
 
+uint16_t surface_glass_cloud(const RpkIndex &rpk) {
+  // particles.rpk 0x3C, added by the patch (scripts/build_patch_rpks.py).
+  constexpr uint32_t kCloudGlass = 0x3C;
+  const RpkPack *pack = rpk.pack_by_name("particles.rpk");
+  return pack ? surface_particle_cloud(rpk, RpkIndex::make_full_id(pack->pack_id, kCloudGlass))
+              : uint16_t(0xffff);
+}
+
 uint16_t surface_water_cloud(const RpkIndex &rpk) {
   const RpkPack *pack = rpk.pack_by_name("particles.rpk");
   return pack ? surface_particle_cloud(rpk, RpkIndex::make_full_id(pack->pack_id, kCloudWater))

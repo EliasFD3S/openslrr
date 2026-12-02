@@ -148,4 +148,20 @@ ScxMeshInfo parse_scx_file(const std::string& path);
 ScxGeometry load_scx_geometry(const std::string& path);
 void scx_resolve_baked_lightmaps(ScxGeometry& geometry);
 
+// Rebuild vertex normals as smooth groups split at creases (#593). Copies of
+// one point (UV or material seams) are welded by their exact position; two
+// triangles round a point shade together when they share an edge through it
+// and their faces differ by less than `crease_degrees`. Each vertex takes the
+// corner-angle weighted normal of the groups its own triangles belong to, so
+// every copy in a group gets the same normal. Stock car bodies author hard
+// edges of 20-70 degrees inside panels, which per-pixel reflections show as
+// facets. A vertex whose result faces away from its authored normal keeps it.
+void scx_smooth_normals(ScxGeometry& geometry, float crease_degrees);
+
+// Writes `input` to `output` with only its vertex normals replaced by
+// scx_smooth_normals; every other byte is kept. `changed` counts the
+// vertices whose normal changed. Tool tools/scx_smooth_normals uses it.
+bool scx_rewrite_smooth_normals(const std::string& input, const std::string& output,
+                                float crease_degrees, size_t* changed, std::string* error);
+
 }  // namespace slrr

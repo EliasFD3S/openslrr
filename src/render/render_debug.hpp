@@ -43,6 +43,48 @@ struct RenderDebugOverrides {
   bool clouds = true;              // volumetric clouds (with the saved option)
   bool fog = true;
   bool msaa = true;                // with the saved MSAA level
+  // HDR scene target (#598): the world, its insets and the under-world UI
+  // draw into an RGBA16F target that the present pass copies to the window
+  // before the OSD. Off draws straight to the backbuffer, as before.
+  bool hdr_scene_target = true;
+  // #605: the scene target and bloom chain in RG11B10F (half the memory
+  // and bandwidth, no alpha, no sign) when the GPU renders and multisamples
+  // it; false forces RGBA16F.
+  bool hdr_compact_format = true;
+  // Present tonemap (#600): 0 none, 1 ACES, 2 shoulder (identity below the
+  // knee, hue-preserving roll-off above). ACES shifted the stock art.
+  // The tonemap mode, auto exposure on/off and the manual exposure are saved
+  // options since #609 (host_enhanced_graphics().tonemap, auto_exposure,
+  // exposure); their tuning stays here.
+  float gt7_blend = .6f;           // GT7: per-channel vs chroma-faded mix
+  float gt7_fade_start = .98f;     // GT7: chroma fade, x target luminance
+  float gt7_fade_end = 1.16f;
+  float gt7_input_scale = 2.5f;    // this scene's white = GT SDR paper white
+  float tonemap_knee = .9f;
+  // Grading after the tonemap, as an Assetto Corsa ppfilter's GAMMA,
+  // [COLOR] SATURATION/CONTRAST and [VIGNETTING] STRENGTH. Neutral defaults.
+  float grade_gamma = 1.f;
+  float grade_saturation = 1.f;
+  float grade_contrast = 1.f;
+  float grade_vignette = 0.f;
+  // Auto exposure (#605): the linear gain target / average luminance, clamped,
+  // adapted over time. Target: the Tsukuba noon average (log2 -3.42), so noon
+  // stays at 1; min/max: Assetto Corsa's 0.2-0.5 around its 0.28 exposure.
+  float auto_exposure_target = .093f;
+  float auto_exposure_min = .7f;
+  float auto_exposure_max = 1.8f;
+  float auto_exposure_speed = 1.f;  // per second
+  // Bloom (#599): the pass switch on top of the saved option, and its tuning.
+  bool bloom = true;
+  float bloom_threshold = 1.3f;    // brightest channel where the glow starts (Elias's pick)
+  // Soft ramp either side of the threshold. 0.5 veiled the sunlit road
+  // (scenery reaches about 0.8 before HDR lighting); 0.1 starts at 0.9.
+  float bloom_knee = .1f;
+  float bloom_strength = .12f;     // scale at 100 % of the saved intensity
+  float bloom_radius = 1.f;        // upsample tent radius, in source texels
+  // Lit lamp glass, night facades and self-lit fixtures in the HDR target:
+  // above the bloom threshold, brought back by the tonemap.
+  float emissive_gain = 4.f;
   bool anisotropic = true;         // with the saved anisotropic option
   bool map_props = true;           // ground placements (instanced and single)
   bool vehicles = true;            // vehicle parts (draw, shadows, AO)
@@ -50,6 +92,9 @@ struct RenderDebugOverrides {
   // Budgets. Negative or zero means "renderer default" where noted.
   int lamp_budget = -1;            // frustum-selected lamps, default 40
   float lamp_distance = -1.f;      // metres, default 500
+  // Seconds a street lamp takes to reach its new intensity when the lit
+  // set changes (#608), as the lamp shadow slots fade; 0 switches at once.
+  float lamp_fade = .8f;
   int shadowed_lamps = -1;         // scenery lamp shadow slots, default 6
   int car_tiles = -1;              // car-only tiles, default 16
   int headlight_tiles = -1;        // headlight shadow tiles, default 6
@@ -65,6 +110,16 @@ struct RenderDebugOverrides {
   float shadow_crossfade = .75f;
   // Reuse the sun's outer-frustum map props across frames (#359).
   bool sun_batch_cache = true;
+  // Static depth cells (#613): map props merged per 128 m cell for the sun
+  // cascades and the AO prepass.
+  bool depth_cells = true;
+  // Casters whose whole shadow lies where a finer cascade is read skip the
+  // coarser cascades (#613).
+  bool cascade_caster_skip = true;
+  // The two coarse cascades draw map props' near meshes as their far LOD (#613).
+  bool cascade_far_lod = true;
+  // Map props' colour pass from texture arrays, one indirect draw per key (#619).
+  bool prop_arrays = true;
   float ao_resolution_scale = 1.f; // multiplies the half-res AO buffer (0.25-2, 2 = full)
   bool ao_reference = false;       // AO pass 1 samples the full-res depth (pre-#256)
   float lod_bias = 1.f;            // map prop LOD distance multiplier (>1: lower detail sooner)
@@ -85,6 +140,9 @@ struct RenderDebugStats {
   bgfx::TextureHandle ao_texture = BGFX_INVALID_HANDLE;
   uint16_t fixture_tile = 0, sun_atlas_size = 0, ao_width = 0, ao_height = 0;
   std::array<uint32_t, 256> view_draws{};  // draws submitted per view (#264)
+  // Draws by kind x pass (#613), kind-major: batched, prop, ped, car, other x
+  // world, sun cascades, AO, reflections, lamp tiles, other.
+  std::array<uint32_t, 30> kind_draws{};
 };
 
 inline RenderDebugOverrides &render_debug() {
@@ -127,6 +185,10 @@ inline std::string render_debug_overrides_text(const RenderDebugOverrides &o) {
   flag("shadow caching", o.shadow_caching, d.shadow_caching);
   flag("cascade alternation", o.cascade_alternation, d.cascade_alternation);
   flag("sun prop cache", o.sun_batch_cache, d.sun_batch_cache);
+  flag("static depth cells", o.depth_cells, d.depth_cells);
+  flag("cascade caster skip", o.cascade_caster_skip, d.cascade_caster_skip);
+  flag("cascade far LOD", o.cascade_far_lod, d.cascade_far_lod);
+  flag("prop texture arrays", o.prop_arrays, d.prop_arrays);
   flag("worker encoders", o.worker_encoders, d.worker_encoders);
   flag("character casters", o.skinned_casters, d.skinned_casters);
   flag("garage fixture shadows", o.fixture_shadows, d.fixture_shadows);

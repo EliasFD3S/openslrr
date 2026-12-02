@@ -51,6 +51,64 @@ inline std::vector<ScxGroup> shadow_draw_groups(const SceneMeshData& mesh) {
   }
   return out;
 }
+// Depth passes (sun cascades, AO prepass, lamp and car tiles) need no colour:
+// every opaque section of a mesh can be one draw, and the alpha-cutout ones
+// one draw per texture, channel and reference (#613). Builds that order into
+// `out` (a second index buffer) and returns its groups; returns an empty list
+// when it would not save a draw over shadow_draw_groups.
+inline std::vector<ScxGroup> depth_draw_groups(const SceneMeshData& mesh,
+                                               const std::vector<uint32_t>& indices,
+                                               std::vector<uint32_t>& out) {
+  out.clear();
+  const auto adjacent = shadow_draw_groups(mesh);
+  if (mesh.groups.empty() || adjacent.size() < 2) return {};
+  std::vector<uint32_t> opaque;
+  std::vector<ScxGroup> cutouts;  // one per texture/channel/reference, first use order
+  std::vector<std::vector<uint32_t>> cutout_indices;
+  for (const auto& group : mesh.groups) {
+    const auto surface = scx_surface(mesh.info.version, group);
+    if (surface.blend || !group.index_count) continue;
+    if (uint64_t(group.index_start) + group.index_count > indices.size()) return {};
+    const auto begin = indices.begin() + group.index_start;
+    if (!surface.cutout) {
+      opaque.insert(opaque.end(), begin, begin + group.index_count);
+      continue;
+    }
+    size_t k = 0;
+    while (k < cutouts.size() &&
+           !(cutouts[k].texture_index == group.texture_index &&
+             cutouts[k].base_map.channel == group.base_map.channel &&
+             cutouts[k].alpha_reference == group.alpha_reference &&
+             cutouts[k].material_flags == group.material_flags))
+      ++k;
+    if (k == cutouts.size()) {
+      cutouts.push_back(group);
+      cutout_indices.emplace_back();
+    }
+    cutout_indices[k].insert(cutout_indices[k].end(), begin, begin + group.index_count);
+  }
+  const size_t count = (opaque.empty() ? 0 : 1) + cutouts.size();
+  if (count >= adjacent.size()) return {};
+  std::vector<ScxGroup> groups;
+  if (!opaque.empty()) {
+    ScxGroup group;  // like shadow_draw_groups' opaque runs: no texture
+    group.index_start = 0;
+    group.index_count = uint32_t(opaque.size());
+    group.material_flags = 0;
+    group.texture_index = 0xffff;
+    group.alpha_reference = 0;
+    groups.push_back(group);
+    out = std::move(opaque);
+  }
+  for (size_t k = 0; k < cutouts.size(); ++k) {
+    ScxGroup group = cutouts[k];
+    group.index_start = uint32_t(out.size());
+    group.index_count = uint32_t(cutout_indices[k].size());
+    out.insert(out.end(), cutout_indices[k].begin(), cutout_indices[k].end());
+    groups.push_back(group);
+  }
+  return groups;
+}
 // Reordered indices are upload scratch, never retained in the GPU cache.
 struct SceneMeshUpload {
   SceneMeshData metadata;

@@ -47,6 +47,13 @@ add_executable(physics_lab tools/physics_lab.cpp
 target_include_directories(physics_lab PRIVATE include)
 target_compile_options(physics_lab PRIVATE /utf-8)
 
+# Stock car normals (#593): rewrites the meshes shipped in patch/cars.
+add_executable(scx_smooth_normals tools/scx_smooth_normals.cpp
+  src/resources/scx_mesh.cpp src/platform/job_system.cpp)
+target_include_directories(scx_smooth_normals PRIVATE include)
+target_compile_features(scx_smooth_normals PRIVATE cxx_std_20)
+target_compile_options(scx_smooth_normals PRIVATE /utf-8)
+
 # The shipped camera.cfg (#561) is also built in, for a game without the file.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/patch/system/camera.cfg" SLRR_CAMERA_CFG)
 configure_file(src/resources/camera_config_default.hpp.in
@@ -87,6 +94,7 @@ add_executable(slrr_host
   src/natives/natives_renderref.cpp
   src/natives/natives_resref.cpp
   src/natives/natives_script.cpp
+  src/natives/natives_weather.cpp
   src/natives/natives_painter.cpp
   src/natives/natives_lights.cpp
   src/natives/natives_particles.cpp
@@ -98,6 +106,7 @@ add_executable(slrr_host
   src/resources/rpk_index.cpp
   src/resources/script_cfg.cpp
   src/resources/scene_sun.cpp
+  src/resources/weather.cpp
   src/resources/part_config.cpp
   src/resources/part_runtime.cpp
   src/resources/skid_marks.cpp
@@ -153,6 +162,7 @@ add_executable(slrr_host
   src/physics/scene_collision.cpp
   src/physics/deformation_cage.cpp
   src/physics/ror_soft_body.cpp
+  src/physics/crash_structure.cpp
   src/physics/mass_properties.cpp
   src/physics/wheel_mount.cpp
   src/physics/suspension_geometry.cpp
@@ -377,45 +387,63 @@ target_include_directories(slrr_host PRIVATE
 
 bgfx_compile_shaders(
   TYPE VERTEX
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
   AS_HEADERS
-  PROFILES s_5_0 430
+  PROFILES s_5_0 s_6_0 430 spirv
   OUT_FILES_VAR SLRR_VS_SHADER_HEADERS
 )
 bgfx_compile_shaders(
   TYPE FRAGMENT
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
   AS_HEADERS
-  PROFILES s_5_0 430
+  PROFILES s_5_0 s_6_0 430 spirv
   OUT_FILES_VAR SLRR_FS_SHADER_HEADERS
+)
+
+# Map props from texture arrays (#619): the indirect draw arguments.
+bgfx_compile_shaders(
+  TYPE COMPUTE
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cs_prop_indirect.sc"
+  VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
+  OUTPUT_DIR "${SLRR_SHADER_OUT}"
+  INCLUDE_DIRS "${_bgfx_shader_inc}"
+  AS_HEADERS
+  PROFILES s_5_0 s_6_0 430 spirv
+  OUT_FILES_VAR SLRR_CS_SHADER_HEADERS
 )
 
 # bgfx's helper tracks the input and varying definition, not local includes.
 # Append to the first output of each receiver's multi-profile compile rule.
-foreach(_shadow_receiver IN ITEMS mesh vehicle)
+foreach(_shadow_receiver IN ITEMS mesh mesh_arr vehicle)
   add_custom_command(
     OUTPUT "${SLRR_SHADER_OUT}/dxbc/fs_${_shadow_receiver}.sc.bin.h"
-    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_shafts.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_body.sh"
   )
 endforeach()
+add_custom_command(
+  OUTPUT "${SLRR_SHADER_OUT}/dxbc/fs_particle.sc.bin.h"
+  APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh"
+)
 
 target_sources(slrr_host PRIVATE
   src/render/bgfx_lib_backend.cpp
   src/render/bgfx_lighting.cpp
   src/render/bgfx_shadows.cpp
+  src/render/bgfx_prop_arrays.cpp
   src/render/bgfx_ao.cpp
   src/render/bgfx_osd.cpp
   ${SLRR_VS_SHADER_HEADERS}
   ${SLRR_FS_SHADER_HEADERS}
+  ${SLRR_CS_SHADER_HEADERS}
 )
 set_source_files_properties(
-  ${SLRR_VS_SHADER_HEADERS} ${SLRR_FS_SHADER_HEADERS}
+  ${SLRR_VS_SHADER_HEADERS} ${SLRR_FS_SHADER_HEADERS} ${SLRR_CS_SHADER_HEADERS}
   PROPERTIES GENERATED TRUE HEADER_FILE_ONLY TRUE
 )
 target_include_directories(slrr_host PRIVATE
@@ -435,6 +463,12 @@ if(BUILD_TESTING)
   target_compile_features(vehicle_hud_damage PRIVATE cxx_std_20)
   target_compile_options(vehicle_hud_damage PRIVATE /W3 /utf-8)
   add_test(NAME vehicle_hud_damage COMMAND vehicle_hud_damage)
+  add_executable(scx_smooth_normals_test tests/test_scx_smooth_normals.cpp
+    src/resources/scx_mesh.cpp src/platform/job_system.cpp)
+  target_include_directories(scx_smooth_normals_test PRIVATE include)
+  target_compile_features(scx_smooth_normals_test PRIVATE cxx_std_20)
+  target_compile_options(scx_smooth_normals_test PRIVATE /W3 /utf-8)
+  add_test(NAME scx_smooth_normals COMMAND scx_smooth_normals_test)
   add_executable(audio_recovery tests/test_audio_recovery.cpp
     src/platform/host_audio.cpp src/platform/audio_reverb.cpp src/platform/host_sfx.cpp src/platform/host_music.cpp)
   target_include_directories(audio_recovery PRIVATE include)
@@ -469,6 +503,17 @@ if(BUILD_TESTING)
   target_include_directories(float_literal_mode PRIVATE include)
   target_compile_options(float_literal_mode PRIVATE /W3 /utf-8)
   add_test(NAME float_literal_mode COMMAND float_literal_mode)
+  # The structured crash's load path and the dent cage's save round trip
+  # (#576, #586), with the physics they step on.
+  add_executable(crash_structure tests/test_crash_structure.cpp
+    src/physics/crash_structure.cpp src/physics/deformation_cage.cpp src/physics/ror_soft_body.cpp
+    src/physics/vehicle_dynamics.cpp src/physics/tire_model.cpp src/physics/steering_feedback.cpp
+    src/physics/brake_system.cpp src/physics/tyre_thermal.cpp src/physics/suspension_geometry.cpp
+    src/physics/dyno_model.cpp)
+  target_include_directories(crash_structure PRIVATE include)
+  target_compile_features(crash_structure PRIVATE cxx_std_20)
+  target_compile_options(crash_structure PRIVATE /W3 /utf-8)
+  add_test(NAME crash_structure COMMAND crash_structure)
   add_executable(ground_surface tests/test_ground_surface.cpp src/resources/ground_surface.cpp)
   target_include_directories(ground_surface PRIVATE include)
   target_compile_features(ground_surface PRIVATE cxx_std_20)

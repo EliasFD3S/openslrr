@@ -547,6 +547,15 @@ std::shared_ptr<const ScxGeometry> geometry(uint32_t id) {
   return mesh;
 }
 
+// Near mesh → far LOD for the coarse sun cascades (#613). Filled when a map's
+// props load, read by the backend before its cascade jobs start; both on the
+// thread that owns g_meshes. The weak pointer guards a reused address.
+struct ShadowProxyEntry {
+  std::weak_ptr<const ScxGeometry> near;
+  SceneShadowProxy proxy;
+};
+std::unordered_map<const ScxGeometry*, ShadowProxyEntry> g_shadow_proxies;
+
 void preload_meshes(const std::vector<uint32_t>& resources) {
   std::vector<uint32_t> missing;
   for (const auto id : resources)
@@ -931,6 +940,17 @@ void scene_instances_set_resources(const RpkIndex *resources) {
   g_environment = 0;
 }
 void scene_instances_set_envmap(uint32_t resource) { g_environment = resource; }
+bool scene_instances_shadow_proxy(const ScxGeometry* near, SceneShadowProxy& out) {
+  const auto found = g_shadow_proxies.find(near);
+  if (found == g_shadow_proxies.end()) return false;
+  if (found->second.near.lock().get() != near) {
+    g_shadow_proxies.erase(found);
+    return false;
+  }
+  out = found->second.proxy;
+  return true;
+}
+
 std::shared_ptr<const ScxGeometry> scene_instances_geometry(uint32_t resource) {
   return geometry(resource);
 }
@@ -2333,7 +2353,13 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
     instance.sky = n->key == g_sky;
     instance.color = n->color;
     instance.vehicle_material = n->vehicle_material;
+    // Script drivers of other cars ("driver" RenderRefs, TestTrack's police
+    // bot) and the player's seated render.
+    instance.occupant = n->occupant || n->alias == "driver";
     instance.light_flags = n->light_flags;
+    instance.glass_crack = n->glass_crack;
+    instance.glass_seed = n->glass_seed;
+    instance.glass_opaque = n->glass_opaque;
     if (n->paint_source || !n->texture_replacements.empty() || !n->texture_file_replacements.empty()) {
       // Match paths without the extension (texture_key); the mesh side is
       // cached per mesh (#268).
@@ -3525,6 +3551,12 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
   };
   std::vector<CollisionBake> bakes;
   std::vector<SceneryLight> lights;
+  struct ProxyPair {
+    uint32_t far_id = 0;
+    PartMatrix relative{};
+    bool conflict = false;
+  };
+  std::unordered_map<uint32_t, ProxyPair> proxy_pairs;
   for (const auto& placement : map.placements) {
     const auto type = object_types.find(placement.type);
     const auto pose = part_pose_matrix({placement.position, placement.rotation});
@@ -3583,6 +3615,31 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
           props_map.collision_shapes.add_sphere(frame, body.sphere_radius);
       }
     if (type->second.renders.empty()) continue;
+    // Shadow proxy (#613): a chain with one render at its nearest level and
+    // one at its farthest.
+    if (!type->second.lod_sizes.empty()) {
+      const PartRender* nearest = nullptr;
+      const PartRender* farthest = nullptr;
+      int nearest_count = 0, farthest_count = 0;
+      for (const auto& render : type->second.renders) {
+        if (render.lod_level < 0) continue;
+        if (!nearest || render.lod_level > nearest->lod_level) nearest = &render, nearest_count = 0;
+        if (render.lod_level == nearest->lod_level) ++nearest_count;
+        if (!farthest || render.lod_level < farthest->lod_level) farthest = &render, farthest_count = 0;
+        if (render.lod_level == farthest->lod_level) ++farthest_count;
+      }
+      if (nearest && farthest && farthest->lod_level < nearest->lod_level && nearest_count == 1 &&
+          farthest_count == 1) {
+        const auto pick = [&](const PartRender& render) {
+          return render.variants.empty() ? render.resource : render.variants[seed % render.variants.size()];
+        };
+        const auto relative = part_matrix_multiply(part_matrix_inverse_rigid(part_pose_matrix(nearest->pose)),
+                                                   part_pose_matrix(farthest->pose));
+        const auto [found, added] = proxy_pairs.try_emplace(pick(*nearest), ProxyPair{pick(*farthest), relative});
+        if (!added && (found->second.far_id != pick(*farthest) || found->second.relative != relative))
+          found->second.conflict = true;
+      }
+    }
     int32_t lod_index = -1;
     for (const auto& render : type->second.renders) {
       const auto resource = render.variants.empty() ? render.resource
@@ -3629,6 +3686,18 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
                 props_map.lights->size());
   }
   preload_meshes(props_map.resources);
+  for (const auto& [near_id, pair] : proxy_pairs) {
+    if (pair.conflict) continue;
+    const auto near_mesh = geometry(near_id);
+    auto far_mesh = geometry(pair.far_id);
+    if (!near_mesh || !far_mesh || near_mesh == far_mesh) continue;
+    // Render-space matrices mirror Z: flip the terms that mix Z with X/Y.
+    auto relative = pair.relative;
+    for (int col = 0; col < 4; ++col)
+      for (int row = 0; row < 4; ++row)
+        if ((col == 2) != (row == 2)) relative[col * 4 + row] *= -1.f;
+    g_shadow_proxies[near_mesh.get()] = {near_mesh, {std::move(far_mesh), relative}};
+  }
   for (auto& [key, cell] : cells) {
     std::array<float, 3> lower, upper;
     lower.fill(std::numeric_limits<float>::infinity());

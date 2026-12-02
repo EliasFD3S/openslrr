@@ -54,6 +54,10 @@ class Jvm : public TreeHost {
   bool load_class(const std::string& fqn_or_path);
   bool load_class_file(const std::string& path);
   const TufaClass* find_class(const std::string& fqn) const;
+  // The class a `.class` file defined, matched to the file name without
+  // case: resource `script` paths can differ in case from the class name
+  // (Shutukou.rpk names Shutukou.class, the class is shutukou).
+  const TufaClass* find_class_in_file(const std::string& path) const;
 
   Object* new_object(const std::string& class_fqn);
   Object* new_string(const std::string& utf8);
@@ -169,6 +173,7 @@ class Jvm : public TreeHost {
   // init must not enrich the same file again.
   std::unordered_set<std::string> loading_paths_;
   std::unordered_set<std::string> loaded_paths_;
+  std::unordered_map<std::string, std::vector<std::string>> file_classes_;
   std::vector<std::unique_ptr<Object>> heap_;
   std::unordered_map<std::string, std::unordered_map<std::string, Value>>
       statics_;

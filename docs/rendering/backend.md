@@ -227,3 +227,434 @@ checked, zero errors. The texture guard is checked by source review and full
 renderer compilation, not by a GPU integration test. In-game validation and
 screenshots remain pending: inspect articulated parts and replace/damage a
 body panel, confirming texture stability and absence of stray vertices.
+
+## HDR scene target and present pass (#598)
+
+First step towards bloom and HDR, porting the design of LootDelivery/OpenSLR
+(`openslrr/`, MIT: `scene_fb_`, `fs_present.sc`, UI outside the HDR target).
+Its fork started from `d1c719d`, 510 commits behind, so the design was
+re-implemented here rather than merged; that fork has no bloom.
+
+- `src/render/bgfx_lib_backend.cpp:flush` decides once per frame, after the
+  "keep the previous image" early return: with the debug override
+  `hdr_scene_target` (Passes, "HDR scene target"; on by default) the views
+  that drew into the window before the OSD go to `scene_fb_`: the world
+  (`kWorldView`, the opaque worker views `kWorldOpaqueView`..+3 through
+  `submit_world`), `kFmvLayer`, `kOsdUnder` and the previews `kPreview0`..63.
+  Off restores the backbuffer for every one of them.
+- `ensure_scene_target`: RGBA16F colour (sampled, multisampled like the saved
+  MSAA level when the format supports it, resolved by bgfx) + D24S8 write-only
+  depth; recreated on a size or MSAA change, destroyed when the override is
+  off and in `close`.
+- `present_scene`, view `kPresentView` (69, between the previews and
+  `kOsdView` in both view orders): a fullscreen triangle with `vs_ao` +
+  `shaders/fs_present.sc`, exposure (`render_debug().exposure`, 1) and an
+  optional ACES (`tonemap`, off). It clears the window depth to 0 (reversed
+  Z), which the world view used to leave there for the OSD.
+- The window drops its MSAA while the target is on: only the copy and the 2D
+  interface draw there. 8x MSAA at 2560x1440 costs about 350 MB for the
+  target (colour + depth).
+- Image: tonemap off and exposure 1 match the direct path except at some
+  silhouette edges, where the direct path had isolated black pixels (values
+  the 8-bit backbuffer clamped to 0) and the float target does not. Values
+  above 1 now survive until the present pass, so a translucent layer over an
+  overbright pixel blends from its real value instead of 1.
+- Validation: Release build; `scene_shadow_gpu` (29) and
+  `render_programs_gpu` pass (they do not go through `flush`); a Tsukuba
+  noon bench capture with and without the target differs only at those edge
+  pixels. Next steps: bloom on this target, then linear lighting and ACES.
+
+## Bloom (#599)
+
+On the HDR scene target (#598); none in the LootDelivery/OpenSLR fork, so
+written here.
+
+- `shaders/fs_bloom.sc`, three passes through `vs_ao`: 0 prefilter + first
+  downsample (quadratic soft knee on the brightest channel, Karis-weighted
+  2x2 groups so one overbright texel cannot flicker), 1 13-tap downsample
+  (Jimenez, SIGGRAPH 2014), 2 3x3 tent upsample added onto the next larger
+  level (`BGFX_STATE_BLEND_ADD`).
+- `src/render/bgfx_lib_backend.cpp:update_bloom`, called by `present_scene`:
+  a chain of up to `kBloomLevels` (7) RGBA16F levels, level i the scene size
+  >> (i + 1), stopping near 8 texels; views `kBloomFirst` (160) onwards, 13
+  at most, inserted after every scene view and before `kPresentView` in both
+  view orders (`apply_base_view_order`, `draw_previews`). `fs_present.sc`
+  adds level 0 times the intensity before exposure and tonemap.
+- What blooms: before linear lighting the scenery reaches about 0.8. The
+  default threshold is 1.3 (Elias's pick in game) with a knee of 0.1; the
+  captures below used 1 (glow from 0.9). A knee of 0.5
+  veiled the sunlit road (mean +7.9 levels on a Tsukuba noon capture, now
+  +0.7). Lit lamp glass goes to `kLampEmissiveGain` (4) in the HDR target
+  (`u_lightmap.x` in `fs_vehicle.sc`); the present pass still clamps it to 1
+  without a tonemap, so only the bloom sees it, but a translucent lit lens
+  now blends from a brighter value. The sun disc was already 4x.
+- Options: host option 39 `bloom` (on) and 40 `bloom_intensity` (100 %),
+  both also under debug Options (saved); debug Passes: Bloom, threshold,
+  knee, strength (0.12 at 100 %), radius. The menu entry is in `OsdxOptions`
+  (GRAPHICS, WORLD: BLOOM; command `CMD_BLOOM` 1601), with SHADOW RESOLUTION
+  (host option 38, `CMD_SHADOW_RES` 1600) under LIGHTING AND SHADOWS: both
+  call `OptionsDialog.setRendererOption` themselves, since OptionsDialog is
+  no longer edited (Elias will remove it and rename OsdxOptions).
+- Validation: Release build; `scene_shadow_gpu` (29) and
+  `render_programs_gpu` pass; OsdxOptions recompiled after HEAD's sources
+  rebuilt the shipped OsdxOptions and OptionsDialog byte for byte. Noon and 21:00 Tsukuba captures
+  with and without bloom: no veil by day; the night view has no lit lamp, so
+  night glow is not validated by capture. Not done: lens dirt. The garage
+  previews draw into the scene target (views `kPreview0`..63), so they get
+  the bloom and the tonemap too.
+- Map emitters: night facades (`u_alphaTest.y` 2) and self-lit fixtures
+  (now 1.25, still in the unlit class) multiply by `u_emissive.x` in
+  `fs_mesh.sc`, set right before each of their draws in `draw_instance` and
+  the instanced prop path; other draws never read it, so its stale value
+  elsewhere is harmless. The gain is `render_debug().emissive_gain` (4, debug
+  "Emissive gain (HDR)", shared with lit lamp glass) with the scene target,
+  1 without. Without a tonemap a mid-tone sign colour above 1 clamps paler;
+  the tonemap of step 3 is meant to bring it back.
+
+## Tonemapping (#600)
+
+ACES (`fs_present.sc`, ported in #598) looked badly calibrated in game: it
+shifts contrast and colour of art authored for a clamped gamma display.
+
+- `shaders/fs_present.sc:shoulder` is the default (`render_debug().tonemap`
+  2; debug Passes "Tonemap": None / ACES / Shoulder, "Shoulder knee" 0.9):
+  identity up to the knee, then the brightest channel rolls off as
+  `knee + (1 - knee) * (1 - exp(-(peak - knee) / (1 - knee)))`, C1 at the
+  knee, and the colour is scaled by mapped / peak, so an overbright red
+  sign stays red instead of clipping pale. A value of 1 maps to 0.963.
+- Tsukuba noon capture against no bloom and no tonemap: the only change is
+  about 7 % of the pixels above the knee (sky, whites) a little darker
+  (mean -1.2 levels), not visible side by side; 21:00 unchanged (no lit
+  lamp in view).
+- The under-world UI (`kOsdUnder`) is in the scene target too, so its
+  whites above the knee are tonemapped the same way.
+- Linear lighting is not done: texture x light products survive a linear
+  round trip unchanged; only sums of lights (ambient + sun + lamps) and
+  blending change, and the map and garage light colours were tuned in gamma,
+  so a linear path would darken mid-tones until those are re-tuned.
+
+### Grading and Assetto Corsa's values (#600)
+
+Elias found ACES much too bright in game and liked the shoulder, and asked
+for Assetto Corsa's values. Its stock filters (Steam install,
+`system/cfg/ppfilters`): `default.ini` [TONEMAPPING] EXPOSURE 0.28, GAMMA 1.2,
+FUNCTION -1 (Yebis default), [AUTO_EXPOSURE] on, TARGET 0.32 (0.2-0.5),
+[GLARE] LUMINANCE 1.6, THRESHOLD 5, [VIGNETTING] STRENGTH 0.035;
+`natural.ini` GAMMA 1.30, [COLOR] SATURATION 0.85, CONTRAST and BRIGHTNESS 1,
+no vignette. Exposure, auto exposure and the glare threshold depend on
+Assetto Corsa's physical light scale (a sun of tens of units) and do not
+carry over to this gamma-space scene.
+
+- `fs_present.sc` grades after the tonemap with `u_gradeParams`: contrast
+  around 0.5, saturation around Rec. 709 luma, gamma (c^(1/gamma)), vignette
+  1 - 4 * strength * |uv - 0.5|^2 (1 - 2 * strength in the corners).
+  Debug Passes: Gamma, Saturation, Contrast, Vignette and the buttons
+  Neutral (default), AC default (gamma 1.2, vignette 0.035) and AC natural
+  (gamma 1.3, saturation 0.85).
+- Applied to a Tsukuba noon capture offline (same math), both AC presets
+  lift the mid-tones and read washed out: their gamma compensates an
+  exposure of 0.28 on a physical HDR scene. Hence Neutral by default.
+
+### GT7 tone mapping (#600)
+
+Polyphony Digital published Gran Turismo 7's operator in the SIGGRAPH 2025
+Physically Based Shading course ("Driving Toward Reality: Physically Based
+Tone Mapping and Perceptual Fidelity in Gran Turismo 7", Yasutomi, Suzuki,
+Uchimura; sample `gt7_tone_mapping.cpp`, MIT, Copyright 2025 Polyphony
+Digital). `shaders/fs_present.sc:gt7ToneMap` ports its SDR path, by way of
+the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
+
+- Debug "Tonemap" GT7 (mode 3). The sample's units: linear Rec.2020, 1.0 =
+  100 cd/m2, SDR paper white 250 cd/m2. `gt7Present` decodes this scene's
+  gamma colour with 2.2, scales it by 2.5 (`gt7_input_scale`: this scene's
+  white is the paper white), converts Rec.709 to Rec.2020, applies the
+  operator, converts back and encodes with 1/2.2, so the round trip below
+  the curve is exact.
+- Operator: the "GT" curve with a convergent shoulder (peak 2.5, alpha 0.25,
+  mid point 0.538, linear section 0.444, toe 1.28) per channel; ICtCp
+  (ITU-T T.302, PQ) for chroma: the tone-mapped intensity of the per-channel
+  result with the original chroma, faded by 1 - smoothstep(0.98, 1.16, I /
+  I_target); blend 0.6 towards that; clamp to the peak and scale by 1/2.5.
+  The HLSL port kept the original intensity in that step; the C++ uses the
+  tone-mapped one, as here. Debug sliders: blend ratio, fade start and end,
+  input scale.
+- Measured on the same math in Python: greys 0.1 -> 0.064, 0.2 -> 0.158,
+  0.4 -> 0.392, 0.6 -> 0.600, 0.8 -> 0.789, 1.0 -> 0.921, 1.3 and above ->
+  1 (a toe deepens the shadows, mid-tones kept); a red sign at 4x the gain
+  goes white, ordinary paint and sky colours do not move. Tsukuba noon:
+  mean -3.6 levels, from the darker shadows. Elias compared the two in game
+  and chose GT7 as the default (`render_debug().tonemap` 3); the shoulder
+  (mode 2) remains, and it keeps an overbright sign red.
+- Not ported: HDR output (PQ, peak 250-10000 cd/m2), Jzazbz, exposure
+  (the sample has none).
+
+## Compact HDR format (#605)
+
+- `LibBgfxBackend::hdr_format`: the scene target and the bloom chain use
+  RG11B10F (4 bytes a texel instead of 8, no alpha, no sign) when
+  `render_debug().hdr_compact_format` (on; debug Passes "Compact RG11B10F")
+  and the GPU can render it, and multisample it when MSAA is on; RGBA16F
+  otherwise. No pass blends with destination alpha, and the present pass
+  writes an opaque window, so the target's alpha was never read.
+- Memory: about half of the 350 MB the RGBA16F target took at 8x MSAA,
+  2560x1440 (colour only; depth unchanged).
+- GPU time: Valo City noon, 10 s bench drives, `--perf-log`, two runs of each
+  on an RTX 4080: medians 5.57-5.80 ms for both formats, within the run to
+  run noise. The saving is memory and bandwidth for smaller GPUs.
+- Precision: a Tsukuba 21:00 capture in each format keeps the same number of
+  distinct levels in the dark sky (155 and 156); no banding seen.
+
+## Auto exposure (#605)
+
+- `shaders/fs_exposure.sc`, all on the GPU (no readback; bgfx D3D11
+  readTexture would stall): pass 0 writes log2 of the linear luminance
+  (gamma 2.2 decoded) on a 64x64 R16F grid, 4x4 taps per texel; pass 1
+  halves it down to 1x1; pass 2 adapts into one of two 1x1 textures (ping
+  pong) with `mix(previous, current, 1 - exp(-dt * speed))`, jumping on the
+  first frame.
+- `LibBgfxBackend::update_auto_exposure`, called by `present_scene`, views
+  `kExposureFirst` (173) to 180 after the bloom views and before
+  `kPresentView` in both view orders. `fs_present.sc` multiplies the scene by
+  clamp(target / average, min, max)^(1/2.2) after the manual exposure (the
+  gain is linear, the scene gamma-encoded).
+- Debug Passes "Auto exposure" (off by default) with target 0.093 (the
+  Tsukuba noon geometric mean of linear luminance, log2 -3.42, so noon stays
+  at 1), min 0.7 and max 1.8 (Assetto Corsa's stock 0.2-0.5 around its 0.28
+  exposure) and speed 1 per second.
+- Tsukuba bench captures with and without it: noon +2 % mean level; 21:00
+  +41 % (at the 1.8 limit; the 21:00 average is log2 -8.19); the HUD is not
+  affected.
+
+## Image options in the menu (#609)
+
+- The tonemap mode, auto exposure and the manual exposure moved from the
+  debug overrides to saved host options: 41 `tonemap` (0 none, 1 ACES,
+  2 shoulder, 3 GT7; default 3), 42 `auto_exposure` (off), 43 `exposure`
+  (percent, 25-400, default 100). `present_scene` and `update_auto_exposure`
+  read `host_enhanced_graphics()`. In the debug menu they sit under Options
+  (saved), which writes the file on change; their tuning (GT7 sliders,
+  shoulder knee, auto exposure target/limits/speed, grading) stays under
+  Passes.
+- `OsdxOptions` (VIDEO page, DISPLAY column, under VSYNC): TONEMAP,
+  BRIGHTNESS, AUTO EXPOSURE and BLOOM INTENSITY (host option 40, which had
+  no entry), commands 1602-1605, applied through
+  `OptionsDialog.setRendererOption` like BLOOM and SHADOW RESOLUTION, and
+  refreshed after a preset. OptionsDialog is not edited (it will be
+  removed). The class was recompiled after HEAD's sources rebuilt the
+  shipped OsdxOptions and OptionsDialog byte for byte.
+- Every host option now has an OsdxOptions entry (ids 0-44).
+
+## Sky quality option (#612)
+
+- Host option 44 `sky_quality` (0 low, 1 high, default high), saved in
+  `openslrr_options.json`. High: 48-step eroded clouds with two sun samples
+  per step and fog light shafts. Low: 24 steps, base cloud shapes, one sun
+  sample, no shafts (`u_cloudParams.y`, `u_fogSunDir.w`). Cirrus and cloud
+  shadows are the same in both.
+- OsdxOptions: SKY QUALITY (LOW/HIGH) under CLOUDS, command 1606, applied
+  with `OptionsDialog.setRendererOption(44, v)`; debug menu Options (saved).
+  The graphics presets (OptionsDialog) do not set it yet: OptionsDialog is
+  not edited (it will be removed).
+
+## bgfx backend selection and the Vulkan spike (#186)
+
+A spike, not a port: Direct3D 11 stays the default and the only backend
+validated in game. Results: #478; implementation specification: #479. The
+numbers below come from one laptop
+(i9-13905H, RTX 4060 Laptop GPU, Windows 11, 1600x900), not from the #358
+machine.
+
+What the build and the host do now:
+
+- `CMakeLists.txt` compiles every shader for `s_5_0`, `s_6_0`, `430` and
+  `spirv`; `src/render/bgfx_lib_backend.cpp` embeds DXBC for Direct3D 11,
+  DXIL for Direct3D 12 and SPIR-V for Vulkan (bgfx's `BGFX_EMBEDDED_SHADER`
+  maps Direct3D 12 to DXIL, not DXBC). All 14 shaders compile for the two new
+  profiles with `WERROR` and no source change. The executable grows by
+  0.49 MB (166 KB of DXIL, 324 KB of SPIR-V). Compiling the 14 shaders one
+  after another takes 18.8 s for `s_5_0`, 1.8 s for `430`, 2.5 s for
+  `s_6_0` and 2.1 s for `spirv`: the two new profiles add 22 %
+  (`shader-build-time.txt`).
+- `--renderer auto|d3d11|d3d12|vulkan` (`bgfx_request_renderer`) sets
+  `bgfx::Init::type`; `auto` leaves the choice to bgfx, which takes
+  Direct3D 11. `SLRR_RENDERER` does the same for the GPU test executables.
+  When bgfx starts another backend than the one asked for, `open` fails: a
+  run must not measure a backend it did not ask for.
+- `SLRR_GPU_VENDOR=nvidia|amd|intel` sets `bgfx::Init::vendorId`. With no
+  vendor, DXGI takes adapter 0 and bgfx's Vulkan backend takes the first
+  discrete GPU, so on a machine with two GPUs the backends can differ. The
+  `[bgfx] open` line prints the adapter (`10de:28e0` in every run here).
+- `render_programs_gpu` and `scene_shadow_gpu` pick the embedded shader of
+  the running backend instead of requiring Direct3D 11.
+  `SLRR_GPU_KEEP_GOING=1` makes `scene_shadow_gpu` run every case and list
+  the failing ones.
+- `scripts/perf_baseline.ps1 -Renderers d3d11,d3d12,vulkan` adds the backends
+  to the benchmark matrix; `-Shots` saves a capture every 10 s of each run.
+
+GPU suites ([gpu-tests.txt](https://github.com/EliasFD3S/openslrr/blob/8027eaf4347c09daa1f05d43baf16e550b385839/assets/validation/vulkan-spike-186/gpu-tests.txt), spike branch):
+
+| Suite | Direct3D 11 | Direct3D 12 | Vulkan |
+| --- | --- | --- | --- |
+| `render_programs_gpu` | pass | pass | pass |
+| `osd_text_gpu` | pass | pass, capture identical | pass, capture identical |
+| `scene_mesh_cache` | pass | pass | pass |
+| `scene_shadow_gpu` | pass (28 cases) | pass (28 cases) | 27 of 28: `ambient_occlusion` fails |
+
+- Vulkan AO: an open wall gets occlusion it does not get on Direct3D
+  ("frontal near", GTAO: 75 pixels, 0 on Direct3D; "frontal far on floor",
+  HBAO: 566 pixels, 0 on Direct3D, which fails `differ<=visible/50`).
+  Reading the AO targets back (`ao-attribution.txt`): the linear depth and
+  the normals of the AO geometry pass are identical on Vulkan and
+  Direct3D 12 (0 of 4,800 texels), the capture without AO is identical, and
+  the AO value differs after the AO passes, on one texel row next to a
+  vertical depth step or the top border (255 on Direct3D, 232 to 245 on
+  Vulkan). Direct3D 11 and Direct3D 12 are identical at every stage. The
+  Intel Iris Xe gives the same Vulkan result as the RTX 4060, so it is not
+  one driver, and shaderc's `-O 0` gives the same SPIR-V size and result.
+  The difference is therefore in the SPIR-V build of the first AO pass
+  (`shaders/fs_ao.sc`: `hbao`, `gtao`, `sampleDelta`) with identical
+  inputs. The cause inside that pass is not found.
+- `ambient_occlusion` run alone fails on Direct3D 11 and 12 too (GTAO contact
+  pixels 0, other counts than in the full run): the case depends on state
+  left by the cases before it.
+- City captures against the Direct3D 11 reference of the same suite: the
+  640x360 and 2560x1440 night frames differ in at most 12 pixels, by 1/255,
+  on Direct3D 12 and on Vulkan. The 1280x720 crowd frames differ in 182
+  pixels (day) and 28 (night, worker encoders) on Direct3D 12, and on Vulkan
+  in 197,311 of 921,600 (mean 1.11/255, largest 73) and 120,870 (mean 0.32,
+  largest 19). The suite printed `max 0` for all of them until this change:
+  `compare` and the variable it fills were arguments of one `printf`.
+- Direct3D 12 and Vulkan agree with each other and not with Direct3D 11 on
+  the garage sunlight counts (566 lit pixels against 545, 1,316 against
+  1,264). Not classified.
+- The per-view uniform rule of #246 holds on the three backends
+  (`per_view_light_uniforms`: `per-draw uploads=4 per-view uploads=1`,
+  images identical), and the caches of #262 cut world submission on each (640x360 city
+  frame, off then on: 7.76 to 4.49 ms on Direct3D 11, 5.44 to 3.81 on
+  Direct3D 12, 4.42 to 2.23 on Vulkan). That gain is in the encoder, before
+  any backend. Render-thread times of this harness are not comparable between
+  backends on this laptop (45 to 107 ms on Direct3D 11 with a hidden window,
+  3 to 14 ms on the others).
+
+In game ([spike evidence](https://github.com/EliasFD3S/openslrr/tree/8027eaf4347c09daa1f05d43baf16e550b385839/assets/validation/vulkan-spike-186), first 45 s of the #358
+replay, `--no-vsync`, MSAA 8x, AO method 1 High, shadows High, smoothing 2):
+
+- The captures show the same scene on the three backends by day and by
+  night. On the standing start, Direct3D 12 differs from Direct3D 11 by
+  0.12/255 on average; Vulkan differs by 1.93/255 by day and 1.05/255 at
+  night, along texture detail, foliage and geometry edges
+  (`day-difference-d3d11-vulkan-x8.png`). Single-setting captures
+  (`edge-classification.txt`): with anisotropic filtering off the
+  difference falls from 1.94 to 0.55, with AO off to 1.69, with MSAA off it
+  does not move, and with MSAA, anisotropic filtering, AO, reflections and
+  clouds all off it is 0.006 (0.3 % of the pixels). Two runs of one backend
+  differ by 0.11 on Direct3D 11 (clouds, reflection). So about 1.4 is
+  anisotropic filtering, for which bgfx asks 16x on both backends, and about
+  0.25 the AO difference above.
+- Runtime checks on the three backends (`runtime-checks.txt`): the garage
+  with the debug menu, the intro video and the main menu draw on Vulkan
+  (`vulkan-garage-debug-menu.jpg`, `vulkan-intro-video.jpg`,
+  `vulkan-main-menu.jpg`); a resize to 1100x700, a minimise and a restore
+  during the replay leave every backend running, and the next captures have
+  the new size (1084x661).
+- Other builds and another game instance ran on the same machine during
+  the measurements. A run counts as clean when no other `slrr_host` or compiler
+  ran and the CPU was under 35 % before and after it: 16 of 30 runs. The
+  laptop GPU's clock also moves by itself (210 to 2,505 MHz sampled between
+  runs; a later 5 s check of the same scene ran at 31 to 39 ms of GPU time).
+  Clean averages, ms:
+
+| Run | Clean runs | Frame | Physics | Flush | Render thread | GPU | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| day Direct3D 11 | 3 | 19.62 | 9.62 | 8.67 | 6.80 | 8.92 | 4242 |
+| day Direct3D 12 | 3 | 19.47 | 9.88 | 8.20 | 5.66 | 10.86 | 4240 |
+| day Vulkan | 2 | 17.50 | 8.93 | 7.38 | 6.81 | 6.20 | 4239 |
+| night Direct3D 11 | 3 | 18.73 | 10.43 | 6.98 | 6.01 | 8.28 | 3731 |
+| night Direct3D 12 | 2 | 16.13 | 8.87 | 6.11 | 4.17 | 9.93 | 3737 |
+| night Vulkan | 3 | 17.17 | 9.38 | 6.61 | 6.28 | 6.44 | 3736 |
+
+- The same backend varies by up to 8.7 ms of frame time between clean runs
+  (day Direct3D 12: 15.62 to 24.34 ms), more than the backends differ, so the
+  frame column shows no difference. Every host time moves with the laptop's
+  CPU state. Divided by `collect_ms` of the same run, which no backend
+  touches, the render thread is 2.45 (day) and 2.27 (night) on Direct3D 11,
+  2.73 and 2.54 on Vulkan (+12 %), 2.00 and 1.80 on Direct3D 12 (-18 %,
+  -21 %); the runs of two backends do not overlap (day: 2.33 to 2.53, 2.72
+  to 2.75, 1.89 to 2.12). Flush divided the same way is the same on the
+  three (2.63 to 2.68 at night).
+- The frame is bound by the host thread on each backend (physics wait about
+  9 ms, flush 6 to 9 ms, GPU below the frame), so a faster or slower render
+  thread does not change it here.
+- GPU: the per-pass times add up to about the same on the three backends
+  (quietest round, day: 6.16 ms on Direct3D 11, 5.75 on Direct3D 12, 6.10 on
+  Vulkan; night: 6.84, 6.35, 6.02). The frame totals bgfx reports differ
+  (day 7.08, 9.99, 6.44) only by the time outside any view (0.9, 4.2 and
+  0.3 ms: MSAA resolve, present, or where each backend puts its frame
+  queries), so they are not a like-for-like comparison and show no GPU gain.
+- First frame of the drive: the host's `present` zone (its `bgfx::frame`
+  call) takes 1 to 4 ms on Direct3D 11, 182 to 234 ms on Vulkan and 276 to
+  621 ms on Direct3D 12, in every clean run. bgfx creates each pipeline on the render thread at its first
+  draw and keeps nothing between runs unless the application supplies
+  `bgfx::CallbackI::cacheRead`/`cacheWrite`, which the host does not
+  (`renderer_vk.cpp:getPipeline`, `bgfx.cpp:CallbackStub`). After the
+  two warm-up seconds the worst frame is similar (55 to 162 ms on
+  Direct3D 11, 58 to 90 on Vulkan, 54 to 106 on Direct3D 12).
+
+Read in the pinned bgfx (fe9bbdec6), not measured:
+
+- Direct3D 12 and Vulkan copy a program's whole vertex and fragment uniform
+  block to a mapped buffer for every draw whose program has a predefined
+  uniform (`u_model`, `u_viewProj`; every vertex shader here has one),
+  where Direct3D 11 calls `UpdateSubresource` per changed stage. The
+  uniform skips of #246 and #262 save encoder work on every backend but not
+  that copy; `u_skinBones[48]` is 3 KB per skinned draw.
+- Vulkan keys descriptor sets and pipelines by a 32-bit hash without a
+  collision check, and allows 65,536 descriptor sets per frame behind an
+  assertion only.
+- Without vsync Vulkan uses `VK_PRESENT_MODE_IMMEDIATE_KHR` and silently
+  falls back to FIFO when the surface has none, which would cap a benchmark.
+- With the bgfx profiler on (`--perf-log`, debug menu), Vulkan ends the
+  render pass at every view; per-view GPU times include that.
+- A lost device aborts on every backend (`BGFX_FATAL`), as today.
+- Neither `homogeneousDepth` nor `originBottomLeft` is set on Direct3D 12
+  or Vulkan (Vulkan flips the viewport), so the caps-driven projection and
+  shadow matrices take the Direct3D 11 path unchanged.
+
+Not done: the comparison against the #358 baseline needs its machine
+(i7-13700KF, RTX 4080, 2560x1440) and a quiet session; the cause of the
+Vulkan AO difference inside `fs_ao.sc`, the anisotropic filtering
+difference and the garage sunlight counts are not explained; AMD GPUs,
+borderless fullscreen, a video mode change from the options, career and
+races were not exercised on Direct3D 12 or Vulkan, and the Intel GPU only
+ran `render_programs_gpu` and the AO case;
+`python scripts/check_knowledge_refs.py` was not run (no Python on the
+machine).
+
+### Port onto the current renderer and the #358-machine comparison (#479)
+
+The spike's code (PR #477) was carried onto the renderer of #599-#612: the
+HDR present, bloom and exposure shaders and the weather shaders (fog.sh,
+clouds.sh, fog_shafts.sh) compile for DXIL and SPIR-V with no source change,
+and Tsukuba renders the same on the three backends (sky, clouds, shadows,
+HUD). Direct3D 11 stays the default.
+
+Recorded Valo City drive (`perf_baseline.ps1 -Scenes day -Cpus all,e4
+-Presets saved -Renderers auto,d3d12,vulkan -Weather scattered`), i7-13700KF,
+RTX 4080, one session; about 2,600 draws per frame on every backend:
+
+| Profile | Backend | fps | Frame ms | Render thread ms | GPU ms |
+| --- | --- | --- | --- | --- | --- |
+| all cores | Direct3D 11 | 195 | 5.29 | 2.51 | 4.75 |
+| all cores | Direct3D 12 | 170 | 6.05 | 4.95 | 5.69 |
+| all cores | Vulkan | 177 | 5.86 | 4.42 | 4.83 |
+| 4 E-cores | Direct3D 11 | 126 | 8.20 | 3.72 | 5.31 |
+| 4 E-cores | Direct3D 12 | 131 | 7.92 | 4.75 | 7.16 |
+| 4 E-cores | Vulkan | 128 | 8.16 | 5.71 | 5.06 |
+
+Vulkan and Direct3D 12 nearly double the render thread: bgfx copies the
+whole uniform block of every draw on those backends (`fs_mesh` is 102 vec4)
+and Vulkan rebuilds its descriptor sets every frame, while the #246/#262
+uniform skipping only saves work on Direct3D 11. Decision (Elias,
+2026-12-02): keep Direct3D 11 as the default, keep `--renderer` for later
+comparisons, reduce the draw count first (it helps every backend), and slim
+the uniform blocks before reconsidering Vulkan.

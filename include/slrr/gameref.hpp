@@ -203,9 +203,19 @@ struct GameRefState {
   // Per-instance makeTexture files, independent of temporary resource wrappers.
   std::vector<std::pair<uint32_t, std::string>> texture_file_replacements;
   bool vehicle_material = false;
+  // Seated in a vehicle (the player's driver, host or script render).
+  bool occupant = false;
   // Cfg light bits (1 brake, 2 reverse, 4 city, 16 indicator). Drawn only
   // while that light is on.
   uint32_t light_flags = 0;
+  // Cracked or shattered glass (#577): the impact in the mesh's vertex space
+  // as uploaded (scaled, Z flipped), and its amount (0 intact, up to 1
+  // cracked, 2 shattered); glass_seed varies the pattern.
+  std::array<float, 4> glass_crack{};
+  float glass_seed = 0;
+  // A light whose lens is an opaque textured group (no glass): its opaque
+  // groups crack, and darken when it shatters.
+  bool glass_opaque = false;
   bool matrix_override = false;
   float local_matrix[16]{};
   // Drawn pose of a simulated body between two fixed physics ticks. It holds

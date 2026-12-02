@@ -64,6 +64,41 @@ Validation: `options_retry` (now also: the JSON layout, missing keys,
 clamps, wrong types, a damaged file, the migration, every id 0-31 through
 the file) and `script_safety` pass. Not run in game.
 
+## options_retry fail-fast on main (#610)
+
+`run_save_io_tests.ps1 -Suite options_retry` exited with -1073740791
+(0xC0000409) on main `cd40ac5a`, with no `PASS` and no failure message in
+the log. The two `[options] save failed` lines are expected (the test makes
+the first saveConfig calls fail) and the `[jvm] classpath not ready` lines
+are noise from the bare fixture.
+
+Cause: the test, not `host_game_options.cpp`. Its every-id round trip
+walked ids 0-33 and then required id 34 to be unknown, but #561 added 34-35
+(camera FOV) and later options filled 33 and 36-40. The failing
+`SLRR_REQUIRE` threw out of a `main` with no handler; `std::terminate` then
+called `abort()`, which MSVC turns into a fail-fast (0xC0000409) that
+prints nothing and loses the buffered stdout, so it looked like a crash.
+
+Fix: the round trip walks ids 0-255 and skips the ones `host_option_get`
+does not know, requires at least 35 options, keeps 5 (the removed
+framerate mode), -1 and 256 unknown, and accepts any clamp up to a minimum
+above 1 (AO radius, view distance, FOV). `tests/standalone_test.hpp` now
+installs a terminate handler: an uncaught failure prints
+`uncaught failure: <expression> at <file>:<line>` and exits with 1. This
+covers the ten fixture suites whose `main` has no handler.
+
+Pitfall: the suite links the objects of `-BuildDir`. A build dir compiled
+from another branch (for example one with extra `EnhancedGraphics` fields)
+mismatches this checkout's headers and fails on unrelated checks; build
+the checkout under test first.
+
+Validation (Release build of `cd40ac5a`): the old test exits 0xC0000409;
+with only the new header it exits 1 with `uncaught failure:
+!host_option_get(34,unknown) at tests/test_options_retry.cpp:126`; the
+fixed suite prints its four `PASS` lines and exits 0; `menu_debounce`
+still passes with the new header. No game behaviour changed, so nothing
+to check in game.
+
 ## Garage main-menu inventory save ordering (#59)
 
 The verified MWM Garage.class main-menu command saves before changing section.

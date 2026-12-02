@@ -24,6 +24,7 @@
 #include "slrr/object.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/slrr_font.hpp"
+#include "slrr/weather.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -316,7 +317,7 @@ void dispatch_mechanic_pointer(Jvm& jvm) {
   // The cursor handlers' gate, plus loading plates and section changes: a
   // click there must not remove a part from the garage that follows.
   if (g_mechanic_pointer_depth || video_fmv_block_osd() || osd_has_modal() ||
-      osd_loading_dialog() || !osd_loading_overlay().empty() || scene_transition_active()) {
+      osd_loading_dialog() || !osd_loading_overlay().empty() || scene_transition_blocks_input()) {
     in.part_click = false;
     return;
   }
@@ -532,6 +533,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     const float rate = factor.tag == ValueTag::Float ? factor.v.f : 4.f;
     scene_sun_set_time(seconds + clock_elapsed * rate);
   }
+  weather_tick(static_cast<float>(dt));
   {
     perf::Scope scope(perf::Zone::Scripts);
     script_threads_tick(jvm);
@@ -940,6 +942,16 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   {
     sim_seconds = jvm.advance_sim_time(dt);
     character_set_sim_time(jvm.sim_time());
+    // GameRef.EVENT_COLLISION (1) for the car-to-car hits the last physics
+    // frame committed; the parameter starts with the other car's id, as City
+    // and Garage read it (#324).
+    for (const auto& [car, other] : part_take_collisions()) {
+      for (const auto& [source, hit] : {std::pair{car, other}, std::pair{other, car}}) {
+        if (!source || !script_event_listening(jvm, source, 1)) continue;
+        auto* text = jvm.new_string(std::to_string(hit ? gameref_make_live(hit) : 0));
+        script_event_emit(jvm, source, nullptr, 1, Value::make_obj(text));
+      }
+    }
     {
       perf::Scope scope(perf::Zone::Traffic);
       race_traffic_tick(

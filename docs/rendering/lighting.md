@@ -836,3 +836,205 @@ in game, including noon, late afternoon, sunset, night and car reflections.
   surface, screenshots every 0.5 s): clods and blades off the grass,
   stones off the gravel, grains with the sand dust, clumps with the white
   snow dust. Not judged in game by Elias yet.
+
+## White highlights on cars at night
+
+Reported by Elias at Tsukuba around 20:50: white patches on the lower rear
+bumper, the trunk and the mirrors. Street lamp lighting, car lights and
+dynamic reflections off changed nothing.
+
+- Cause: `shaders/fs_vehicle.sc` added the sun highlight as the material
+  specular times `spec + sheen*0.35`, never times the light's specular. The
+  day cycle (`scene_sun_apply_day_cycle_at`) zeroes the sun's specular after
+  sunset but keeps the light set, and the sun cascades stop below the
+  horizon, so the night sun from below lit downward-facing panels.
+- Fix: `sunHighlight` = `sunVisibility` times the light's specular
+  luminance x 4, saturated (a quarter of full luminance counts as full, so
+  daylight is unchanged; a light without specular keeps the old highlight).
+  It scales the paint, glass, cracked-glass and lamp-lens highlights only;
+  diffuse keeps `sunVisibility`. Chrome already multiplied by `u_sunSpec`.
+- Validation: `scene_shadow_gpu` passes (29) with unchanged colour sums
+  (vehicle lit 534); a Tsukuba 20:12 capture from the same view loses the
+  trunk patch and the white mirrors.
+
+## Street lamps fade in and out (#608)
+
+Reported by Elias: at night street lamps switched on and off abruptly while
+driving or turning the camera.
+
+- Cause: `update_scenery_lights` kept the nearest lamps in the view up to the
+  budget every frame; `scenery_lights_select` only fades them in space near
+  the distance cut, and that cut is recomputed each frame from the frustum
+  and the count. When it jumped, the lamps beyond it changed at once. The
+  lamp shadow slots already had priority, hysteresis and a 0.8 s fade.
+- Fix: `LibBgfxBackend::lamp_fades_` keeps, per `LampLight::source`, the last
+  lamp, its displayed intensity, its target and its peak. The displayed
+  intensity moves to the target by peak * dt / `render_debug().lamp_fade`
+  (0.8 s, debug Passes "Street lamp fade (s)"; 0 switches at once). A lamp
+  that left the selection keeps fading out; the selection takes three
+  quarters of the budget so those lamps have room (picks first, nearest
+  first, then fading lamps, brightest first). The first lit frame after a
+  map load, nightfall or the option turning on starts at full.
+- `scenery_lights_generation()` (`src/resources/script_lights.cpp`) changes
+  when a parent's list is attached or removed; the fades reset then, since a
+  freed SceneryLight address could be reused by a new lamp. Forgetting a
+  GameRef without lamps does not change it.
+- dt is real time, or `lamp_shadow_dt_override_` when a test sets it, as for
+  the lamp shadow fade.
+- Validation: Release build; `scene_shadow_gpu` passes (29); `scenery_lights`
+  5 passed, 1 failed (test 3, a light resource count on the patched game
+  folder; same on main); Valo City 22:00 bench drive of 15 s ran to the end.
+  The visual fade is for Elias to check in game.
+
+### Two lamp shadows per object (#608)
+
+Elias saw cars and characters with several sharp shadows in different
+directions under street lamps (unchanged with "Car lamp shadow tiles" off)
+and chose two shadows per object.
+
+- Every shadowed lamp casts its own shadow of every caster, as real lamps do;
+  with up to 6 shadowed lamps of the same intensity they read as copies. The
+  saved option `shadowed_lamps` (LAMP SHADOWS) now defaults to 2 (0-6 kept).
+  An existing options file keeps its saved value, and OptionsDialog's High
+  and Ultra presets still set 6.
+- Car tiles (`update_lamp_shadows`) were given to every lamp reaching the
+  followed car, up to 16, so the car kept many shadows whatever the option.
+  They now go only to lamps holding a scenery shadow slot, and a tile's
+  strength is its distance fade times the slot's weight, so the car's two
+  tiles appear and fade with the two scenery shadows.
+- Priority stays "nearest to the followed car": a map's street lamps share
+  intensity and attenuation, so the nearest one is the one lighting the car
+  most.
+- `scene_shadow_gpu` (29) passes; the slot-ceiling and slot-stability tests
+  set the option to 6 themselves; the car tile test now expects at most one
+  tile per shadowed lamp (2 tiles with 7 lamps reaching the car, 1449 shadow
+  pixels); the budget test expects 2 car tiles under a budget of 3.
+
+## Weather controller and cloud cover (#612)
+
+- `include/slrr/weather.hpp`, `src/resources/weather.cpp`: host weather
+  state (`cloud_cover`, `haze`, `wind_speed`, `wind_heading`; `rain`, `snow`,
+  `thunder` stored for later steps, no effect yet), presets Clear (0),
+  Few clouds (.25), Scattered (.45, the default and the pre-#612 sky),
+  Broken (.7) and Overcast (.97), and smoothstep transitions in real
+  seconds. `mainloop_frame` calls `weather_tick(dt)` after the clock update.
+- Clouds move with the game clock: `weather_tick` integrates the wind over
+  clock steps, and a jump of 900 s or more (time set from a menu) puts the
+  field back where the clock alone puts it, so an hour always shows the same
+  clouds. `weather_cloud_offset` keeps the old formula until the first tick
+  (tests, tools).
+- Light: `scene_sun_apply_day_cycle_at` ends with `weather_apply_to_sun`.
+  Above a cover of .5 the direct sun drops to 22 % at full cover, specular
+  likewise, and 30 % of the lost luminance comes back as a cool grey ambient
+  (the ambient also desaturates). It is applied to the noon reference as
+  well, so `SceneSunState::direct` and the street lamps keep following the
+  hour, not the clouds. Below .5 nothing changes.
+- Sky (`fs_mesh.sc`): `u_cloudWind.zw` carry cover and haze. The cloud
+  threshold is `0.86 - 0.75 * cover` (.45 gives the old 0.52 .. 0.72),
+  extinction grows by up to 2.5x with overcast, the dome blends to a flat
+  grey (a little brighter overhead), stars and the sun disc fade out, and
+  haze whitens the horizon. Cover below .02 skips the raymarch.
+- Control: debug menu (Session: Weather preset, transition time, cover,
+  haze, wind), `--weather clear|few|scattered|broken|overcast` on the command
+  line, and the `java.game.Weather` natives (docs/scripting/natives.md).
+- Validation: `sun_cycle` (default leaves the light unchanged, overcast dims
+  the sun and greys the ambient, night unchanged, transitions),
+  `weather_natives`, and Tsukuba 13:00 captures per preset (`--weather`).
+  The start pose is not deterministic, so the captures only compare the sky
+  and the light, not identical views.
+- Not done yet (later steps of #612): Pure-like cloud shapes and lighting
+  (eroded multi-octave noise, Henyey-Greenstein phase, powder, multiple
+  scattering, cirrus), a physical atmosphere, cloud shadows on the ground,
+  rain, snow and thunder. The aerodynamic wind (`--wind`) is separate from
+  the cloud wind.
+
+## Weather fog and the sun flare (#612)
+
+- Fog (`shaders/fog.sh`, used by `fs_mesh`, `fs_vehicle` and `fs_particle`):
+  the driving camera's aerial fade (`Camera.setFog` near/far, 1500-3000 m by
+  default) times an exponential height fog. `weather_fog` turns the weather's
+  `fog` (0..1) and `haze` into an extinction at the base height (Koschmieder,
+  visibility = 3.912 / extinction: 30 km with no fog, about 60 m at fog 1)
+  and a falloff (layer height 250 m down to 35 m). The base height is 1.5 m
+  under the camera. The optical depth is integrated in closed form along
+  the view ray; the sky gets the height part along a 20 km ray
+  (`applySkyFog`). The fog color is the sky-derived color, half Scene.java's
+  `GroundRef.setFog` color, greyed by overcast and fog, plus the sun's
+  forward scattering (Henyey-Greenstein, g = 0.6, 8 % of the rendered sun
+  times the fog amount). Cars are fogged now (they were not). Lit facades
+  and self-lit fixtures fade too; the OSD and flares do not.
+- Presets Mist (fog .35) and Fog (fog .8); `Weather.setFog`; debug slider.
+- Every outdoor world view gets fog (`refresh_distance_fog`). Before #612
+  only a camera with `Camera.setFog` did, and only the host's cockpit camera
+  calls it, so the chase camera had no fog at all. Fog is limited to the main
+  world views (`fog_view`: 5 and the opaque split views 151-154); the GPS
+  map, previews and reflection faces look from elsewhere. Foliage
+  (`u_alphaTest.y` 0.5) is fogged too; it was skipped before.
+- The flare is also dimmed by the height fog toward the sun (closed form
+  for an infinite ray), so mist dims it and fog hides it.
+- Material overrides: `load_scx_geometry` reads `<mesh>.materials` next to a
+  mesh (texture name, then material flags) and replaces the flags of the
+  sections using that texture. Tsukuba (addon map, SCX3) authored its trees,
+  grass, bushes, rails and wires as blended sections (0x101), which this
+  renderer draws full bright (no sun, night or fog): the trees glowed at
+  night. `patch/maps/Addon_Maps/Tsukuba_Circuit/Meshes/Render/Tsukuba.materials`
+  turns them into SCX3 cutouts (0x1), as Cote d'Arbroz authors its bushes
+  (SCX4 cutout); 101 sections change.
+- Sun flare: `draw_sun_flare` loads `openslrr_flares.png` next to the stock
+  `Flares.ptx` (scripts/build_flare_atlas.py, same layout: glow, four beams,
+  eight ghosts), else the stock texture. Each ray uses its own beam row
+  (all used the first, blue row) and the star turns with the sun's screen
+  position (`lf_ray_rotating`). Visibility comes from two occlusion queries
+  on a small quad over the sun (`probe_sun_visibility`): one depth-tested
+  (sky only) whose fragments `fs_mesh` discards by the cloud transmittance
+  toward the sun (`cloudTransmittance`, `u_alphaTest.y = 6`), one reference.
+  Their smoothed ratio fades the whole flare, which no longer uses the depth
+  test per sprite. When the sun leaves the screen the last value is kept.
+- Cloud shadows: `shaders/clouds.sh` holds the cloud field shared by the
+  sky and the receivers (`cloudDensityAt`). `cloudShadow` samples it four
+  times along the sun ray through the 650-1130 m layer from each world and
+  car fragment (fs_mesh, fs_vehicle) and dims the direct sun, down to a
+  third of it under a thick cloud (clouds scatter light down). The shadows
+  are the visible clouds and move with the wind. `bind_scene_shadow` sets
+  `u_cloudShadow` (wind offset, cover, strength) for every sun receiver,
+  outdoors with the volumetric clouds on; the strength fades out from cover
+  .55 to 1, where `weather_apply_to_sun` already dims the sun evenly.
+  Validation: Tsukuba, scattered, 13:03 / 13:06 / 13:09 / 13:12 (the field
+  moves about 480 m per 5 game minutes): full sun, sun, part shade, full sun.
+- Pure-like clouds (`renderSkyClouds`, `cloudDetailDensity` in clouds.sh):
+  the base field stays the one the ground shadows use; the sky shapes it
+  as cumulus (flat base, rounded top that rises with cover) and erodes it
+  with three octaves of finer noise drifting 1.3x faster than the base
+  (wisps below, billows above, slow evolution). The sky's extinction is
+  0.02 (the shadows keep 0.006): opaque bodies with crisp edges. Lighting
+  per sample: optical depth toward the sun from three base samples (40,
+  140, 320 m, at half extinction), a two-lobe phase (HG 0.45 forward,
+  -0.2 back, capped at 3), three multiple-scattering octaves, a powder term
+  on thin parts facing away from the sun, and sky light (the dome,
+  desaturated 45 % so twilight clouds stay pale; grey under overcast) from
+  60 % at the base to 100 % at the top.
+- Cirrus (`addCirrus`): a sheet at 8 km of four-octave noise stretched 4:1
+  along the wind, lit with HG 0.75 forward scattering; weather `cirrus`
+  (default .25; Clear .35, Few .4, Broken .15, Overcast/Fog 0),
+  `Weather.setCirrus`, debug slider, `u_cloudParams.x`.
+- Validation: sky captures (camera pitched up with a temporary hook) at
+  13:00 scattered, 15:00 broken, 07:00 and 16:30 scattered, 13:00 clear.
+  Close clouds keep soft edges (detail noise about 80 m); finer detail and
+  performance are for later.
+- Fog light shafts (`shaders/fog_shafts.sh`, fs_mesh world and sky, fs_vehicle):
+  the sun light the fog scatters (`fogInscatter`'s `lit`) is weighted by the
+  sunlit share of the view ray: twelve jittered single taps of the sun's
+  shadow cascades (`fogShadowTap`, no receiver gradient) over the shadowed
+  range (`u_shadowRanges.w`), times the cloud shadow at its middle, mixed by
+  that segment's share of the fog's light. Skipped where the fog over that
+  range is under 0.05 optical depth (clear days cost nothing) and without
+  cascades. The sky draw now binds the cascades (`draw_sky` passes
+  receive = true) and opens a `BindingScope`: without it `fog_view` read a
+  stale view and the sky lost its fog after the minimap fix. The fog's sun
+  scattering went from 8 % to 15 % of the rendered sun times the fog amount.
+  Particles keep the plain fog. Validation: a temporary colour-coded `lit`
+  output (green lit, red shadowed) showed long building shadows at 06:30 and
+  a lit field at 07:30; normal captures at 06:48 mist toward the sun show
+  the warm glow cut by the bridge's shadow. The shafts are subtle; judge in
+  game facing the sun.
+- Not done: screen-space god rays toward the sun (outside fog).

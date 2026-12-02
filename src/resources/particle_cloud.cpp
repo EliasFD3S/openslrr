@@ -1,6 +1,8 @@
 #include "slrr/particle_cloud.hpp"
 
 #include <algorithm>
+#include <optional>
+#include <mutex>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -281,6 +283,7 @@ void ParticleSystem::emit(const ParticleSpawn &spawn) {
   }
   p.ground = spawn.ground;
   p.ground_normal = spawn.ground_normal;
+  p.surface = spawn.surface;
   p.swirl_center = spawn.swirl_center;
   p.swirl_axis = spawn.swirl_axis;
   p.swirl = spawn.swirl;
@@ -348,7 +351,63 @@ void particles_set_wind(float x, float z) {
   g_wind[1] = std::isfinite(z) ? z : 0.f;
 }
 
+namespace {
+std::mutex g_surfaces_mutex;
+std::vector<std::optional<ParticleSurface>> g_surfaces;
+
+// Height of `s`'s top at local (x, z), bilinear; NaN off it.
+float surface_height(const ParticleSurface &s, float x, float z) {
+  const float fx = (x - s.x0) / s.cell - .5f, fz = (z - s.z0) / s.cell - .5f;
+  if (fx < -.5f || fz < -.5f || fx > s.nx - .5f || fz > s.nz - .5f) return std::nanf("");
+  const int ix = std::clamp(int(std::floor(fx)), 0, std::max(0, s.nx - 2)),
+            iz = std::clamp(int(std::floor(fz)), 0, std::max(0, s.nz - 2));
+  const float tx = std::clamp(fx - ix, 0.f, 1.f), tz = std::clamp(fz - iz, 0.f, 1.f);
+  const auto at = [&](int a, int b) {
+    return s.top[size_t(std::min(b, s.nz - 1)) * s.nx + std::min(a, s.nx - 1)];
+  };
+  const float h00 = at(ix, iz), h10 = at(ix + 1, iz), h01 = at(ix, iz + 1), h11 = at(ix + 1, iz + 1);
+  // Any missing corner: the nearest one decides (edges stay sharp).
+  if (std::isnan(h00) || std::isnan(h10) || std::isnan(h01) || std::isnan(h11))
+    return at(ix + (tx > .5f), iz + (tz > .5f));
+  return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+}
+}  // namespace
+
+uint16_t particle_surface_add(ParticleSurface surface) {
+  std::lock_guard lock(g_surfaces_mutex);
+  for (size_t i = 0; i < g_surfaces.size(); ++i)
+    if (!g_surfaces[i]) {
+      g_surfaces[i] = std::move(surface);
+      return uint16_t(i);
+    }
+  if (g_surfaces.size() >= 64) return 0xffff;
+  g_surfaces.push_back(std::move(surface));
+  return uint16_t(g_surfaces.size() - 1);
+}
+
+void particle_surface_move(uint16_t id, const std::array<float, 9> &rotation, const std::array<float, 3> &origin) {
+  std::lock_guard lock(g_surfaces_mutex);
+  if (id < g_surfaces.size() && g_surfaces[id]) {
+    g_surfaces[id]->rotation = rotation;
+    g_surfaces[id]->origin = origin;
+  }
+}
+
+void particle_surface_reshape(uint16_t id, ParticleSurface surface) {
+  std::lock_guard lock(g_surfaces_mutex);
+  if (id >= g_surfaces.size() || !g_surfaces[id]) return;
+  surface.rotation = g_surfaces[id]->rotation;
+  surface.origin = g_surfaces[id]->origin;
+  g_surfaces[id] = std::move(surface);
+}
+
+void particle_surface_remove(uint16_t id) {
+  std::lock_guard lock(g_surfaces_mutex);
+  if (id < g_surfaces.size()) g_surfaces[id].reset();
+}
+
 void particles_update(double dt) {
+  std::lock_guard surfaces_lock(g_surfaces_mutex);
   if (!(dt > 0)) return;
   const float h = static_cast<float>(std::min(dt, .1));
   g_time += h;
@@ -388,8 +447,34 @@ void particles_update(double dt) {
       p.velocity[1] += std::sin(q[2] * 1.1f + time * .7f + s * 1.7f) * .25f * h;
       p.velocity[2] += std::cos(q[0] * 1.2f + time * 1.1f + s * .6f) * .55f * h;
     }
+    const V3 before = p.position;
     if (c.move_velocity || !cloud)
       for (size_t k = 0; k < 3; ++k) p.position[k] += p.velocity[k] * h;
+    // Debris crossing a body's top from above lands on it (#581): a little
+    // bounce, then it slides to rest with the body.
+    if (!cloud && p.surface < g_surfaces.size() && g_surfaces[p.surface]) {
+      const auto &s = *g_surfaces[p.surface];
+      const auto &r = s.rotation;
+      const auto local = [&](const V3 &w) {
+        const float d[3] = {w[0] - s.origin[0], w[1] - s.origin[1], w[2] - s.origin[2]};
+        return V3{r[0] * d[0] + r[1] * d[1] + r[2] * d[2], r[3] * d[0] + r[4] * d[1] + r[5] * d[2],
+                  r[6] * d[0] + r[7] * d[1] + r[8] * d[2]};
+      };
+      const V3 was = local(before), now = local(p.position);
+      const float top = surface_height(s, now[0], now[2]);
+      if (!std::isnan(top) && was[1] >= top - .02f && now[1] < top + .004f) {
+        const V3 v = {r[0] * p.velocity[0] + r[1] * p.velocity[1] + r[2] * p.velocity[2],
+                      r[3] * p.velocity[0] + r[4] * p.velocity[1] + r[5] * p.velocity[2],
+                      r[6] * p.velocity[0] + r[7] * p.velocity[1] + r[8] * p.velocity[2]};
+        const float grip = std::exp(-5.f * h);
+        const V3 lv = {v[0] * grip, v[1] < 0 ? -v[1] * .25f : v[1], v[2] * grip};
+        const V3 lp = {now[0], top + .004f, now[2]};
+        for (size_t k = 0; k < 3; ++k) {
+          p.position[k] = s.origin[k] + r[k] * lp[0] + r[3 + k] * lp[1] + r[6 + k] * lp[2];
+          p.velocity[k] = r[k] * lv[0] + r[3 + k] * lv[1] + r[6 + k] * lv[2];
+        }
+      }
+    }
     // The ground plane at the emission point: a puff spreads along it, a
     // pebble lands and slides to rest.
     const float t = std::clamp(p.age / p.life, 0.f, 1.f);

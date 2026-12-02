@@ -1,6 +1,7 @@
 # Native audit and roadmap
 
-Baseline snapshot from 9 November 2026, incrementally updated 18 November 2026.
+Baseline snapshot from 9 November 2026; counts re-checked with the scanner on
+2 December 2026.
 The three `Painter` natives are registered (#64). `Camera.setFog` is registered. The remaining `PhysicsRef` signatures are
 bound, and `GameRef.setActiveCollision` is no longer an explicit no-op.
 Earlier increments covered the resource and vehicle bindings, the Language
@@ -34,6 +35,10 @@ that category. It is not a compatibility score or a complete runtime trace.
 | --- | --- | --- |
 | `System` | `analyze(Object)`, `analyze(float)`, `analyze(int)` | The original discards the arguments. |
 
+`java.render.LoadingScreen.<init>()V` also uses `native_noop`
+(`src/natives/natives_resref.cpp`). It is not a stock-table signature, so it
+is not counted above.
+
 ## Known mocks and partial implementations
 
 | Native or group | Current behavior |
@@ -43,9 +48,9 @@ that category. It is not a compatibility score or a complete runtime trace.
 | `GameRef.setActiveCollision` | Queues an idempotent activation request. The next physics preparation enables the generic object's CFG-defined collision and clears the queued flag. Existing vehicle and legacy RenderRef collision remain independent. |
 | `PhysicsRef` | `create`, `createBox`, `createSphere`, `setMatrix`, `setStatic`, `getPos`, `getOri`, `getVel` (both overloads) and `getAngVel` are bound. World boxes, spheres and resource CFG bodies join scene collision; OSD click boxes remain separate. `getVel(Vector3)` returns point velocity. `setStatic(0)` hands the body to the host free-body solver (gravity, scene and car contacts; a primitive gets a 500 kg/m³ density); `setStatic(1)` fixes it again. Free bodies do not collide with each other. |
 | `GameRef.setMatrix`, `WheelRef` setters | Non-finite pose/scalar/vector inputs are rejected before mutation. Per-body solver failures suspend a chassis, remove a failed loose body, or disable a free PhysicsRef; valid simulation continues for other bodies. Existing signatures/counts are unchanged (#75). |
-| `GameRef.getDetail`, `RenderRef.getDetail` | Read the canonical instance's detail bias; the default is zero. No distance-dependent LOD bias producer is implemented yet. |
+| `GameRef.getDetail`, `RenderRef.getDetail` | Read the canonical instance's detail bias. Nothing writes it, so both always return zero. No distance-dependent LOD bias producer is implemented yet. |
 | `Vehicle.getHorn` | Checks the selected horn SFX row on the canonical chassis, using live player horn input or the `sethorn` command. |
-| `Vehicle.hasCrime` | Returns the stored zone speed limit in m/s, or -1 without a zone. Automatic zone enter/leave producers are still missing. |
+| `Vehicle.hasCrime` | Returns a stored crime_speed limit in m/s, else the host speed zone (SLRR_rev road-speed-zones.ts): 35 km/h near an urban lane, 100 km/h near a rural one (nearest traffic curve within 30 m), -1 off the roads. The original zone producers are not recovered. |
 | `System.isLoading`, `isLoadingReset`, `setLdPriority` | Track active RPK scans and measured pack-work history; reset seeds the 32-sample ring without clearing ongoing scans. Priority changes scan cadence. Mesh/texture streaming has no corresponding queue. |
 | `System.compileAll` | Embedded C++ compiler writes validated TUFA containers for source units, including multiple classes per file. Existing loaded classes require a restart. See scripting/compiler.md. |
 | `System.info` | Selector 5 returns the live host VM heap count. Other selectors return an empty string. |
@@ -62,14 +67,14 @@ that category. It is not a compatibility score or a complete runtime trace.
 | `RenderRef.setFlare`, `Navigator.updateNavigator`, `GroundRef.getNearestCross` | Directional flares use the scene's texture and an approximate sprite layout. The GPS camera and markers follow scene objects. The crossing query now reads the selected ground TRC and honours the desired crossing distance (v221 host semantics). |
 | `GfxEngine.numDisplayModes`, `currDisplayMode`, `displayModeName`, `changeVideoMode` | Enumerate available Win32 32-bit display modes with an 800×600 fallback, identify the current resolution, and apply validated mode changes through the host options path. |
 | `Camera.setFog` | Stores the color and the near and far distances on the driving camera. The fade uses those distances. The color argument is replaced by the day and twilight sky color before the shader reads it. |
-| `GroundRef.setFog` | Stores a global color and near and far distances. Nothing in the renderer reads them. |
+| `GroundRef.setFog` | Stores a global color and near and far distances. Since #612 the color tints the fog (half of it, mixed into the sky-derived fog color); the distances are not used (the weather's fog density replaces them). |
 | `RenderRef.plotRoute` | Builds a navigator-owned coloured ribbon from the last queried route. Invalid/missing routes return zero. Texture input is not yet sampled. |
 | `GroundRef` road/route natives | Selected-ground directed TRC routes, independent alignment position/direction vectors, cached length/metre position/projection queries, timed crossing halts and path exclusions. Host route-query semantics beyond the v221 port are not recovered original implementations. |
-| `GroundRef` traffic natives | Explicit TRC lane/crossing-curve traversal, physical native wheel/suspension/tyre forces with matching render hubs, native-only racer placement from off-map staging, model-weight-based rival share and density scaling, finite positioned reinsertion, stable individual IDs, balanced deferred Java notifications and teardown. setTrafficCarBehaviour stores its flag only; trailing model parameters remain uninterpreted. Signal fixtures share a host crossing cycle with cached lens emission and red/yellow entry restrictions, five-second missing-lamp STOP and rear-checked blocked-driver recovery. Released cars retain static-world response even without a driver/engine. Shared120Hz chassis OBB pairs exchange finite-mass impulses; movable props/free bodies query all active physical cars. Pair damage/detachment uses actual impulse and pre-hit motion, with bounded translational rather than exact rotational CCD. Original signal timing, explicit STOP/YIELD signs, physical forward following and full pursuit remain incomplete. See [the #197 audit](../world/traffic-races.md). |
+| `GroundRef` traffic natives | Explicit TRC lane/crossing-curve traversal, physical native wheel/suspension/tyre forces with matching render hubs, native-only racer placement from off-map staging, model-weight-based rival share and density scaling, finite positioned reinsertion, stable individual IDs, balanced deferred Java notifications and teardown. setTrafficCarBehaviour stores its flag only; trailing model parameters remain uninterpreted. Signal fixtures share a host crossing cycle with cached lens emission and red/yellow entry restrictions, five-second missing-lamp STOP, eased stops before the stop point, physical lead-car following along the planned path, branch-first exit choice with a kept plan, spawning outside the camera's view (with a budgeted building-occlusion ray) and recycling outside its cone, and rear-checked blocked-driver recovery. remTrafficCar keeps a streamed car so a woken police scout can chase with AI_follow, also off the road; a Bot returning with AI_GoToTraffic is registered again with its old ID and told ai_info_entertraffic. Car-to-car impacts reach scripts as EVENT_COLLISION. Released cars retain static-world response even without a driver/engine. Shared120Hz chassis OBB pairs exchange finite-mass impulses; movable props/free bodies query all active physical cars. Pair damage/detachment uses actual impulse and pre-hit motion, with bounded translational rather than exact rotational CCD. Traffic also changes lanes, cruises in rural/urban speed bands, reacts after queues, settles after impacts and pushes on after a minute stuck (bot.ts ports). Original signal timing, explicit STOP/YIELD signs and upstream's oriented-hull following remain incomplete. See [the #197 audit](../world/traffic-races.md). |
 | Brain AI commands (not separate native signatures) | Shared physical driver for AI_race, GoToTarget, GoToTraffic, follow and MWM ROC splines. BeginRace/stop/suspend hold; NightRace retains the race destination. Host tuning, basic world-space follow offsets; renderinstance seating and spline metadata remain incomplete. Original Bot bytecode, real City/ROC terrain, ordered ROC gates and the finish gate pass physics integration tests; full career UI/result flows remain pending gameplay validation. |
 | `RenderRef.lineCreate`, `lineAdd` | Build renderable ribbons from positions, normals and widths. Color is applied per segment. |
 | `LightSource` family (OpenSLRR, #235) | New `java.render` classes, not stock natives. Point, spot and rect lights attached to a GameRef; consumed by the garage renderer only. Rect lights render as spots, inner cone and per-spot shadows are not honoured. See [rendering/contract.md "Script light sources"](../rendering/contract.md#script-light-sources-235). |
-| `Chassis.setCooling`, `setSteerWheelRadius`, `setSteerWheel`, `setBuck` | Store configuration. No temperature simulation or bucking effect consumes these values yet. The installed wheel on slot type 11 turns about the cfg `steering` locator. |
+| `Chassis.setCooling`, `setSteerWheelRadius`, `setSteerWheel`, `setBuck` | Store configuration that nothing reads (`PartRecord::cooling`, `steer_radius`, `steer_r`, `steer_z`, `bucks`). No temperature simulation or bucking effect consumes these values yet. The installed wheel on slot type 11 turns about the cfg `steering` locator instead. |
 | `Chassis.setNitroSFX` | Configures the press-triggered nitrous one-shot. Mapped driving input selects the wet dyno bank and depletes a native aggregate; explicit `reload` fills it. The HUD uses remaining/capacity. Stock flag-256 exhaust meshes and central fake-light glow share simulation-clock flicker; original flare sizing/rays/ghosts remain approximate or absent. See [vehicles/driving-model.md "Nitrous driving and exhaust"](../vehicles/driving-model.md#nitrous-driving-and-exhaust-303-304). |
 | `GroundRef.setPedestrianDensityN`, `addPedestrianType`, `remPedestrianType`, `removePedestrianType`, `pedestrianDistance` | Density, after the script's Config factor, sets people per square metre of `city.walk` row area around the driven car. Each type's `native ped` cfg supplies the render and the walk clip. Walkers follow the original engine model: free agents inside a row, pushed back by its walls and both sidewalk runs, leaving only through gates (see `src/resources/pedestrian_lines.cpp`). `removePedestrianType` is the original native table's name for `remPedestrianType`. `pedestrianDistance(pos, type)` returns the distance to the nearest live walker of that type id, or of any type for 0, and -1 when there is none. |
 | `PhysicsRef.getPos` | Returns a new Vector3 copying the one stored by `setMatrix`. Without one, it returns a new Vector3 from the object's pose. The copy matters: `Osd` keyboard navigation calls `gad.getHotSpot().sub(cur)`, and returning the stored vector let the arrow keys move the button's own Rectangle (`Rectangle.pos` is the same vector the button passed to `setMatrix`). |
@@ -144,9 +149,9 @@ No PhysicsRef signature remains absent from the stock table.
    for #179. Verify daytime challenges, the night meeting, ROC spline finish,
    timing/results and repeat entry in game. Complete the documented traffic
    behaviour, pursuit and contact limitations. Pedestrians already walk the `city.walk` sidewalk rows near the player; they do not use the road graph.
-4. **Complete garage actions and effects.** The `Painter` natives are bound
-   (#64); continue with resource-created sound, then animation, particles,
-   flares and fog. Verify paint and installed-part state through a career
+4. **Complete garage actions and effects.** The `Painter`, `Animation` and
+   `ParticleSystem` natives are bound (#64, #454); continue with
+   resource-created sound, flare sizing and the `GroundRef.setFog` distances. Verify paint and installed-part state through a career
    save and reload.
 5. **Complete platform and optional systems.** Enumerate display modes,
    complete controller options and loader state, then assess networking and
@@ -168,7 +173,18 @@ check now preserves exact return types and dotted object names, permits only
 the omitted-void alias, and keeps exact registrations ahead of aliases.
 Intentional additional return overloads remain allowed when the expected
 descriptor is also registered. Run `python -m unittest discover -s tests -p
-test_native_coverage.py` for the nine descriptor/scanner/CLI regressions.
+test_native_coverage.py` for the twelve descriptor/scanner/CLI regressions.
+
+The scanner (`strip_comments`, `helper_lambdas`, `evaluate` in
+`scripts/render_native_coverage.py`) broke when #463 and #612 added
+registration forms it did not know, so `--check` crashed from #463 on. It now
+blanks raw string literals (`R"(...)"`, whose quotes desynchronised comment
+stripping in `src/resources/race_runtime.cpp`), reads function-pointer helper
+parameters (`double (*fn)(double)` in `src/natives/natives_lang.cpp`), expands
+a helper lambda that holds several `register_method` calls, and resolves
+`std::string("set") + name` with the helper's arguments
+(`src/natives/natives_weather.cpp`). The re-check on 2 December 2026 gives
+the same 370 / 3 / 3 as the table above.
 
 The driver fixes introduce no new native signature and no production Java
 change. `driver_mask` exercises cache invalidation, visibility restoration and
@@ -214,8 +230,8 @@ Validation: nine standard-library Python tests cover primitive/object/array
 returns, omitted V, exact priority, overloads, missing bindings, slash and syntax
 errors, source diagnostic locations and CLI --check failure before output
 writes. The full source audit and regenerated-output --check pass; counts were
-then 339 bodies / 3 explicit no-ops / 34 missing (376 total; 358 / 3 / 15 since
-#180, see the table at the top). Generated coverage JSON
+then 339 bodies / 3 explicit no-ops / 34 missing (376 total at the time; see
+the table at the top for the current counts). Generated coverage JSON
 now states the exact-descriptor scope; README and scripting/natives.md agree. No
 runtime source, executable, stock manifest or production Java changed, so no
 new game compilation or in-game validation is needed for this audit-only fix.
@@ -652,3 +668,25 @@ original game. The list and its lifetime are described in
 [saves/json-schema.md](../saves/json-schema.md#packs-missing-from-the-game-root).
 `tests/test_career_packs.cpp` calls the natives directly, then through the
 shipped `CareerPacks.class`.
+
+### Weather (#612)
+
+`java.game.Weather` (`patch/sl/Scripts/game/src/Weather.java`, class
+compiled with `compile_game_sources`; natives in
+`src/natives/natives_weather.cpp`) drives the host WeatherController. Every
+setter changes one field of the target weather and blends to it over
+`seconds` of real time (0 = at once):
+
+- `setPreset(int preset, float seconds)`: `CLEAR`, `FEW_CLOUDS`,
+  `SCATTERED` (default), `BROKEN`, `OVERCAST`; unknown values are ignored.
+- `setCloudCover`/`getCloudCover`, `setHaze`/`getHaze`, `setFog`/`getFog`,
+  `setCirrus`/`getCirrus` (high thin clouds):
+  0 .. 1 (clamped). Fog 1 is about 60 m of visibility at the road.
+- Presets also include `MIST` (5) and `FOG` (6).
+- `setWind(float speed, float heading, float seconds)`, `getWindSpeed`,
+  `getWindHeading`: cloud drift in m/s of game time, heading in degrees.
+- `setRain`/`setSnow`/`setThunder` and their getters: stored, no effect yet.
+- `isChanging()`: 1 while a transition runs.
+
+Getters return the current (blended) value. The weather is not saved with
+the career yet. Test: `scripts/run_save_io_tests.ps1 -Suite weather_natives`.

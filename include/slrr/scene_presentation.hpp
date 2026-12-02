@@ -12,6 +12,12 @@ inline bool scene_transition_active() { return scene_transition_depth != 0; }
 inline bool scene_transition_blocks_presentation() {
   return scene_transition_active() && !scene_transition_presentable;
 }
+// Pointer input (camera drag, world and part clicks) is held only while the
+// world is not presentable. Once loading has finished, enter() can keep
+// running for seconds (TestTrack's intro texts sleep 14 s) in a live scene.
+inline bool scene_transition_blocks_input() {
+  return scene_transition_blocks_presentation();
+}
 inline void scene_transition_loading_finished() {
   scene_transition_presentable = true;
 }

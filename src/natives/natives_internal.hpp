@@ -130,6 +130,10 @@ struct HostFile {
   std::filesystem::path path;
   std::vector<SdatPackRef> sdat_packs;
   std::vector<SdatBlobRef> sdat_blobs;
+  // Crash damage (#576): one entry per Part.save / Part.load frame on this
+  // file, in order, kept in <save>.damage beside it (empty: undamaged).
+  std::vector<std::string> damage;
+  size_t damage_next = 0;
 };
 
 extern std::unordered_map<Object*, HostFile> g_host_files;
@@ -186,6 +190,7 @@ void register_renderref_natives(Jvm& jvm, RpkIndex& rpk,
                                 SectionMachine& sections);
 void register_resref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections);
 void register_script_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections);
+void register_weather_natives(Jvm& jvm);
 // java.render.LightSource family (#235); also clears the light registry.
 void register_light_natives(Jvm& jvm);
 void register_particle_natives(Jvm& jvm, RpkIndex& rpk);

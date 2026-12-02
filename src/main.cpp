@@ -9,6 +9,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/vehicle_dynamics.hpp"
+#include "slrr/weather.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -34,8 +35,10 @@ void usage() {
       "           [--perf-log CSV|-] [--bench-map TRACK] [--bench-drive SECONDS]\n"
       "           [--bench-career SAVE_DIRECTORY] [--bench-realtime] [--bench-traffic 0..1]\n"
       "           [--bench-time HOUR] [--bench-shots DIR]\n"
+      "           [--weather clear|few|scattered|broken|overcast|mist|fog]\n"
       "           [--record-path FILE] [--replay-path FILE]\n"
       "           [--wind M/S[,HEADING]]\n"
+      "           [--renderer auto|d3d11|d3d12|vulkan]\n"
       "           [--no-vsync] [--debug-overlay] [--physics-inline] [--physics-batch] [--physics-hz HZ]\n"
       "           [--physics-trace FILE]\n"
       "           [PlayerName]\n"
@@ -134,6 +137,15 @@ int main(int argc, char** argv) {
       opt.vsync = false;
       continue;
     }
+    if (std::strcmp(a, "--renderer") == 0 && i + 1 < argc) {
+      // bgfx backend (#186); auto is Direct3D 11 on Windows.
+      if (!bgfx_request_renderer(argv[++i])) {
+        std::fprintf(stderr, "unknown renderer: %s\n", argv[i]);
+        usage();
+        return 1;
+      }
+      continue;
+    }
     if (std::strcmp(a, "--physics-hz") == 0 && i + 1 < argc) {
       // Vehicle solver rate (#380): 60-4000 Hz; 120 by default.
       slrr::physics::VehicleDynamics::set_frequency(
@@ -156,6 +168,20 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(a, "--bench-time") == 0 && i + 1 < argc) {
       opt.bench_hour = static_cast<float>(std::atof(argv[++i]));
+      continue;
+    }
+    if (std::strcmp(a, "--weather") == 0 && i + 1 < argc) {
+      // Starting weather (#612), set at once.
+      const std::string name = argv[++i];
+      static constexpr const char* kNames[] = {"clear", "few", "scattered", "broken", "overcast",
+                                               "mist", "fog"};
+      bool known = false;
+      for (int p = 0; p < int(std::size(kNames)); ++p)
+        if (name == kNames[p]) {
+          weather_set_preset(WeatherPreset(p), 0.f);
+          known = true;
+        }
+      if (!known) std::fprintf(stderr, "Unknown --weather %s\n", name.c_str());
       continue;
     }
     if (std::strcmp(a, "--bench-shots") == 0 && i + 1 < argc) {

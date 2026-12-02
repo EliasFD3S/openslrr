@@ -10,6 +10,9 @@ struct EnhancedGraphics {
   int ao_quality = 1; // low / medium / high
   int ao_strength = 100, ao_radius = 100; // percent / centimetres
   int shadow_quality = 1, shadow_smoothing = 1;
+  // Sun cascade tile and car shadow map: 0 = 2048, 1 = 4096 (Low quality
+  // keeps 1024). 4K takes 256 MB per atlas, twice that during a crossfade.
+  int shadow_resolution = 0;
   bool anisotropic_filtering = true;
   bool dynamic_reflections = true;
   bool volumetric_clouds = true;
@@ -24,10 +27,23 @@ struct EnhancedGraphics {
   bool car_lights = true;        // headlight beams and brake lights
   bool headlight_shadows = true;
   bool street_lamps = true;      // street lamps light the scene at night
-  int shadowed_lamps = 6;        // street lamps with a shadow tile, 0-6
+  // Street lamps with a shadow tile, 0-6. 2 by default (#608): each casts its
+  // own shadow of every car and character; six read as copied shadows.
+  int shadowed_lamps = 2;
   // Tyre smoke and dust (#454), percent: scales how much smoke the tyres'
   // sliding power makes (emit_tyre_dust).
   int tyre_smoke_density = 100;
+  // Bloom on the HDR scene target (#599): on/off and strength in percent.
+  bool bloom = true;
+  int bloom_intensity = 100;
+  // Present pass (#609): tonemap 0 none, 1 ACES, 2 shoulder, 3 GT7 (default,
+  // #600); auto exposure (#605); manual exposure in percent.
+  int tonemap = 3;
+  bool auto_exposure = false;
+  int exposure = 100;
+  // Sky (#612): 1 high (48-step eroded clouds, fog light shafts), 0 low
+  // (24 steps, base shapes, one sun sample, no shafts).
+  int sky_quality = 1;
   bool operator==(const EnhancedGraphics&) const = default;
 };
 EnhancedGraphics& host_enhanced_graphics();
@@ -69,8 +85,8 @@ HudTuning& host_hud_tuning();
 // Saved as JSON in save/game/openslrr_options.json (#405); the key=value
 // save/game/openslrr_options of older builds is read once and kept.
 bool host_save_graphics_options();
-// A host-only option by its OptionsDialog renderer option id (0-32, see the
-// table in host_game_options.cpp). get returns false for an unknown id; set
+// A host-only option by its OptionsDialog renderer option id (see the table
+// kOptions in host_game_options.cpp; ids have gaps, 5 was removed). get returns false for an unknown id; set
 // clamps to the option's range, applies it and saves when it changed.
 bool host_option_get(int id, int& value);
 bool host_option_set(int id, int value);

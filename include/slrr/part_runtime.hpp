@@ -47,6 +47,14 @@ void part_set_free_rolling(Object *car, bool rolling);
 // releases it, without placing it again (#570). False before its physics
 // is ready.
 bool part_launch(Object *car, const float *velocity);
+// Cracks (amount to 1) or shatters (2) every window and light of `car` round
+// its centre: the crash bench's glass check (#577, SLRR_GLASS_TEST).
+void part_debug_crack_glass(Object *car, float amount);
+// A part's crash damage as one line of text for the car's save (#576): its
+// dent cage, crushed members, glass and wheel bends; empty when undamaged
+// or not a part. part_damage_load restores it once the part is drawn.
+std::string part_damage_save(Object *part);
+void part_damage_load(Object *part, const std::string &text);
 // The point setMatrix consumed to produce the current pose: the midpoint of
 // the static tyre contacts. getPos of a car returns this, so a saved pose
 // placed again does not climb by the ride height.
@@ -245,6 +253,11 @@ struct PartVehiclePosition {
   float position[3] = {0.f, 0.f, 0.f};
 };
 std::vector<PartVehiclePosition> part_vehicle_positions();
+// Impacts committed since the last call, one per pair and batch: (chassis,
+// the other chassis), both still alive, or (chassis, null) for a hit on the
+// world above 4 m/s. The main loop forwards them to scripts as
+// EVENT_COLLISION (City alerts the police, #324).
+std::vector<std::pair<Object*, Object*>> part_take_collisions();
 // Chassis mesh of a Vehicle. Follows a bound alias, then the chassis field.
 Object* part_chassis(Object* object);
 Object* part_debug_chassis(Object* object);

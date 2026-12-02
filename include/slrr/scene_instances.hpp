@@ -29,8 +29,17 @@ struct SceneInstance {
   std::string paint_texture;
   std::vector<std::pair<size_t, std::string>> texture_replacements;
   bool vehicle_material = false;
+  // A character seated in a vehicle (GameRefState::occupant, or a render
+  // node with the alias "driver"). Shadow
+  // passes that leave car bodies out must leave it out too: nothing would
+  // block its shadow, which then lands on the outside of its own car.
+  bool occupant = false;
   bool ground_prop = false;  // a map placement (debug toggle, #243)
   uint32_t light_flags = 0;
+  // Cracked or shattered glass (#577, GameRefState::glass_crack).
+  std::array<float, 4> glass_crack{};
+  float glass_seed = 0;
+  bool glass_opaque = false;
   // Render-object id. Carries `flags` (dynamic shadow caster) and `shd_*`.
   int32_t type_id = 0;
   // Upload-space bone palette (scaled, Z flipped). Empty keeps the CPU pose.
@@ -51,6 +60,17 @@ struct SceneBatch {
   SceneSun lighting{};
   std::vector<SceneBatchInstance> instances;
 };
+
+// The far LOD of a map prop's near mesh (#613). The coarse sun cascades draw
+// it in place of the near mesh: instance transform × `relative` (render
+// space) places it where the far LOD would stand.
+struct SceneShadowProxy {
+  std::shared_ptr<const ScxGeometry> geometry;
+  std::array<float, 16> relative{};
+};
+// False when `near` is not the near level of a LOD chain with one render per
+// end (or its map placements disagree on the far mesh).
+bool scene_instances_shadow_proxy(const ScxGeometry* near, SceneShadowProxy& out);
 
 struct SceneShadowDecal {
   bool present = false;

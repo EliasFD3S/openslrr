@@ -1045,3 +1045,11 @@ named by the patched particles.rpk (0x34-0x3A) and picked by the patched
 `grass.cfg`, `pebbles.cfg` and `sand.cfg` and the new `sand_grains.cfg`,
 `snow.cfg` and `snow_clumps.cfg`. `scripts/build_debris_atlases.py` draws
 the atlases.
+
+
+## Smooth stock car normals (#593)
+
+Copy `cars`: 604 stock car meshes (racers, traffic, fake racers, police) get
+smooth normals split only at real edges, so the body reflections no longer
+show the polygons. Only the normals change; shapes, UVs and materials are the
+stock ones. Built with `tools/scx_smooth_normals` from the MWM 2.2.1 meshes.

@@ -12,6 +12,7 @@
 #include "slrr/script_contract.hpp"
 #include "slrr/section_machine.hpp"
 #include "slrr/tire_model.hpp"
+#include "slrr/weather.hpp"
 #include "render_debug.hpp"
 
 #include <imgui/imgui.h>
@@ -90,6 +91,31 @@ void draw_render_session(Jvm* vm) {
       script_contract::write_static(*vm, "java.game.GameLogic", "timeFactor",
                                     Value::make_float(rate));
   }
+  // Weather (#612): presets blend over the transition time (0 = at once,
+  // the default, so a choice shows immediately); the sliders edit the target
+  // directly.
+  static float transition = 0.f;
+  static int preset = int(WeatherPreset::Scattered);
+  const auto& now = weather_current();
+  ImGui::Text("Weather: cover %.2f | haze %.2f | fog %.2f | wind %.1f m/s %.0f deg",
+              now.cloud_cover, now.haze, now.fog, now.wind_speed, now.wind_heading);
+  if (weather_changing())
+    ImGui::Text("Changing to cover %.2f, haze %.2f", weather_target().cloud_cover,
+                weather_target().haze);
+  const char* names[int(WeatherPreset::Count)];
+  for (int i = 0; i < int(WeatherPreset::Count); ++i)
+    names[i] = weather_preset_name(WeatherPreset(i));
+  if (ImGui::Combo("Weather", &preset, names, int(WeatherPreset::Count)))
+    weather_set_preset(WeatherPreset(preset), transition);
+  ImGui::SliderFloat("Weather transition", &transition, 0.f, 120.f, "%.0f s");
+  WeatherState target = weather_target();
+  bool changed = ImGui::SliderFloat("Cloud cover", &target.cloud_cover, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Haze", &target.haze, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Fog", &target.fog, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Cirrus", &target.cirrus, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Wind speed", &target.wind_speed, 0.f, 20.f, "%.1f m/s");
+  changed |= ImGui::SliderFloat("Wind heading", &target.wind_heading, 0.f, 360.f, "%.0f deg");
+  if (changed) weather_set_target(target, 0.f);
 }
 
 // Rolling window for the renderer timings (#243): 120 frames.
@@ -357,6 +383,30 @@ void draw_render_timings() {
   ImGui::Text("Draws %.0f | primitives %.0f | instances %u | batches %u (%u placements)",
               t.draws.average(), t.triangles.average(), s.instances, s.batches,
               s.batch_instances);
+  // Draws by kind x pass (#613), last frame.
+  if (ImGui::TreeNode("Draws by kind and pass")) {
+    static const char* const kinds[] = {"Batched props", "Props", "Pedestrians", "Cars", "Other"};
+    static const char* const passes[] = {"World", "Cascades", "AO", "Refl.", "Lamp tiles", "Other"};
+    if (ImGui::BeginTable("draw-kinds", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+      ImGui::TableSetupColumn("Kind");
+      for (const char* pass : passes) ImGui::TableSetupColumn(pass);
+      ImGui::TableSetupColumn("Total");
+      ImGui::TableHeadersRow();
+      for (size_t k = 0; k < std::size(kinds); ++k) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(kinds[k]);
+        uint32_t total = 0;
+        for (size_t p = 0; p < std::size(passes); ++p) {
+          const uint32_t n = s.kind_draws[k * std::size(passes) + p];
+          total += n;
+          ImGui::TableNextColumn(); ImGui::Text("%u", n);
+        }
+        ImGui::TableNextColumn(); ImGui::Text("%u", total);
+      }
+      ImGui::EndTable();
+    }
+    ImGui::TreePop();
+  }
   ImGui::Text("Textures %u (%.1f MB) | render targets %u (%.1f MB)", t.textures,
               t.texture_memory >= 0 ? t.texture_memory / 1048576. : 0., t.frame_buffers,
               t.target_memory >= 0 ? t.target_memory / 1048576. : 0.);
@@ -401,6 +451,39 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::TextDisabled("Debug overrides: not saved, reset on restart.");
   ImGui::Checkbox("Ambient occlusion pass", &o.ambient_occlusion);
   ImGui::Checkbox("Soft particles depth", &o.soft_particles);
+  ImGui::Checkbox("HDR scene target (present pass)", &o.hdr_scene_target);
+  ImGui::SameLine();
+  ImGui::Checkbox("Compact RG11B10F", &o.hdr_compact_format);
+  if (host_enhanced_graphics().tonemap == 3) {
+    ImGui::SliderFloat("GT7 blend ratio", &o.gt7_blend, 0.f, 1.f, "%.2f");
+    ImGui::SliderFloat("GT7 chroma fade start", &o.gt7_fade_start, .1f, 2.f, "%.2f");
+    ImGui::SliderFloat("GT7 chroma fade end", &o.gt7_fade_end, .1f, 2.f, "%.2f");
+    ImGui::SliderFloat("GT7 input scale", &o.gt7_input_scale, .5f, 5.f, "%.2f");
+  }
+  ImGui::SliderFloat("Shoulder knee", &o.tonemap_knee, .5f, .99f, "%.2f");
+  if (host_enhanced_graphics().auto_exposure) {
+    ImGui::SliderFloat("AE target (avg luminance)", &o.auto_exposure_target, .005f, .5f, "%.3f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat("AE min gain", &o.auto_exposure_min, .1f, 1.f, "%.2f");
+    ImGui::SliderFloat("AE max gain", &o.auto_exposure_max, 1.f, 8.f, "%.2f");
+    ImGui::SliderFloat("AE speed (/s)", &o.auto_exposure_speed, .1f, 10.f, "%.2f");
+  }
+  ImGui::SliderFloat("Gamma", &o.grade_gamma, .5f, 2.f, "%.2f");
+  ImGui::SliderFloat("Saturation", &o.grade_saturation, 0.f, 2.f, "%.2f");
+  ImGui::SliderFloat("Contrast", &o.grade_contrast, .5f, 1.5f, "%.2f");
+  ImGui::SliderFloat("Vignette", &o.grade_vignette, 0.f, .25f, "%.3f");
+  // Values of Assetto Corsa's stock system/cfg/ppfilters default.ini and
+  // natural.ini (the parts that do not depend on its light scale).
+  if (ImGui::Button("Neutral")) { o.grade_gamma = 1.f; o.grade_saturation = 1.f; o.grade_contrast = 1.f; o.grade_vignette = 0.f; }
+  ImGui::SameLine();
+  if (ImGui::Button("AC default")) { o.grade_gamma = 1.2f; o.grade_saturation = 1.f; o.grade_contrast = 1.f; o.grade_vignette = .035f; }
+  ImGui::SameLine();
+  if (ImGui::Button("AC natural")) { o.grade_gamma = 1.3f; o.grade_saturation = .85f; o.grade_contrast = 1.f; o.grade_vignette = 0.f; }
+  ImGui::Checkbox("Bloom", &o.bloom);
+  ImGui::SliderFloat("Bloom threshold", &o.bloom_threshold, 0.f, 4.f, "%.2f");
+  ImGui::SliderFloat("Bloom knee", &o.bloom_knee, 0.f, 2.f, "%.2f");
+  ImGui::SliderFloat("Bloom strength", &o.bloom_strength, 0.f, 1.f, "%.3f");
+  ImGui::SliderFloat("Bloom radius", &o.bloom_radius, .5f, 3.f, "%.2f");
+  ImGui::SliderFloat("Emissive gain (HDR)", &o.emissive_gain, 1.f, 16.f, "%.1f");
   for (int i = 0; i < 4; ++i) {
     char label[48];
     std::snprintf(label, sizeof(label), "Sun cascade %d", i);
@@ -410,6 +493,10 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Shadow caching (off: redraw every frame)", &o.shadow_caching);
   ImGui::Checkbox("Far cascades on alternate frames while moving", &o.cascade_alternation);
   ImGui::Checkbox("Reuse the sun's map props across frames", &o.sun_batch_cache);
+  ImGui::Checkbox("Static depth cells (cascades, AO prepass)", &o.depth_cells);
+  ImGui::Checkbox("Skip casters a finer cascade covers", &o.cascade_caster_skip);
+  ImGui::Checkbox("Far LOD meshes in the coarse cascades", &o.cascade_far_lod);
+  ImGui::Checkbox("Map props from texture arrays (indirect)", &o.prop_arrays);
   ImGui::Checkbox("Worker encoders (AO prepass, car tiles, sun cascades, reflections)", &o.worker_encoders);
   ImGui::Checkbox("Headlight shadows", &o.headlight_shadows);
   ImGui::Checkbox("Map shadows", &options.map_shadows);
@@ -419,6 +506,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Street lamp lighting", &o.lamp_lighting);
   ImGui::Checkbox("Car lights (headlight beams, brake lights)", &o.car_lights);
   ImGui::Checkbox("Street lamp shadows", &o.lamp_shadows);
+  ImGui::SliderFloat("Street lamp fade (s)", &o.lamp_fade, 0.f, 3.f, "%.2f");
   ImGui::Checkbox("Car lamp shadow tiles", &o.car_lamp_tiles);
   ImGui::Checkbox("Lamp shadow reference path (slow)", &o.lamp_shadow_reference);
   ImGui::Checkbox("Reflections", &o.reflections);
@@ -514,6 +602,13 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   ImGui::SliderInt("AO radius (cm)",&enhanced.ao_radius,25,300);
   ImGui::Combo("Shadow quality",&enhanced.shadow_quality,"Low\0Medium\0High\0");
   ImGui::Combo("Shadow smoothing",&enhanced.shadow_smoothing,"Sharp\0Soft\0Very soft\0");
+  ImGui::Combo("Tonemap", &enhanced.tonemap, "None\0ACES\0Shoulder\0GT7\0");
+  ImGui::SliderInt("Exposure (%)", &enhanced.exposure, 25, 400);
+  ImGui::Combo("Sky quality", &enhanced.sky_quality, "Low\0High\0");
+  ImGui::Checkbox("Auto exposure", &enhanced.auto_exposure);
+  ImGui::Checkbox("Bloom", &enhanced.bloom);
+  ImGui::SameLine();
+  ImGui::SliderInt("Bloom intensity (%)", &enhanced.bloom_intensity, 0, 200);
   ImGui::Checkbox("Dynamic reflections", &enhanced.dynamic_reflections);
   ImGui::Text("Reflection capture: %s", reflection_status);
   ImGui::Checkbox("Volumetric clouds", &enhanced.volumetric_clouds);

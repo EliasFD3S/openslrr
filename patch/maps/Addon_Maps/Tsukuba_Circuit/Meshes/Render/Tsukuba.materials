@@ -1,0 +1,19 @@
+# Material overrides for Tsukuba.SCX (#612), read by load_scx_geometry.
+# texture  SCX3 material flags
+#
+# The addon draws its vegetation and see-through structures as blended
+# sections (0x101). This renderer draws blended SCX3 sections full bright,
+# without sun, night or fog, so the trees glowed at night. Cote d'Arbroz uses
+# alpha-tested (cutout) sections for the same kind of art; 0x1 is the SCX3
+# cutout, lit like the rest of the map.
+gs_trees_4.dds      0x1
+trees2_b1.dds       0x1
+trees-pack03.dds    0x1
+treelrga.dds        0x1
+bushes1.dds         0x1
+bbgrass4.dds        0x1
+grass_ta.dds        0x1
+raila.dds           0x1
+gurdrcrssa.dds      0x1
+wires_d.dds         0x1
+strctre_d.dds       0x1

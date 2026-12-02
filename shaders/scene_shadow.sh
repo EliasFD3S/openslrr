@@ -139,8 +139,29 @@ float lampShadowTap(vec2 uv,vec3 p,vec2 receiverUv,vec2 gradient,vec2 toLocal)
     float depth=p.z+dot(gradient,(uv-receiverUv)*toLocal)-0.000005;
     return shadow2D(s_fixtureShadow,vec3(uv,depth));
 }
-float lampTileVisibility(mat4 sampleMatrix,vec4 tileInfo,vec2 size,vec3 world,vec3 toward,bool rim)
+// Normal offset for a lamp tile (#595). A tile spans a 150-degree cone (the
+// car tile a narrower one) in a few hundred texels, so a texel covers tens of
+// centimetres on a car near the lamp; the 3 cm push toward the lamp and the
+// depth bias left curved bodies shadowing themselves in blotches. Move the
+// receiver one tile texel (measured through the tile projection at this
+// point) along its face normal, scaled by the sine of the light angle, at
+// most 1 m.
+vec3 lampNormalOffset(mat4 sampleMatrix,vec3 world,vec3 toward,vec3 face,vec2 texelLocal)
 {
+    vec4 clip=mul(sampleMatrix,vec4(world,1.0));
+    if(clip.w<=0.0) return vec3(0.0,0.0,0.0);
+    vec2 p=clip.xy/clip.w;
+    vec3 side=normalize(cross(toward,abs(toward.y)<0.99?vec3(0.0,1.0,0.0):vec3(1.0,0.0,0.0)));
+    vec3 up=cross(side,toward);
+    vec4 ca=mul(sampleMatrix,vec4(side,0.0)),cb=mul(sampleMatrix,vec4(up,0.0));
+    float perMeter=min(length((ca.xy-p*ca.w)/clip.w),length((cb.xy-p*cb.w)/clip.w));
+    float texelWorld=min(max(texelLocal.x,texelLocal.y)/max(perMeter,1e-4),1.0);
+    float facing=dot(face,toward);
+    return face*(texelWorld*sqrt(saturate(1.0-facing*facing)));
+}
+float lampTileVisibility(mat4 sampleMatrix,vec4 tileInfo,vec2 size,vec3 world,vec3 toward,bool rim,vec3 face)
+{
+    world+=lampNormalOffset(sampleMatrix,world,toward,face,u_lampShadowParams.yz/size);
     vec4 clip=mul(sampleMatrix,vec4(world+toward*0.03,1.0));
     vec3 p=clip.xyz/max(clip.w,0.0001);
     // Derivatives before the varying bounds branch, as for the fixtures.
@@ -187,8 +208,10 @@ float lampTileVisibility(mat4 sampleMatrix,vec4 tileInfo,vec2 size,vec3 world,ve
 // tile work. The kernel is capped: Very soft uses the 2x2 taps on a two-texel
 // grid (4 taps) instead of the 4x4 tent (16 taps); sun cascades unchanged.
 float lampTileVisibilityFast(mat4 sampleMatrix,vec4 tileInfo,vec2 size,vec3 world,vec3 toward,
-                             bool rim,vec3 dwx,vec3 dwy)
+                             bool rim,vec3 dwx,vec3 dwy,vec3 face)
 {
+    vec2 spacingLocal=(u_shadowFilter.x>1.5?u_lampShadowParams.yz*2.0:u_lampShadowParams.yz)/size;
+    world+=lampNormalOffset(sampleMatrix,world,toward,face,spacingLocal);
     vec4 clip=mul(sampleMatrix,vec4(world+toward*0.03,1.0));
     if(clip.w<=0.0) return 1.0;
     vec3 p=clip.xyz/clip.w;
@@ -265,6 +288,11 @@ vec3 lampLighting(vec3 n,vec3 world)
     vec3 sum=vec3(0.0,0.0,0.0);
     // Derivatives once, in uniform control flow, before any per-lamp branch.
     vec3 dwx=dFdx(world),dwy=dFdy(world);
+    // Face normal on the lit side, for the tiles' normal offset (#595).
+    vec3 face=cross(dwx,dwy);
+    float faceLength=length(face);
+    face=faceLength>1e-12?face/faceLength:n;
+    if(dot(face,n)<0.0) face=-face;
     if(u_lampShadowParams.w<0.5) {
     // Shadowed lamps (#250): out of range or facing away gives no light, so
     // they are skipped before the projection and the shadow lookup.
@@ -278,10 +306,10 @@ vec3 lampLighting(vec3 n,vec3 world)
         float visibility=1.0;
         if(lightData(96+s,1).z>0.0)
             visibility*=lampTileVisibilityFast(lightMatrix(4*s,1),lightData(96+s,1),
-                                               vec2(0.25,1.0/3.0),world,toward,true,dwx,dwy);
+                                               vec2(0.25,1.0/3.0),world,toward,true,dwx,dwy,face);
         if(lightData(216+s,1).z>0.0)
             visibility*=lampTileVisibilityFast(lightMatrix(120+4*s,1),lightData(216+s,1),
-                                               vec2(0.125,1.0/6.0),world,toward,false,dwx,dwy);
+                                               vec2(0.125,1.0/6.0),world,toward,false,dwx,dwy,face);
         sum+=lampRadiance(s,n,delta,d2)*visibility;
     }
     } else {
@@ -295,10 +323,10 @@ vec3 lampLighting(vec3 n,vec3 world)
         float visibility=1.0;
         if(lightData(96+s,1).z>0.0)
             visibility*=lampTileVisibility(lightMatrix(4*s,1),lightData(96+s,1),
-                                           vec2(0.25,1.0/3.0),world,toward,true);
+                                           vec2(0.25,1.0/3.0),world,toward,true,face);
         if(lightData(216+s,1).z>0.0)
             visibility*=lampTileVisibility(lightMatrix(120+4*s,1),lightData(216+s,1),
-                                           vec2(0.125,1.0/6.0),world,toward,false);
+                                           vec2(0.125,1.0/6.0),world,toward,false,face);
         sum+=lampRadiance(s,n,delta,d2)*visibility;
     }
     }
@@ -432,6 +460,8 @@ uniform mat4 u_shadowCascadesPrev[4];
 // x: weight of the previous sun direction's atlas while the shadows
 // crossfade after a sun step (#371); 0 outside a crossfade.
 uniform vec4 u_shadowBlend;
+// Receiver offset along its face normal, in cascade texels at a grazing sun.
+#define SHADOW_NORMAL_OFFSET 1.0
 #define SHADOW_ATLAS s_staticShadow
 #define SHADOW_CASCADES u_shadowCascades
 #define SHADOW_FIELD_TAP fieldReceiverTap
@@ -479,12 +509,18 @@ float sceneShadowVisibility(vec3 p,vec3 world)
     if(u_staticShadowParams.x<=0.0) return 1.0;
     if(u_pointShadowParams.x>0.5) return pointShadowVisibility(world);
     float distanceToEye=length(world-u_staticShadowEye.xyz);
+    // Face normal of the visible side (interpolated normals bend at smoothed
+    // edges); derivatives stay in uniform control flow.
+    vec3 face=cross(dFdx(world),dFdy(world));
+    float faceLength=length(face);
+    face=faceLength>1e-12?face/faceLength:vec3(0.0,0.0,0.0);
+    if(dot(face,u_staticShadowEye.xyz-world)<0.0) face=-face;
     if(u_shadowRanges.x>0.0) {
-        float visible=cascadeVisibility(world,distanceToEye);
+        float visible=cascadeVisibility(world,face,distanceToEye);
         // Crossfade from the previous sun direction (#371). A uniform branch:
         // the derivatives inside stay in uniform control flow.
         if(u_shadowBlend.x>0.0) {
-            float previous=cascadeVisibilityPrev(world,distanceToEye);
+            float previous=cascadeVisibilityPrev(world,face,distanceToEye);
             if(previous>=0.0) visible=mix(visible,previous,u_shadowBlend.x);
         }
         return mix(1.0,visible,u_staticShadowParams.x);

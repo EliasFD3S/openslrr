@@ -120,8 +120,10 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
   bgfx::setViewRect(140, 0, 0, width, height);
   bgfx::setViewClear(140, BGFX_CLEAR_DEPTH, 0, 0.f);
   bgfx::setViewTransform(140, view, depth_projection);
+  // The camera frustum in world space, for the static depth cells (#613).
+  const auto ao_frustum = view_frustum(view, projection);
   // The prepass draws are one job (#270): it may run on a worker encoder.
-  queue_or_run([this] {
+  queue_or_run([this, ao_frustum] {
   enc()->touch(140);
   const float no_apertures[4]{};
   enc()->setUniform(u_alpha_test_, no_apertures);
@@ -146,13 +148,14 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       if (skin)
         enc()->setUniform(u_skin_bones_, object->skin.data(), 48);
       enc()->setVertexBuffer(0, skin ? part.skin_vbh : part.vbh);
-      enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+      enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
       const auto slot = group.texture_index;
       enc()->setTexture(0, s_tex_,
                        slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                            ? part.tex[slot]
                            : white_tex_);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
+      set_draw_kind(object);
       submit_counted(140, skin ? ao_skin_depth_program_ : static_shadow_program_);
     }
   };
@@ -171,7 +174,10 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       draw(part, identity, nullptr);
   // Local (camera-relative) instance matrices, without toggling
   // static_shadow_local_, which the world's receivers read meanwhile.
-  draw_prop_batches(140, prop_batches_, true, false, true, 1);
+  const bool cells = depth_cells_ready();
+  if (cells)
+    draw_depth_cells(140, ao_frustum, nullptr, BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
+  draw_prop_batches(140, prop_batches_, true, false, true, 1, cells);
   });
   // Depth only, for the particles: no AO passes.
   if (!ao) return;

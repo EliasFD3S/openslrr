@@ -91,6 +91,9 @@ struct Particle {
   // its first half second: smoke wrapping round the wheel (#454).
   std::array<float, 3> swirl_center{}, swirl_axis{};
   float swirl = 0;  // rad/s about swirl_axis, 0 none
+  // A surface it lands on besides the floor (#581: a car's top), 0xffff
+  // none (particle_surface_set).
+  uint16_t surface = 0xffff;
   // The share of the cfg's gravity this particle feels (tyre smoke hangs
   // in the air instead of rising at the cfg's 2 m/s).
   float buoyancy = 1;
@@ -103,6 +106,7 @@ float particle_width(const Particle &p);
 // One particle placed by the caller (emit), with the cloud's sizes, colours
 // and lifetimes; the cfg's velocity domain adds a little scatter.
 struct ParticleSpawn {
+  uint16_t surface = 0xffff;  // particle_surface_set's id, 0xffff none
   std::array<float, 3> position{}, velocity{};
   std::array<float, 3> ground{}, ground_normal{0, 1, 0};
   std::array<float, 3> swirl_center{}, swirl_axis{};
@@ -181,6 +185,25 @@ uint16_t particle_cloud_register(uint32_t key, ParticleCloudConfig config);
 // 0xffff when the key was never registered.
 uint16_t particle_cloud_find(uint32_t key);
 const std::vector<ParticleCloudConfig> &particle_clouds();
+
+// A body's top as a height grid in its own frame (#581): debris falling
+// onto it from above lands, bounces and slides there (broken glass on the
+// car that shed it). `frame` is the body's rotation (3 x 3, column-major:
+// the local axes in the world) and origin; heights are local y over cells
+// of `cell` metres from (x0, z0), NaN where the body has no top.
+struct ParticleSurface {
+  std::array<float, 9> rotation{1, 0, 0, 0, 1, 0, 0, 0, 1};
+  std::array<float, 3> origin{};
+  float x0 = 0, z0 = 0, cell = .1f;
+  int nx = 0, nz = 0;
+  std::vector<float> top;
+};
+// A new surface's id (0xffff when the table is full), its moves, and its end.
+uint16_t particle_surface_add(ParticleSurface surface);
+void particle_surface_move(uint16_t id, const std::array<float, 9> &rotation, const std::array<float, 3> &origin);
+void particle_surface_remove(uint16_t id);
+// A surface's new shape (its grid), keeping where it is (#587).
+void particle_surface_reshape(uint16_t id, ParticleSurface surface);
 
 // The shared pool, capped at kMaxParticles (the oldest give way).
 constexpr size_t kMaxParticles = 6000;

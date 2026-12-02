@@ -340,6 +340,14 @@ bool save_frame_enter(const std::string& owner, const std::string& method, Objec
     auto it = g_host_files.find(arg.v.o);
     if (it == g_host_files.end()) continue;
     HostFile& file = it->second;
+    // The base Part.save / Part.load runs once per part, whatever the
+    // subclass: its crash damage goes with it (#576).
+    if (self && owner == "java.game.parts.Part") {
+      if (method == "save" && file.writing)
+        file.damage.push_back(part_damage_save(self));
+      else if (method == "load" && !file.writing && file.damage_next < file.damage.size())
+        part_damage_load(self, file.damage[file.damage_next++]);
+    }
     if (!records_values(file) || file.doc.frames.size() >= 1000000) return false;
     save_json::Frame frame;
     frame.owner = owner;
@@ -1164,6 +1172,12 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           }
           if (shaped < 0) return Value::make_int(0);
           hf.sdat = shaped > 0;
+          // The car's crash damage beside it (#576).
+          std::ifstream damage(std::filesystem::path(p.string() + ".damage"), std::ios::in | std::ios::binary);
+          for (std::string line; damage && std::getline(damage, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            hf.damage.push_back(line);
+          }
           hf.in_save_dir = under_save_dir(jvm.game_root(), p);
           hf.convert = legacy && !pending && hf.in_save_dir;
           uint32_t file_id = 0;
@@ -1191,6 +1205,18 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
             g_unflushed_saves.erase(key);
           else
             g_unflushed_saves[key] = framed;
+          // The crash damage of the parts it saved (#576); none removes an
+          // older file, so a repaired car loads clean.
+          const std::filesystem::path damage_path(it->second.path.string() + ".damage");
+          const bool damaged = std::any_of(it->second.damage.begin(), it->second.damage.end(),
+                                           [](const std::string& line) { return !line.empty(); });
+          std::error_code ignored;
+          if (damaged) {
+            std::ofstream out(damage_path, std::ios::out | std::ios::binary | std::ios::trunc);
+            for (const auto& line : it->second.damage) out << line << '\n';
+          } else {
+            std::filesystem::remove(damage_path, ignored);
+          }
           std::printf(
               "[native] File.close %s %zu bytes ok=%d kept=%d json=%s packs=%zu degraded_resources=%u error=%lu\n",
               it->second.path.string().c_str(), framed.size(),

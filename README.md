@@ -117,6 +117,9 @@ Headless diagnostics cover all four music sets (muted), audio-volume save/reload
 
 ## Quick start
 
+For maintainers preparing a Windows launcher package without running the game, see
+[Branch package candidates](docs/platform/branch-packages.md).
+
 With the [requirements](#requirements) installed, build and launch any branch in one step from PowerShell:
 
 ```powershell

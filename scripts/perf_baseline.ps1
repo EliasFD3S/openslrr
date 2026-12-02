@@ -19,7 +19,13 @@
   Single-setting variants of saved, for the GPU pass costs (#362):
     msaa4  MSAA 4x            noao    AO off
     hard   shadow smoothing 0 norefl  dynamic reflections off
+    skylow sky quality low (#612)
+  Renderers (#186): the bgfx backends to run, passed as --renderer. "auto" is
+  Direct3D 11 and keeps the run name of earlier baselines; d3d12 and vulkan
+  add their name to it. -Shots also saves a window capture every 10 s of each
+  run under <Out>\shots-<run>, to compare the backends' images.
   The first and second CSV rows (warm-up) are left out of the averages.
+  -Weather picks the starting weather of builds since #612.
 
 .EXAMPLE
   powershell -File scripts\perf_baseline.ps1 -SourceRoot game -Out assets\validation\perf-baseline\run1
@@ -35,13 +41,19 @@ param(
   # A --record-path recording to replay instead of the straight
   # full-throttle drive; the drive then lasts the recording.
   [string] $ReplayPath = "",
-  [int] $Seed = 3
+  [int] $Seed = 3,
+  # Starting weather (#612): clear, few, scattered, broken, overcast, mist or
+  # fog; empty keeps the build's default (and works with builds before #612).
+  [string] $Weather = "",
+  [string[]] $Renderers = @("auto"),
+  [switch] $Shots
 )
 $ErrorActionPreference = "Stop"
 # powershell -File passes "day,night" as one string: split it here.
 $Scenes = @($Scenes | ForEach-Object { $_ -split "," })
 $Cpus = @($Cpus | ForEach-Object { $_ -split "," })
 $Presets = @($Presets | ForEach-Object { $_ -split "," })
+$Renderers = @($Renderers | ForEach-Object { $_ -split "," })
 $hours = @{ day = 13; night = 22 }
 $masks = @{ all = 0; p4 = 0xFF; e4 = 0xF0000 }
 $exe = (Resolve-Path $Exe).Path
@@ -49,17 +61,32 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $out = (Resolve-Path $Out).Path
 $work = Join-Path (Split-Path $exe) "perf-roots"
 
+# Host options live in save\game\openslrr_options.json (the key=value
+# openslrr_options file is gone). Edit the text: a boolean keeps true/false,
+# and a key the file does not have yet goes at the top of "video".
 function Set-Options([string] $root, [hashtable] $set) {
-  $file = Join-Path $root "save\game\openslrr_options"
-  $lines = Get-Content $file | ForEach-Object {
-    $k = ($_ -split "=")[0]; if ($set.ContainsKey($k)) { "$k=$($set[$k])" } else { $_ } }
-  $lines | Set-Content $file -Encoding ascii
+  $file = Join-Path $root "save\game\openslrr_options.json"
+  $text = [IO.File]::ReadAllText($file)
+  foreach ($k in $set.Keys) {
+    $pattern = '("' + $k + '":\s*)(true|false|-?[0-9.]+)'
+    $m = [regex]::Match($text, $pattern)
+    if ($m.Success) {
+      $value = if ($m.Groups[2].Value -in @("true", "false")) { if ($set[$k]) { "true" } else { "false" } } else { "$($set[$k])" }
+      $text = $text.Substring(0, $m.Groups[2].Index) + $value + $text.Substring($m.Groups[2].Index + $m.Groups[2].Length)
+    } else {
+      $at = $text.IndexOf('"video": {')
+      if ($at -lt 0) { throw "no video section in $file" }
+      $at += '"video": {'.Length
+      $text = $text.Substring(0, $at) + "`n    `"$k`": $($set[$k])," + $text.Substring($at)
+    }
+  }
+  [IO.File]::WriteAllText($file, $text)
 }
 
 function Write-Preset([string] $root, [string] $preset) {
   if ($preset -eq "saved") { return }
   $variants = @{ msaa4 = @{ msaa = 2 }; noao = @{ ao_method = 0 }; hard = @{ shadow_smoothing = 0 };
-                 norefl = @{ dynamic_reflections = 0 } }
+                 norefl = @{ dynamic_reflections = 0 }; skylow = @{ sky_quality = 0 } }
   if ($variants.ContainsKey($preset)) { Set-Options $root $variants[$preset]; return }
   if ($preset -ne "low") { throw "unknown preset $preset" }
   $raw = Join-Path $root "save\game\options"
@@ -75,6 +102,7 @@ function Write-Preset([string] $root, [string] $preset) {
 }
 
 $drive = if ($ReplayPath) { @("--replay-path", (Resolve-Path $ReplayPath).Path) } else { @("--bench-drive", "$DriveSeconds") }
+if ($Weather) { $drive += @("--weather", $Weather) }
 $rows = @()
 $me = [Diagnostics.Process]::GetCurrentProcess()
 $fullMask = $me.ProcessorAffinity
@@ -83,8 +111,14 @@ foreach ($preset in $Presets) {
   robocopy (Resolve-Path $SourceRoot).Path $root /MIR /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
   Write-Preset $root $preset
   foreach ($scene in $Scenes) {
-    foreach ($cpu in $Cpus) {
-      $name = "$scene-$cpu-$preset"
+    foreach ($cpu in $Cpus) { foreach ($renderer in $Renderers) {
+      $name = "$scene-$cpu-$preset" + $(if ($renderer -ne "auto") { "-$renderer" } else { "" })
+      $extra = @("--renderer", $renderer)
+      if ($Shots) {
+        $shotDir = Join-Path $out "shots-$name"
+        New-Item -ItemType Directory -Force $shotDir | Out-Null
+        $extra += @("--bench-shots", $shotDir)
+      }
       $csv = Join-Path $out "$name.csv"
       Remove-Item $csv -ErrorAction SilentlyContinue
       # Children inherit the affinity, so the pool sees it from the start.
@@ -96,7 +130,7 @@ foreach ($preset in $Presets) {
           -ArgumentList (@("--game", "--window", "--root", $root, "--no-vsync",
             "--spawn-car", "cars/racers/Baiern.rpk:0x6", "--bench-map", "ValoCity",
             "--bench-time", "$($hours[$scene])", "--seed", "$Seed",
-            "--perf-log", $csv) + $drive)
+            "--perf-log", $csv) + $extra + $drive)
       } finally { $me.ProcessorAffinity = $fullMask }
       if (-not $p.WaitForExit(600000)) { $p.Kill(); Write-Warning "$name timed out" }
       $data = @(Import-Csv $csv | Select-Object -Skip 2)
@@ -113,8 +147,8 @@ foreach ($preset in $Presets) {
         $avg[$c] = if ($data.Count) { [math]::Round($sum / $data.Count, 2) } else { $null }
       }
       $rows += [pscustomobject]$avg
-      Write-Host ("{0,-18} {1,6} fps  frame {2,6} ms  flush {3,6}  gpu {4,6}" -f $name, $avg.fps, $avg.frame_avg_ms, $avg.flush_ms, $avg.gpu_ms)
-    }
+      Write-Host ("{0,-25} {1,6} fps  frame {2,6} ms  flush {3,6}  gpu {4,6}" -f $name, $avg.fps, $avg.frame_avg_ms, $avg.flush_ms, $avg.gpu_ms)
+    } }
   }
 }
 $rows | Export-Csv (Join-Path $out "summary.csv") -NoTypeInformation -Encoding utf8
