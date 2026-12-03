@@ -287,8 +287,10 @@ void register_renderref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& section
         copy_num(type, self, "_mh");
         copy_num(type, self, "_tid");
         copy_num(type, self, "_texpath");
-        if (st->alias == "Rectangle")
+        if (st->alias == "Rectangle") {
           self->fields["_rect"] = Value::make_int(1);
+          st->osd_rect = true;
+        }
         // Painter's decal slot (an Osd.createIcon button) shows this instance
         // of its duplicated button type, whose texture is now the decal. Draw
         // that texture over the slot; destroying the instance removes it.
@@ -362,6 +364,8 @@ void register_renderref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& section
             self && self->fields.count("_rect") &&
             self->fields["_rect"].tag == ValueTag::Int &&
             self->fields["_rect"].v.i != 0;
+        if (rect)
+          if (auto* node = gameref_get(self)) node->osd_rect = true;
         if (rect) {
           auto num = [](Object* o, const char* k) -> float {
             if (!o) return 0.f;

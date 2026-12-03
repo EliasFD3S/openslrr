@@ -824,10 +824,13 @@ Selection select(Object *child, Object *root, int own, int target,
   return best;
 }
 Object *car(Object *self) {
-  std::unordered_set<Object *> seen;
+  // A part tree is a few levels deep; a longer walk is a cycle (#666: the
+  // set that caught one cost a heap allocation per call, and the world list
+  // asks for the car of every lamp mesh each frame).
   self = canonical(self);
+  int depth = 0;
   while (auto *part = record(self)) {
-    if (!seen.insert(self).second)
+    if (++depth > 256)
       return nullptr;
     if (!part->state.parent)
       return part->config->native_kind == "car" ? self : nullptr;
@@ -2340,7 +2343,8 @@ bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
     return true;
   if (!(flags & 4u))
     return false;
-  Value time = runtime->get_static("java.game.GameLogic", "time");
+  static const std::string kGameLogic = "java.game.GameLogic", kTime = "time";
+  Value time = runtime->get_static(kGameLogic, kTime);
   float sec = 0.f;
   if (time.tag == ValueTag::Float)
     sec = time.v.f;

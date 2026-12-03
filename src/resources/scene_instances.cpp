@@ -2327,6 +2327,9 @@ const std::vector<std::string>& mesh_texture_keys(const std::shared_ptr<const Sc
 // by the OSD registry, not by the surviving resource instance.
 bool osd_rectangle(const GameRefState* n) {
   static const std::string kRectField = "_rect", kWidgetField = "_osd_wi";
+  // Only a Rectangle's constructor sets `_rect` (#666): the other nodes skip
+  // the script object's field lookups, a cache miss each.
+  if (!n->osd_rect) return false;
   const auto* script = static_cast<Object*>(n->script);
   if (!script) return false;
   const auto rect = script->fields.find(kRectField);

@@ -200,6 +200,9 @@ struct GameRefState {
   // Optional bound mesh (RenderRef / GroundRef).
   bool has_mesh = false;
   bool sky_render = false;
+  // Its script object was built as a Rectangle (the `_rect` field, #666):
+  // the world list reads that object's fields only for these nodes.
+  bool osd_rect = false;
   uint32_t color = 0xffffff;
   uint32_t paint_source = 0, paint_texture = 0;
   std::vector<std::pair<uint32_t, uint32_t>> texture_replacements;
