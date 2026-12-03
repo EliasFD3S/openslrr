@@ -1,3 +1,4 @@
+#include "slrr/debug_stats.hpp"
 #include "slrr/render_backend.hpp"
 #include "slrr/scene_presentation.hpp"
 #include "slrr/scene_instances.hpp"
@@ -1189,25 +1190,50 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
 
     if (debug_overlay_.active()) {
       perf::Scope scope(perf::Zone::Osd);
-      std::vector<Object*> vehicles;
-      std::unordered_set<Object*> seen;
-      const auto add = [&](Object* vehicle) {
-        if (vehicle && seen.insert(vehicle).second) vehicles.push_back(vehicle);
+      // The menu's own cost (#638), so a report taken with it open can be
+      // read without it.
+      static auto& t_menu = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu",
+                                      dbg::Kind::Time);
+      static auto& t_publish = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Publish stats",
+                                         dbg::Kind::Time);
+      static auto& t_draw = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Draw",
+                                      dbg::Kind::Time, {}, "ImGui, with the Vehicle tab's vehicle list");
+      dbg::Timer menu_timer(t_menu);
+      int64_t menu_lap = dbg::now_ns();
+      const auto menu_split = [&menu_lap](dbg::Stat& stat) {
+        const int64_t now = dbg::now_ns();
+        stat.add(double(now - menu_lap) * 1e-6);
+        menu_lap = now;
       };
-      const auto collect = [&](const auto& instances) {
-        for (const auto& instance : instances)
-          if (instance.vehicle_material)
-            add(part_debug_chassis(part_render_owner(instance.key)));
+      // Every scene instance's car: only while the Vehicle tab is shown.
+      const auto vehicles = [this] {
+        static auto& t_vehicles = dbg::stat(
+            "CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Vehicle list",
+            dbg::Kind::Time);
+        dbg::Timer timer(t_vehicles);
+        std::vector<Object*> list;
+        std::unordered_set<Object*> seen;
+        const auto add = [&](Object* vehicle) {
+          if (vehicle && seen.insert(vehicle).second) list.push_back(vehicle);
+        };
+        const auto collect = [&](const auto& instances) {
+          for (const auto& instance : instances)
+            if (instance.vehicle_material)
+              add(part_debug_chassis(part_render_owner(instance.key)));
+        };
+        collect(instances_);
+        for (const auto& preview : previews_) collect(preview.instances);
+        add(part_controlled_chassis());
+        return list;
       };
-      collect(instances_);
-      for (const auto& preview : previews_) collect(preview.instances);
-      add(part_controlled_chassis());
       const char* capture = !host_enhanced_graphics().dynamic_reflections ? "disabled"
           : !reflection_scene_ ? "no world camera"
           : reflection_ready_ ? "live cubemap"
           : bgfx::isValid(reflection_cubes_[0]) ? "capturing" : "waiting for render target";
       publish_debug_stats();
+      menu_split(t_publish);
       debug_overlay_.draw(hwnd_, ww, hh, capture, vehicles);
+      menu_split(t_draw);
     }
     debug_was_visible_ = show_debug;
     {

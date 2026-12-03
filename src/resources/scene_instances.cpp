@@ -1271,6 +1271,54 @@ std::vector<GameRefState*> render_nodes_in_world(void* root, bool physics = fals
   return nodes;
 }
 
+// A render node with its drawn matrix (before the Z reflection) and the
+// product of its own and its ancestors' fade.
+struct PosedNode {
+  GameRefState* node;
+  std::array<float, 16> matrix;
+  float fade;
+};
+// collect_render_nodes with chain_matrix(drawn) built top-down in the same
+// pass (#638): the world list ran chain_matrix for every node, which walked
+// and rebuilt every ancestor's matrix again (about 2300 nodes per frame).
+void collect_posed(GameRefState* node, const float* parent, float parent_fade,
+                   std::vector<PosedNode>& out, unsigned depth = 0) {
+  if (!node || node->empty || node->streamed_hidden || (node->flags & kWorldTreeLeaf) ||
+      (depth && (node->flags & kWorldTreeRoot)) || depth >= 128)
+    return;
+  float local[16];
+  if (const float* pose = gameref_render_matrix(*node))
+    std::copy(pose, pose + 16, local);
+  else if (node->matrix_override)
+    std::copy(node->local_matrix, node->local_matrix + 16, local);
+  else
+    local_matrix(*node, local);
+  void* bone_owner = nullptr;
+  int bone_id = 0;
+  if (character_linked_bone(node->key, &bone_owner, &bone_id) && bone_owner == node->parent) {
+    float bone[16];
+    if (character_bone_metres(bone_owner, bone_id, bone)) {
+      float placed[16];
+      multiply(placed, bone, local);
+      std::copy(placed, placed + 16, local);
+    }
+  }
+  float world[16];
+  if (parent)
+    multiply(world, parent, local);
+  else
+    std::copy(local, local + 16, world);
+  const float fade = parent_fade * node->fade;
+  if (node->kind == GameRefKind::RenderRef && (node->type_id || node->line_geometry)) {
+    auto& posed = out.emplace_back();
+    posed.node = node;
+    std::copy(world, world + 16, posed.matrix.begin());
+    posed.fade = fade;
+  }
+  for (auto* child : node->children)
+    collect_posed(gameref_get(child), world, fade, out, depth + 1);
+}
+
 // One triangle of a floor query, already in script space: keeps the highest
 // surface under (x, z) that is not above `below` (+5 cm).
 // `surface` is the triangle's; `surface_out` receives it when it wins.
@@ -2277,7 +2325,13 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
            rect->second.v.i != 0 && widget != script->fields.end() &&
            widget->second.tag == ValueTag::Int;
   };
-  const auto nodes = render_nodes_in_world(root);
+  // Matrices and fades come with the nodes, built top-down (#638).
+  thread_local std::vector<PosedNode> posed;
+  posed.clear();
+  collect_posed(gameref_get(root), nullptr, 1.f, posed);
+  thread_local std::vector<GameRefState*> nodes;
+  nodes.clear();
+  for (const auto& p : posed) nodes.push_back(p.node);
   out.reserve(nodes.size());  // SceneInstance is large; one allocation (#268)
   // Two field lookups per node: decided once for both loops below (#625).
   thread_local std::vector<uint8_t> osd;
@@ -2329,8 +2383,13 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
       continue;
     SceneInstance instance;
     instance.lighting=lighting;
-    if (!scene_instance_transform(n->key, root, instance.transform.data()))
-      continue;
+    // chain_matrix's reflection: vertices are uploaded as S*v (S reflects Z),
+    // so the instance matrix is S*M*S.
+    instance.transform = posed[node_index].matrix;
+    for (int col = 0; col < 4; ++col)
+      for (int row = 0; row < 4; ++row)
+        if ((col == 2) != (row == 2))
+          instance.transform[col * 4 + row] *= -1.f;
     if (n->line_geometry) {
       if (n->line_geometry->indices.empty()) continue;
       instance.geometry = n->line_geometry;
@@ -2372,15 +2431,7 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
     }
     instance.cull_backfaces = instance.geometry->ground_polygons;
     // A traffic car fading in (#620) fades every render below its chassis.
-    {
-      void* key = n->key;
-      for (int depth = 0; key && depth < 8; ++depth) {
-        const auto* up = gameref_get(key);
-        if (!up) break;
-        instance.fade *= up->fade;
-        key = up->parent;
-      }
-    }
+    instance.fade = posed[node_index].fade;
     instance.key = n->key;
     instance.type_id = n->type_id;
     instance.sky = n->key == g_sky;

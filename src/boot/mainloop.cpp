@@ -1,6 +1,7 @@
 #include "slrr/race_runtime.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/frame_profiler.hpp"
+#include "slrr/debug_stats.hpp"
 #include "slrr/mainloop.hpp"
 #include "slrr/script_threads.hpp"
 #include "slrr/script_events.hpp"
@@ -514,6 +515,25 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     out.quit = true;
     return out;
   }
+  // The main thread's blocks outside the profiler zones (#638), timed from
+  // mark() to lap().
+  using dbg::Kind;
+  static auto& t_setup = dbg::stat("CPU/Main thread/Frame blocks/Loading, music, options, clock, weather", Kind::Time);
+  static auto& t_adopt = dbg::stat("CPU/Main thread/Frame blocks/Section adopt", Kind::Time);
+  static auto& t_input = dbg::stat("CPU/Main thread/Frame blocks/Input and hotkeys", Kind::Time);
+  static auto& t_orbit = dbg::stat("CPU/Main thread/Frame blocks/Painter, cursor, camera orbit", Kind::Time);
+  static auto& t_ui = dbg::stat("CPU/Main thread/Frame blocks/Section UI (credits, clock text)", Kind::Time);
+  static auto& t_mechanic = dbg::stat("CPU/Main thread/Frame blocks/Mechanic inventory", Kind::Time);
+  static auto& t_events = dbg::stat("CPU/Main thread/Frame blocks/Sim time and collision events", Kind::Time);
+  static auto& t_ambience = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers", Kind::Time);
+  static auto& t_camera = dbg::stat("CPU/Main thread/Frame blocks/Camera, audio listener, pointers", Kind::Time);
+  int64_t lap_mark = dbg::now_ns();
+  const auto mark = [&lap_mark] { lap_mark = dbg::now_ns(); };
+  const auto lap = [&lap_mark](dbg::Stat& stat) {
+    const int64_t now = dbg::now_ns();
+    stat.add(double(now - lap_mark) * 1e-6);
+    lap_mark = now;
+  };
   resource_loading_pump();
   host_music_update();
   host_game_options_update(jvm);
@@ -533,18 +553,22 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     scene_sun_set_time(seconds + clock_elapsed * rate);
   }
   weather_tick(static_cast<float>(dt));
+  lap(t_setup);
   {
     perf::Scope scope(perf::Zone::Scripts);
     script_threads_tick(jvm);
   }
   MainLoopFrameResult out;
+  mark();
   mainloop_adopt_section(jvm, sections);
+  lap(t_adopt);
   {
     perf::Scope scope(perf::Zone::Scripts);
     pump_async_messages(jvm, sections.actual());
   }
 
   // --- Input_tick @ 0x54DDA0 (Soft: live axes + garage orbit) ---
+  mark();
   float frame_dt = static_cast<float>(dt);
   if (frame_dt < 0.f) frame_dt = 0.f;
   if (frame_dt > kDtClamp) frame_dt = kDtClamp;
@@ -563,10 +587,12 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     }
     host_input_check_hotkeys(jvm, controller, focus);
   }
+  lap(t_input);
   {
     perf::Scope scope(perf::Zone::Scripts);
     script_callbacks_tick(jvm, frame_dt);
   }
+  mark();
   painter_tick();
 
   auto& in = host_input();
@@ -587,12 +613,14 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   in.look_yaw = 0.f;
   in.look_pitch = 0.f;
   in.look_zoom = 0.f;
+  lap(t_orbit);
 
   // --- SimulateFrame slice: GameType timers (phys/CONTROL OOS lean host) ---
   {
     perf::Scope scope(perf::Zone::Scripts);
     dispatch_due_timers(jvm, gameref_now(), &out.timers_fired);
   }
+  mark();
 
   // Credits scroll lives on MainMenuDialog (field mmd), not on the
   // section. animate() only while that dialog's credits group is showing.
@@ -934,8 +962,10 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     }
   }
 
+  lap(t_ui);
   spin_mechanic_inventory(jvm, frame_dt);
   if(!script_thread_alive(jvm,g_mechanic_thread))apply_mechanic_infoline(jvm, g_spinning_mechanic);
+  lap(t_mechanic);
   double sim_seconds = 0.0;
   {
     sim_seconds = jvm.advance_sim_time(dt);
@@ -950,6 +980,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
         script_event_emit(jvm, source, nullptr, 1, Value::make_obj(text));
       }
     }
+    lap(t_events);
     {
       perf::Scope scope(perf::Zone::Traffic);
       race_traffic_tick(
@@ -957,8 +988,10 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
           std::isfinite(dt) && dt > 0 ? dt * jvm.time_warp() : 0.0);
     }
   }
+  mark();
   scene_ambience_tick(sim_seconds);
   scene_triggers_tick(jvm);
+  lap(t_ambience);
 
   // Last write before the view is built. The chase camera must not cover
   // the showroom orbit, and nothing after the earlier spin may put it back.
@@ -971,6 +1004,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   update_audio_listener(sections, frame_dt);
   dispatch_mechanic_pointer(jvm);
   dispatch_world_pointer(jvm);
+  lap(t_camera);
 
   // The physics thread steps this frame's ticks while the frame is drawn
   // from the poses the previous frame published (#203). Nothing between the

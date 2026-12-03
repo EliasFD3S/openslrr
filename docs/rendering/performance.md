@@ -1094,3 +1094,87 @@ host's critical path is the collection (3.2 ms) and the rest of the flush.
 With the world list change, career runs at 49 to 50 fps against 39 to 48
 before (runs vary between sessions). Screen-edge and damaged cars were not
 checked by a tester in game.
+
+## Render main thread cost (#638)
+
+Cause:
+
+- **In game** (2560x1440, 20 active cars, 100 streamed cars), the main
+  thread was the limit:
+  - render flush took 9.0 ms per frame, against 6.5 ms of GPU;
+  - about 3.2 ms of main-thread time fell outside every profiler zone.
+- **World list build:** `collect_root` ran `chain_matrix` for each of its
+  ~2300 render nodes. That call walks the node's parents and rebuilds each
+  ancestor's matrix (Euler angles, bone links). It also walked up to eight
+  ancestors again for the fade.
+- **Debug menu:** with it open, the menu listed the cars of every scene
+  instance on every frame (`part_render_owner` for each car part) for the
+  Vehicle tab. That cost 0.26 ms per frame in the bench, whether or not the
+  tab was shown.
+
+Fix:
+
+- `collect_posed` replaces `render_nodes_in_world` in `collect_root`. It
+  visits the same nodes and builds each one's drawn matrix and fade from
+  its parent's, in one pass from the root down. The Z reflection is then
+  applied as `chain_matrix` did.
+- The debug menu lists the vehicles only while its Vehicle tab is drawn.
+- **Painted texture release:** `painter_tick` checked every painted texture
+  on every frame to release the unused ones. A texture that no part shows
+  cost a scan of every part record and every ref: 0.6 ms per frame in game,
+  under `Painter, cursor, camera orbit`.
+  - It now looks every 30 frames, so a texture is freed about 90 frames
+    after its last use instead of 3.
+  - The cheap check (the save's sdat blobs) runs first.
+- New timers:
+  - `CPU/Main thread/Frame blocks/...` cover the main loop's blocks outside
+    the profiler zones: window pump, section adopt, input, camera orbit,
+    section UI, mechanic inventory, collision events, ambience and
+    triggers, camera/audio/pointers.
+  - `.../OSD + debug submission/Debug menu` gives the menu's own cost (draw,
+    stats publish, vehicle list), so a report taken with the menu open can
+    be read without it.
+
+Validation:
+
+- **Matrices and fades:** a check build compared `collect_posed` with
+  `chain_matrix` and the fade walk for every world node through a
+  real-time career bench. That is 19.1 million comparisons, with no
+  difference above 1e-4 (relative) and no failed chain.
+- **Real-time career bench:**
+  - world list build 0.67 to 0.60 ms;
+  - render flush 4.7 to 4.2 ms;
+  - with the menu open, the menu 0.59 to 0.32 ms.
+- **Frame-locked career bench:** the 1355 `[bench]` lines are identical to
+  main.
+- **In game (2560x1440, VSync on, 19 active cars, 12 racers, 100 streamed),
+  with the debug menu open:**
+  - the frame went from 19.6 ms (50 FPS) to 16.7 ms, held at 60 FPS by
+    VSync;
+  - OSD and debug submission 2.1 to 0.98 ms, the menu itself 0.30 ms;
+  - world list build 1.4 to 1.15 ms;
+  - unmeasured main-thread time 3.2 to 1.25 ms;
+  - the GPU took 7.7 ms.
+- **In game, with the painter change:**
+  - `Painter, cursor, camera orbit` went from 0.6 to 0.016 ms (worst
+    0.44 ms on its 30th frame);
+  - unmeasured main-thread time went from 1.25 to 0.63 ms;
+  - 58.7 FPS, median frame 16.7 ms, with the debug menu open.
+- **Remaining costs in that report:**
+  - render flush 8.6 ms, of which:
+    - scene collection 2.8 ms;
+    - sun cascades 1.5 ms (caster collection 0.56 ms);
+    - wait for render workers 1.24 ms;
+  - the `Painter, cursor, camera orbit` block, 0.6 ms;
+  - the window pump, 0.26 ms;
+  - ambience and triggers, 0.29 ms.
+
+Not fixed:
+
+- Every 30th frame still pays the full painted-texture check (0.6 ms in
+  game, 0.27 ms in the bench).
+- The world list is still rebuilt on every frame. The remaining
+  per-node work (geometry, shadow info, texture keys) is about 0.25 us per
+  node.
+- The career bench spawns no racers, so it does not reproduce the in-game
+  load of 20 active cars.
