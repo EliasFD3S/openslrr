@@ -5384,3 +5384,21 @@ Not fixed:
   (1.34): its cost is elsewhere. It is now split in the debug menu
   (force feedback, flaps, render poses, steering wheels and needles,
   driver, pedestrians, particles) to find it.
+
+Force feedback's tyre probes (found with that split):
+
+- In game, `Force feedback` cost 0.68 ms of the block's 1.25 ms. Timers
+  around the device call showed it at 0.001 ms: the cost was the
+  computation. `SteeringFeedback::update` probed the Magic Formula 360
+  times per frame: 120 slip angles per front wheel for its peak (the
+  vibration's threshold) and 120 for the full steering moment at the
+  reference load (the torque's scale).
+- Both results now stay cached across frames. The peaks are probed again
+  when their wheel's load moves by more than 2 %, the full moment when the
+  smoothed reference load moves by more than 1 %, and either when the tyre
+  or the caster trail changes. The torque and vibration differ from the
+  exact probe by at most that tolerance's effect on the curve.
+- A first attempt moved the device writes to their own thread; it was
+  reverted because the device call was not the cost.
+- Frame-locked bench identical (1355 lines): the force does not feed the
+  physics.

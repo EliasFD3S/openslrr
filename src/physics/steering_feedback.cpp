@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace slrr::physics {
 namespace {
@@ -15,7 +16,24 @@ TireForces probe(double load, double tan_alpha, const TireParameters& tyre) {
 double lateral_force(double load, double tan_alpha, const TireParameters& tyre) {
   return std::abs(probe(load, tan_alpha, tyre).lateral);
 }
+// TireParameters holds doubles only.
+bool same_tyre(const TireParameters& a, const TireParameters& b) {
+  return std::memcmp(&a, &b, sizeof(TireParameters)) == 0;
+}
+bool near(double value, double cached, double tolerance) {
+  return cached > 0 && std::abs(value - cached) <= tolerance * cached;
+}
 }  // namespace
+
+double SteeringFeedback::cached_peak(size_t wheel, double load, const TireParameters& tyre) {
+  auto& cache = peaks_[wheel];
+  if (!near(load, cache.load, .02) || !same_tyre(tyre, cache.tyre)) {
+    cache.load = load;
+    cache.tyre = tyre;
+    cache.angle = peak_slip_angle(load, tyre);
+  }
+  return cache.angle;
+}
 
 double SteeringFeedback::peak_slip_angle(double load, const TireParameters& tyre) {
   if (!(load > 0)) return .14;
@@ -46,9 +64,10 @@ SteeringFeedbackOutput SteeringFeedback::update(const std::array<SteeringFeedbac
   double steering = 0, jacking = 0, load = 0, excess = 0, caster = 0;
   int touching = 0;
   const TireParameters* tyre = nullptr;
-  for (const auto& w : front) {
+  for (size_t wheel = 0; wheel < front.size(); ++wheel) {
+    const auto& w = front[wheel];
     if (!w.contact || !(w.load > 0)) continue;
-    const double peak = peak_slip_angle(w.load, w.tyre);
+    const double peak = cached_peak(wheel, w.load, w.tyre);
     const double alpha = std::atan(std::abs(w.slip_angle));
     const double trail = std::isfinite(w.caster_trail) ? w.caster_trail : kDefaultCasterTrail;
     steering += w.aligning + trail * w.lateral;
@@ -67,10 +86,17 @@ SteeringFeedbackOutput SteeringFeedback::update(const std::array<SteeringFeedbac
     if (reference_load_ <= 0) reference_load_ = per_wheel;
     else reference_load_ += (per_wheel - reference_load_) * (1 - std::exp(-dt / 3.0));
     // Positive slip turns the wheel right (a negative moment).
-    double full = 0;
-    for (int i = 1; i <= kProbes; ++i)
-      full = std::max(full, -moment(reference_load_, kMaxProbe * i / kProbes, *tyre,
-                                    caster / touching));
+    const double trail = caster / touching;
+    if (!near(reference_load_, full_load_, .01) || !same_tyre(*tyre, full_tyre_) ||
+        std::abs(trail - full_caster_) > 1e-4) {
+      full_load_ = reference_load_;
+      full_tyre_ = *tyre;
+      full_caster_ = trail;
+      full_ = 0;
+      for (int i = 1; i <= kProbes; ++i)
+        full_ = std::max(full_, -moment(reference_load_, kMaxProbe * i / kProbes, *tyre, trail));
+    }
+    const double full = full_;
     // The weight's centring needs the tyre to roll: a parked tyre's scrub
     // holds the wheel where it is.
     const double rolling = std::clamp(speed / kJackingSpeed, 0.0, 1.0);
