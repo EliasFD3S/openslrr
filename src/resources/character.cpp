@@ -82,6 +82,9 @@ std::unordered_map<void*, BoneLink, PointerHash> g_links;
 // asked about have no link and leave without touching the map.
 std::bitset<4096> g_link_bits;
 size_t link_bit(const void* p) { return PointerHash{}(p) & 4095u; }
+// Parent -> children linked to it, so forgetting a key does not scan every
+// link (#621). Relinking leaves stale entries; readers check g_links.
+std::unordered_map<void*, std::vector<void*>> g_link_children;
 std::unordered_map<void*, void*> g_animations;
 std::unordered_map<std::string, std::shared_ptr<const Skeleton>> g_skeletons;
 std::unordered_map<std::string, std::shared_ptr<const Clip>> g_clips;
@@ -549,27 +552,40 @@ void detach_animation(void* animation, void* except) {
 
 void character_forget(void* key) {
   if (!key) return;
-  g_characters.erase(key);
+  // Every finalized GameRef comes through here: use the indexes, never a
+  // scan of all characters, links or animations (#621).
+  void* own_animation = nullptr;
+  if (const auto found = g_characters.find(key); found != g_characters.end()) {
+    own_animation = found->second.animation;
+    g_characters.erase(found);
+  }
   g_links.erase(key);
-  for (auto link = g_links.begin(); link != g_links.end();) {
-    if (link->second.parent == key) link = g_links.erase(link);
-    else ++link;
+  if (const auto children = g_link_children.find(key);
+      children != g_link_children.end()) {
+    const std::vector<void*> list = std::move(children->second);
+    g_link_children.erase(children);
+    for (void* child : list)
+      if (const auto link = g_links.find(child);
+          link != g_links.end() && link->second.parent == key)
+        g_links.erase(link);
   }
-  for (auto& [owner, character] : g_characters) {
-    (void)owner;
-    if (character.animation == key) {
-      character.animation = nullptr;
-      character.clip.reset();
-      character.playing = false;
-      character.fresh = false;
+  // character_bind_animation sets Character::animation and g_animations
+  // together, so the animation's entry names the only character using it.
+  if (const auto bound = g_animations.find(key); bound != g_animations.end()) {
+    if (const auto character = g_characters.find(bound->second);
+        character != g_characters.end() && character->second.animation == key) {
+      character->second.animation = nullptr;
+      character->second.clip.reset();
+      character->second.playing = false;
+      character->second.fresh = false;
     }
+    g_animations.erase(bound);
   }
-  for (auto animation = g_animations.begin(); animation != g_animations.end();) {
-    if (animation->first == key || animation->second == key)
-      animation = g_animations.erase(animation);
-    else
-      ++animation;
-  }
+  // A forgotten render drops the animation bound to it.
+  if (own_animation)
+    if (const auto bound = g_animations.find(own_animation);
+        bound != g_animations.end() && bound->second == key)
+      g_animations.erase(bound);
 }
 
 void character_set_sim_time(double seconds) {
@@ -583,6 +599,7 @@ void character_forget_all() {
   g_characters.clear();
   g_links.clear();
   g_link_bits.reset();
+  g_link_children.clear();
   g_animations.clear();
 }
 
@@ -880,8 +897,19 @@ void character_reset_pose(void* key) {
 
 void character_link_bone(void* child, void* parent, int bone) {
   if (!child || !parent || child == parent || bone < 0) return;
-  g_links[child] = BoneLink{parent, bone};
+  auto& link = g_links[child];
+  const bool relinked = link.parent != parent;
+  link = BoneLink{parent, bone};
   g_link_bits.set(link_bit(child));
+  if (!relinked) return;
+  auto& children = g_link_children[parent];
+  if (children.size() >= 16 && (children.size() & (children.size() - 1)) == 0)
+    std::erase_if(children, [parent](void* c) {
+      const auto it = g_links.find(c);
+      return it == g_links.end() || it->second.parent != parent;
+    });
+  if (std::find(children.begin(), children.end(), child) == children.end())
+    children.push_back(child);
 }
 
 void character_unlink(void* child) {

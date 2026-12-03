@@ -429,3 +429,28 @@ maps lists 16 named tracks, Shutokou C1 once. Every other `getChildNodes`
 count at startup is unchanged. A Valo City bench drive ran; the traffic packs
 it named were reached. Not checked in game: the selector after Tsukuba, the
 dealer, the catalog and the car lot.
+
+## Collection pauses in career (#621)
+
+Cause: career Valo City stalled one frame for 40-350 ms at each collection.
+The `[gc]` phase split (`src/jvm/gc.cpp:collect_garbage`) showed finalizers took
+90-97 % of the pause: ~1,000-1,700 `RenderRef`/`Part`/`GameRef` finalizers per
+cycle, each ~200 us, because `src/resources/gameref.cpp:gameref_remove` and
+`src/resources/character.cpp:character_forget` scanned whole registries.
+
+Fix: reverse indexes for GameRef aliases and bone-link children, the node's own
+children list for orphaned children, and `g_animations` for a character's
+animation; swept objects are destroyed at later safe points within 0.5 ms
+(`src/jvm/gc.cpp:release_garbage`); the membership index is a flat
+`PointerSet`. `SLRR_GC_STATS=1` prints per-class finalizer times and the most
+freed classes and strings. Details in [vm-gc.md](vm-gc.md#collection-pauses-621).
+
+Validation: same build tree, back to back, main without the #620 traffic changes:
+pauses 38-348 ms before, 11-17 ms after; the worst frames of the GC seconds
+are 35-72 ms, the same as the other seconds. `gc_runtime` (7 tests, adds
+deferred release and `PointerSet`), `gameref_alias` (5, adds alias/children
+removal and bone links), `class_lifetime`, `vm_lookup`, `script_safety`,
+`live_lookup`, `map_views`, `physics_recovery`, `car_select_view`,
+`ui_lifetime`, `traffic_runtime` and `--probe-gc` pass. Not measured on the
+#620 branch; not checked by hand in game beyond the recorded bench drive.
+Evidence: assets/validation/gc-pauses-621.txt.

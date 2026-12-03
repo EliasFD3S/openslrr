@@ -18,6 +18,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace slrr {
 namespace {
@@ -33,6 +34,9 @@ std::unordered_map<int32_t, GameRefState*> g_live_refs;
 // cleared, collision activated); its next visit drops it.
 std::unordered_set<void*> g_timer_refs;
 std::vector<void*> g_collision_requests;
+// Canonical key -> reference handles bound to it (gameref_bind_alias), so
+// gameref_remove need not scan every node. May hold stale entries.
+std::unordered_map<void*, std::vector<void*>> g_aliases;
 uint64_t g_scene_revision = 1, g_next_incarnation = 1;
 // Canonical keys of trigger volumes and of free PhysicsRef bodies, so their
 // per-frame and per-tick passes do not scan every GameRef.
@@ -81,6 +85,7 @@ void gameref_clear() {
   g_refs.clear();
   g_timer_refs.clear();
   g_collision_requests.clear();
+  g_aliases.clear();
   g_trigger_refs.clear();
   g_simulated_refs.clear();
   g_lights.clear();
@@ -143,7 +148,20 @@ int32_t gameref_make_live(void* key) {
 bool gameref_bind_alias(void* reference,void* target) {
   auto* canonical=gameref_get(target);if(!reference||!canonical)return false;
   if(reference==canonical->key)return true;
-  auto* ref=gameref_upsert(reference);ref->binding=canonical->key;return true;
+  void* const key=canonical->key;
+  auto* ref=gameref_upsert(reference);
+  if(ref->binding==key)return true;
+  ref->binding=key;
+  auto& aliases=g_aliases[key];
+  // Unbinding elsewhere leaves stale entries; prune them as the list grows.
+  if(aliases.size()>=16&&(aliases.size()&(aliases.size()-1))==0)
+    std::erase_if(aliases,[key](void* alias){
+      const auto it=g_refs.find(alias);
+      return it==g_refs.end()||it->second.binding!=key;
+    });
+  if(std::find(aliases.begin(),aliases.end(),reference)==aliases.end())
+    aliases.push_back(reference);
+  return true;
 }
 
 void gameref_remove(void* key) {
@@ -155,19 +173,36 @@ void gameref_remove(void* key) {
   race_forget(key);
   script_events_destroy(static_cast<Object*>(key));
   auto own=g_refs.find(key);
-  if(own!=g_refs.end()&&own->second.binding){g_live_refs.erase(own->second.live_id);g_refs.erase(own);return;}
+  if(own!=g_refs.end()&&own->second.binding){
+    if(auto a=g_aliases.find(own->second.binding);a!=g_aliases.end()){
+      auto& v=a->second;
+      v.erase(std::remove(v.begin(),v.end(),key),v.end());
+      if(v.empty())g_aliases.erase(a);
+    }
+    g_live_refs.erase(own->second.live_id);g_refs.erase(own);return;
+  }
   GameRefState* n = gameref_get(key);
   if (n) unlink_from_parent(n);
-  // Orphan children stay keyed but parent cleared.
-  for (auto it = g_refs.begin(); it != g_refs.end();) {
-    if (it->second.binding == key) {
+  // Aliases bound to this key go with it (#621: indexed, not a full scan;
+  // each candidate is checked because unbinding does not update the index).
+  if (auto a = g_aliases.find(key); a != g_aliases.end()) {
+    const std::vector<void*> aliases = std::move(a->second);
+    g_aliases.erase(a);
+    for (void* alias : aliases) {
+      const auto it = g_refs.find(alias);
+      if (it == g_refs.end() || it->second.binding != key) continue;
       g_live_refs.erase(it->second.live_id);
-      it = g_refs.erase(it);
-    } else {
-      if (it->second.parent == key) it->second.parent = nullptr;
-      ++it;
+      g_refs.erase(it);
     }
   }
+  // Orphan children stay keyed but parent cleared. gameref_set_parent is the
+  // only writer of parent and keeps the parent's children list in step.
+  if (own != g_refs.end())
+    for (void* child : own->second.children) {
+      const auto it = g_refs.find(child);
+      if (it != g_refs.end() && it->second.parent == key)
+        it->second.parent = nullptr;
+    }
   g_lights.erase(key);
   g_camera_refs.erase(key);
   // Script lights die with the GameRef they are attached to (#235).

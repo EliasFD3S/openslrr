@@ -314,3 +314,13 @@ taillights tilt their main body but carry nothing).
 Limitations: the rule is fitted on one part and pitch only (yaw checked by
 eye); the frame's own `getPos` also moves about 4 cm with the body's pitch,
 which the host does not reproduce (not visible in game).
+
+## GameRef removal without registry scans (#621)
+
+`gameref_remove` runs once per finalized `RenderRef`/`Part`/`GameRef`, about a
+thousand times per collection in career. It no longer scans `g_refs`: aliases
+come from `g_aliases` (written by `gameref_bind_alias`, stale entries checked on
+use) and orphaned children from the node's `children` list, which
+`gameref_set_parent` keeps in step with `parent`. `character_forget` likewise
+uses `g_link_children` and `g_animations`. Collection pauses fell from up to
+348 ms to 11-17 ms; see [scripting/vm-gc.md](../scripting/vm-gc.md#collection-pauses-621).

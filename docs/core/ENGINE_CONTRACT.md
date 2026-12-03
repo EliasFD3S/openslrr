@@ -370,6 +370,12 @@ DynoData alive. The calculation that is temporarily active is protected.
 `dyno_forget` removes a session and `dyno_clear_sessions` cleans up a reset.
 See `dyno_model.cpp`.
 
+Swept objects leave the heap, the membership index and the native forget hooks
+at once; their C++ destructors run at later safe points within a time budget.
+Native code reached from finalizers (`gameref_remove`, `*_forget`, `*_destroy`)
+runs about a thousand times per collection, so it must use indexes, never a
+scan of a whole registry per call.
+
 `System.gc()` requests a deferred collection. Safe points prevent collection
 in the middle of an unsafe mutation. `disableGC`/`enableGC` are idempotent
 protections, not a reference count. Finalizers and resurrection require a
