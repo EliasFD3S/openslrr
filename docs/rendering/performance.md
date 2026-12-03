@@ -1119,6 +1119,13 @@ Fix:
   its parent's, in one pass from the root down. The Z reflection is then
   applied as `chain_matrix` did.
 - The debug menu lists the vehicles only while its Vehicle tab is drawn.
+- **Painted texture release:** `painter_tick` checked every painted texture
+  on every frame to release the unused ones. A texture that no part shows
+  cost a scan of every part record and every ref: 0.6 ms per frame in game,
+  under `Painter, cursor, camera orbit`.
+  - It now looks every 30 frames, so a texture is freed about 90 frames
+    after its last use instead of 3.
+  - The cheap check (the save's sdat blobs) runs first.
 - New timers:
   - `CPU/Main thread/Frame blocks/...` cover the main loop's blocks outside
     the profiler zones: window pump, section adopt, input, camera orbit,
@@ -1159,6 +1166,8 @@ Validation:
 
 Not fixed:
 
+- Every 30th frame still pays the full painted-texture check (0.6 ms in
+  game, 0.27 ms in the bench).
 - The world list is still rebuilt on every frame. The remaining
   per-node work (geometry, shadow info, texture keys) is about 0.25 us per
   node.
