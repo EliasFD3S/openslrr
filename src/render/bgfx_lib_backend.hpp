@@ -907,6 +907,41 @@ class LibBgfxBackend final : public IRenderBackend {
     float player_matrix[16] = {};
   };
   FrameScene scene_;
+  // The interface the frame draws (#676), copied from the OSD registry on
+  // the host before submission: widgets and text lines, what draw_osd asked
+  // the registry and the scripts per widget, the hover, the loading picture
+  // and the vehicle HUD. draw_osd and its helpers read only this.
+  struct FrameOsd {
+    bool draw = false;  // submit_game_osd draws the interface this frame
+    std::vector<OsdWidget> widgets;
+    std::vector<SlrrOsdText> texts;
+    enum : uint8_t { kModal = 1, kFocusPlate = 2, kHighlightDisabled = 4 };
+    std::vector<uint8_t> flags;  // per widget
+    std::string loading;         // osd_loading_overlay()
+    bool loading_dialog = false;
+    VehicleHudState hud;
+    bool have_hud = false;
+    int32_t hover_index = -1;    // osd_hover_index()
+    bool hover = false;          // osd_hover_widget() is widgets[hover_index]
+    bool hover_slider = false;
+    int32_t page_background_layer = 0;
+    std::string highlight_path, disabled_highlight_path;
+    bool rmb_down = false, script_camera = false;
+    float now = 0.f;             // gameref_now(), for the tooltip delay
+  };
+  FrameOsd osd_frame_;
+  void capture_frame_osd(bool draw);
+  const OsdWidget* frame_osd_widget(int32_t index) const {
+    return index >= 0 && size_t(index) < osd_frame_.widgets.size()
+        ? &osd_frame_.widgets[size_t(index)] : nullptr;
+  }
+  const OsdWidget* frame_osd_hover() const {
+    return osd_frame_.hover ? frame_osd_widget(osd_frame_.hover_index) : nullptr;
+  }
+  uint8_t frame_osd_flags(const OsdWidget& w) const {
+    const auto i = size_t(&w - osd_frame_.widgets.data());
+    return i < osd_frame_.flags.size() ? osd_frame_.flags[i] : 0;
+  }
   void collect_frame_scene(const GameRefState* script_camera, const VideoOptions& video);
   void place_scenery_lights();
   void capture_frame_draws();

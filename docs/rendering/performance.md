@@ -1631,3 +1631,42 @@ Not fixed:
   carried on `SceneInstance` by the world list instead.
 - The debug window's vehicle list still calls `part_render_owner`.
 - The OSD and the previews (the next parts of step 1).
+
+## OSD snapshot (#676, step 1d)
+
+The fourth part of step 1 copies the interface the frame draws.
+
+- `LibBgfxBackend::capture_frame_osd` (`src/render/bgfx_lib_backend.cpp`)
+  runs before `submit_game_osd` is defined, with the same condition that
+  decided whether `draw_osd` runs. When the interface draws, it calls
+  `osd_sync_button_pictures` (which writes script fields, so it must stay
+  on the host), then copies the widgets and text lines into `osd_frame_`.
+  For each widget it records what `draw_osd` used to ask the registry or
+  the scripts: its owner is modal, its focus plate is visible, its highlight
+  is the disabled one. It also records the hover (index and whether it is a
+  slider), the page background layer, the highlight paths, the loading
+  picture and dialog, the vehicle HUD (`part_vehicle_hud`), the right
+  button, whether a full-screen script camera exists, and the game clock for
+  the tooltip delay.
+- `draw_osd`, `draw_osd_texts`, `draw_tooltip` and `draw_vehicle_hud`
+  (`src/render/bgfx_osd.cpp`) read `osd_frame_` and the movie flags of
+  `draws_`. Fonts and textures still come from their caches.
+- Stat: `CPU/Main thread/Render flush/OSD snapshot`.
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical.
+- **Capture** (day, against step 1b): the HUD region is identical.
+- **Real-time bench** (30 s, day, 205 widgets and 49 lines): the snapshot
+  costs 0.28 ms a frame. The copies are 0.016 ms; `part_vehicle_hud`
+  (0.14 ms) and `osd_sync_button_pictures` (0.11 ms) ran in `draw_osd`
+  before, so `Game OSD` dropped by the same amount.
+
+Not fixed:
+
+- `part_vehicle_hud` (0.14 ms) and `osd_sync_button_pictures` (0.11 ms) are
+  worth a look of their own.
+- The tooltip may still load its font from the submission side.
+- Menus, dialogs and tooltips are not in the bench; they need the in-game
+  check.
+- The previews (step 1e).
