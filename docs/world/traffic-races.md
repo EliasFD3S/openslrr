@@ -233,9 +233,10 @@ A hidden car always waits on rails.
   whatever the density (`kMinRivals`, `kMaxRivals`), at most as many as
   are registered.
 - **Police patrol cars**: the career's `cars/misc/Police` model
-  (City.GRI_POLICECAR). They are physical, and 6 to 12 of them appear
-  whatever the density. Traffic spawns them itself on unseen spots, two a
-  tick at most. City tracks them by model on `car_add`, as its own
+  (City.GRI_POLICECAR). They are physical, and 2 to 4 of them appear
+  whatever the density (`kMinPolice`, `kMaxPolice`; 6 to 12 swarmed the
+  player in the spawn ring). Traffic spawns them itself on unseen spots, two
+  a tick at most, each at least 150 m from the other patrols. City tracks them by model on `car_add`, as its own
   `addTrafficP` patrols. They appear only where City runs: declared
   traffic models and registered racers.
 

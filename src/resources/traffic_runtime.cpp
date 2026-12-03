@@ -1153,8 +1153,10 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
   const auto focus = focus_car ? position(focus_car) : RoadPoint{};
   // Three populations (#620), from the density slider: 0 to 100 streamed
   // cars on rails, and apart from them, whatever the density, 6 to 12 racers
-  // (script-registered cars) and 6 to 12 police patrol cars, both physical.
+  // (script-registered cars) and 2 to 4 police patrol cars, both physical.
+  // Six or more patrols in the spawn ring swarmed the player.
   constexpr int kMaxStreamed = 100, kMinRivals = 6, kMaxRivals = 12;
+  constexpr int kMinPolice = 2, kMaxPolice = 4;
   const float density = host_game_options().traffic_density;
   const float share = std::isfinite(density) ? std::clamp(density, 0.f, 1.f) : 0.f;
   const int traffic_cap = int(std::round(share * kMaxStreamed));
@@ -1190,7 +1192,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     const int rival_cap = std::min(registered, kMinRivals + extra);
     // Patrols where the career's City runs: it declares traffic models and
     // always registers racers.
-    const int police_cap = police_model() && registered > 0 && !p->models.empty() ? kMinRivals + extra : 0;
+    const int police_cap = police_model() && registered > 0 && !p->models.empty()
+                               ? kMinPolice + int(std::round(share * (kMaxPolice - kMinPolice)))
+                               : 0;
     int visible = 0, rivals = 0, police = 0;
     for (auto id : ids) {
       auto it = registrations.find(id);
@@ -1542,10 +1546,21 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // nothing on open roads.
     // Police patrol cars (#620), up to two a tick, on unseen spots like the
     // rest of traffic. City tracks them by their model (car_add).
+    // A patrol keeps 150 m from the others: they spread over the town instead
+    // of gathering in the spawn ring around the player.
+    std::vector<RoadPoint> patrols;
+    for (auto id : ids)
+      if (auto it = registrations.find(id); it != registrations.end() && it->second.police && it->second.visible)
+        patrols.push_back(position(it->second.car));
     for (int made = 0, attempt = 0; police < police_cap && made < 2 && attempt < 6; ++attempt) {
       Registration candidate;
       if (!place(candidate, *graph, *p, focus, true, unseen))
         continue;
+      const auto spot = road_at(graph->traffic_edges()[candidate.edge].points, candidate.along);
+      if (std::any_of(patrols.begin(), patrols.end(),
+                      [&](const RoadPoint &at) { return road_distance(spot, at) < 150; }))
+        continue;
+      patrols.push_back(spot);
       auto id = take_pooled(key, police_model());
       Object *car = id ? registrations.at(id).car
                        : part_create(vm, *resources, static_cast<Object *>(key), police_model(), "streamed traffic");
