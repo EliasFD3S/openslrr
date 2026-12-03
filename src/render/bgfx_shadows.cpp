@@ -3,7 +3,9 @@
 #include "point_shadows.hpp"
 #include "shadow_quality.hpp"
 #include "shadow_cascades.hpp"
+#include "slrr/debug_stats.hpp"
 #include "slrr/frame_profiler.hpp"
+#include "slrr/job_system.hpp"
 #include "slrr/particle_cloud.hpp"
 
 #include <bx/math.h>
@@ -348,7 +350,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
           return false;
       return true;
     };
-    for (auto &instance : scene_instances_collect(&frustum, nullptr, false)) {
+    for (auto &instance : scene_instances_collect_casters(&frustum)) {
       if (!instance.geometry || instance.sky || instance.vehicle_material || instance.occupant ||
           instance.gpu_skin || instance.light_flags || instance.emissive_overlay ||
           instance.geometry->ground_polygons || instance.opacity < .99f ||
@@ -1224,17 +1226,35 @@ std::shared_ptr<const std::vector<SceneBatch>> LibBgfxBackend::sun_prop_batches(
   const auto frustum = view_frustum(world_view.data(), wide.projection.data());
   // A fresh vector: the cascade jobs of earlier frames may still read the
   // previous one.
+  static auto& t_collect = dbg::stat("Render/Sun casters/Prop batches/Collect", dbg::Kind::Time, {},
+                                     "Batched map props of the widened outer box");
+  static auto& t_far = dbg::stat("Render/Sun casters/Prop batches/Far LOD swap", dbg::Kind::Time, {},
+                                 "Near meshes replaced by their far LOD for cascades 2 and 3 (#613)");
   auto batches = std::make_shared<std::vector<SceneBatch>>();
-  scene_instances_collect_batches(&frustum, *batches);
+  {
+    dbg::Timer timer(t_collect);
+    scene_instances_collect_batches(&frustum, *batches);
+  }
+  dbg::Timer far_timer(t_far);
   // The coarse cascades (#613) draw each near mesh of a LOD chain as its far
   // LOD: their texels (0.4 m and 1 m) do not resolve the near mesh's leaves,
   // and a near tree costs about ten of its far meshes.
+  // The host thread gives each near batch its far slot and its range there
+  // (#669); the jobs then place the instances, in the serial order.
   auto swapped_batches = std::make_shared<std::vector<SceneBatch>>();
   std::unordered_map<const ScxGeometry*, size_t> far_slots;
+  struct FarMove {
+    const SceneBatch* source;
+    size_t slot, offset;
+    std::array<float, 16> relative;
+  };
+  std::vector<FarMove> moves;
+  std::vector<size_t> fill;
   for (const auto& batch : *batches) {
     SceneShadowProxy proxy;
     if (!batch.geometry || !scene_instances_shadow_proxy(batch.geometry.get(), proxy)) {
       swapped_batches->push_back(batch);
+      fill.push_back(0);
       continue;
     }
     const auto [slot, added] = far_slots.try_emplace(proxy.geometry.get(), swapped_batches->size());
@@ -1243,11 +1263,21 @@ std::shared_ptr<const std::vector<SceneBatch>> LibBgfxBackend::sun_prop_batches(
       swapped.geometry = proxy.geometry;
       swapped.lighting = batch.lighting;
       swapped_batches->push_back(std::move(swapped));
+      fill.push_back(0);
     }
-    auto& target = (*swapped_batches)[slot->second].instances;
-    for (const auto& instance : batch.instances)
-      target.push_back({part_matrix_multiply(instance.transform, proxy.relative), instance.color});
+    moves.push_back({&batch, slot->second, fill[slot->second], proxy.relative});
+    fill[slot->second] += batch.instances.size();
   }
+  for (const auto& move : moves) {
+    auto& target = (*swapped_batches)[move.slot].instances;
+    if (target.size() < fill[move.slot]) target.resize(fill[move.slot]);
+  }
+  jobs_parallel_for(moves.size(), [&](size_t index) {
+    const auto& move = moves[index];
+    auto* target = (*swapped_batches)[move.slot].instances.data() + move.offset;
+    for (const auto& instance : move.source->instances)
+      *target++ = {part_matrix_multiply(instance.transform, move.relative), instance.color};
+  });
   sun_far_batch_cache_ = std::move(swapped_batches);
   sun_batch_cache_ = std::move(batches);
   sun_batch_focus_ = focus;
@@ -1638,7 +1668,17 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   const auto sun_casters=std::make_shared<SunCasters>();
   {
     perf::Scope collect_scope(perf::Zone::SunCollect);
-    sun_casters->casters=scene_instances_collect(&outer_frustum,nullptr,false);
+    static auto& t_instances=dbg::stat("Render/Sun casters/Instances",dbg::Kind::Time,{},
+        "World instances and unbatched map props of the outer frustum");
+    static auto& t_batches=dbg::stat("Render/Sun casters/Prop batches",dbg::Kind::Time,{},
+        "Batched map props, collected again when the cached set expires");
+    static auto& t_count=dbg::stat("Render/Sun casters/Instances kept",dbg::Kind::Count,"instances");
+    {
+      dbg::Timer timer(t_instances);
+      sun_casters->casters=scene_instances_collect_casters(&outer_frustum);
+    }
+    t_count.add(double(sun_casters->casters.size()));
+    dbg::Timer timer(t_batches);
     sun_casters->batches=sun_prop_batches(relative_focus,direction,resolution);
     sun_casters->far_batches=render_debug().cascade_far_lod && sun_far_batch_cache_ ? sun_far_batch_cache_
                                                                                      : sun_casters->batches;
