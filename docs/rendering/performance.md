@@ -1504,3 +1504,37 @@ Not fixed:
 - The 60-frame rebuild of the sun's map-prop batches still costs about
   1 ms in one frame (collection over the widened outer box, already on the
   job pool).
+
+## Frame environment snapshot (#676, step 1a)
+
+Step 1 of the render thread split separates `flush()` into a host collection
+phase and a submission phase that reads only a frame snapshot. This first
+part covers the environment.
+
+- `LibBgfxBackend::capture_frame_env` (`src/render/bgfx_lib_backend.cpp`)
+  runs once at the start of `flush()`, after the frame cache guard, and once
+  at init. It stores the world sun (`scene_instances_light`), the scripted
+  sun (`scene_sun`), the clock (`scene_sun_time`) and the world sun with the
+  day cycle applied, the sun state, the weather and the cloud offset in
+  `env_`.
+- `draw_sky`, `refresh_distance_fog`, the particle and cloud uniform binds
+  (`src/render/bgfx_lighting.cpp`), the night overlays, the garage part
+  light and the shadow code (`src/render/bgfx_shadows.cpp`; the interior sun
+  takes `scene_sun_apply_day_cycle_at(interior_sun_, env_.sun_time)`) read
+  `env_`. Several of these ran on worker encoders and read the live state;
+  `weather_cloud_offset` could even reset the offset from a worker before
+  the first weather tick.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Captures** (30 s, the same bench against the build without the change):
+  sky, lighting and shadows match; the differences are the HUD text and a
+  sub-pixel camera and pedestrian shift that the capture bench does not hold
+  still.
+
+Not fixed:
+
+- The other live reads of the submission phase (particles, skid marks,
+  flame jets, car lights, FMV frame, OSD, previews, shadow and reflection
+  collection) are the next parts of step 1.

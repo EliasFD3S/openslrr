@@ -805,6 +805,14 @@ the world. Rules:
   `upload_light_data` runs in frame setup and is skipped inside the window;
   profiler zones are off on worker threads (`perf::worker_thread`), whose time
   is summed in `worker_submit`, with the host's wait in `submit_wait`.
+- No live environment reads from passes (#676): `flush()` fills the frame's
+  environment (`LibBgfxBackend::env_`, filled by
+  `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::capture_frame_env`: world
+  and scripted sun, day-cycle clock, sun state, weather, cloud offset) once
+  before any pass, and the sky, bind, fog and shadow code reads it instead of
+  `scene_instances_light`, `scene_sun`, `weather_current` or
+  `weather_cloud_offset`. This is step 1 of moving bgfx submission off the
+  host thread: the submission side must read only the frame snapshot.
 - `draw_prop_batches` allocates one instance buffer per list: bgfx takes its
   resource lock per transient allocation, and a granted count can be smaller
   than asked when another encoder allocates in between.

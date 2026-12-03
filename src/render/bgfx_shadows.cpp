@@ -176,7 +176,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   };
   // No tiles while the lamps are faint or the sun still casts shadows
   // (#271): a lamp shadow beside a sun shadow reads as a doubled shadow.
-  const auto sun = scene_instances_sun_state();
+  const auto& sun = env_.sun_state;
   const float night = sun.night;
   if (garage_ || night < kLampShadowNightMin || sun.shadowing || !scenery_lights_count() ||
       video.shadows == 0 ||
@@ -959,7 +959,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
     return;
   }
   interior_sun_ = SceneSun{};
-  scene_sun_apply_day_cycle(interior_sun_);
+  scene_sun_apply_day_cycle_at(interior_sun_, env_.sun_time);
   if (interior_sun_.direction[1] >= 0)
     return;
   const uint16_t size=sun_shadow_resolution();
@@ -1604,7 +1604,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     return;
   // The selected world's light is independent of visible terrain geometry.
   // Dealers/addons may contain only ordinary SCX meshes, or no ground in view.
-  const auto sun = scene_instances_light();
+  const auto &sun = env_.light;
   if (!sun.has_direction) return;
   const auto sun_direction = shadow_sun_direction(sun);
   if (sun_direction[1] >= 0.02f) return;
@@ -1935,7 +1935,7 @@ void LibBgfxBackend::update_car_depth(const float* position, const VideoOptions&
     car_depth_tex_ = texture;
   }
 
-  const auto sun = scene_instances_light();
+  const auto &sun = env_.light;
   // The same held direction as the cascades (#371): the car map would
   // otherwise flicker on its own as the sun moves.
   const auto sun_direction = sun.has_direction ? shadow_sun_direction(sun)
@@ -2023,7 +2023,7 @@ void LibBgfxBackend::update_smoke_shadow(const VideoOptions& video) {
   if (list.empty() || !bgfx::isValid(particle_program_) || video.shadows == 0 ||
       !debug_overlay_.render_options().shadows)
     return;
-  const auto sun = scene_instances_light();
+  const auto &sun = env_.light;
   if (!sun.has_direction) return;
   // The cascades' held direction (#371), into render space.
   const auto held = shadow_sun_direction(sun);
