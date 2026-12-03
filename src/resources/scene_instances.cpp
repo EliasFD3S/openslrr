@@ -43,6 +43,7 @@ namespace slrr {
 namespace {
 const RpkIndex *g_resources = nullptr;
 void *g_world = nullptr;
+bool g_world_frame_valid = false;  // g_world_frame matches the world list (#676)
 SceneSizeFilter g_size_filter = nullptr;
 void* g_size_filter_user = nullptr;
 void *g_sky = nullptr;
@@ -940,6 +941,7 @@ void scene_instances_set_resources(const RpkIndex *resources) {
   ++g_mesh_generation;
   g_collision_overrides.clear();
   g_ground_props.clear();
+  g_world_frame_valid = false;
   scene_ambience_reset();
   g_pending_dormant.clear();
   g_live_dormant.clear();
@@ -2888,6 +2890,7 @@ const std::vector<SceneInstance>& world_instances(std::vector<SceneInstance>& lo
     update_world_list(g_world);
     g_frame_world_root = g_world;
     g_frame_world_valid = true;
+    g_world_frame_valid = false;
   }
   return g_world_list;
 }
@@ -2934,6 +2937,7 @@ void complete_skin(SceneInstance& instance) {
 void scene_instances_frame_cache(bool enabled) {
   g_frame_cache = enabled;
   g_frame_world_valid = false;
+  g_world_frame_valid = false;
   g_frame_characters.clear();
   if (!enabled) g_frame_world_root = nullptr;
 }
@@ -3145,6 +3149,64 @@ bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatr
 }
 }
 
+namespace {
+// The ground prop shells of this frame's world (#676, step 2a). Their script
+// matrix, the traffic signal glow and the night flag are read from the game
+// once, in the collection; the queries the passes run later in the
+// submission read only this and the world list.
+struct WorldShell {
+  size_t base = 0;  // index in the world list
+  GroundPropMap* map = nullptr;
+  PartMatrix shell{};
+  SceneSun lighting{};
+  std::shared_ptr<const ScxGeometry> glow;
+};
+struct WorldFrame {
+  bool night = false;
+  std::vector<WorldShell> shells;
+};
+WorldFrame g_world_frame;
+
+void build_world_frame(const std::vector<SceneInstance>& bases, WorldFrame& frame) {
+  frame.night = night_props_visible();
+  frame.shells.clear();
+  if (g_ground_props.empty()) return;
+  for (size_t i = 0; i < bases.size(); ++i) {
+    const auto found = g_ground_props.find(static_cast<uint32_t>(bases[i].type_id));
+    if (found == g_ground_props.end()) continue;
+    WorldShell entry;
+    if (!scene_instances_script_matrix(bases[i].key, entry.shell.data())) continue;
+    refresh_world_cache(found->second, entry.shell);
+    entry.base = i;
+    entry.map = &found->second;
+    entry.lighting = bases[i].lighting;
+    entry.glow = signal_geometry(found->second);
+    frame.shells.push_back(std::move(entry));
+  }
+}
+
+// Inside a frame scope, the frame's shells, built once from the world list
+// (`bases` starts with it). Outside, a fresh build into `local`.
+const WorldFrame& world_frame(const std::vector<SceneInstance>& bases, WorldFrame& local) {
+  if (!g_frame_cache) {
+    build_world_frame(bases, local);
+    return local;
+  }
+  if (!g_world_frame_valid) {
+    build_world_frame(bases, g_world_frame);
+    g_world_frame_valid = true;
+  }
+  return g_world_frame;
+}
+}  // namespace
+
+void scene_instances_freeze_world() {
+  if (!g_frame_cache) return;
+  std::vector<SceneInstance> local;
+  WorldFrame unused;
+  world_frame(world_instances(local), unused);
+}
+
 bool scene_instances_has_ground_props() {
   const auto* world = gameref_get(g_world);
   if (!world || g_ground_props.empty()) return false;
@@ -3267,20 +3329,18 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
     if (night_batches) night_batches->clear();
     return out;
   }
-  const size_t base_count = bases->size();
-  for (size_t i = 0; i < base_count; ++i) {
-    const auto found = g_ground_props.find(static_cast<uint32_t>((*bases)[i].type_id));
-    if (found == g_ground_props.end()) continue;
-    PartMatrix shell;
-    if (!scene_instances_script_matrix((*bases)[i].key, shell.data())) continue;
+  WorldFrame local_frame;
+  const auto& frame = world_frame(*bases, local_frame);
+  for (const auto& entry : frame.shells) {
+    auto& map = *entry.map;
+    const PartMatrix& shell = entry.shell;
     if (resident_props)
-      for (const auto id : found->second.resources)
+      for (const auto id : map.resources)
         if (auto mesh = geometry(id)) resident_props->push_back(std::move(mesh));
-    refresh_world_cache(found->second, shell);
-    const SceneSun lighting = (*bases)[i].lighting;
+    const SceneSun lighting = entry.lighting;
     const size_t night_offset = night_total;
     if (night_batches) {
-      const auto& meshes = found->second.night_geometry;
+      const auto& meshes = map.night_geometry;
       night_total += meshes.size();
       if (night_batches->size() < night_total) night_batches->resize(night_total);
       for (size_t slot = 0; slot < meshes.size(); ++slot) {
@@ -3289,7 +3349,7 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
         batch.lighting = lighting;
       }
     }
-    auto glow = casters_only ? nullptr : signal_geometry(found->second);
+    auto glow = casters_only ? nullptr : entry.glow;
     if (glow && !glow->indices.empty()) {
       SceneInstance instance;
       instance.geometry = std::move(glow);
@@ -3302,15 +3362,15 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
             instance.transform[col * 4 + row] *= -1;
       out.push_back(std::move(instance));
     }
-    for (const auto* cell_ptr : found->second.unbatched_cells) {
+    for (const auto* cell_ptr : map.unbatched_cells) {
         const auto& cell = *cell_ptr;
         if (!sphere_visible(frustum, cell.world_center, cell.radius)) continue;
         if (g_size_filter &&
             !g_size_filter(cell.world_center.data(), cell.radius, g_size_filter_user)) continue;
         for (const auto index : cell.unbatched) {
           const auto& prop = cell.props[index];
-          if (prop.hidden || (prop.night_only && !night_props_visible())) continue;
-          if (!prop_lod_visible(found->second, prop, shell)) continue;
+          if (prop.hidden || (prop.night_only && !frame.night)) continue;
+          if (!prop_lod_visible(map, prop, shell)) continue;
           if (!sphere_visible(frustum, prop.world_center, prop.radius)) continue;
           if (g_size_filter &&
               !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) continue;
@@ -3366,19 +3426,16 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
   struct Shell {
     GroundPropMap* map;
     PartMatrix shell;
-    const SceneInstance* base;
+    const SceneSun* lighting;
     size_t offset;
   };
   std::vector<Shell> shells;
   size_t total = 0;
-  for (const auto& base : world_instances(local)) {
-    const auto found = g_ground_props.find(static_cast<uint32_t>(base.type_id));
-    if (found == g_ground_props.end()) continue;
-    PartMatrix shell;
-    if (!scene_instances_script_matrix(base.key, shell.data())) continue;
-    refresh_world_cache(found->second, shell);
-    shells.push_back({&found->second, shell, &base, total});
-    total += found->second.batch_ids.size();
+  WorldFrame local_frame;
+  const auto& frame = world_frame(world_instances(local), local_frame);
+  for (const auto& entry : frame.shells) {
+    shells.push_back({entry.map, entry.shell, &entry.lighting, total});
+    total += entry.map->batch_ids.size();
   }
   bool same_layout = out.size() == total;
   for (size_t s = 0; same_layout && s < shells.size(); ++s)
@@ -3397,7 +3454,7 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
     for (size_t slot = 0; slot < entry.map->batch_geometry.size(); ++slot) {
       auto& draw = out[entry.offset + slot];
       draw.instances.clear();
-      draw.lighting = entry.base->lighting;
+      draw.lighting = *entry.lighting;
     }
   // Visible cells in serial order (#266). The placement loop runs on the
   // job pool over contiguous runs of this list, and the runs are appended in
@@ -3417,7 +3474,7 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
       cells.push_back({&entry, &cell});
     }
   if (cells.empty()) return;
-  const bool night = night_props_visible();
+  const bool night = frame.night;
   // A few runs per thread balance uneven cells. Tiny lists, and machines with
   // fewer than kParallelThreadMin threads (the bgfx render thread and the
   // walker stepper need theirs; on two cores the pool was slower), stay on

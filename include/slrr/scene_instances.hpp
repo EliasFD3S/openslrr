@@ -150,6 +150,10 @@ std::vector<SceneInstance> scene_instances_collect_root(void *root);
 // Nothing in a flush changes the scene graph. Pedestrian bone palettes are
 // built only for walkers inside the frustum passed to scene_instances_collect.
 void scene_instances_frame_cache(bool enabled);
+// Collection side (#676, step 2a): builds this frame's world list and its
+// ground prop shells (script matrix, signal glow, night flag) now, so the
+// world queries the passes run in the submission read no game state.
+void scene_instances_freeze_world();
 SceneSun scene_instances_light(void* root=nullptr);
 // The world's sun as the renderer lights with it (#271): elevation of the
 // light (radians, negative below the horizon), diffuse luminance, the same

@@ -1781,3 +1781,50 @@ Not fixed:
   `initialized_`/`built_` and ImGui's draw data (valid until the next
   `NewFrame`), and the menu's render options and `render_debug()` overrides
   that the passes read live.
+
+## Frozen world frame (#676, step 2a)
+
+Step 2 runs the submission on its own thread, one frame behind the
+collection. The world queries of the passes (`scene_instances_collect`,
+`_collect_casters`, `_collect_batches` in the shadow, reflection and prop
+array code) read the game on every call. This step makes them read only what
+the collection built.
+
+- `src/resources/scene_instances.cpp` keeps a `WorldFrame` next to the world
+  list: one `WorldShell` per world instance that carries ground props, with
+  its script matrix (`scene_instances_script_matrix`), its lighting and its
+  traffic signal glow (`signal_geometry`, which reads `race_signal_revision`),
+  plus the night flag (`scene_sun_is_night`). `build_world_frame` also brings
+  each map's world cache to its shell (`refresh_world_cache`).
+- `world_frame` builds it once per frame scope, from the world list, the
+  first time a query needs it. A world list rebuild, `scene_instances_frame_cache`
+  and `scene_instances_set_resources` invalidate it. Outside a frame scope a
+  query builds a fresh one, as before.
+- `collect_scene` and `scene_instances_collect_batches` loop over the frame's
+  shells instead of the world list, and test `night_only` against the frame's
+  flag.
+- `scene_instances_freeze_world` (end of `collect_frame`) builds the world
+  list and the shells in the collection even when no collection query ran.
+- `update_static_shadow_inner` (`src/render/bgfx_shadows.cpp`) tests
+  `outdoor_lighting_`, set by the collection, instead of calling
+  `scene_instances_outdoor`, which walks the world's children. `eye` is set
+  only with a world camera, so the test is unchanged.
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical.
+- **Night captures** (22:00): they differ from the step 1 captures in
+  traffic, pedestrians and the light their headlights cast. Two runs of the
+  same build differ as much (657,016 pixels on the last shot), so this is
+  real-time variance.
+
+Not fixed (step 2b and 2c):
+
+- The world list (`g_world_list`), the frame's shells and the ground prop
+  maps are still shared: collection N+1 rebuilds them while submission N
+  would read them. They need double buffering or immutable per-frame copies.
+- Shared state the queries still touch:
+  - `prop.hidden`, written by `show_dormant`;
+  - the LOD level and epoch, which are atomic;
+  - the mesh cache (`geometry`), which loads on a miss;
+  - the static scratch vectors in `collect_batches` and `collect_scene`.
