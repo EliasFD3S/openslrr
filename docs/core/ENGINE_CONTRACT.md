@@ -877,8 +877,10 @@ of the light passes and `update_local_light`. It makes no bgfx call
 arrays, the depth cells and the mesh residency. After that it reads only
 `FrameCollect`, the snapshots (`env_`, `draws_`, `scene_`, `osd_frame_`,
 `previews_`, `instances_`) and renderer state. The world queries of the
-shadow and reflection passes (`scene_instances_collect*`) read the world
-list that is built once per frame. The debug menu is built (ImGui widgets,
+shadow and reflection passes (`scene_instances_collect*`) read only the
+frame's world list and its ground prop shells (script matrix, signal glow,
+night flag), which the collection builds with
+`scene_instances_freeze_world`. The debug menu is built (ImGui widgets,
 the Vehicle tab's car list) and the host input handled in the collection;
 the submission only renders the menu's draw lists. What the menu shows of
 the renderer is published by the submission after `bgfx::frame`

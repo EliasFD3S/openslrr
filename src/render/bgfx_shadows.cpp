@@ -1587,7 +1587,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   if (cached_point_light_)
     shadow_cache_valid_ = false;
   cached_point_light_.reset();
-  if (!eye || video.shadows == 0 || !scene_instances_outdoor()) {
+  // outdoor_lighting_: the collection's scene_instances_outdoor (#676).
+  if (!eye || video.shadows == 0 || !outdoor_lighting_) {
     shadow_cache_valid_ = false;
     if (bgfx::isValid(static_shadow_fb_)) bgfx::destroy(static_shadow_fb_);
     static_shadow_fb_ = BGFX_INVALID_HANDLE;

@@ -1048,6 +1048,9 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       collect_frame_scene(script_camera, video);
       // Car, street and garage lights: live reads, no bgfx call.
       update_local_light();
+      // The world queries of the passes read only this frame's world list
+      // and prop shells (#676, step 2a).
+      scene_instances_freeze_world();
     }
     // The debug menu (#676): its widgets read and edit the game, so it is
     // built here; the submission only renders it.
