@@ -88,6 +88,9 @@ int character_skin_palette(void* key, int32_t type_id, const RpkIndex& packs,
 // different characters at once.
 void* character_skin_prepare(void* key, int32_t type_id, const RpkIndex& packs);
 int character_skin_palette_prepared(void* prepared, float* out, int capacity);
+// Whether character_skin_palette_prepared would fill a palette, without
+// posing the character (#668): it depends only on the skeleton.
+bool character_skin_palette_ready(const void* prepared, int capacity);
 
 // The current pose of `bone` in the render's local frame, column-major,
 // translation in metres (the worlds are centimetres). False without a

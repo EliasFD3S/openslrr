@@ -69,6 +69,9 @@ private:
   std::unordered_map<uint32_t, std::vector<uint32_t>> cycles_;
   std::vector<std::pair<uint32_t, RoadPoint>> nodes_;
   std::unordered_map<uint32_t, float> radii_;
+  // The edges leaving each node, in edge order (#668): the route search
+  // visits them without scanning every edge at each node.
+  std::unordered_map<uint32_t, std::vector<size_t>> outgoing_;
   std::unordered_map<uint64_t, std::vector<std::pair<size_t, size_t>>> cells_;
   std::unordered_map<uint64_t, std::vector<std::pair<size_t, size_t>>>
       traffic_cells_;

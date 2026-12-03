@@ -283,6 +283,8 @@ RoadRoutes::RoadRoutes(const RoadNetwork &net,
         branches.push_back(branch);
     }
   }
+  for (size_t ei = 0; ei < edges_.size(); ++ei)
+    outgoing_[edges_[ei].from].push_back(ei);
   // v221's 64 m segment grid keeps traffic's repeated projections local.
   for (size_t ei = 0; ei < edges_.size(); ++ei)
     for (size_t i = 1; i < edges_[ei].points.size(); ++i) {
@@ -458,10 +460,12 @@ std::optional<RoadRoute> RoadRoutes::between(const RoadPoint &s,
     queue.pop();
     if (d != distance[current])
       continue;
-    for (size_t i = 0; i < edges_.size(); ++i) {
+    // The same edges, in the same order, as a scan of every edge would give.
+    const auto leaving = outgoing_.find(current);
+    if (leaving == outgoing_.end())
+      continue;
+    for (const size_t i : leaving->second) {
       const auto &e = edges_[i];
-      if (e.from != current)
-        continue;
       float cost = d + e.length;
       auto found = distance.find(e.to);
       if (found == distance.end() || cost < found->second) {

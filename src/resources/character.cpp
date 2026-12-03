@@ -624,6 +624,15 @@ int character_skin_palette_prepared(void* prepared, float* out, int capacity) {
   return skeleton_skin_palette(*character.bind, character.worlds.data(), out, capacity);
 }
 
+bool character_skin_palette_ready(const void* prepared, int capacity) {
+  if (!prepared || capacity <= 0) return false;
+  // rebuild always sizes the worlds to the bones, so only
+  // skeleton_skin_palette's own test can fail.
+  const Skeleton& skeleton = *static_cast<const Character*>(prepared)->bind;
+  const int count = std::min(static_cast<int>(skeleton.bones.size()), capacity);
+  return count > 0 && skeleton.inverse_bind.size() >= static_cast<size_t>(count) * 16;
+}
+
 int character_skin_palette(void* key, int32_t type_id, const RpkIndex& packs,
                            float* out, int capacity) {
   if (!out || capacity <= 0) return 0;
