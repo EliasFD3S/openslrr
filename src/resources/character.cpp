@@ -7,8 +7,10 @@
 #include "slrr/scx_mesh.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -67,7 +69,19 @@ struct BoneLink {
 // must not advance animation while the simulation is paused.
 float g_character_sim_time = 0.f;
 std::unordered_map<void*, Character> g_characters;
-std::unordered_map<void*, BoneLink> g_links;
+// The world list asks every render node for its link each frame (#666): a
+// multiplicative hash instead of the standard library's byte-wise one.
+struct PointerHash {
+  size_t operator()(const void* p) const noexcept {
+    const uint64_t h = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)) * 0x9E3779B97F4A7C15ull;
+    return static_cast<size_t>(h ^ (h >> 32));
+  }
+};
+std::unordered_map<void*, BoneLink, PointerHash> g_links;
+// A bit per hash of every linked child since the last clear: most nodes
+// asked about have no link and leave without touching the map.
+std::bitset<4096> g_link_bits;
+size_t link_bit(const void* p) { return PointerHash{}(p) & 4095u; }
 std::unordered_map<void*, void*> g_animations;
 std::unordered_map<std::string, std::shared_ptr<const Skeleton>> g_skeletons;
 std::unordered_map<std::string, std::shared_ptr<const Clip>> g_clips;
@@ -568,6 +582,7 @@ void character_forget_all() {
   g_clips.clear();
   g_characters.clear();
   g_links.clear();
+  g_link_bits.reset();
   g_animations.clear();
 }
 
@@ -866,6 +881,7 @@ void character_reset_pose(void* key) {
 void character_link_bone(void* child, void* parent, int bone) {
   if (!child || !parent || child == parent || bone < 0) return;
   g_links[child] = BoneLink{parent, bone};
+  g_link_bits.set(link_bit(child));
 }
 
 void character_unlink(void* child) {
@@ -873,6 +889,7 @@ void character_unlink(void* child) {
 }
 
 bool character_linked_bone(void* child, void** parent, int* bone) {
+  if (!g_link_bits.test(link_bit(child))) return false;
   const auto link = g_links.find(child);
   if (link == g_links.end()) return false;
   if (parent) *parent = link->second.parent;

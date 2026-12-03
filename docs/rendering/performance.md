@@ -1412,3 +1412,44 @@ Not fixed:
   script field lookups for the OSD rectangle test.
 - The frame's collections still copy the whole list (`World list copies`,
   0.25 ms in game).
+
+## World list walk and drawn scan (#666)
+
+After #664, in career (about 2550 nodes), the world list still cost 1.08 ms
+per frame: the tree walk 0.50 ms and the drawn scan 0.31 ms.
+
+Cause (cycle counts in the career bench): cache misses, not arithmetic.
+
+- The drawn scan's OSD rectangle test (`osd_rectangle`) read two fields of
+  every node's script object: the object and its field map are cold.
+- The walk looked every node up in the character bone links
+  (`character_linked_bone`), a map that holds a few dozen children.
+
+Fix:
+
+- `GameRefState::osd_rect` marks the nodes whose script object a Rectangle
+  constructor gave the `_rect` field (`natives_renderref.cpp`; `setMatrix`
+  sets it again for a projected rectangle). `osd_rectangle` reads the fields
+  only for those. Only that constructor writes `_rect`.
+- `character_linked_bone` first tests a 4096-bit set of the linked children's
+  hashes (`g_link_bits` in `src/resources/character.cpp`), cleared with the
+  links; the map uses a multiplicative pointer hash.
+- `car()` in `part_runtime.cpp` bounds its walk instead of filling a set: a
+  heap allocation per call. `part_lamp_lit` names the game clock's class and
+  field with static strings.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Real-time career bench** (about 1170 drawn nodes): drawn scan 0.30 to
+  0.02 ms, tree walk 0.26 to 0.21 ms, `World list build` 0.55 to 0.37 ms.
+- **In game** (career, about 2650 entries): drawn scan 0.31 to 0.08 ms,
+  `World list build` 1.08 to 0.89 ms. The tree walk stays at 0.49 ms.
+
+Not fixed:
+
+- The walk still resolves each child through the GameRef map (a cache miss
+  per node).
+- A node whose GameRef state is created again for a Rectangle's script object
+  without its constructor or `setMatrix` would lose `osd_rect`; no such path
+  is known.
