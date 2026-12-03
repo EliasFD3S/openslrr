@@ -5376,4 +5376,11 @@ Not fixed:
 
 - `advance_flaps`, `part_car_lights`, `part_flame_jets`, the crush cage
   scan and `commit_batch` still visit every record.
-- In-game gain not measured yet.
+- In game, career at 2560x1440 with VSync (20 active cars, 12 racers,
+  100 streamed cars), against the report before: physics sync 3.69 ms
+  (3.94), prepare batch 1.17 ms (1.34), AI peers 0.04 ms (0.11), engine
+  audio 0.18 ms (0.30), render poses 0.01 ms (0.04); 70.8 FPS, 13.65 ms
+  per frame (69.8 FPS, 13.93 ms). The feedback block stays at 1.30 ms
+  (1.34): its cost is elsewhere. It is now split in the debug menu
+  (force feedback, flaps, render poses, steering wheels and needles,
+  driver, pedestrians, particles) to find it.

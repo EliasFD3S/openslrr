@@ -11173,18 +11173,40 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
     update_traffic_engine_audio();
     lap(stats.car_effects);
   }
+  // The block's parts (#652), each from the end of the previous one.
+  using K = dbg::Kind;
+  static auto& fx_feedback = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Force feedback", K::Time);
+  static auto& fx_flaps = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Flaps", K::Time);
+  static auto& fx_poses = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Render poses", K::Time);
+  static auto& fx_cockpit = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Steering wheels and needles", K::Time);
+  static auto& fx_driver = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver", K::Time);
+  static auto& fx_walkers = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians", K::Time);
+  static auto& fx_particles = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Particles", K::Time);
+  int64_t part = dbg::now_ns();
+  const auto part_lap = [&](dbg::Stat& stat) {
+    const int64_t now = dbg::now_ns();
+    stat.add(double(now - part) * 1e-6);
+    part = now;
+  };
   update_force_feedback(frame_seconds, committed);
+  part_lap(fx_feedback);
   // After the batch, so the hinges see this frame's carrier motion.
   advance_flaps(frame_seconds);
+  part_lap(fx_flaps);
   publish_render_poses(alpha);
+  part_lap(fx_poses);
   // After the solver, so a flap or a wheel placement cannot put the column back.
   pose_steering_wheels();
   pose_cockpit_needles();
+  part_lap(fx_cockpit);
   pose_driver();
+  part_lap(fx_driver);
   {perf::Scope scope(perf::Zone::Pedestrians);tick_pedestrians(frame_seconds);}
+  part_lap(fx_walkers);
   // Every frame, so smoke drifts on while the physics waits (#454).
   script_particles_update(frame_seconds);
   particles_update(frame_seconds);
+  part_lap(fx_particles);
   lap(stats.effects);
 }
 
