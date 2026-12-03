@@ -27,6 +27,9 @@ struct BootOptions {
   // other than "-" is given.
   bool perf_log = false;
   std::string perf_log_path;
+  // --debug-report FILE: the debug menu's stats report (#632), written
+  // when the game loop ends (a bench included).
+  std::string debug_report_path;
   // --bench-drive: once the player drives in an outdoor world, hold full
   // throttle with the wheel straight for this many simulated seconds, then
   // quit. The run advances 1/60 s per frame, so every build covers the same

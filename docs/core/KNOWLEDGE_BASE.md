@@ -188,7 +188,11 @@ current gaps to SLRR_rev code are in
   the repository. The probes `--probe` and `--probe-gc` need a game root;
   `--probe-dyno` and `--probe-pacejka` do not.
 - Ctrl+F12 opens the ImGui debug panel (`src/render/debug_overlay.cpp:handle_message`).
-  Its FPS readout is `1000 / cpuTimeFrame`, and VSync defaults to on
+  Its numbers come from the debug stats registry (`include/slrr/debug_stats.hpp`,
+  #632): subsystems publish timers, values and counters by path, and the menu
+  shows them as trees with a spike log and a full text report
+  ([platform/debug-menu.md](../platform/debug-menu.md)). The renderer's own FPS
+  readout is `1000 / cpuTimeFrame`, and VSync defaults to on
   (`src/render/debug_overlay.hpp:RenderOptions`).
 
 ## 4. Subsystem map
@@ -1234,4 +1238,4 @@ by subsystem. Each file is a set of independent `## <title> (#issue)` sections.
 | Interface, OSD, cameras, input | [script runtime](../scripting/runtime.md) | [ui/notes.md](../ui/notes.md) |
 | Saves, files, options | [JSON schema](../saves/json-schema.md) | [saves/notes.md](../saves/notes.md) |
 | Resources, audio, video | §5.4 | [resources/notes.md](../resources/notes.md) |
-| Build system | §3 | [platform/build.md](../platform/build.md) |
+| Build system, debug menu | §3, [debug menu](../platform/debug-menu.md) | [platform/build.md](../platform/build.md) |

@@ -1,6 +1,7 @@
 // Java traffic lifecycle adapted from SLRR_rev v221 cbb99147 traffic-native.ts.
 // Streaming/controller policy is a host model, not original native pointer/AI
 // parity.
+#include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
@@ -1070,9 +1071,47 @@ int race_signal_at(const RoadPoint &position) {
   }
   return result;
 }
+namespace {
+// Debug menu numbers (#632).
+struct TrafficStats {
+  using K = dbg::Kind;
+  dbg::Stat &tick = dbg::stat("Traffic/Tick", K::Time, {}, "race_traffic_tick, all phases");
+  dbg::Stat &events = dbg::stat("Traffic/Tick/Script events", K::Time, {},
+                                "ai_info_entertraffic and queued handleEvent calls");
+  dbg::Stat &streamed = dbg::stat("Traffic/Population/Streamed cars", K::Value, "cars",
+                                  "Visible cars on rails (density slider, 0 to 100)");
+  dbg::Stat &streamed_cap = dbg::stat("Traffic/Population/Streamed cap", K::Value, "cars");
+  dbg::Stat &racers = dbg::stat("Traffic/Population/Racers", K::Value, "cars",
+                                "Visible script-registered cars (6 to 12)");
+  dbg::Stat &racer_cap = dbg::stat("Traffic/Population/Racer cap", K::Value, "cars");
+  dbg::Stat &police = dbg::stat("Traffic/Population/Police", K::Value, "cars");
+  dbg::Stat &police_cap = dbg::stat("Traffic/Population/Police cap", K::Value, "cars");
+  dbg::Stat &registered = dbg::stat("Traffic/Population/Registrations", K::Value, "cars",
+                                    "Every traffic registration, hidden and pooled included");
+  dbg::Stat &pooled = dbg::stat("Traffic/Population/Pooled", K::Value, "cars",
+                                "Hidden cars kept for reuse (at most 128)");
+  dbg::Stat &kinematic = dbg::stat("Traffic/Population/Kinematic", K::Value, "cars",
+                                   "Registrations moved on their lane, out of the solver");
+  dbg::Stat &hidden = dbg::stat("Traffic/Events/Hidden", K::Count, "cars",
+                                "Cars hidden: over a cap, far away or on a blocked road");
+  dbg::Stat &police_spawns = dbg::stat("Traffic/Events/Police spawns", K::Count, "cars");
+  dbg::Stat &far_spawns = dbg::stat("Traffic/Events/Far spawns", K::Count, "cars",
+                                    "Cars faded in far ahead in view");
+  dbg::Stat &created = dbg::stat("Traffic/Events/Cars created", K::Count, "cars",
+                                 "part_create calls: the pool was empty");
+  dbg::Stat &entered = dbg::stat("Traffic/Events/Bots rejoined", K::Count, "cars");
+};
+TrafficStats &tstats() {
+  static TrafficStats s;
+  return s;
+}
+} // namespace
+
 void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
   if (!std::isfinite(seconds) || seconds < 0 || !resources)
     return;
+  auto &stats = tstats();
+  dbg::Timer tick_timer(stats.tick);
   auto phase = [](double seconds) {
     return uint64_t(seconds / 13) * 2 + (std::fmod(seconds, 13) >= 10);
   };
@@ -1148,6 +1187,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     r.speed = std::hypot(n->vel[0], n->vel[2]);
     registrations.emplace(r.id, r);
     entered.push_back({request.car, r.id});
+    stats.entered.add(1);
   }
   auto *focus_car = part_controlled_chassis();
   const auto focus = focus_car ? position(focus_car) : RoadPoint{};
@@ -1221,6 +1261,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         queue(r, false);
         r.visible = false;
         n->streamed_hidden = true;
+        stats.hidden.add(1);
         // A hidden car waits on its lane, out of the solver (#620).
         if (!r.kinematic && !r.rails_only && !r.police && traffic_on_rails()) {
           part_set_external_motion(r.car, true);
@@ -1567,6 +1608,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       if (!car)
         break;
       if (!id)
+        stats.created.add(1);
+      stats.police_spawns.add(1);
+      if (!id)
         id = add_car(*resources, key, car, nullptr, true);
       auto it = registrations.find(id);
       if (it == registrations.end()) {
@@ -1607,6 +1651,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
                          : part_create(vm, *resources, static_cast<Object *>(key), selected->type, "streamed traffic");
         if (car) {
           if (!id)
+            stats.created.add(1);
+          stats.far_spawns.add(1);
+          if (!id)
             id = add_car(*resources, key, car, nullptr, true);
           if (auto it = registrations.find(id); it == registrations.end()) {
             part_destroy(car);
@@ -1629,7 +1676,24 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         }
       }
     }
+    stats.streamed.set(visible - rivals - police);
+    stats.streamed_cap.set(traffic_cap);
+    stats.racers.set(rivals);
+    stats.racer_cap.set(rival_cap);
+    stats.police.set(police);
+    stats.police_cap.set(police_cap);
   }
+  {
+    size_t pooled = 0, kinematic = 0;
+    for (const auto &e : registrations) {
+      pooled += e.second.pooled;
+      kinematic += e.second.kinematic;
+    }
+    stats.registered.set(double(registrations.size()));
+    stats.pooled.set(double(pooled));
+    stats.kinematic.set(double(kinematic));
+  }
+  dbg::Timer events_timer(stats.events);
   // Deliver after placement and after native entry has returned. Original City
   // creates its own TrafficTracker and marker; the host never duplicates them.
   for (const auto &[car, id] : entered) {

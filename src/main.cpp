@@ -32,7 +32,7 @@ void usage() {
       "           [--auto-cmd mainmenu|street|demo|N] [--seed N]\n"
       "           [--spawn-car cars/racers/Baiern.rpk:0x6]\n"
       "           [--vehicle-osd PATH]\n"
-      "           [--perf-log CSV|-] [--bench-map TRACK] [--bench-drive SECONDS]\n"
+      "           [--perf-log CSV|-] [--debug-report FILE] [--bench-map TRACK] [--bench-drive SECONDS]\n"
       "           [--bench-career SAVE_DIRECTORY] [--bench-realtime] [--bench-traffic 0..1]\n"
       "           [--bench-time HOUR] [--bench-shots DIR]\n"
       "           [--weather clear|few|scattered|broken|overcast|mist|fog]\n"
@@ -131,6 +131,10 @@ int main(int argc, char** argv) {
       opt.perf_log = true;
       const char* path = argv[++i];
       if (std::strcmp(path, "-") != 0) opt.perf_log_path = path;
+      continue;
+    }
+    if (std::strcmp(a, "--debug-report") == 0 && i + 1 < argc) {
+      opt.debug_report_path = argv[++i];
       continue;
     }
     if (std::strcmp(a, "--no-vsync") == 0) {

@@ -1,0 +1,96 @@
+# Debug menu and stats registry (#632)
+
+Ctrl+F12 opens the OpenSLRR debug menu (`src/render/debug_overlay.cpp`). Its
+numbers come from the debug stats registry (`include/slrr/debug_stats.hpp`,
+`src/platform/debug_stats.cpp`); the stat panels are in
+`src/render/debug_menu_stats.cpp`.
+
+## Stats registry
+
+Any subsystem publishes a number under a path such as
+`Physics/Sync/Prepare batch`. The menu builds its trees from the paths, so a
+new measurement needs no menu code.
+
+| Kind | Update | Shown |
+| --- | --- | --- |
+| Time (ms) | `add(ms)` or `dbg::Timer` on a scope; the calls of a frame are summed | average per frame over the last second, the worst frame of that second, calls per second |
+| Value | `set(v)` keeps the last value | last, range and average over the last second |
+| Count | `add(n)` counts events | per second, the most in one frame, the total |
+
+```cpp
+static auto& prepare = dbg::stat("Physics/Sync/Prepare batch", dbg::Kind::Time, {}, "tooltip");
+dbg::Timer timer(prepare);
+```
+
+Keep the reference in a static or a struct of references: `dbg::stat` takes a
+lock. `add` and `set` are atomic and may run on any thread, a step team
+helper included. The host calls `dbg::end_frame(frame_ms)` once per frame
+(`src/boot/boot.cpp`). It rolls the one-second windows, keeps one history
+point per second (60 points), the last 600 frame times, and logs spikes: a
+frame above 1.5 times the last window's median and at least 4 ms above it,
+with the ten Time stats that cost the most in that frame.
+
+The frame profiler zones (`perf::Zone`, `src/platform/frame_profiler.cpp`)
+are mirrored into the registry under `CPU/Main thread/...` and `CPU/Threads/...`
+(`kZonePaths`). They only run while the profiler is on: opening the menu or
+`--perf-log` turns it on.
+
+What is measured:
+
+- `CPU/...`: the profiler zones (scripts, physics sync, traffic, render flush
+  and its phases, GC; physics thread and render workers).
+- `Physics/Thread/...`: solver steps summed over the frame, split into car
+  steps (the step team, #627), car pairs, loose and free bodies, publish; the
+  slowest single car step; the step team's threads.
+- `Physics/Sync/...`: the host side of the free-running physics thread:
+  catch-up wait, join, commit, engine audio/skids/tyres, feedback/flaps/poses/
+  particles, prepare batch (AI peers, cars, loose and free bodies, shells),
+  pending damage.
+- `Physics/Cars/...`, `Physics/Bodies/...`, `Physics/Contacts/...`,
+  `Physics/Clock/...`: cars in the batch (stepped, kinematic, coarse rate),
+  loose and free bodies, pair sweeps and contacts, impacts, solver rate,
+  steps per second, thread load, time dropped, frames waiting.
+- `Traffic/...`: the tick and its script events; streamed cars, racers and
+  police against their caps, registrations, pool, kinematic cars; hidden
+  cars, police and far spawns, cars created, bots rejoining (#620).
+- `Scripts/GC/...`: collections, objects freed, heap after a collection,
+  next threshold.
+
+## Tabs
+
+- **Overview**: FPS, average, median, p99 and worst of the last 600 frames, a
+  frame graph with 60 and 30 FPS lines, a CPU/GPU/physics-bound hint (GPU
+  above 85 % of the frame or present wait above 2 ms: GPU or VSync; catch-up
+  wait above 1 ms: physics), the main thread split with the unmeasured rest,
+  headline numbers for physics, traffic, scripts and audio, and the spike log.
+  **Copy full report**, **Save full report** (`perf/debug_report_*.txt` next to
+  `slrr_host.exe`) and **Reset stats**.
+- **CPU**, **Physics**, **Traffic**, **Scripts**: the stats under that root as a
+  tree with a one-minute sparkline. A folder without its own timer shows the
+  sum of the timers right under it. Hover a name for its path and help. The
+  filter box (`a,-b` syntax) flattens the list; **Show idle** shows stats not
+  updated yet.
+- **World**: game clock, clock speed and weather (#612), moved out of the
+  renderer's session section.
+- **Renderer**, **Vehicle**, **Tuning**, **Section**, **OSD**, **Input**: as before
+  (docs/platform/build-and-run.md). The renderer also shows the render flush
+  tree. Renderer timings are now sampled whenever the menu is open, so the
+  report has them whichever tab is shown.
+- **All stats**: every stat.
+
+The full report holds the time, section, physics clock, the frame summary,
+the spikes, every active stat and the renderer snapshot (`render_timing_dump`).
+`--debug-report FILE` writes the stats part when the game loop ends, for
+example at the end of a bench, without opening the menu.
+
+## Limits
+
+- Windows are one second long: a stat shows the previous second, and a
+  per-frame average hides which frame of the second was slow. The spike log
+  covers that case.
+- A Time stat added on several threads in one frame (the step team) sums
+  their times: it is CPU time, not wall time.
+- Spike causes list parent and child timers side by side (a child's time is
+  inside its parent's).
+- Profiler zones are off until the menu is opened or `--perf-log` is given;
+  the registry's own stats always run (a few atomics per update).

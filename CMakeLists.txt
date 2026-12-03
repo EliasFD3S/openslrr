@@ -78,6 +78,7 @@ add_executable(slrr_host
   src/platform/host_cursor.cpp
   src/platform/job_system.cpp
   src/platform/step_team.cpp
+  src/platform/debug_stats.cpp
   src/platform/video_cinepak.cpp
   src/platform/video_fmv.cpp
   src/platform/video_fmv_vlc.cpp
@@ -371,6 +372,7 @@ set(_bgfx_shader_inc "${BGFX_DIR}/src")
 set(SLRR_IMGUI_DIR "${BGFX_DIR}/3rdparty/dear-imgui")
 target_sources(slrr_host PRIVATE
   src/render/debug_overlay.cpp
+  src/render/debug_menu_stats.cpp
   "${BGFX_DIR}/examples/common/imgui/imgui.cpp"
   "${SLRR_IMGUI_DIR}/imgui.cpp"
   "${SLRR_IMGUI_DIR}/imgui_draw.cpp"
