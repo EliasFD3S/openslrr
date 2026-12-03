@@ -825,7 +825,12 @@ the world. Rules:
   bgfx call, so it belongs to the collection side. The passes' world queries
   (`scene_instances_collect*`, `scene_instances_outdoor`) read the per-frame
   world list and the ground prop maps; a submission thread needs those
-  double-buffered in `scene_instances`.
+  double-buffered in `scene_instances`. The interface (step 1d) draws from
+  `osd_frame_`, which
+  `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::capture_frame_osd` fills
+  before submission: `osd_sync_button_pictures` runs there, then the widget
+  and text copies and every per-widget answer `draw_osd` asked the registry
+  or the scripts.
 - `draw_prop_batches` allocates one instance buffer per list: bgfx takes its
   resource lock per transient allocation, and a granted count can be smaller
   than asked when another encoder allocates in between.

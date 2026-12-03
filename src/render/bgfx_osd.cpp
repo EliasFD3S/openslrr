@@ -243,10 +243,10 @@ namespace slrr {
 #ifdef _WIN32
   void LibBgfxBackend::draw_osd_texts(int32_t only_layer, bool filter_layer, bool behind_ui)
 {
-    const auto& texts = slrr_osd_texts();
+    const auto& texts = osd_frame_.texts;
     if (texts.empty() || width_ <= 0 || height_ <= 0) return;
     // Text-menu hover: stock HL_LABELCOLOR → COLOR_SELECTED (full white).
-    const OsdWidget* hover = osd_hover_widget();
+    const OsdWidget* hover = frame_osd_hover();
 
     for (const SlrrOsdText& t : texts) {
       if (!t.visible || !t.font_key || t.text.empty()) continue;
@@ -273,23 +273,23 @@ namespace slrr {
     if (width_ <= 0 || height_ <= 0) return;
     // The city button under the cursor still owns its tip while the dealer
     // picture is up. That plate is the black square on the loading screen.
-    if (osd_loading_dialog() || !osd_loading_overlay().empty()) {
+    if (osd_frame_.loading_dialog || !osd_frame_.loading.empty()) {
       tip_hover_ = -2;
       return;
     }
-    if (host_input().rmb_down) {
+    if (osd_frame_.rmb_down) {
       tip_hover_ = -2;
       return;
     }
-    const int32_t idx = osd_hover_index();
-    const OsdWidget* h = osd_hover_widget();
+    const int32_t idx = osd_frame_.hover_index;
+    const OsdWidget* h = frame_osd_hover();
     if (!h) {
-      const OsdWidget* raw = osd_widget_at(idx);
+      const OsdWidget* raw = frame_osd_widget(idx);
       if (raw && raw->disabled && !raw->hidden) h = raw;
     }
     const bool showable = h && !h->row_label && !h->string_input &&
                           !h->background && !h->tip.empty();
-    const float now = gameref_now();
+    const float now = osd_frame_.now;
     if (!showable || idx != tip_hover_) {
       tip_hover_ = showable ? idx : -2;
       tip_since_ = now;
@@ -455,7 +455,7 @@ namespace slrr {
 #ifdef _WIN32
 void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
   const uint32_t gps_id = rpk_resolve_resource("frontend.rpk", 0x83);
-  const auto &widgets = osd_widgets();
+  const auto &widgets = osd_frame_.widgets;
   if (std::none_of(widgets.begin(), widgets.end(), [&](const OsdWidget& w) {
         return hud.owner && w.owner == hud.owner &&
                (w.icon_id == gps_id || w.icon_id == 0x83) &&
@@ -859,12 +859,12 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
   void LibBgfxBackend::draw_osd()
 {
     perf::Scope perf_scope(perf::Zone::Osd);
-    osd_sync_button_pictures();
-    const auto& widgets = osd_widgets();
-    const auto& texts = slrr_osd_texts();
-    const bool loading = !osd_loading_overlay().empty();
-    VehicleHudState hud;
-    const bool have_hud = part_vehicle_hud(hud);
+    // The registry as capture_frame_osd copied it (#676).
+    const auto& widgets = osd_frame_.widgets;
+    const auto& texts = osd_frame_.texts;
+    const bool loading = !osd_frame_.loading.empty();
+    const VehicleHudState& hud = osd_frame_.hud;
+    const bool have_hud = osd_frame_.have_hud;
     if ((widgets.empty() && texts.empty() && !loading && !have_hud) ||
         !bgfx::isValid(program_))
       return;
@@ -897,7 +897,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
     // A driving HUD has no menu plate. Its active world camera must remain
     // visible instead of receiving the menu-only fallback veil.
     if (!have_bg_tex && osd_overlay_ && !garage_ &&
-        !video_fmv_is_playing() && !fullscreen_script_camera()) {
+        !draws_.movie.playing && !osd_frame_.script_camera) {
       OsdWidget plate;
       plate.x = 0.f;
       plate.y = 0.f;
@@ -945,7 +945,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
       if (w.hidden || !w.background || w.icon_path.empty()) continue;
       if (!is_opening(w.icon_path)) other_plate = true;
     }
-    const bool movie = video_fmv_is_playing() && video_fmv_frame_ready();
+    const bool movie = draws_.movie.playing && draws_.movie.ready;
     // Once the menu (or the movie) has covered the splash, do not bring
     // Openingpic back when a section hides its plate. Back from the track
     // selector was showing that still instead of the loading picture.
@@ -998,7 +998,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
       if (w.background || w.hit_only) continue;
       if (w.disabled && !color_chip) continue;
       if (blank && !color_chip) continue;
-      if ((local == 0x12bu || local == 0x13cu) && !osd_focus_plate_visible(w)) continue;
+      if ((local == 0x12bu || local == 0x13cu) && !(frame_osd_flags(w) & FrameOsd::kFocusPlate)) continue;
       const bool knob = local == 0x0091u;
       // Gadget.focus builds this plate 1.1× and slightly behind the icon.
       // Creation order painted it on top, so hover hid the button.
@@ -1008,7 +1008,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
     }
     // Cursor tooltips/text can add a lower layer. They must not promote
     // the page background above preview cameras by changing layers.front().
-    const int32_t page_background_layer = osd_page_background_layer();
+    const int32_t page_background_layer = osd_frame_.page_background_layer;
     for (int32_t layer : layers) {
       // Credits first, then plates and icons, then labels. The frame and
       // button textures cover the scroller; the header and BACK stay readable.
@@ -1031,7 +1031,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
         // A modal dialog (BUY PART) overlaps the catalog previews. Sending
         // that plate to view 2 put it under the parts and under their names.
         const PreviewOverlap overlap = plate_preview_overlap(w);
-        osd_view_ = (!osd_owner_modal(w.owner) &&
+        osd_view_ = (!(frame_osd_flags(w) & FrameOsd::kModal) &&
                      overlap != PreviewOverlap::Above &&
                      (layer == page_background_layer ||
                       overlap == PreviewOverlap::Behind))
@@ -1069,12 +1069,12 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
                         float(quad.tint & 255) / 255.f * a, a);
         }
       }
-      if (const OsdWidget* hw = osd_hover_widget()) {
+      if (const OsdWidget* hw = frame_osd_hover()) {
         // Text buttons hover the label, same as the main menu. The hl
         // texture stays on icon buttons. Sliders retain their own track/knob.
         const bool text_button =
             !hw->string_input && !hw->row_label && hw->label_src;
-        if (hw->layer == layer && !osd_widget_is_slider(*hw) &&
+        if (hw->layer == layer && !osd_frame_.hover_slider &&
             !hw->string_input && !text_button &&
             !hw->icon_path.empty()) {
           OsdWidget hl = *hw;
@@ -1087,7 +1087,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
             hl.half_w *= kOsdHighlightScale;
             hl.half_h *= kOsdHighlightScale;
           }
-          hl.icon_path = osd_highlight_path();
+          hl.icon_path = osd_frame_.highlight_path;
           if (!hl.icon_path.empty()) draw_osd_quad(hl);
         }
       }
@@ -1098,7 +1098,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
             const auto& w = *entry.widget;
             if(entry.glow) {
               OsdWidget plate=w;
-              const auto& path=osd_highlight_disabled(w)?osd_disabled_highlight_path():osd_highlight_path();
+              const auto& path=(frame_osd_flags(w) & FrameOsd::kHighlightDisabled)?osd_frame_.disabled_highlight_path:osd_frame_.highlight_path;
               if(!path.empty())plate.icon_path=path;
               if(!plate.icon_path.empty())draw_osd_quad(plate);
             } else if (entry.color_chip) {
@@ -1119,7 +1119,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
       plate.half_w = 1.f;
       plate.half_h = 1.f;
       plate.background = true;
-      plate.icon_path = osd_loading_overlay();
+      plate.icon_path = osd_frame_.loading;
       osd_view_ = kOsdView;
       draw_osd_quad(plate);
     }

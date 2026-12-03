@@ -1081,17 +1081,17 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // The game interface (views 7 and 70), once per frame. The world's
     // worker window submits it while the host would otherwise wait (#640);
     // a frame without that window submits it after the previews' FMV.
+    // Boot intros own the frame. Menu OSD from the probe must not cover them.
+    capture_frame_osd((garage_ || osd_overlay_ || loading) &&
+                      (debug_render.game_osd || loading || osd_has_modal()) &&
+                      !video_fmv_block_osd());
     bool game_osd_done = false;
     const auto submit_game_osd = [&] {
       if (game_osd_done) return;
       game_osd_done = true;
       static auto& t_osd = dbg::stat("CPU/Main thread/Render flush/Game OSD", dbg::Kind::Time);
       dbg::Timer osd_timer(t_osd);
-      // Boot intros own the frame. Menu OSD from the probe must not cover them.
-      if ((garage_ || osd_overlay_ || loading) &&
-          (debug_render.game_osd || loading || osd_has_modal()) &&
-          !video_fmv_block_osd())
-        draw_osd();
+      if (osd_frame_.draw) draw_osd();
     };
 
     // Menu/Splash: no garage SCX — stock MainMenu uses FMV or Dummy scene.
@@ -2641,6 +2641,47 @@ void LibBgfxBackend::capture_frame_env() {
   env_.sun_state = scene_instances_sun_state();
   env_.weather = weather_current();
   weather_cloud_offset(env_.cloud_offset);
+}
+
+void LibBgfxBackend::capture_frame_osd(bool draw) {
+  static auto& t_capture = dbg::stat("CPU/Main thread/Render flush/OSD snapshot", dbg::Kind::Time, {},
+                                     "Copying the OSD registry the interface draws from (#676)");
+  dbg::Timer capture_timer(t_capture);
+  auto& o = osd_frame_;
+  o.draw = draw;
+  if (!draw) return;
+#ifdef _WIN32
+  // Scripts' button pictures onto their hit boxes, before the copy.
+  osd_sync_button_pictures();
+  o.widgets = osd_widgets();
+  o.texts = slrr_osd_texts();
+  o.flags.assign(o.widgets.size(), 0);
+  for (size_t i = 0; i < o.widgets.size(); ++i) {
+    const auto& w = o.widgets[i];
+    uint8_t flags = 0;
+    if (w.background && osd_owner_modal(w.owner)) flags |= FrameOsd::kModal;
+    const uint32_t local = w.icon_id & 0xFFFFu;
+    if (local == 0x12bu || local == 0x13cu) {
+      if (osd_focus_plate_visible(osd_widgets()[i])) flags |= FrameOsd::kFocusPlate;
+      if (osd_highlight_disabled(w)) flags |= FrameOsd::kHighlightDisabled;
+    }
+    o.flags[i] = flags;
+  }
+  o.loading = osd_loading_overlay();
+  o.loading_dialog = osd_loading_dialog();
+  o.hud = {};
+  o.have_hud = part_vehicle_hud(o.hud);
+  o.hover_index = osd_hover_index();
+  const OsdWidget* hover = osd_hover_widget();
+  o.hover = hover != nullptr;
+  o.hover_slider = hover && osd_widget_is_slider(*hover);
+  o.page_background_layer = osd_page_background_layer();
+  o.highlight_path = osd_highlight_path();
+  o.disabled_highlight_path = osd_disabled_highlight_path();
+  o.rmb_down = host_input().rmb_down;
+  o.script_camera = fullscreen_script_camera() != nullptr;
+  o.now = gameref_now();
+#endif
 }
 
 void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
