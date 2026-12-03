@@ -8,6 +8,7 @@
 #include "slrr/paint_texture.hpp"
 #include "slrr/ptx_image.hpp"
 #include "slrr/scene_collision.hpp"
+#include <chrono>
 #include <limits>
 #include "slrr/gameref.hpp"
 #include "slrr/job_system.hpp"
@@ -244,6 +245,10 @@ std::unordered_map<void *, FloorMesh> g_floor_meshes;
 bool g_floor_prepared = false;
 uint64_t g_floor_builds = 0;
 uint64_t g_floor_revision = 1;
+// The map's own collision (#660): a section load, a world change, a ground
+// shell rebuilt or gone. A floor mesh that moves (a knocked prop, a loose
+// part) changes only g_floor_revision.
+uint64_t g_static_revision = 1;
 using FloorCells = std::unordered_map<uint64_t, std::vector<uint32_t>>;
 using SurfaceCells = std::unordered_map<uint64_t, std::vector<uint16_t>>;
 // Indexes triangles [first, last) of the mesh into cells and large.
@@ -942,6 +947,7 @@ void scene_instances_set_resources(const RpkIndex *resources) {
   g_floor_prepared = false;
   g_floor_builds = 0;
   ++g_floor_revision;
+  ++g_static_revision;
   g_static_enabled = true;
   g_environment = 0;
 }
@@ -1003,7 +1009,10 @@ void scene_instances_select(void *world, void *skydome, bool preview_lamps,
       g_environment_kind == environment)
     return;
   part_physics_join();
-  if (g_world != world) ++g_floor_revision;
+  if (g_world != world) {
+    ++g_floor_revision;
+    ++g_static_revision;
+  }
   g_world = world;
   g_sky = skydome;
   g_preview_lamps = preview_lamps;
@@ -1561,6 +1570,7 @@ void scene_instances_prepare_physics() {
             rebuilt_grounds.emplace_back(&cached, &ground->second);
             ++g_floor_builds;
             ++g_floor_revision;
+            ++g_static_revision;
           }
         }
       }
@@ -1670,6 +1680,7 @@ void scene_instances_prepare_physics() {
   for (auto it = g_ground_collision.begin(); it != g_ground_collision.end();)
     if (!active_ground.count(it->first)) {
       ++g_floor_revision;
+      ++g_static_revision;
       it = g_ground_collision.erase(it);
     } else
       ++it;
@@ -4445,9 +4456,13 @@ bool pick_surface_in(const std::vector<SceneInstance> &list, const float origin[
 // The static occluders for traffic's view rays (#620): the world list without
 // cars, characters and meshes under 6 m across, collected again only when the world or its collision
 // changes. Collecting the world for each ray cost about 3 ms.
+// The map's collision changing collects it again at once; a floor mesh
+// moving (a knocked prop, a loose part: every frame in a busy career, #660)
+// at most every 2 s, so a large moving object is not left out for long.
 struct StaticPickList {
   void *world = nullptr;
-  uint64_t floor_revision = UINT64_MAX;
+  uint64_t static_revision = UINT64_MAX, floor_revision = UINT64_MAX;
+  std::chrono::steady_clock::time_point collected{};
   std::vector<SceneInstance> list;
 } g_static_pick;
 }  // namespace
@@ -4458,7 +4473,10 @@ bool scene_instances_pick_surface(const float origin[3], const float direction[3
 }
 
 void *scene_instances_pick_static(const float origin[3], const float direction[3], float *point) {
-  if (g_static_pick.world != g_world || g_static_pick.floor_revision != g_floor_revision) {
+  const auto now = std::chrono::steady_clock::now();
+  if (g_static_pick.world != g_world || g_static_pick.static_revision != g_static_revision ||
+      (g_static_pick.floor_revision != g_floor_revision &&
+       now - g_static_pick.collected >= std::chrono::seconds(2))) {
     g_static_pick.list = scene_instances_collect_root(g_world);
     std::erase_if(g_static_pick.list, [](const SceneInstance &instance) {
       if (instance.vehicle_material || instance.occupant || instance.gpu_skin || instance.sky || !instance.geometry)
@@ -4472,7 +4490,9 @@ void *scene_instances_pick_static(const float origin[3], const float direction[3
       return !(std::sqrt(dx * dx + dy * dy + dz * dz) >= 6.f);
     });
     g_static_pick.world = g_world;
+    g_static_pick.static_revision = g_static_revision;
     g_static_pick.floor_revision = g_floor_revision;
+    g_static_pick.collected = now;
   }
   ScenePickSurface surface;
   if (!pick_surface_in(g_static_pick.list, origin, direction, &surface))
