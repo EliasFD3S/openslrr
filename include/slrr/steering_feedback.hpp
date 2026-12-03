@@ -89,6 +89,18 @@ class SteeringFeedback {
   float torque_ = 0;
   double jolt_ = 0, jolt_time_ = 0;
   double bump_ = 0;  // filtered right minus left suspension rate (m/s)
+  // Probe results kept across frames (#652): each takes 120 tyre force
+  // evaluations, about 0.7 ms per frame for the three. They are probed
+  // again when their load moves past a tolerance (1 % for the full moment,
+  // 2 % for the peaks) or the tyre or caster trail changes.
+  struct PeakCache {
+    double load = -1, angle = .14;
+    TireParameters tyre;
+  };
+  std::array<PeakCache, 2> peaks_;
+  double full_load_ = -1, full_caster_ = 0, full_ = 0;
+  TireParameters full_tyre_;
+  double cached_peak(size_t wheel, double load, const TireParameters& tyre);
 };
 
 }  // namespace slrr::physics

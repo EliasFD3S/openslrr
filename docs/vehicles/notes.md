@@ -5335,3 +5335,70 @@ Not fixed:
   for far cars.
 - An AI car switches between the reduced and the full rate when it crosses
   60 m; its input is at most 1/15 s old at that moment.
+
+## Per-frame loops over every part record (#652)
+
+Cause:
+
+- `records` holds one entry per part: about 2000 on the career bench, more
+  in game with twelve racers. Each `Record` is large, so each visit is a
+  cache miss: on the bench a loop over all of them took 0.07 to 0.085 ms.
+- About a dozen per-frame loops on the main thread visited every record to
+  keep only the car chassis: race AI peers and the car loop of
+  `prepare_batch`, `publish_render_poses`, `pose_steering_wheels`,
+  `pose_cockpit_needles`, the engine audio loop and its slide count in
+  `finish_physics_frame`, and both loops of `update_traffic_engine_audio`.
+
+Fix:
+
+- `car_records()` returns the chassis records ("car" kind) in `records`'
+  iteration order. Every insertion into or erasure from `records` marks
+  the list dirty, and it is rebuilt on its next use. Its order is
+  therefore always the map's, and the batch order, the AI peers and the
+  physics stay identical.
+- A loop holds the shared list it started with. A record created inside the
+  loop builds a new list and leaves the loop's list intact (records keep
+  their addresses in the map).
+- `prepare_batch` no longer resets the batch flags of non-car records: only
+  cars enter the batch or have those flags set.
+- The list is used only on the main thread. Renderer-side loops
+  (`part_flame_jets`, `part_car_lights`) still visit every record.
+
+Validation:
+
+- Frame-locked career bench: identical to main (1355 lines).
+- Real-time career bench, two runs against two runs before: physics sync
+  1.44 and 1.54 ms (was 1.96 and 1.97), prepare batch 0.52 ms (0.73 and
+  0.77), engine audio 0.12 and 0.14 ms (0.25 and 0.24), feedback block
+  0.44 and 0.49 ms (0.58 and 0.55).
+
+Not fixed:
+
+- `advance_flaps`, `part_car_lights`, `part_flame_jets`, the crush cage
+  scan and `commit_batch` still visit every record.
+- In game, career at 2560x1440 with VSync (20 active cars, 12 racers,
+  100 streamed cars), against the report before: physics sync 3.69 ms
+  (3.94), prepare batch 1.17 ms (1.34), AI peers 0.04 ms (0.11), engine
+  audio 0.18 ms (0.30), render poses 0.01 ms (0.04); 70.8 FPS, 13.65 ms
+  per frame (69.8 FPS, 13.93 ms). The feedback block stays at 1.30 ms
+  (1.34): its cost is elsewhere. It is now split in the debug menu
+  (force feedback, flaps, render poses, steering wheels and needles,
+  driver, pedestrians, particles) to find it.
+
+Force feedback's tyre probes (found with that split):
+
+- In game, `Force feedback` cost 0.68 ms of the block's 1.25 ms. Timers
+  around the device call showed it at 0.001 ms: the cost was the
+  computation. `SteeringFeedback::update` probed the Magic Formula 360
+  times per frame: 120 slip angles per front wheel for its peak (the
+  vibration's threshold) and 120 for the full steering moment at the
+  reference load (the torque's scale).
+- Both results now stay cached across frames. The peaks are probed again
+  when their wheel's load moves by more than 2 %, the full moment when the
+  smoothed reference load moves by more than 1 %, and either when the tyre
+  or the caster trail changes. The torque and vibration differ from the
+  exact probe by at most that tolerance's effect on the curve.
+- A first attempt moved the device writes to their own thread; it was
+  reverted because the device call was not the cost.
+- Frame-locked bench identical (1355 lines): the force does not feed the
+  physics.

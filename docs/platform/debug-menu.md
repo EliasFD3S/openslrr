@@ -44,7 +44,9 @@ What is measured:
   slowest single car step; the step team's threads.
 - `Physics/Sync/...`: the host side of the free-running physics thread:
   catch-up wait, join, commit (with its crush cages, #634), engine
-  audio/skids/tyres, feedback/flaps/poses/particles, prepare batch (AI peers,
+  audio/skids/tyres, feedback/flaps/poses/particles (split into force
+  feedback, flaps, render poses, steering wheels and needles, driver,
+  pedestrians and particles, #652), prepare batch (AI peers,
   cars split into kinematic, drive and wheel setup and state copies, loose
   and free bodies, shells), pending damage. `Physics/Cages/Active` counts
   the crush cages stepping. The active cars' setup is split into
