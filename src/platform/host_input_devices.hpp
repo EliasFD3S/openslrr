@@ -5,8 +5,12 @@
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_haptic.h>
 #include <array>
+#include <condition_variable>
+#include <cstdint>
 #include <map>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace slrr {
@@ -114,6 +118,27 @@ class HostInputDevices {
   int force_slot_ = -1;          // device id playing force feedback
   double test_until_ = 0;        // test_force pulse end (SDL ticks, s)
   int test_slot_ = -1;
+
+  // Force sends run on their own thread (#652): a DirectInput update is a
+  // blocking device write, about 0.7 ms per frame on a wheel. set_force only
+  // leaves the latest values for it. haptic_mutex_ guards every haptic call
+  // and every change to devices_' layout (opening, closing, adding a
+  // device); the host thread alone writes device handles. stop_force bumps
+  // force_epoch_, so a request left before it is never sent after it.
+  struct ForceRequest {
+    int slot = -1;
+    float level = 0, damper = 0, vibration = 0, vibration_hz = 0;
+    uint64_t epoch = 0;
+    bool pending = false;
+  };
+  std::mutex haptic_mutex_;
+  std::mutex request_mutex_;
+  std::condition_variable request_cv_;
+  ForceRequest request_;      // guarded by request_mutex_
+  uint64_t force_epoch_ = 0;  // guarded by request_mutex_
+  bool sender_quit_ = false;  // guarded by request_mutex_
+  std::thread sender_;
+  void send_requests();
 };
 
 HostInputDevices& host_input_devices();

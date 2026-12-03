@@ -5384,3 +5384,20 @@ Not fixed:
   (1.34): its cost is elsewhere. It is now split in the debug menu
   (force feedback, flaps, render poses, steering wheels and needles,
   driver, pedestrians, particles) to find it.
+
+Force feedback (found with that split):
+
+- In game with a wheel, `Force feedback` cost 0.68 ms of the block's
+  1.25 ms (0.005 ms on the bench, which has no wheel). Each change of the
+  constant force called `SDL_UpdateHapticEffect`, a DirectInput
+  `SetParameters` that blocks the host thread on the device write.
+- `HostInputDevices::set_force` now leaves the latest values for a force
+  thread (`send_requests`) and returns. Requests left while the thread is
+  sending collapse into the newest one.
+- `haptic_mutex_` guards every haptic call and every change of the device
+  list (opening, closing, adding). `stop_force` (focus lost, another
+  device, no car driven) bumps an epoch, so a request left before it is
+  never sent after it. The Options TEST pulse still sends from the host
+  thread.
+- Frame-locked bench still identical (1355 lines). The gain and the feel
+  of the wheel must be checked in game.

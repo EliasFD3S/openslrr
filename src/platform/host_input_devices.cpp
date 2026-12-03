@@ -129,6 +129,14 @@ void HostInputDevices::close(Device& device) {
 }
 
 HostInputDevices::~HostInputDevices() {
+  if (sender_.joinable()) {
+    {
+      std::lock_guard lock(request_mutex_);
+      sender_quit_ = true;
+    }
+    request_cv_.notify_one();
+    sender_.join();
+  }
   for (auto& device : devices_) close(device);
   if (haptic_ready_) SDL_QuitSubSystem(SDL_INIT_HAPTIC);
   if (initialized_) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
@@ -139,6 +147,8 @@ void HostInputDevices::poll(bool focused) {
   pad_.fill(0.f);
   if (!initialized_) return;
   SDL_UpdateGamepads();
+  // The force thread reads devices_ under this lock (#652).
+  std::unique_lock haptics(haptic_mutex_);
   for (auto& device : devices_)
     if (device.joystick && !SDL_JoystickConnected(device.joystick)) close(device);
 
@@ -177,9 +187,11 @@ void HostInputDevices::poll(bool focused) {
     else *slot = std::move(incoming);
   }
   SDL_free(ids);
+  haptics.unlock();
 
   if (!focused) stop_force();
   if (test_slot_ >= 0) {
+    std::lock_guard pulse(haptic_mutex_);
     // TEST: half force one way, then the other, then off.
     const double left = test_until_ - SDL_GetTicks() / 1000.0;
     Device* d = slot_device(test_slot_);
@@ -501,10 +513,44 @@ void HostInputDevices::set_force(int slot, float level, float damper, float vibr
   Device* d = slot_device(slot);
   if (!focused_ || !d || !d->haptic || d->constant < 0 || slot == test_slot_) return;
   force_slot_ = slot;
-  send_force(*d, level, damper, vibration, vibration_hz);
+  if (!sender_.joinable()) sender_ = std::thread([this] { send_requests(); });
+  {
+    std::lock_guard lock(request_mutex_);
+    request_ = {slot, level, damper, vibration, vibration_hz, force_epoch_, true};
+  }
+  request_cv_.notify_one();
+}
+
+// The force thread (#652): sends the latest request; requests left while it
+// was sending collapse into the newest one.
+void HostInputDevices::send_requests() {
+  for (;;) {
+    ForceRequest request;
+    {
+      std::unique_lock lock(request_mutex_);
+      request_cv_.wait(lock, [this] { return sender_quit_ || request_.pending; });
+      if (sender_quit_) return;
+      request = request_;
+      request_.pending = false;
+    }
+    std::lock_guard haptics(haptic_mutex_);
+    {
+      std::lock_guard lock(request_mutex_);
+      if (request.epoch != force_epoch_) continue;  // stopped since
+    }
+    Device* d = slot_device(request.slot);
+    if (d && d->haptic && d->constant >= 0)
+      send_force(*d, request.level, request.damper, request.vibration, request.vibration_hz);
+  }
 }
 
 void HostInputDevices::stop_force() {
+  {
+    std::lock_guard lock(request_mutex_);
+    ++force_epoch_;
+    request_.pending = false;
+  }
+  std::lock_guard haptics(haptic_mutex_);
   if (Device* d = slot_device(force_slot_)) stop_haptic(*d);
   force_slot_ = -1;
 }

@@ -607,6 +607,7 @@ this section is the working guide.
 | Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
 | Pedestrian stepper | `src/resources/part_runtime.cpp:PedSim` | Walker steering on copies of the walker records |
+| Force feedback sender | `src/platform/host_input_devices.cpp:HostInputDevices::send_requests` | SDL haptic updates of the latest force the host thread left (#652); started at the first force |
 | Audio and video | SDL3_mixer (effects/music/Cinepak PCM), optional VLC/Windows codecs | Their own decode and output threads |
 
 **Physics thread (#203).** `part_physics_begin` prepares a batch on the host
