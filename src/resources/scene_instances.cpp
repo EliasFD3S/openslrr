@@ -1,6 +1,7 @@
 #include "slrr/gc_roots.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/scene_instances.hpp"
+#include "slrr/debug_stats.hpp"
 #include "slrr/legacy_neon.hpp"
 #include "slrr/light_resource.hpp"
 
@@ -54,6 +55,9 @@ struct ShadowInfo {
 std::unordered_map<uint32_t, ShadowInfo> g_shadow_info;
 std::unordered_map<uint32_t, std::shared_ptr<const ScxGeometry>> g_meshes;
 std::unordered_map<uint32_t, std::shared_ptr<const ScxGeometry>> g_overrides;
+// Counts the changes that can swap the mesh of an id already cached (a
+// clear, an override); adding a missing id does not count (#642).
+uint32_t g_mesh_generation = 0;
 std::unordered_map<uint32_t, std::shared_ptr<const ScxGeometry>> g_collision_overrides;
 std::unordered_map<uint32_t, std::string> g_texture_paths;
 struct StaticMesh {
@@ -922,6 +926,7 @@ void scene_instances_set_resources(const RpkIndex *resources) {
   g_meshes.clear();
   g_shadow_info.clear();
   g_overrides.clear();
+  ++g_mesh_generation;
   g_collision_overrides.clear();
   g_ground_props.clear();
   scene_ambience_reset();
@@ -2305,178 +2310,435 @@ const std::vector<std::string>& mesh_texture_keys(const std::shared_ptr<const Sc
   return entry.keys;
 }
 
-// defer_skin leaves pedestrians with gpu_skin set and an empty palette.
+// Rectangle.setMatrix already projected this instance into the 2D OSD.
+// Cursor/OSD cameras must not draw the unscaled template mesh again.
+// Keep hidden/retired UI rectangles out too: their visibility is owned
+// by the OSD registry, not by the surviving resource instance.
+bool osd_rectangle(const GameRefState* n) {
+  static const std::string kRectField = "_rect", kWidgetField = "_osd_wi";
+  const auto* script = static_cast<Object*>(n->script);
+  if (!script) return false;
+  const auto rect = script->fields.find(kRectField);
+  const auto widget = script->fields.find(kWidgetField);
+  return rect != script->fields.end() && rect->second.tag == ValueTag::Int &&
+         rect->second.v.i != 0 && widget != script->fields.end() &&
+         widget->second.tag == ValueTag::Int;
+}
+
+// Whether a render node draws this frame.
+bool node_drawn(const GameRefState* n, void* root, bool osd) {
+  if (osd) return false;
+  // Source scripts replace Scene.skydome; a superseded handle may remain
+  // alive until script cleanup. Never render it as ordinary foreground.
+  if (n->sky_render && n->key != g_sky) return false;
+  if (n->light_flags &&
+      !part_lamp_lit(n->parent, n->light_flags, root == g_world && g_preview_lamps))
+    return false;
+  return true;
+}
+
+// A new car or scene brings many meshes at once: read them on the job pool
+// instead of one by one. Lamp renders keep their lazy load, as they are only
+// drawn while lit.
+void preload_missing(const std::vector<PosedNode>& posed, const std::vector<uint8_t>& osd) {
+  std::vector<uint32_t> missing;
+  for (size_t i = 0; i < posed.size(); ++i) {
+    const auto* n = posed[i].node;
+    if ((n->sky_render && n->key != g_sky) || n->light_flags || n->line_geometry ||
+        (n->deformed_geometry && n->deformed_type == n->type_id) || osd[i])
+      continue;
+    const auto id = static_cast<uint32_t>(n->type_id);
+    if (!g_meshes.contains(id) && !g_overrides.contains(id)) missing.push_back(id);
+  }
+  if (missing.size() > 1) {
+    std::sort(missing.begin(), missing.end());
+    missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
+    preload_meshes(missing);
+  }
+}
+
+// Texture keys of paint and replacement sources, per resource id: every
+// part of a traffic car names the same few (#625). Cleared per collection.
+thread_local std::unordered_map<uint32_t, std::string> t_source_keys, t_texture_paths;
+const std::string& cached_source_key(uint32_t id) {
+  auto [found, fresh] = t_source_keys.try_emplace(id);
+  if (fresh) found->second = texture_key(scene_instances_texture(id));
+  return found->second;
+}
+const std::string& cached_texture_path(uint32_t id) {
+  auto [found, fresh] = t_texture_paths.try_emplace(id);
+  if (fresh) found->second = scene_instances_texture(id);
+  return found->second;
+}
+
+// The mesh a node draws before any character pose.
+std::shared_ptr<const ScxGeometry> source_geometry(const GameRefState* n) {
+  if (n->line_geometry) return n->line_geometry;
+  return n->deformed_geometry && n->deformed_type == n->type_id
+      ? n->deformed_geometry : geometry(static_cast<uint32_t>(n->type_id));
+}
+
+// The drawn matrix (chain_matrix's reflection: vertices are uploaded as S*v,
+// S reflecting Z, so the instance matrix is S*M*S) and the fade (#620).
+void place_instance(SceneInstance& instance, const PosedNode& posed) {
+  instance.transform = posed.matrix;
+  for (int col = 0; col < 4; ++col)
+    for (int row = 0; row < 4; ++row)
+      if ((col == 2) != (row == 2))
+        instance.transform[col * 4 + row] *= -1.f;
+  instance.fade = posed.fade;
+}
+
+// Legacy resource cues (flags 640, e.g. finishObject) animate independently
+// of the script pose. Host timing/opacity defaults are documented in
+// docs/scripting/runtime.md; original per-bit semantics are not established.
+void animate_cue(SceneInstance& instance) {
+  const float t = gameref_now();
+  const float c = std::cos(t), s = std::sin(t);
+  auto& m = instance.transform;
+  for (int row = 0; row < 3; ++row) {
+    const float x = m[row], z = m[8 + row];
+    m[row] = c * x - s * z;
+    m[8 + row] = s * x + c * z;
+  }
+  m[13] += .5f * std::sin(2.f * t);
+  instance.opacity = .65f;
+}
+
+// How a kept world list entry follows its node between frames (#642).
+enum class WorldRefresh : uint8_t {
+  Place,    // matrix, fade and lighting only
+  Pose,     // also the character pose of its skinned mesh
+  Rebuild,  // rebuilt every frame: a line mesh edited in place, a skin
+            // palette, a flags-640 cue
+};
+
+// A drawn node's instance; false when it has nothing to draw. `refresh` says
+// what may change while the node's inputs stay the same; `bind` receives the
+// mesh a Pose entry poses.
+bool build_instance(GameRefState* n, const PosedNode& posed, void* root, bool defer_skin,
+                    const SceneSun& lighting, SceneInstance& instance, WorldRefresh& refresh,
+                    std::shared_ptr<const ScxGeometry>* bind = nullptr) {
+  instance = SceneInstance{};
+  if (bind) bind->reset();
+  refresh = n->line_geometry ? WorldRefresh::Rebuild : WorldRefresh::Place;
+  instance.lighting = lighting;
+  place_instance(instance, posed);
+  if (n->line_geometry && n->line_geometry->indices.empty()) return false;
+  instance.geometry = source_geometry(n);
+  if (!instance.geometry)
+    return false;
+  // Pedestrians share the bind mesh. The bone palette is a uniform, so the
+  // vertex buffer stays put while the clip advances.
+  if (!n->line_geometry && g_resources && n->alias == "pedestrian" &&
+      !instance.geometry->skin_weights.empty()) {
+    // A deferred palette is filled per view, only for walkers in its frustum.
+    if (defer_skin) instance.gpu_skin = true;
+    else skin_palette(instance, n->key, n->type_id);
+  }
+  // A skinned mesh follows its clip: a palette or a CPU pose changes every
+  // frame. A deferred walker keeps its bind mesh; its palette is filled per
+  // view.
+  if (!instance.geometry->skin_weights.empty() && refresh == WorldRefresh::Place) {
+    if (!instance.skin.empty()) refresh = WorldRefresh::Rebuild;
+    else if (!instance.gpu_skin) refresh = WorldRefresh::Pose;
+  }
+  if (refresh == WorldRefresh::Pose && bind) *bind = instance.geometry;
+  if (!instance.gpu_skin && !n->line_geometry && g_resources) {
+    if (auto pose = character_posed(n->key, n->type_id, instance.geometry.get(), *g_resources))
+      instance.geometry = std::move(pose);
+  }
+  uint32_t resource_flags = 0;
+  scene_shadow_info(static_cast<uint32_t>(n->type_id), &resource_flags, nullptr);
+  if (root == g_world && n->kind == GameRefKind::RenderRef && !n->vehicle_material &&
+      (resource_flags & 0x280u) == 0x280u) {
+    // Rebuilt every frame, which also follows a change of render owner.
+    refresh = WorldRefresh::Rebuild;
+    if (!part_render_owner(n->key)) animate_cue(instance);
+  }
+  instance.cull_backfaces = instance.geometry->ground_polygons;
+  instance.key = n->key;
+  instance.type_id = n->type_id;
+  instance.sky = n->key == g_sky;
+  instance.color = n->color;
+  instance.vehicle_material = n->vehicle_material;
+  // Script drivers of other cars ("driver" RenderRefs, TestTrack's police
+  // bot) and the player's seated render.
+  instance.occupant = n->occupant || n->alias == "driver";
+  instance.light_flags = n->light_flags;
+  instance.glass_crack = n->glass_crack;
+  instance.glass_seed = n->glass_seed;
+  instance.glass_opaque = n->glass_opaque;
+  if (n->paint_source || !n->texture_replacements.empty() || !n->texture_file_replacements.empty()) {
+    // Match paths without the extension (texture_key); the mesh side is
+    // cached per mesh (#268).
+    const auto& keys = mesh_texture_keys(instance.geometry);
+    const auto& paint = cached_source_key(n->paint_source);
+    if (!paint.empty()) {
+      for (size_t i = 0; i < keys.size(); ++i) {
+        if (keys[i] == paint) {
+          instance.paint_slot = static_cast<int>(i);
+          break;
+        }
+      }
+    }
+    for (const auto& [from, to] : n->texture_replacements) {
+      const auto& source = cached_source_key(from);
+      if (source.empty()) continue;
+      for (size_t i = 0; i < keys.size(); ++i)
+        if (source == keys[i])
+          instance.texture_replacements.emplace_back(i, cached_texture_path(to));
+    }
+    for (const auto& [from, path] : n->texture_file_replacements) {
+      const auto& source = cached_source_key(from);
+      if (source.empty()) continue;
+      for (size_t i = 0; i < keys.size(); ++i)
+        if (source == keys[i])
+          instance.texture_replacements.emplace_back(i, path);
+    }
+    if (n->paint_texture)
+      instance.paint_texture = cached_texture_path(n->paint_texture);
+  }
+  return true;
+}
+
 std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
   std::vector<SceneInstance> out;
   if (!g_resources || !root)
     return out;
   const auto lighting=scene_instances_light(root);
-  // Rectangle.setMatrix already projected this instance into the 2D OSD.
-  // Cursor/OSD cameras must not draw the unscaled template mesh again.
-  // Keep hidden/retired UI rectangles out too: their visibility is owned
-  // by the OSD registry, not by the surviving resource instance.
-  static const std::string kRectField = "_rect", kWidgetField = "_osd_wi";
-  const auto osd_rectangle = [](const GameRefState* n) {
-    const auto* script = static_cast<Object*>(n->script);
-    if (!script) return false;
-    const auto rect = script->fields.find(kRectField);
-    const auto widget = script->fields.find(kWidgetField);
-    return rect != script->fields.end() && rect->second.tag == ValueTag::Int &&
-           rect->second.v.i != 0 && widget != script->fields.end() &&
-           widget->second.tag == ValueTag::Int;
-  };
   // Matrices and fades come with the nodes, built top-down (#638).
   thread_local std::vector<PosedNode> posed;
   posed.clear();
   collect_posed(gameref_get(root), nullptr, 1.f, posed);
-  thread_local std::vector<GameRefState*> nodes;
-  nodes.clear();
-  for (const auto& p : posed) nodes.push_back(p.node);
-  out.reserve(nodes.size());  // SceneInstance is large; one allocation (#268)
+  out.reserve(posed.size());  // SceneInstance is large; one allocation (#268)
   // Two field lookups per node: decided once for both loops below (#625).
   thread_local std::vector<uint8_t> osd;
-  osd.resize(nodes.size());
-  for (size_t i = 0; i < nodes.size(); ++i) osd[i] = osd_rectangle(nodes[i]) ? 1 : 0;
-  {
-    // A new car or scene brings many meshes at once: read them on the job
-    // pool instead of one by one in the loop below. Lamp renders keep their
-    // lazy load, as they are only drawn while lit.
-    std::vector<uint32_t> missing;
-    for (size_t i = 0; i < nodes.size(); ++i) {
-      const auto* n = nodes[i];
-      if ((n->sky_render && n->key != g_sky) || n->light_flags || n->line_geometry ||
-          (n->deformed_geometry && n->deformed_type == n->type_id) || osd[i])
-        continue;
-      const auto id = static_cast<uint32_t>(n->type_id);
-      if (!g_meshes.contains(id) && !g_overrides.contains(id)) missing.push_back(id);
-    }
-    if (missing.size() > 1) {
-      std::sort(missing.begin(), missing.end());
-      missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
-      preload_meshes(missing);
-    }
-  }
-  // Texture keys of paint and replacement sources, per resource id: every
-  // part of a traffic car names the same few (#625). Valid for this call.
-  thread_local std::unordered_map<uint32_t, std::string> source_keys, texture_paths;
-  source_keys.clear();
-  texture_paths.clear();
-  const auto source_key = [](uint32_t id) -> const std::string& {
-    auto [found, fresh] = source_keys.try_emplace(id);
-    if (fresh) found->second = texture_key(scene_instances_texture(id));
-    return found->second;
-  };
-  const auto texture_path = [](uint32_t id) -> const std::string& {
-    auto [found, fresh] = texture_paths.try_emplace(id);
-    if (fresh) found->second = scene_instances_texture(id);
-    return found->second;
-  };
-  for (size_t node_index = 0; node_index < nodes.size(); ++node_index) {
-    auto* n = nodes[node_index];
-    if (osd[node_index]) continue;
-    // Source scripts replace Scene.skydome; a superseded handle may remain
-    // alive until script cleanup. Never render it as ordinary foreground.
-    if (n->sky_render && n->key != g_sky)
-      continue;
-    if (n->light_flags &&
-        !part_lamp_lit(n->parent, n->light_flags, root == g_world && g_preview_lamps))
-      continue;
+  osd.resize(posed.size());
+  for (size_t i = 0; i < posed.size(); ++i) osd[i] = osd_rectangle(posed[i].node) ? 1 : 0;
+  preload_missing(posed, osd);
+  t_source_keys.clear();
+  t_texture_paths.clear();
+  for (size_t i = 0; i < posed.size(); ++i) {
+    auto* n = posed[i].node;
+    if (!node_drawn(n, root, osd[i])) continue;
     SceneInstance instance;
-    instance.lighting=lighting;
-    // chain_matrix's reflection: vertices are uploaded as S*v (S reflects Z),
-    // so the instance matrix is S*M*S.
-    instance.transform = posed[node_index].matrix;
-    for (int col = 0; col < 4; ++col)
-      for (int row = 0; row < 4; ++row)
-        if ((col == 2) != (row == 2))
-          instance.transform[col * 4 + row] *= -1.f;
-    if (n->line_geometry) {
-      if (n->line_geometry->indices.empty()) continue;
-      instance.geometry = n->line_geometry;
-    } else {
-      instance.geometry = n->deformed_geometry && n->deformed_type == n->type_id
-          ? n->deformed_geometry : geometry(static_cast<uint32_t>(n->type_id));
-    }
-    if (!instance.geometry)
-      continue;
-    // Pedestrians share the bind mesh. The bone palette is a uniform, so the
-    // vertex buffer stays put while the clip advances.
-    if (!n->line_geometry && g_resources && n->alias == "pedestrian" &&
-        !instance.geometry->skin_weights.empty()) {
-      // A deferred palette is filled per view, only for walkers in its frustum.
-      if (defer_skin) instance.gpu_skin = true;
-      else skin_palette(instance, n->key, n->type_id);
-    }
-    if (!instance.gpu_skin && !n->line_geometry && g_resources) {
-      if (auto posed = character_posed(n->key, n->type_id, instance.geometry.get(), *g_resources))
-        instance.geometry = std::move(posed);
-    }
-    // Legacy resource cues (flags 640, e.g. finishObject) animate independently
-    // of the script pose. Host timing/opacity defaults are documented in
-    // docs/scripting/runtime.md; original per-bit semantics are not established.
-    uint32_t resource_flags = 0;
-    scene_shadow_info(static_cast<uint32_t>(n->type_id), &resource_flags, nullptr);
-    if (root == g_world && n->kind == GameRefKind::RenderRef && !n->vehicle_material &&
-        !part_render_owner(n->key) && (resource_flags & 0x280u) == 0x280u) {
-      const float t = gameref_now();
-      const float c = std::cos(t), s = std::sin(t);
-      auto& m = instance.transform;
-      for (int row = 0; row < 3; ++row) {
-        const float x = m[row], z = m[8 + row];
-        m[row] = c * x - s * z;
-        m[8 + row] = s * x + c * z;
-      }
-      m[13] += .5f * std::sin(2.f * t);
-      instance.opacity = .65f;
-    }
-    instance.cull_backfaces = instance.geometry->ground_polygons;
-    // A traffic car fading in (#620) fades every render below its chassis.
-    instance.fade = posed[node_index].fade;
-    instance.key = n->key;
-    instance.type_id = n->type_id;
-    instance.sky = n->key == g_sky;
-    instance.color = n->color;
-    instance.vehicle_material = n->vehicle_material;
-    // Script drivers of other cars ("driver" RenderRefs, TestTrack's police
-    // bot) and the player's seated render.
-    instance.occupant = n->occupant || n->alias == "driver";
-    instance.light_flags = n->light_flags;
-    instance.glass_crack = n->glass_crack;
-    instance.glass_seed = n->glass_seed;
-    instance.glass_opaque = n->glass_opaque;
-    if (n->paint_source || !n->texture_replacements.empty() || !n->texture_file_replacements.empty()) {
-      // Match paths without the extension (texture_key); the mesh side is
-      // cached per mesh (#268).
-      const auto& keys = mesh_texture_keys(instance.geometry);
-      const auto& paint = source_key(n->paint_source);
-      if (!paint.empty()) {
-        for (size_t i = 0; i < keys.size(); ++i) {
-          if (keys[i] == paint) {
-            instance.paint_slot = static_cast<int>(i);
-            break;
-          }
-        }
-      }
-      for (const auto& [from, to] : n->texture_replacements) {
-        const auto& source = source_key(from);
-        if (source.empty()) continue;
-        for (size_t i = 0; i < keys.size(); ++i)
-          if (source == keys[i])
-            instance.texture_replacements.emplace_back(i, texture_path(to));
-      }
-      for (const auto& [from, path] : n->texture_file_replacements) {
-        const auto& source = source_key(from);
-        if (source.empty()) continue;
-        for (size_t i = 0; i < keys.size(); ++i)
-          if (source == keys[i])
-            instance.texture_replacements.emplace_back(i, path);
-      }
-      if (n->paint_texture)
-        instance.paint_texture = texture_path(n->paint_texture);
-    }
-    out.push_back(std::move(instance));
+    WorldRefresh refresh{};
+    if (build_instance(n, posed[i], root, defer_skin, lighting, instance, refresh))
+      out.push_back(std::move(instance));
   }
   return out;
+}
+
+// The frame's world list, kept between frames (#642). Each drawn render node
+// keeps the inputs its instance was built from. While the node sequence and
+// the drawn nodes are unchanged, an unchanged instance only gets this
+// frame's matrix, fade and lighting, in place. Otherwise the list is
+// relinked: each instance whose node and inputs are unchanged is moved into
+// the new list, and only the others are built.
+struct WorldEntry {
+  GameRefState* node = nullptr;
+  int32_t out = -1;  // index in the list; -1 when not drawn or without a mesh
+  bool drawn = false;
+  WorldRefresh refresh = WorldRefresh::Place;
+  std::shared_ptr<const ScxGeometry> bind;  // the mesh a Pose entry poses
+  void* key = nullptr;
+  GameRefKind kind{};
+  const ScxGeometry* geometry = nullptr;
+  uint32_t geometry_revision = 0;
+  // The mesh came from the cache of its type_id, at this cache generation.
+  bool from_mesh = false;
+  uint32_t mesh_generation = 0;
+  int32_t type_id = 0, deformed_type = 0;
+  uint32_t color = 0, paint_source = 0, paint_texture = 0, light_flags = 0;
+  bool vehicle_material = false, occupant = false, glass_opaque = false, sky = false;
+  std::array<float, 4> glass_crack{};
+  float glass_seed = 0;
+  std::string alias;
+  std::vector<std::pair<uint32_t, uint32_t>> replacements;
+  std::vector<std::pair<uint32_t, std::string>> file_replacements;
+};
+std::vector<WorldEntry> g_world_entries;
+std::vector<SceneInstance> g_world_list;
+void* g_world_list_root = nullptr;
+
+void record_inputs(WorldEntry& e, const GameRefState& n, const ScxGeometry* source) {
+  e.key = n.key;
+  e.kind = n.kind;
+  e.geometry = source;
+  e.geometry_revision = source ? source->revision : 0;
+  e.from_mesh = !n.line_geometry && !(n.deformed_geometry && n.deformed_type == n.type_id);
+  e.mesh_generation = g_mesh_generation;
+  e.type_id = n.type_id;
+  e.deformed_type = n.deformed_type;
+  e.color = n.color;
+  e.paint_source = n.paint_source;
+  e.paint_texture = n.paint_texture;
+  e.light_flags = n.light_flags;
+  e.vehicle_material = n.vehicle_material;
+  e.occupant = n.occupant;
+  e.glass_opaque = n.glass_opaque;
+  e.sky = n.key == g_sky;
+  e.glass_crack = n.glass_crack;
+  e.glass_seed = n.glass_seed;
+  e.alias = n.alias;
+  e.replacements = n.texture_replacements;
+  e.file_replacements = n.texture_file_replacements;
+}
+
+// The instance can be kept: same node, drawn last frame with these inputs.
+bool reusable(const WorldEntry& e, const GameRefState& n, const ScxGeometry* source) {
+  return e.out >= 0 && e.refresh != WorldRefresh::Rebuild && e.key == n.key && e.kind == n.kind &&
+         e.geometry == source && source && e.geometry_revision == source->revision &&
+         e.type_id == n.type_id && e.deformed_type == n.deformed_type && e.color == n.color &&
+         e.paint_source == n.paint_source && e.paint_texture == n.paint_texture &&
+         e.light_flags == n.light_flags && e.vehicle_material == n.vehicle_material &&
+         e.occupant == n.occupant && e.glass_opaque == n.glass_opaque &&
+         e.sky == (n.key == g_sky) && e.glass_crack == n.glass_crack &&
+         e.glass_seed == n.glass_seed && e.alias == n.alias &&
+         e.replacements == n.texture_replacements &&
+         e.file_replacements == n.texture_file_replacements;
+}
+
+// source_geometry without the cache lookups when the entry's mesh is known
+// to be current; `holder` keeps a looked-up mesh alive.
+const ScxGeometry* current_source(const WorldEntry* e, const GameRefState* n,
+                                  std::shared_ptr<const ScxGeometry>& holder) {
+  if (n->line_geometry) return n->line_geometry.get();
+  if (n->deformed_geometry && n->deformed_type == n->type_id) return n->deformed_geometry.get();
+  if (e && e->out >= 0 && e->from_mesh && e->mesh_generation == g_mesh_generation &&
+      e->type_id == n->type_id)
+    return e->geometry;
+  holder = source_geometry(n);
+  return holder.get();
+}
+
+void refresh_instance(SceneInstance& instance, const WorldEntry& e, const PosedNode& posed,
+                      const SceneSun& lighting) {
+  instance.lighting = lighting;
+  place_instance(instance, posed);
+  if (e.refresh == WorldRefresh::Pose) {
+    auto pose = character_posed(e.key, e.type_id, e.bind.get(), *g_resources);
+    instance.geometry = pose ? std::move(pose) : e.bind;
+  }
+}
+
+void update_world_list(void* root) {
+  using K = dbg::Kind;
+  static auto& t_relinks = dbg::stat("Render/World list/Relinks", K::Count, "relinks",
+                                     "The node sequence or the drawn nodes changed (#642)");
+  static auto& t_built = dbg::stat("Render/World list/Entries built", K::Count, "entries",
+                                     "Nodes whose render inputs changed, skinned meshes, cues");
+  static auto& t_kept = dbg::stat("Render/World list/Entries kept", K::Count, "entries");
+  if (!g_resources || !root) {
+    g_world_list.clear();
+    g_world_entries.clear();
+    g_world_list_root = nullptr;
+    return;
+  }
+  const auto lighting = scene_instances_light(root);
+  thread_local std::vector<PosedNode> posed;
+  posed.clear();
+  collect_posed(gameref_get(root), nullptr, 1.f, posed);
+  thread_local std::vector<uint8_t> osd, drawn;
+  osd.resize(posed.size());
+  drawn.resize(posed.size());
+  bool same = root == g_world_list_root && posed.size() == g_world_entries.size();
+  for (size_t i = 0; i < posed.size(); ++i) {
+    auto* n = posed[i].node;
+    osd[i] = osd_rectangle(n) ? 1 : 0;
+    drawn[i] = node_drawn(n, root, osd[i]) ? 1 : 0;
+    if (same && (g_world_entries[i].node != n || g_world_entries[i].drawn != (drawn[i] != 0)))
+      same = false;
+  }
+  t_source_keys.clear();
+  t_texture_paths.clear();
+  size_t built = 0, kept = 0;
+  if (same) {
+    // In place. A drawn entry that gains or loses its instance needs a relink.
+    for (size_t i = 0; i < posed.size() && same; ++i) {
+      auto& e = g_world_entries[i];
+      if (!e.drawn) continue;
+      auto* n = posed[i].node;
+      std::shared_ptr<const ScxGeometry> holder;
+      const auto* source = current_source(&e, n, holder);
+      if (e.out < 0) {
+        if (source && !(n->line_geometry && n->line_geometry->indices.empty())) same = false;
+        continue;
+      }
+      auto& instance = g_world_list[size_t(e.out)];
+      if (reusable(e, *n, source)) {
+        refresh_instance(instance, e, posed[i], lighting);
+        ++kept;
+        continue;
+      }
+      if (!build_instance(n, posed[i], root, true, lighting, instance, e.refresh, &e.bind)) {
+        same = false;
+        break;
+      }
+      record_inputs(e, *n, source);
+      ++built;
+    }
+    if (same) {
+      t_built.add(double(built));
+      t_kept.add(double(kept));
+      return;
+    }
+    built = kept = 0;
+  }
+  t_relinks.add(1);
+  preload_missing(posed, osd);
+  // Last frame's entries by node; a node keeps its instance when its inputs
+  // are unchanged.
+  thread_local std::vector<WorldEntry> old_entries;
+  thread_local std::vector<SceneInstance> old_list;
+  old_entries.swap(g_world_entries);
+  old_list.swap(g_world_list);
+  thread_local std::unordered_map<const GameRefState*, size_t> old_index;
+  old_index.clear();
+  if (root == g_world_list_root)
+    for (size_t i = 0; i < old_entries.size(); ++i)
+      if (old_entries[i].out >= 0) old_index.emplace(old_entries[i].node, i);
+  g_world_list.clear();
+  g_world_list.reserve(posed.size());
+  g_world_entries.clear();
+  g_world_entries.resize(posed.size());
+  for (size_t i = 0; i < posed.size(); ++i) {
+    auto& e = g_world_entries[i];
+    auto* n = posed[i].node;
+    e.node = n;
+    e.drawn = drawn[i] != 0;
+    if (!e.drawn) continue;
+    WorldEntry* previous = nullptr;
+    if (i < old_entries.size() && old_entries[i].node == n && old_entries[i].out >= 0)
+      previous = &old_entries[i];
+    else if (const auto found = old_index.find(n); found != old_index.end())
+      previous = &old_entries[found->second];
+    std::shared_ptr<const ScxGeometry> holder;
+    const auto* source = current_source(previous, n, holder);
+    if (previous && reusable(*previous, *n, source)) {
+      const auto from = size_t(previous->out);
+      e = std::move(*previous);
+      previous->out = -1;  // a node listed twice keeps one instance
+      e.out = static_cast<int32_t>(g_world_list.size());
+      e.drawn = true;
+      g_world_list.push_back(std::move(old_list[from]));
+      refresh_instance(g_world_list.back(), e, posed[i], lighting);
+      ++kept;
+      continue;
+    }
+    SceneInstance instance;
+    if (!build_instance(n, posed[i], root, true, lighting, instance, e.refresh, &e.bind)) continue;
+    record_inputs(e, *n, source);
+    e.out = static_cast<int32_t>(g_world_list.size());
+    g_world_list.push_back(std::move(instance));
+    ++built;
+  }
+  g_world_list_root = root;
+  old_entries.clear();
+  old_list.clear();
+  t_built.add(double(built));
+  t_kept.add(double(kept));
 }
 }  // namespace
 
@@ -2489,7 +2751,6 @@ namespace {
 bool g_frame_cache = false;
 bool g_frame_world_valid = false;
 void* g_frame_world_root = nullptr;
-std::vector<SceneInstance> g_frame_world;
 // Palettes (or CPU poses) already built this frame, shared by every view.
 struct FrameCharacter {
   std::vector<float> skin;
@@ -2507,11 +2768,11 @@ const std::vector<SceneInstance>& world_instances(std::vector<SceneInstance>& lo
   }
   if (!g_frame_world_valid || g_frame_world_root != g_world) {
     perf::Scope scope(perf::Zone::WorldList);
-    g_frame_world = collect_root(g_world, true);
+    update_world_list(g_world);
     g_frame_world_root = g_world;
     g_frame_world_valid = true;
   }
-  return g_frame_world;
+  return g_world_list;
 }
 // A walker's bind mesh with a metre of slack for the swinging limbs.
 bool character_in_view(const SceneInstance& instance, const SceneFrustum& frustum) {
@@ -2557,10 +2818,7 @@ void scene_instances_frame_cache(bool enabled) {
   g_frame_cache = enabled;
   g_frame_world_valid = false;
   g_frame_characters.clear();
-  if (!enabled) {
-    g_frame_world.clear();
-    g_frame_world_root = nullptr;
-  }
+  if (!enabled) g_frame_world_root = nullptr;
 }
 
 void scene_instances_set_size_filter(SceneSizeFilter test, void* user) {
@@ -3093,8 +3351,10 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
 
 void scene_instances_override_mesh(uint32_t id,
                                    std::shared_ptr<const ScxGeometry> geo) {
-  if (id && geo)
+  if (id && geo) {
     g_overrides[id] = std::move(geo);
+    ++g_mesh_generation;
+  }
 }
 void scene_instances_enable_static_floor(bool enabled) {
   if (g_static_enabled == enabled) return;  // every frame: join only on a change

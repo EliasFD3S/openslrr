@@ -64,6 +64,10 @@ What is measured:
   the delay until the first job starts. `Render flush/Game OSD`,
   `Render flush/Flares, skid marks, particles` and `Render flush/Viewport
   preview draws` time those submissions.
+- `Render/World list/{Entries built, Entries kept, Relinks}` (#642): the
+  world list kept between frames. Kept entries only get their matrix, fade
+  and lighting; a relink follows a change in the node sequence or in the
+  drawn nodes.
 - `Physics/Cars/...`, `Physics/Bodies/...`, `Physics/Contacts/...`,
   `Physics/Clock/...`: cars in the batch (stepped, kinematic, coarse rate),
   loose and free bodies, pair sweeps and contacts, impacts, solver rate,
