@@ -46,6 +46,11 @@ void part_park_chassis(Object *car, bool shift = true);
 bool part_park_contact(Object *car, double contact[3]);
 void part_park_shift(Object *car, const double contact[3]);
 uint64_t part_tree_revision();
+// The revision of one car's own tree (#658): it changes with a part fitted
+// to or removed from that car, its wheel setters, its refresh, take-over or
+// motion mode. A lane car's park depends only on its own tree, so a car
+// built elsewhere no longer parks every lane car again.
+uint64_t part_tree_revision(Object *car);
 // setState supplies world-space linear/angular velocity after setting the pose.
 void part_apply_state(Object *car, const float* velocity, const float* angular_velocity);
 // A driverless car rolls instead of being held by its brakes (#570: the
