@@ -878,9 +878,12 @@ arrays, the depth cells and the mesh residency. After that it reads only
 `FrameCollect`, the snapshots (`env_`, `draws_`, `scene_`, `osd_frame_`,
 `previews_`, `instances_`) and renderer state. The world queries of the
 shadow and reflection passes (`scene_instances_collect*`) read the world
-list that is built once per frame. The debug menu and the host input
-handling at the end of the submission still read the game. A new pass reads
-the game in the collection, never in its draw.
+list that is built once per frame. The debug menu is built (ImGui widgets,
+the Vehicle tab's car list) and the host input handled in the collection;
+the submission only renders the menu's draw lists. What the menu shows of
+the renderer is published by the submission after `bgfx::frame`
+(`render_debug_stats`, `render_frame_stats`) and read one frame later. A new
+pass reads the game in the collection, never in its draw.
 
 The detailed contracts for reflections, mesh CPU/GPU ownership, shadows, sky
 and lights, script and scenery light sources and the renderer debug overrides

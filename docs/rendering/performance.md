@@ -1131,9 +1131,10 @@ Fix:
     the profiler zones: window pump, section adopt, input, camera orbit,
     section UI, mechanic inventory, collision events, ambience and
     triggers, camera/audio/pointers.
-  - `.../OSD + debug submission/Debug menu` gives the menu's own cost (draw,
+  - `.../OSD + debug submission/Debug menu` gave the menu's own cost (draw,
     stats publish, vehicle list), so a report taken with the menu open can
-    be read without it.
+    be read without it. #676 step 1g split it into `Render flush/Debug menu
+    build`, `.../Debug menu render` and `.../Debug menu stats`.
 
 Validation:
 
@@ -1735,3 +1736,48 @@ Not fixed:
 - `scene_instances_collect*` in the shadow and reflection passes read the
   per-frame world list: step 2 must double-buffer it in `scene_instances`.
 - The tooltip may load its font from the submission side.
+
+## Debug menu, input and tooltip font in the collection (#676, step 1g)
+
+The last game reads of the submission move to the collection.
+
+- `DebugOverlay::draw` (`src/render/debug_overlay.cpp`) is split in two:
+  - `build` runs at the end of `collect_frame`. It begins the ImGui frame
+    (`imguiBeginFrame`, whose only bgfx call is `bgfx::getCaps`) and makes
+    the widgets, which read and edit the game. The Vehicle tab's car list
+    (`part_render_owner`, `part_debug_chassis`) and the registered lamp
+    count are read there too.
+  - `render` runs in `submit_frame`. It creates ImGui's bgfx resources the
+    first time the menu shows (that frame draws no menu) and then calls
+    `imguiEndFrame`, which is `ImGui::Render` plus the draw lists to bgfx.
+- The menu no longer calls `bgfx::getStats`. After `bgfx::frame` the
+  submission runs `publish_debug_stats` (renderer counters, now with the
+  reflection status line) and `render_frame_stats_capture`
+  (`src/render/render_debug.hpp`), a copy of bgfx's stats with their view
+  list. The next build reads both, so the menu shows the previous frame.
+- The host input block (the pointer the menu captures, `osd_set_hover_at`)
+  and `debug_was_visible_` run after the build, in the collection.
+- The window reveal check (`video_fmv_frame_ready`, the garage and OSD
+  flags) is decided in the collection: `FrameCollect::reveal`.
+- The tooltip no longer loads its font while drawing. `draw_tooltip` sets
+  `tip_font_wanted_` once and `capture_frame_osd` loads `slii11` at the next
+  collection; the first tooltip shows one frame later.
+- Timers: `CPU/Main thread/Render flush/Debug menu build` (with `Vehicle
+  list`), `.../OSD + debug submission/Debug menu render` and `.../Debug menu
+  stats`.
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical.
+- **Capture with `--debug-overlay`**: the menu draws, with the GPU time,
+  render thread time and draw count from the published stats.
+
+Not fixed:
+
+- `scene_instances_collect*` in the shadow and reflection passes read the
+  per-frame world list: step 2 must double-buffer it in `scene_instances`.
+- Step 2 must hand these between threads: the published stats
+  (`render_debug_stats`, `render_frame_stats`), `DebugOverlay`'s
+  `initialized_`/`built_` and ImGui's draw data (valid until the next
+  `NewFrame`), and the menu's render options and `render_debug()` overrides
+  that the passes read live.

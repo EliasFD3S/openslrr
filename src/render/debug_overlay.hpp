@@ -39,10 +39,17 @@ class DebugOverlay {
   void set_visible(bool open) { open_ = open; }
   const RenderOptions& render_options() const { return render_options_; }
   RenderOptions& render_options() { return render_options_; }
-  // `vehicles` lists the cars the Vehicle tab can pick; it walks every
-  // scene instance, so it is called only while that tab is shown (#638).
-  void draw(HWND hwnd, uint16_t width, uint16_t height, const char* reflection_status,
-            const std::function<std::vector<Object*>()>& vehicles);
+  // A frame is split like the renderer's (#676). `build` runs in the
+  // collection: it makes the ImGui widgets, which read and edit the game,
+  // and reads only published render stats (render_debug_stats,
+  // render_frame_stats). `render` runs in the submission: it creates
+  // ImGui's bgfx resources the first time and hands ImGui's draw data to
+  // bgfx. `vehicles` lists the cars the Vehicle tab can pick; it walks
+  // every scene instance, so it is called only while that tab is shown
+  // (#638).
+  void build(HWND hwnd, uint16_t width, uint16_t height,
+             const std::function<std::vector<Object*>()>& vehicles);
+  void render();
   void shutdown();
   bool captures_mouse() const;
   bool handle_message(HWND hwnd, UINT message, WPARAM key, LPARAM detail,
@@ -54,6 +61,7 @@ class DebugOverlay {
   bool open_ = false;
   bool telemetry_ = false;
   bool initialized_ = false;
+  bool built_ = false;  // build began an ImGui frame that render ends
   bool shortcut_down_ = false;
   bool freeze_vehicle_ = false;
   bool have_vehicle_ = false;

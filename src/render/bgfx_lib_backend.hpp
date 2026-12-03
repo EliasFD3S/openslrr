@@ -726,6 +726,8 @@ class LibBgfxBackend final : public IRenderBackend {
   int32_t tip_hover_ = -2;
   float tip_since_ = 0.f;
   bool tip_font_tried_ = false;
+  // The tooltip asks, the collection loads slii11 (#676).
+  std::atomic<bool> tip_font_wanted_{false};
   int lmb_x_ = 0;
   int lmb_y_ = 0;
   bool have_mouse_ = false;
@@ -959,6 +961,7 @@ class LibBgfxBackend final : public IRenderBackend {
     std::array<float, 4> world_vp{};  // its viewport x, y, w, h
     float view[16] = {}, proj[16] = {};
     bool fmv_bg = false, show_debug = false;
+    bool reveal = false;  // show the hidden window after this frame
   };
   bool reset_pending_ = false;
   bool collect_frame(FrameCollect& f);

@@ -299,9 +299,11 @@ namespace slrr {
 
     void* font_key = slrr_font_ui_small();
     if (!font_key) return;
+    // The collection loads the font (#676): ask once, draw from the next
+    // frame.
     if (!slrr_font_ready(font_key) && !tip_font_tried_) {
       tip_font_tried_ = true;
-      slrr_font_load(font_key, "slii11");
+      tip_font_wanted_ = true;
     }
     const SlrrFont* font = slrr_font_get(font_key);
     if (!font || !font->ready || font->px_height <= 0) return;
