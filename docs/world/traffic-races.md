@@ -369,3 +369,46 @@ runs once per car. It runs again whenever `part_tree_revision` changes or the
 car leaves its lane. On the other frames, `part_park_shift` applies the
 ground point that full park kept (`part_park_contact`). Notes:
 docs/vehicles/notes.md, "Car setup and parking cost (#636)".
+
+## Traffic tick cost (#656)
+
+The tick is timed by phase under `Traffic/Tick/...`: setup and rejoins,
+visibility and caps, lane cars (following and stops, speed and lanes,
+poses), spawns, police, script events.
+
+Cause, from the real-time career bench (Valo City, about 85 lane cars):
+the tick cost 0.90 ms, of which 0.47 ms went to the lane cars' poses and
+wheels. `publish` asks for the floor five times per car (the lane point and
+the four wheels), and the scene-wide query scans every floor mesh.
+
+Fix:
+
+- Each registration keeps a `SceneFloorPatch` (`Registration::floor`, the
+  grid the solver's wheels use, #380) around its lane point, 8 m wider than
+  its wheels' reach. It is rebuilt when the car leaves it or the floor
+  changes (about 50 builds a second, 0.03 ms). Patch queries give the same
+  heights; `publish` uses no normal.
+- `publish` is split into `lane_floor_patch`, `lane_pose` (lane points,
+  floor and tilt; reads only the lane and the patch) and `apply_lane_pose`
+  (`gameref_set_matrix`, park, ride offset, velocity). The lane cars of a
+  tick queue their poses; the patches are checked on the host, the poses are
+  computed on the worker pool (`jobs_parallel_for`), then applied on the host
+  with the wheel animation, in the former order. The queue is flushed before
+  `place` and `seen`, which read other cars' positions, and at the end of the
+  loop, so every read sees what the serial order gave.
+
+Validation:
+
+- Frame-locked career bench: the 1355 `[bench]` lines are identical.
+- Real-time career bench: tick 0.90 ms to 0.71 ms; lane cars 0.60 to 0.39 ms
+  (poses 0.25 ms, mostly the host part: set matrix, park shift, wheel
+  matrices).
+- In game: not yet validated.
+
+Not fixed:
+
+- The host part of the poses (0.25 ms) writes GameRef state and stays
+  serial.
+- Spawns (0.19 ms), visibility and caps (0.07 ms) and setup (0.06 ms) are
+  only measured.
+
