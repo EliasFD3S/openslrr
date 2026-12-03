@@ -5474,11 +5474,11 @@ before, so the pose is the same.
 Validation:
 
 - **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
-- **In game**: not yet validated.
+- **In game** (career, Valo City, 2560x1440): `Driver` went from 1.15 to
+  0.06 ms per frame on average, which confirms the clip.
 
 Not fixed:
 
-- That the career driver plays a clip is a hypothesis: the bench driver does
-  not reproduce the 1.1 ms. If the cost stays, the next step is sub-timers in
-  `pose_driver`.
+- Some frames still spend 1.1 to 1.25 ms in `Driver`. Their cause is not
+  known; the next step is sub-timers in `pose_driver`.
 - Each solve still rebuilds the whole skeleton.
