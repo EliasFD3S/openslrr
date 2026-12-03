@@ -5335,3 +5335,45 @@ Not fixed:
   for far cars.
 - An AI car switches between the reduced and the full rate when it crosses
   60 m; its input is at most 1/15 s old at that moment.
+
+## Per-frame loops over every part record (#652)
+
+Cause:
+
+- `records` holds one entry per part: about 2000 on the career bench, more
+  in game with twelve racers. Each `Record` is large, so each visit is a
+  cache miss: on the bench a loop over all of them took 0.07 to 0.085 ms.
+- About a dozen per-frame loops on the main thread visited every record to
+  keep only the car chassis: race AI peers and the car loop of
+  `prepare_batch`, `publish_render_poses`, `pose_steering_wheels`,
+  `pose_cockpit_needles`, the engine audio loop and its slide count in
+  `finish_physics_frame`, and both loops of `update_traffic_engine_audio`.
+
+Fix:
+
+- `car_records()` returns the chassis records ("car" kind) in `records`'
+  iteration order. Every insertion into or erasure from `records` marks
+  the list dirty, and it is rebuilt on its next use. Its order is
+  therefore always the map's, and the batch order, the AI peers and the
+  physics stay identical.
+- A loop holds the shared list it started with. A record created inside the
+  loop builds a new list and leaves the loop's list intact (records keep
+  their addresses in the map).
+- `prepare_batch` no longer resets the batch flags of non-car records: only
+  cars enter the batch or have those flags set.
+- The list is used only on the main thread. Renderer-side loops
+  (`part_flame_jets`, `part_car_lights`) still visit every record.
+
+Validation:
+
+- Frame-locked career bench: identical to main (1355 lines).
+- Real-time career bench, two runs against two runs before: physics sync
+  1.44 and 1.54 ms (was 1.96 and 1.97), prepare batch 0.52 ms (0.73 and
+  0.77), engine audio 0.12 and 0.14 ms (0.25 and 0.24), feedback block
+  0.44 and 0.49 ms (0.58 and 0.55).
+
+Not fixed:
+
+- `advance_flaps`, `part_car_lights`, `part_flame_jets`, the crush cage
+  scan and `commit_batch` still visit every record.
+- In-game gain not measured yet.

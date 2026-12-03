@@ -472,6 +472,28 @@ std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
 // SfxTable.setReverb / setEcho (#532), by table.
 std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
+// The car chassis records ("car" kind), in `records`' iteration order
+// (#652). About 2000 to 4000 part records exist in career, and a dozen
+// per-frame loops visited all of them to keep the cars: each visit is a
+// cache miss on a large Record. Every insertion into or erasure from
+// `records` sets `car_list_dirty`, and the list is rebuilt on its next use,
+// so its order is always the map's order. A record's kind never changes
+// after its insertion. A loop holds the list it started with: a record
+// created inside the loop (records keep their addresses) rebuilds a new
+// list and leaves the loop's own intact.
+using CarList = std::vector<std::pair<Object*, Record*>>;
+std::shared_ptr<const CarList> car_list;
+bool car_list_dirty = true;
+std::shared_ptr<const CarList> car_records() {
+  if (car_list_dirty || !car_list) {
+    auto list = std::make_shared<CarList>();
+    for (auto& [part, rec] : records)
+      if (rec.config && rec.config->native_kind == "car") list->emplace_back(part, &rec);
+    car_list = std::move(list);
+    car_list_dirty = false;
+  }
+  return car_list;
+}
 // What a park result depends on changed somewhere (#636).
 uint64_t tree_revision = 1;
 // Pedal travel above which brake lamps light (#279).
@@ -2387,6 +2409,7 @@ Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
     }
   }
   records.emplace(part, std::move(rec));
+  car_list_dirty = true;
   auto *node = gameref_upsert(part, GameRefKind::GameType);
   gameref_set_type(*node, resource);
   node->script = part;
@@ -2928,6 +2951,7 @@ bool part_destroy(Object *part) {
     gameref_remove(needle.node);
   release_side(*rec);
   records.erase(part);
+  car_list_dirty = true;
   gameref_remove(part);
   return true;
 }
@@ -5787,8 +5811,11 @@ void update_traffic_engine_audio() {
   };
   std::array<Candidate, kNearest> chosen;
   size_t count = 0;
+  // Traffic voices and radios belong to native cars (#652).
+  const auto cars = car_records();
   if (listener)
-    for (auto &[key, rec] : records) {
+    for (auto [key, rec_ptr] : *cars) {
+      auto &rec = *rec_ptr;
       if (!rec.native_vehicle || !rec.engine_running || rec.state.parent) continue;
       const auto &p = rec.dynamics.body.position;
       const float dx = float(p.x) - eye[0], dy = float(p.y) - eye[1], dz = float(p.z) - eye[2];
@@ -5873,7 +5900,8 @@ void update_traffic_engine_audio() {
     }
   }
   // Cars that left the nearest set, went out of range or stopped.
-  for (auto &[key, rec] : records) {
+  for (auto [key, rec_ptr] : *cars) {
+    auto &rec = *rec_ptr;
     if (rec.traffic_audio_epoch == epoch) continue;
     for (auto &voice : rec.traffic_voice)
       if (voice) {
@@ -7395,6 +7423,7 @@ Object* part_add_dynamic_native(const PartConfig& config,
   auto* node = runtime->new_object("java.util.resource.RenderRef");
   if (!node) return nullptr;
   auto& rec = records[node];
+  car_list_dirty = true;
   auto dynamic_config = std::make_shared<PartConfig>(config);
   dynamic_config->native_kind = "native_dynamic";
   rec.config = std::move(dynamic_config);
@@ -7404,6 +7433,7 @@ Object* part_add_dynamic_native(const PartConfig& config,
   const auto& physical = part_collision_mesh(rec);
   if (physical.indices.empty()) {
     records.erase(node);
+    car_list_dirty = true;
     std::fprintf(stderr, "[part] dynamic native has no collision geometry: %s\n",
                  config.name.c_str());
     return nullptr;
@@ -7455,6 +7485,7 @@ Object* part_add_dynamic_native(const PartConfig& config,
     for (auto* render : rec.renders)
       if (render != node) gameref_remove(render);
     records.erase(node);
+    car_list_dirty = true;
     gameref_remove(node);
     return nullptr;
   }
@@ -8881,8 +8912,10 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   // AI drivers keep their distance from the cars around them as the tick began.
   {
     std::vector<RacePeer> peers;
-    for (auto& [chassis, rec] : records) {
-      if (rec.config->native_kind != "car" || rec.state.parent || !contact_visible(chassis))
+    const auto cars = car_records();
+    for (auto [chassis, rec_ptr] : *cars) {
+      auto& rec = *rec_ptr;
+      if (rec.state.parent || !contact_visible(chassis))
         continue;
       RacePeer peer;
       peer.car = chassis;
@@ -8919,7 +8952,10 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   static auto& prep_copy = dbg::stat("Physics/Sync/Prepare batch/Cars/State copies", dbg::Kind::Time, {},
                                      "Active and parked cars: dynamics and state copied into the batch");
   int64_t kinematic_ns = 0, setup_ns = 0, copy_ns = 0;
-  for (auto& [chassis, rec] : records) {
+  // Only cars can enter the batch or have these flags set (#652).
+  const auto cars = car_records();
+  for (auto [chassis, rec_ptr] : *cars) {
+    auto& rec = *rec_ptr;
     const auto ineligible = [&rec = rec] {
       // The per-tick reset every record not in the batch gets.
       rec.engine_running = false;
@@ -8927,7 +8963,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       rec.dynamics.drive.nitro = 0;
       rec.render_blend = false;
     };
-    if (rec.config->native_kind != "car" || rec.state.parent) {
+    if (rec.state.parent) {
       ineligible();
       continue;
     }
@@ -9582,8 +9618,9 @@ void commit_batch(SimBatch& batch) {
 void publish_render_poses(double alpha) {
   perf::Scope timing(perf::Zone::Interpolation);
   alpha = std::clamp(alpha, 0., 1.);
-  for (auto& [chassis, rec] : records) {
-    if (rec.config->native_kind != "car") continue;
+  const auto cars = car_records();
+  for (auto [chassis, rec_ptr] : *cars) {
+    auto& rec = *rec_ptr;
     auto* node = gameref_get(chassis);
     if (!node) continue;
     node->render_pose = false;
@@ -9621,9 +9658,10 @@ float ped_unit() {
 }
 
 void pose_steering_wheels() {
-  for (auto& entry : records) {
-    auto& rec = entry.second;
-    if (!rec.config || rec.config->native_kind != "car" || !rec.config->has_steering)
+  const auto cars = car_records();
+  for (auto [chassis, rec_ptr] : *cars) {
+    auto& rec = *rec_ptr;
+    if (!rec.config->has_steering)
       continue;
     const PartSlot* mount = nullptr;
     for (const auto& slot : rec.config->slots)
@@ -9670,8 +9708,10 @@ double gauge_speed(const Record& rec) {
 }
 // Dashboard pins follow their chassis every frame (#301), like the column.
 void pose_cockpit_needles() {
-  for (auto& entry : records) {
-    auto& rec = entry.second;
+  // Only cars have needles (#652).
+  const auto cars = car_records();
+  for (auto [chassis, rec_ptr] : *cars) {
+    auto& rec = *rec_ptr;
     for (const auto& needle : rec.needles) {
       auto* node = gameref_get(needle.node);
       if (!node) continue;
@@ -11102,10 +11142,12 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
     // loop budget stays with the engines. A voice already playing keeps its
     // place until its slide ends.
     int traffic_slides = 0;
-    for (const auto &[key, rec] : records)
-      if (rec.native_vehicle && rec.slide_voice) ++traffic_slides;
-    for (auto &[key, rec] : records) {
-      if (rec.config->native_kind == "car") {
+    const auto cars = car_records();
+    for (const auto [key, rec] : *cars)
+      if (rec->native_vehicle && rec->slide_voice) ++traffic_slides;
+    for (auto [key, rec_ptr] : *cars) {
+      auto& rec = *rec_ptr;
+      {
         settle_coolant(rec);
         update_engine_audio(rec, rec.engine_running);
         if (!rec.native_vehicle && rec.physics_released && !rec.state.parent)
@@ -11997,6 +12039,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     release_side(rec);
   }
   records.clear();
+  car_list_dirty = true;
   pending_collisions.clear();
   paint_texture_clear_all();
   repair_relink_pending.clear();
