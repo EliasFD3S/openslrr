@@ -2808,6 +2808,58 @@ void update_world_list(void* root) {
 std::vector<SceneInstance> scene_instances_collect_root(void *root) {
   return collect_root(root, false);
 }
+
+namespace {
+// The instance a pick tests (#668): build_instance's nodes and meshes (a
+// walker's bind mesh when its palette builds, else the CPU pose a character
+// gets), without the lighting, matrices and textures only drawing needs.
+bool pick_instance(GameRefState* n, SceneInstance& instance) {
+  instance = SceneInstance{};
+  if (n->line_geometry && n->line_geometry->indices.empty()) return false;
+  instance.geometry = source_geometry(n);
+  if (!instance.geometry) return false;
+  // A walker whose palette builds keeps its bind mesh; the palette itself
+  // (about 5 us a walker, a thousand walker meshes in a busy career) is
+  // not needed.
+  if (!n->line_geometry && g_resources && n->alias == "pedestrian" &&
+      !instance.geometry->skin_weights.empty())
+    instance.gpu_skin = character_skin_palette_ready(
+        character_skin_prepare(n->key, n->type_id, *g_resources), kSkinBones);
+  if (!instance.gpu_skin && !n->line_geometry && g_resources) {
+    if (auto pose = character_posed(n->key, n->type_id, instance.geometry.get(), *g_resources))
+      instance.geometry = std::move(pose);
+  }
+  instance.key = n->key;
+  instance.type_id = n->type_id;
+  instance.sky = n->key == g_sky;
+  instance.vehicle_material = n->vehicle_material;
+  instance.occupant = n->occupant || n->alias == "driver";
+  return true;
+}
+// collect_root's instances as pick_instance builds them: what a pick tests,
+// at a fraction of the cost of a full collection (about 6 ms in a busy
+// career).
+std::vector<SceneInstance> collect_pick_root(void *root) {
+  std::vector<SceneInstance> out;
+  if (!g_resources || !root)
+    return out;
+  thread_local std::vector<PosedNode> posed;
+  posed.clear();
+  collect_posed(gameref_get(root), nullptr, 1.f, posed);
+  out.reserve(posed.size());
+  thread_local std::vector<uint8_t> osd;
+  osd.resize(posed.size());
+  for (size_t i = 0; i < posed.size(); ++i) osd[i] = osd_rectangle(posed[i].node) ? 1 : 0;
+  preload_missing(posed, osd);
+  for (size_t i = 0; i < posed.size(); ++i) {
+    auto* n = posed[i].node;
+    if (!node_drawn(n, root, osd[i])) continue;
+    SceneInstance instance;
+    if (pick_instance(n, instance)) out.push_back(std::move(instance));
+  }
+  return out;
+}
+}  // namespace
 void* scene_instances_world() { return g_world; }
 
 namespace {
@@ -4441,7 +4493,9 @@ void *scene_instances_pick(const float origin[3], const float direction[3], floa
 namespace {
 // The nearest surface of list along the ray (scene_instances_pick_surface).
 bool pick_surface_in(const std::vector<SceneInstance> &list, const float origin[3],
-                     const float direction[3], ScenePickSurface *surface) {
+                     const float direction[3], ScenePickSurface *surface,
+                     float max_distance = 1e9f,
+                     std::vector<ScenePicker::Frame> *frames = nullptr) {
   if (!origin || !direction || !surface)
     return false;
   *surface = ScenePickSurface{};
@@ -4454,16 +4508,30 @@ bool pick_surface_in(const std::vector<SceneInstance> &list, const float origin[
       for (int k = 0; k < 3; ++k) screen_up[k] -= f[k] * d;
     }
   }
-  float best = 1e9f;
+  float best = max_distance;
   void *hit = nullptr;
-  for (const SceneInstance &instance : list) {
+  for (size_t index = 0; index < list.size(); ++index) {
+    const SceneInstance &instance = list[index];
     if (instance.sky || !instance.geometry || !instance.key)
       continue;
-    float matrix[16];
-    float inv[9];
-    if (!scene_instances_script_matrix(instance.key, matrix) ||
-        !invert_columns(matrix, inv))
+    float local_matrix[16];
+    float local_inv[9];
+    const float *matrix = local_matrix, *inv = local_inv;
+    if (frames) {
+      // A picker's later rays reuse the matrices of its first (#668).
+      auto &frame = (*frames)[index];
+      if (!frame.state)
+        frame.state = scene_instances_script_matrix(instance.key, frame.matrix) &&
+                              invert_columns(frame.matrix, frame.inverse)
+                          ? 1 : 2;
+      if (frame.state != 1)
+        continue;
+      matrix = frame.matrix;
+      inv = frame.inverse;
+    } else if (!scene_instances_script_matrix(instance.key, local_matrix) ||
+               !invert_columns(local_matrix, local_inv)) {
       continue;
+    }
     const float scale = instance.geometry->position_scale;
     const ScxMeshInfo &info = instance.geometry->info;
     const float lx = origin[0] - matrix[12];
@@ -4577,6 +4645,21 @@ struct StaticPickList {
 bool scene_instances_pick_surface(const float origin[3], const float direction[3],
                                   ScenePickSurface *surface) {
   return pick_surface_in(scene_instances_collect_root(g_world), origin, direction, surface);
+}
+
+void *ScenePicker::pick(const float origin[3], const float direction[3], float max_distance,
+                        float *point) {
+  if (!collected_) {
+    list_ = collect_pick_root(g_world);
+    frames_.assign(list_.size(), {});
+    collected_ = true;
+  }
+  ScenePickSurface surface;
+  if (!pick_surface_in(list_, origin, direction, &surface, max_distance, &frames_))
+    return nullptr;
+  if (point)
+    std::copy(surface.world, surface.world + 3, point);
+  return surface.key;
 }
 
 void *scene_instances_pick_static(const float origin[3], const float direction[3], float *point) {

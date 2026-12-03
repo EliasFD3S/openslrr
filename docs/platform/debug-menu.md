@@ -52,7 +52,11 @@ What is measured:
   and free bodies, shells), pending damage. `Physics/Cages/Active` counts
   the crush cages stepping. The active cars' setup is split into
   configure, wheels (with their part tree walks), wheel rates, anti-roll,
-  drive (AI input, engine curves) and aero (#636). `Physics/Park chassis`
+  drive (AI input, engine curves) and aero (#636). AI input is split
+  (#668) into brain lookup, halted check (street and lane projections),
+  traffic route, pursuit route (obstacle rays, road query), enter traffic,
+  following speed, lane change and reverse, with traffic and pursuit route
+  calls per second. `Physics/Park chassis`
   and `Physics/Park chassis (known contact)` time setMatrix parking and
   the lane cars' shift; `Scripts/Natives/GameRef.getPos on a car` times
   that native.

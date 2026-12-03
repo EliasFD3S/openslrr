@@ -201,6 +201,27 @@ void *scene_instances_pick(const float origin[3], const float direction[3], floa
 // occlusion rays, where a fresh world collection cost about 3 ms.
 void *scene_instances_pick_static(const float origin[3], const float direction[3],
                                   float *point = nullptr);
+// Several picks in a row against one collection of the world (#668): the
+// first pick collects it, the next ones reuse it. Each pick returns the
+// nearest mesh entered within max_distance metres along the ray (a unit
+// direction), the same mesh scene_instances_pick finds when it is that near;
+// a bounded ray stops its walk there. Use it within one frame only.
+class ScenePicker {
+public:
+  void *pick(const float origin[3], const float direction[3], float max_distance,
+             float *point = nullptr);
+
+  // An instance's matrix and its inverse, looked up on its first pick.
+  struct Frame {
+    uint8_t state = 0;  // 0 not looked up, 1 valid, 2 no matrix
+    float matrix[16], inverse[9];
+  };
+
+private:
+  std::vector<SceneInstance> list_;
+  std::vector<Frame> frames_;
+  bool collected_ = false;
+};
 // The same pick, with the hit surface: the mesh drawn there, its paint slot
 // (or -1) and the hit point and face normal in the mesh's scaled local frame
 // (script metres before the render reflection), the normal facing the ray.
