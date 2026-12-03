@@ -1401,7 +1401,9 @@ Validation:
 - **Real-time career bench** (about 1170 entries): relinks in the last second
   5 to 0. The list costs 0.55 ms: the tree walk 0.26, the drawn scan 0.14 and
   the in-place pass 0.15 ms.
-- **In game**: not yet validated.
+- **In game** (career, about 2550 entries): relinks 38.5 to 5.9 per second;
+  `World list build` 1.17 to 1.08 ms. The tree walk costs 0.50 ms, the drawn
+  scan 0.31 ms, the in-place pass 0.22 ms and the relinks 0.05 ms.
 
 Not fixed:
 
