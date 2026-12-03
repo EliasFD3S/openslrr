@@ -49,6 +49,13 @@ struct Character {
   std::shared_ptr<ScxGeometry> posed;
   const ScxGeometry* posed_from = nullptr;
   uint32_t posed_serial = 0;
+  // The clip as last sampled over the bind locals (#662). The driver's limb
+  // solves rebuild the pose a dozen times a frame at one clip time, and each
+  // sample looks every bone's track and length donor up by name.
+  std::shared_ptr<const Clip> sampled_clip;
+  std::shared_ptr<const Skeleton> sampled_bind, sampled_lengths;
+  float sampled_time = 0.f;
+  std::vector<float> sampled;
 };
 
 struct BoneLink {
@@ -373,9 +380,18 @@ void rebuild(Character& character, float now) {
     std::vector<float> locals(count * 16);
     skeleton_local_bind(*character.bind, locals.data());
     if (character.clip && character.blend > 0.f) {
-      std::vector<float> sampled = locals;
-      clip_sample(*character.bind, character.lengths.get(), *character.clip, character.time,
-                  sampled.data());
+      if (character.sampled_clip != character.clip || character.sampled_bind != character.bind ||
+          character.sampled_lengths != character.lengths ||
+          !(character.sampled_time == character.time) || character.sampled.size() != locals.size()) {
+        character.sampled = locals;
+        clip_sample(*character.bind, character.lengths.get(), *character.clip, character.time,
+                    character.sampled.data());
+        character.sampled_clip = character.clip;
+        character.sampled_bind = character.bind;
+        character.sampled_lengths = character.lengths;
+        character.sampled_time = character.time;
+      }
+      std::vector<float> sampled = character.sampled;
       if (character.blend < 1.f) {
         for (size_t i = 0; i < count; ++i)
           blend_local(locals.data() + i * 16, sampled.data() + i * 16, character.blend,

@@ -5453,3 +5453,32 @@ Not fixed:
   thread: RoR's explicit sub-steps.
 - The cage scan still visits every record each frame (0.1 ms).
 
+
+## Driver pose cost (#662)
+
+In career, `Physics/Sync/Feedback, flaps, poses, particles/Driver` cost 1.1 ms
+on every frame, against 0.05 to 0.1 ms in the bench.
+
+Cause: `pose_driver` aims the spine and solves both arms with
+`character_aim_bone` and `character_solve_limb`. Each solve rebuilds the
+pose (`rebuild` in `src/resources/character.cpp`), and with a clip on the
+character each rebuild sampled it again with `clip_sample`, which looks every
+bone's track and length donor up by name: about a dozen samples a frame at the
+same clip time.
+
+Fix: the character keeps the clip as last sampled over the bind locals, keyed
+on the clip, the bind and length skeletons and the clip time. A rebuild at the
+same key copies it; the blend and the stored bone locals are applied after, as
+before, so the pose is the same.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **In game** (career, Valo City, 2560x1440): `Driver` went from 1.15 to
+  0.06 ms per frame on average, which confirms the clip.
+
+Not fixed:
+
+- Some frames still spend 1.1 to 1.25 ms in `Driver`. Their cause is not
+  known; the next step is sub-timers in `pose_driver`.
+- Each solve still rebuilds the whole skeleton.
