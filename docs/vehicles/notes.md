@@ -2806,7 +2806,7 @@ each layout's; the beam's coupling uses the other end's last acceleration
 housing's rotation with the pinion, and does not change the load on the
 springs; slot ids 111 / 121 / 131 / 301 / 311 / 351 follow the stock
 chassis, so a mod laid out otherwise gets only its wheel parts or the CFG
-mass (#535 resolves the corners by class and CFG first; see below).
+mass.
 
 ## Roll centre migration, Panhard rod and wheel inertia (#496)
 
@@ -4623,67 +4623,6 @@ stay on the ground and lose their front wheels; T-bone at 60 km/h as before
 (both cars at 27-28 km/h after the hit).
 
 Not fixed: the bend is not saved yet (step 4).
-
-## Part roles for mod chassis (#535)
-
-Cause: `dynamics_wheels` found each corner's brake, suspension, damper,
-spring and lower arm by the stock chassis's slot ids (111 / 121 / 131 /
-301 / 311 / 351 + corner) for the unsprung mass (#494), the brake rotor's
-spin inertia (#497) and the damper curve's default (#502). A mod chassis
-with other slot ids got only its wheel parts or the CFG mass, silently. The
-install rule that lets springs and dampers be serviced with the wheel on
-(`wheel_on_suspension_service`) also keyed on 301-304 / 311-314.
-
-Fix:
-
-- `part_resolve_corners` (`part_config.cpp`): per chassis-level part, the
-  role from the slot's new `slotrole <role> [corner]` CFG key, else the
-  part's class (`Brake`, `Suspension`, `ShockAbsorber` /
-  `Pneumatic_ShockAbsorber`, `Spring`), else the stock slot id; the corner
-  from `slotrole`, else the slottype's wheel code (101-104, 201-204,
-  301-304; a 5xx locator followed once), else the stock slot id. Each group
-  sums in ascending slot id, so the stock layout gives #494's sums bit for
-  bit (`part_corner_unsprung_parts`, `part_corner_brake_mass`). The damper
-  curve takes the first `ShockAbsorber` among the corner's damper and spring
-  slots in ascending id (the stock 301 before 311).
-- Once per car (`Record::part_notes_logged`), `[parts] <car>: <reason>` on
-  stderr for a running-gear part on a slot naming no corner, a part with no
-  running-gear class or `slotrole` on a corner slot, `slotrole none`, a
-  slottype corner differing from the stock id's, a corner whose unsprung
-  mass falls back to the CFG `type` mass or whose damper curve falls back
-  to the gas default for want of a `ShockAbsorber`, and a `Transmission`
-  the stock differential table does not know. `SLRR_PART_ROLE_LOG=1` prints
-  every resolved part.
-- `wheel_on_suspension_service`: unchanged for 301-304 / 311-314; other
-  slots qualify when `slotrole` names them damper or spring, or, on a chassis
-  without the stock corner ids, when their slottype puts them on a corner.
-- [part-api.md](part-api.md), version 1: what physics reads from parts,
-  CFG keys and natives, with units and defaults.
-
-Validation:
-
-- Compilation: `slrr_host` Release and the `part_roles` CTest target in
-  `build-535`.
-- `part_roles` (CTest, synthetic CFGs, no game asset) 8/8: the stock layout's
-  resolution equals the slot-id formula bit for bit with and without the
-  parts' classes, with parts missing and with stock ids lacking slottypes; a
-  layout on other ids (2c01-2c06, one link and one arm placed by
-  `slotrole`) gets the same unsprung masses, brake mass and damper slot
-  order bit for bit; an unsupported layout leaves its parts out and logs one
-  `[parts]` line per part with the reason.
-- `tests/test_part_roles_stock.cpp` (installed game, linked against the
-  `slrr_host` objects as `scripts/run_save_io_tests.ps1` does): the first
-  car of all nine `cars/racers` packs, unpatched and patched, resolve
-  exactly to the stock slot-id groups (16 corner parts each), with no note.
-- `swaybars` before (part_runtime.cpp at HEAD) and after: the same 5/9
-  (tests 3, 4, 6 and 8 fail in both on a tick count) and identical 11151-line
-  logs apart from paths and handles; no `[parts]` line.
-- `test_part_config` 5/5. #335 has no telemetry data or test in `tests/`.
-- Not checked in game: a mod car with another layout, the log in a session.
-
-Limitations: anti-roll bars still need slots 701 / 702; only direct chassis
-children are grouped; the shares stay typical; new natives still need the
-patched stock classes (`WheelRef` …), which a mod cannot ship.
 
 ## Structured crash: load paths instead of a pancake (#576)
 

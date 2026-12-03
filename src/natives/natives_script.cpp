@@ -12,7 +12,6 @@
 #include "slrr/osd_registry.hpp"
 #include "slrr/render_backend.hpp"
 #include "slrr/script_cfg.hpp"
-#include "slrr/script_contract.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/slrr_font.hpp"
 #include "slrr/video_fmv.hpp"
@@ -293,8 +292,7 @@ void register_script_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
       "java.render.GfxEngine", "changeVideoMode", "(III)V",
       [&jvm](Object*, const std::vector<Value>& args) {
         if (args.size() == 3) {
-          const auto windowed =
-              script_contract::read_static(jvm, "java.util.Config", "video_windowed");
+          const auto windowed = jvm.get_static("java.util.Config", "video_windowed");
           host_set_video_mode(jvm, {native_arg_integer(args, 0), native_arg_integer(args, 1), native_arg_integer(args, 2),
                                    windowed.tag != ValueTag::Int || windowed.v.i != 0});
         }

@@ -28,7 +28,6 @@
 #include "slrr/brake_balance.hpp"
 #include "slrr/particle_cloud.hpp"
 #include "slrr/skid_marks.hpp"
-#include "slrr/script_contract.hpp"
 #include "slrr/script_particles.hpp"
 #include "slrr/surface_effects.hpp"
 #include "slrr/water.hpp"
@@ -388,9 +387,6 @@ struct Record {
   std::array<double, 4> flat_distance{};
   std::array<bool, 4> debeaded{};
   std::array<Object *, 4> lost_tyre{};
-  // Chassis only (#535): the part-role and default notes already logged for
-  // this car, so each is printed once.
-  std::unordered_set<std::string> part_notes_logged;
   // The flat spot last read from or written to each corner's Tyre and for
   // which tyre; another value there (a loaded game, a repair) bumps the
   // serial so the solver takes it (#461).
@@ -643,26 +639,9 @@ bool matches(const Record &parent, const PartSlot &mount, const Record &child,
   return false;
 }
 bool wheel_on_suspension_service(const Record& parent, int slot, Object* child) {
-  if (!runtime || parent.config->native_kind != "car")
+  if (!runtime || parent.config->native_kind != "car" ||
+      !((slot >= 301 && slot <= 304) || (slot >= 311 && slot <= 314)))
     return false;
-  if (!((slot >= 301 && slot <= 304) || (slot >= 311 && slot <= 314))) {
-    // #535: a mod chassis's spring and damper slots, which its cfg names
-    // (`slotrole damper|spring`) or, on a chassis without the stock corner
-    // slot ids, places on a corner's hub or body (slottype 201-204, 301-304).
-    // A chassis with the stock ids keeps exactly the stock rule.
-    const auto decl = std::find_if(parent.config->slots.begin(), parent.config->slots.end(),
-                                   [&](const PartSlot &s) { return s.id == slot; });
-    if (decl == parent.config->slots.end() || decl->role == PartCornerRole::Ignore)
-      return false;
-    const bool named = decl->role == PartCornerRole::Damper || decl->role == PartCornerRole::Spring;
-    PartRoleSource source = PartRoleSource::None;
-    const int corner = part_slot_cfg_corner(*parent.config, *decl, source);
-    const bool placed = decl->role == PartCornerRole::Unknown && corner >= 0 &&
-                        (decl->type >= 200 || source == PartRoleSource::Cfg) &&
-                        !part_config_has_stock_corner_slots(*parent.config);
-    if (!named && !placed)
-      return false;
-  }
   return runtime->tree_instance_of(child, "java.game.parts.rgearpart.Spring") ||
          runtime->tree_instance_of(child, "java.game.parts.rgearpart.ShockAbsorber") ||
          runtime->tree_instance_of(child, "java.game.parts.rgearpart.Pneumatic_ShockAbsorber");
@@ -2303,7 +2282,7 @@ bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
     return true;
   if (!(flags & 4u))
     return false;
-  Value time = script_contract::read_static(*runtime, "java.game.GameLogic", "time");
+  Value time = runtime->get_static("java.game.GameLogic", "time");
   float sec = 0.f;
   if (time.tag == ValueTag::Float)
     sec = time.v.f;
@@ -3396,45 +3375,6 @@ const StockGearbox *stock_gearbox(const std::string &class_name) {
   return nullptr;
 }
 
-// Running-gear roles (#535): the role a part's class gives it, the most
-// explicit signal after the chassis cfg's `slotrole`.
-PartCornerRole part_class_role(Object *part) {
-  if (!runtime || !part) return PartCornerRole::Unknown;
-  if (runtime->tree_instance_of(part, "java.game.parts.rgearpart.reciprocatingrgearpart.Brake"))
-    return PartCornerRole::Brake;
-  if (runtime->tree_instance_of(part, "java.game.parts.rgearpart.ShockAbsorber") ||
-      runtime->tree_instance_of(part, "java.game.parts.rgearpart.Pneumatic_ShockAbsorber"))
-    return PartCornerRole::Damper;
-  if (runtime->tree_instance_of(part, "java.game.parts.rgearpart.Spring"))
-    return PartCornerRole::Spring;
-  if (runtime->tree_instance_of(part, "java.game.parts.rgearpart.Suspension"))
-    return PartCornerRole::Suspension;
-  return PartCornerRole::Unknown;
-}
-std::string short_class_name(const Object *object) {
-  if (!object) return "?";
-  const auto dot = object->class_name.rfind('.');
-  return dot == std::string::npos ? object->class_name : object->class_name.substr(dot + 1);
-}
-// The chassis's own parts by corner and role (part_resolve_corners).
-PartCornerLayout corner_layout(const Record &rec) {
-  std::vector<PartCornerInput> installed;
-  installed.reserve(rec.children.size());
-  for (const auto &[slot, child] : rec.children)
-    installed.push_back({slot, part_class_role(child), short_class_name(child)});
-  return part_resolve_corners(*rec.config, std::move(installed));
-}
-// Prints a note once per car (#535): `[parts] <car>: <note>`.
-void log_part_note(Record &rec, const std::string &note) {
-  if (!rec.part_notes_logged.insert(note).second) return;
-  const std::string car = rec.state.object ? short_class_name(rec.state.object)
-                                           : rec.config->source;
-  PartCornerLayout single;
-  single.notes.push_back(note);
-  for (const auto &line : part_corner_log_lines(car, single))
-    std::fprintf(stderr, "%s\n", line.c_str());
-}
-
 void dynamics_wheels(Record &rec) {
   // The stock transmission and centre extension (#506), for their
   // differentials; parts only change while the car is parked.
@@ -3463,32 +3403,7 @@ void dynamics_wheels(Record &rec) {
         (spec->has_center ? rec.stock_center_diff : rec.stock_axle_diff) = spec;
       if (const auto *box = stock_gearbox(installed.object->class_name))
         rec.stock_box = box;
-      // Driveline roles (#535): a Transmission the stock tables do not
-      // know takes the scripts' natives or typical defaults.
-      if (!stock_diff(installed.object->class_name) &&
-          runtime->tree_instance_of(installed.object,
-                                    "java.game.parts.enginepart.slidingenginepart."
-                                    "reciprocatingenginepart.Transmission"))
-        log_part_note(rec, "transmission " + short_class_name(installed.object) +
-                               " is not a stock box: typical defaults for what its scripts do "
-                               "not set (axle differentials from diff_lock unless "
-                               "WheelRef.setDifferential, gearbox synchromesh unless "
-                               "DynoData.gearbox_type)");
     }
-  // The chassis's running gear by corner (#535): `slotrole`, the parts'
-  // classes and the slottypes first, the stock slot ids as the fallback.
-  const PartCornerLayout corners = corner_layout(rec);
-  for (const auto &note : corners.notes) log_part_note(rec, note);
-  if (std::getenv("SLRR_PART_ROLE_LOG"))
-    for (const auto &part : corners.parts)
-      std::fprintf(stderr, "[parts] slot %d %s: %s (%s) on corner %d (%s)\n", part.slot,
-                   part.part.c_str(), part_corner_role_name(part.role),
-                   part_role_source_name(part.role_source), part.corner + 1,
-                   part_role_source_name(part.corner_source));
-  const auto slot_mass = [&](int slot) {
-    const auto child = rec.children.find(slot);
-    return child != rec.children.end() ? subtree_mass_properties(child->second).mass : 0.0;
-  };
   for (size_t i = 0; i < 4; ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     const auto &live = rec.wheels[i];
@@ -3702,21 +3617,13 @@ void dynamics_wheels(Record &rec) {
       cfg.rebound_high = live.damp_high_rebound;
     } else {
       int inside = 0;  // ShockAbsorber.WI_GAS
-      bool shock_found = false;
-      // The corner's damper and spring slots in ascending id (the stock 301
-      // before 311, #535): the first ShockAbsorber's valving.
-      for (int slot : corners.dampers[i])
-        if (const auto shock = rec.children.find(slot);
+      for (int base : {301, 311})
+        if (const auto shock = rec.children.find(base + static_cast<int>(i));
             shock != rec.children.end() && runtime &&
             runtime->tree_instance_of(shock->second, "java.game.parts.rgearpart.ShockAbsorber")) {
           inside = static_cast<int>(comp(shock->second, "whats_inside"));
-          shock_found = true;
           break;
         }
-      if (!shock_found && mount && !inline_wheel)
-        log_part_note(rec, "corner " + std::to_string(i + 1) +
-                               ": no ShockAbsorber identified, so its damper curve takes the "
-                               "typical gas monotube valving (WheelRef.setDampingCurve sets it)");
       if (inside == 1) cfg.bump_knee = .15, cfg.bump_high = .6, cfg.rebound_knee = .18, cfg.rebound_high = .7;
       else if (inside == 2) cfg.bump_knee = .10, cfg.bump_high = .4, cfg.rebound_knee = .13, cfg.rebound_high = .5;
       else cfg.bump_knee = .10, cfg.bump_high = .45, cfg.rebound_knee = .13, cfg.rebound_high = .55;
@@ -3733,16 +3640,15 @@ void dynamics_wheels(Record &rec) {
       std::vector<Object *> rims;
       corner_wheel_parts(rec, i, rims);
       for (Object *rim : rims) parts += subtree_mass_properties(rim).mass;
-      // The corner's own parts (#535): the same shares by role, summed in
-      // ascending slot id, as #494's stock slots 111, 121 / 131 and 301 /
-      // 311 / 351 were.
-      parts += part_corner_unsprung_parts(corners, i, cfg.live_axle, slot_mass);
+      const int corner = static_cast<int>(i);
+      const auto part_mass = [&](int id) {
+        const auto child = rec.children.find(id + corner);
+        return child != rec.children.end() ? subtree_mass_properties(child->second).mass : 0.0;
+      };
+      parts += part_mass(111) + (cfg.live_axle ? 1.0 : .6) * (part_mass(121) + part_mass(131)) +
+               .5 * (part_mass(301) + part_mass(311) + part_mass(351));
       if (live.unsprung_mass > 0) cfg.unsprung = live.unsprung_mass;
       else if (parts > 1) cfg.unsprung = parts;
-      else if (!inline_wheel)
-        log_part_note(rec, "corner " + std::to_string(i + 1) +
-                               ": no wheel, brake or suspension parts, so its unsprung mass is "
-                               "the cfg's `type` value (WheelRef.setUnsprungMass sets it)");
     }
     // Spin inertia (#497): the tyre an annulus from the bead (taken at 0.65
     // of its radius) to the tread, the rim's mass near the bead, the brake
@@ -3759,7 +3665,9 @@ void dynamics_wheels(Record &rec) {
       const double tyre_mass = tyre ? std::min(total, subtree_mass_properties(tyre).mass) : 0.0;
       const double outer = cfg.radius > .1 ? cfg.radius : .3, bead = .65 * outer;
       if (total > 1) {
-        const double brake_mass = part_corner_brake_mass(corners, i, slot_mass);
+        const auto brake = rec.children.find(111 + static_cast<int>(i));
+        const double brake_mass =
+            brake != rec.children.end() ? subtree_mass_properties(brake->second).mass : 0.0;
         const double rotor = .5 * (live.brake_diameter > .1 ? live.brake_diameter : .28);
         cfg.spin_inertia = .95 * tyre_mass * (outer * outer + bead * bead) / 2 +
                            .55 * (total - tyre_mass) * bead * bead +
@@ -9318,9 +9226,9 @@ void release_driver(DriverSeat& seat) {
 
 Object* player_render() {
   if (!runtime) return nullptr;
-  Object* player = script_contract::read_static_object(*runtime, "java.game.GameLogic", "player");
-  if (!player) return nullptr;
-  Object* render = script_contract::read_field_object(*runtime, player, "render");
+  const Value player = runtime->get_static("java.game.GameLogic", "player");
+  if (player.tag != ValueTag::Obj || !player.v.o) return nullptr;
+  Object* render = part_field(player.v.o, "render");
   const auto* node = gameref_get(render);
   if (!node || node->kind != GameRefKind::RenderRef || !node->type_id) return nullptr;
   return render;
@@ -11092,11 +11000,11 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
 
 bool part_vehicle_hud(VehicleHudState &state) {
   if (!runtime) return false;
-  Object *player = script_contract::read_static_object(*runtime, "java.game.GameLogic", "player");
-  if (!player) return false;
-  Object *osd = script_contract::read_field_object(*runtime, player, "osd");
+  const Value player = runtime->get_static("java.game.GameLogic", "player");
+  if (player.tag != ValueTag::Obj || !player.v.o) return false;
+  Object *osd = part_field(player.v.o, "osd");
   const auto *viewport = osd ? gameref_get(part_field(osd, "vp")) : nullptr;
-  if (!field_int(player, "_hostVehicleHud", viewport && viewport->vp_active))
+  if (!field_int(player.v.o, "_hostVehicleHud", viewport && viewport->vp_active))
     return false;
   state.owner = osd;
   const auto *target = gameref_find_live(controlled_vehicle);
@@ -11472,7 +11380,7 @@ bool part_car_ground(void *key, float *y) {
 Object *vehicle_spawn_stock(Jvm &jvm, RpkIndex &resources, Object *parent,
                             uint32_t chassis, uint32_t texture) {
   if (!texture) {
-    const auto colors = script_contract::read_static(jvm, "java.game.GameLogic", "CARCOLORS");
+    const auto colors = jvm.get_static("java.game.GameLogic", "CARCOLORS");
     if (colors.tag == ValueTag::Obj && colors.v.o)
       for (const auto &color : colors.v.o->slots)
         if (color.tag == ValueTag::Int && color.v.i) {
