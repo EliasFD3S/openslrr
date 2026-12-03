@@ -5287,3 +5287,45 @@ Not fixed:
   within 64 frames.
 - `GameRef.getPos` on a car still parks in full (about 100 us per call); the
   scripts call it about twice per frame.
+
+## Race AI of far cars (#647)
+
+Cause:
+
+- In career (19 active cars: 12 racers, 4 police) the host physics costs
+  about 1.2 ms more per frame than in the car selector. Most of that
+  scales with the number of AI cars: AI input (+0.37 ms), wheels, the
+  batch commit and engine audio.
+- `race_drive_input` ran for every autonomous car on every frame, however
+  far from the player. Only native traffic has a reduced solver rate
+  (`traffic_stride`); racers and police have Java part trees and step at
+  the full rate.
+
+Fix:
+
+- `prepare_batch` stores in each AI car's record (`Record::ai_stride`) the
+  `traffic_stride` of its distance to the player: 125 Hz beyond
+  `kCoarseDistance` (60 m), 60 Hz beyond `kFarDistance` (150 m). This
+  covers racers and police, not only native traffic. The next frame's
+  `configure_drive` reads it.
+- A car at the 125 Hz rate keeps its last `RaceDriveInput` for one frame,
+  a car at the 60 Hz rate for three. The next call gets the elapsed time
+  since the last one as its `dt`, so the AI's timers keep the same pace.
+- A car near the player (stride 1), the player's car and any car without a
+  valid last input call the AI every frame, as before.
+
+Validation:
+
+- Frame-locked bench (`--bench-career save/carrer/e-1`, seed 3, recorded
+  drive): the `[bench] t=` lines match main exactly (1355 lines). That
+  bench has no car at a reduced rate (the racers start about 1.5 km away
+  and are not simulated), so it only shows that near cars are unchanged.
+- The gain must be measured in game, in career, with `Physics/Sync/Prepare
+  batch/Cars/Drive and wheel setup/Drive/AI input`.
+
+Not fixed:
+
+- Wheels, the batch commit, engine audio and feedback still run per frame
+  for far cars.
+- An AI car switches between the reduced and the full rate when it crosses
+  60 m; its input is at most 1/15 s old at that moment.

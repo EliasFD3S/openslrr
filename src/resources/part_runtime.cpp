@@ -235,6 +235,14 @@ struct Record {
   // calls for part fields a script writes directly (#636).
   uint64_t walk_revision = 0;
   uint32_t walk_age = 0;
+  // Race AI of a far car (#647): traffic_stride of its distance to the
+  // player in the last batch, the input of the last race_drive_input call, the
+  // frames to keep it and the time since that call.
+  unsigned ai_stride = 1;
+  RaceDriveInput ai_last;
+  bool ai_last_valid = false;
+  uint8_t ai_wait = 0;
+  float ai_elapsed = 0;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -4496,10 +4504,25 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   static auto& t_engine = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Drive/Engine curves", dbg::Kind::Time, {},
                                     "Torque, nitro and turbo curve copies, peak torque, boost and power scans");
   const int64_t ai_start = dbg::now_ns();
-  const bool autonomous = !controlled && race_drive_input(chassis,
-      {float(position.x),float(position.y),float(position.z)},
-      float(std::atan2(-forward.x,-forward.z)),
-      float(rec.dynamics.body.velocity.dot(forward)),1.f/60.f,ai);
+  // A car beyond kCoarseDistance keeps its last input for a frame, beyond
+  // kFarDistance for three (#647); the next call gets the time since the
+  // last one. Steering held for 1/30 or 1/15 s is not visible that far.
+  bool autonomous = false;
+  if (!controlled && rec.ai_wait > 0 && rec.ai_last_valid && rec.ai_stride > 1) {
+    --rec.ai_wait;
+    rec.ai_elapsed += 1.f / 60.f;
+    ai = rec.ai_last;
+    autonomous = true;
+  } else {
+    autonomous = !controlled && race_drive_input(chassis,
+        {float(position.x),float(position.y),float(position.z)},
+        float(std::atan2(-forward.x,-forward.z)),
+        float(rec.dynamics.body.velocity.dot(forward)),rec.ai_elapsed + 1.f/60.f,ai);
+    rec.ai_elapsed = 0;
+    rec.ai_last = ai;
+    rec.ai_last_valid = autonomous;
+    rec.ai_wait = rec.ai_stride >= 16 ? 3 : rec.ai_stride > 1 ? 1 : 0;
+  }
   t_ai.add(double(dbg::now_ns() - ai_start) * 1e-6);
   if (!controlled && !autonomous) {
     if (rec.steering_correction != 0.f) {
@@ -9099,6 +9122,20 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       if (player && !car.controlled && car.released && car.dynamics.drive.native_traffic)
         car.stride = traffic_stride(
             (car.dynamics.body.position - player->dynamics.body.position).length());
+  }
+  // The next frame's race AI follows the distance to the player, for every
+  // AI car, not only the native traffic whose solver runs at that stride
+  // (#647).
+  {
+    const SimCar* player = nullptr;
+    for (const auto& car : batch.cars)
+      if (car.controlled && car.released) player = &car;
+    for (const auto& car : batch.cars)
+      if (auto* r = record(car.chassis))
+        r->ai_stride = player && !car.controlled && car.released
+            ? traffic_stride((car.dynamics.body.position -
+                              player->dynamics.body.position).length())
+            : 1;
   }
   // Live ids order the pair contacts; give them in the former order: stepping
   // cars first, then parked ones.
