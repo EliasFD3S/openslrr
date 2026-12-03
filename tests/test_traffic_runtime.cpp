@@ -647,7 +647,7 @@ void inline_wheel_contact_and_population() {
         ++local;
     SLRR_REQUIRE(local == total);
     // #620: 0 to 100 streamed cars, and apart from them, whatever the
-    // density, 6 to 12 script-registered racers and 6 to 12 police.
+    // density, 6 to 12 script-registered racers and 2 to 4 police.
     const size_t streamed_cap = size_t(std::lround(density * 100));
     const size_t rival_cap = 6 + size_t(std::lround(density * 6));
     std::printf("DENSITY %.1f total=%zu day=%zu normal=%zu\n", density, total,
