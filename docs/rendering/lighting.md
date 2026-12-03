@@ -1038,3 +1038,59 @@ and chose two shadows per object.
   the warm glow cut by the bridge's shadow. The shafts are subtle; judge in
   game facing the sun.
 - Not done: screen-space god rays toward the sun (outside fog).
+
+## Sky clock (#644)
+
+Cause:
+
+- In game, the sky, the clouds and the reflections moved in jerks.
+- `GameLogic` advances `time` in steps: a 10 s script timer calls
+  `spendTime(timeRefreshRate * timeFactor)` (40 game seconds at the default
+  speed).
+- The main loop extrapolated from the last step
+  (`seconds + clock_elapsed * timeFactor`, `clock_elapsed` capped at 10 s)
+  and snapped to each new script value. Any drift of the timer made the sun
+  and the cloud field (`weather_tick` reads `scene_sun_time`) jump forward
+  or back, and a late timer froze them at the cap.
+
+Fix (`src/boot/mainloop.cpp`):
+
+- The script still owns the game time; the sky clock
+  (`scene_sun_set_time`) follows it.
+- The extrapolated script time is the target. Its cap is 15 s, a little
+  beyond the script's period, so a late timer no longer stops the sky.
+- The sky clock runs at `timeFactor` and converges on the target over about
+  1.5 s. It never runs backwards.
+- A difference above two seconds of game time at the current speed (at
+  least 30 game seconds) is taken at once: repairs (`spendTime`), `setTime`,
+  midnight, a load.
+- Writing the host clock into `GameLogic.time` instead was rejected: the
+  script timer would add its own 40 s on top, and telling it apart from
+  other `spendTime` calls would be a script-specific exception.
+- New stats: `World/Sky clock/{Behind script time, Jumps}`.
+
+Validation:
+
+- Frame-locked career bench: the 1355 `[bench]` lines are identical to main.
+- Real-time career bench: the script timer fires every 9.99-10.00 s there,
+  so the old snaps were only about 0.02 game seconds. The bench does not
+  reproduce the in-game drift.
+- In game: the sky moves smoothly; with a 3 s shadow crossfade the shadows
+  no longer blink, and 4 reflection faces per frame make the reflections
+  smooth (debug menu settings, now the defaults).
+
+Shadows and reflections:
+
+- Sun shadows move in steps by design (`shadow_sun_step`, 0.05 degree,
+  about every 3 s at `timeFactor` 4; see docs/rendering/shadows-ao.md,
+  #371). With the old 0.75 s crossfade they jumped, then stood still, which
+  looked like blinking in game. The default crossfade is now 3 s, about the
+  time between two steps, so they glide. Receivers then read the previous
+  atlas nearly all the time (a second cascade lookup); no shadow pass is
+  added.
+- Reflections were captured one cube face per frame and published when the
+  six faces were done: 10 updates per second at 60 FPS, visibly jerky. The
+  default is now 4 faces per frame.
+- Cost in the real-time career bench: reflections 0.21 to 0.60-0.63 ms of
+  main thread, 131 to 109-116 FPS without VSync (one run before, two after;
+  the bench is noisy).

@@ -89,7 +89,9 @@ What is measured:
   filter box (`a,-b` syntax) flattens the list; **Show idle** shows stats not
   updated yet.
 - **World**: game clock, clock speed and weather (#612), moved out of the
-  renderer's session section.
+  renderer's session section. `World/Sky clock/Behind script time` and
+  `World/Sky clock/Jumps` (#644) show how far the sky clock trails the
+  script's game time and how many changes it took at once.
 - **Renderer**, **Vehicle**, **Tuning**, **Section**, **OSD**, **Input**: as before
   (docs/platform/build-and-run.md). The renderer also shows the render flush
   tree. Renderer timings are now sampled whenever the menu is open, so the

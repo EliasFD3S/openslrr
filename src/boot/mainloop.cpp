@@ -539,18 +539,43 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   host_game_options_update(jvm);
   const auto game_time = jvm.get_static("java.game.GameLogic", "time");
   const auto factor = jvm.get_static("java.game.GameLogic", "timeFactor");
+  // The sky clock (#644). GameLogic advances `time` in steps (40 game seconds
+  // from a 10 s script timer); the script time extrapolated since its last
+  // step is the target. The sky clock runs at `timeFactor` and converges on
+  // it over about a second and a half, never running backwards, so timer
+  // drift no longer makes the sun and the clouds jump. A large difference (a
+  // repair's spendTime, setTime, midnight) is taken at once.
   static float last_clock = -1.f;
   static float clock_elapsed = 0.f;
+  static float sky_clock = -1.f;
   if (game_time.tag == ValueTag::Float || game_time.tag == ValueTag::Int) {
     const float seconds = game_time.tag == ValueTag::Float ? game_time.v.f : float(game_time.v.i);
+    const float step = static_cast<float>(dt);
     if (last_clock != seconds) {
       last_clock = seconds;
       clock_elapsed = 0.f;
     } else {
-      clock_elapsed = std::min(10.f, clock_elapsed + static_cast<float>(dt));
+      // A little beyond the script's 10 s period, so a late timer does not
+      // stop the sky; a paused script clock still stops it.
+      clock_elapsed = std::min(15.f, clock_elapsed + step);
     }
     const float rate = factor.tag == ValueTag::Float ? factor.v.f : 4.f;
-    scene_sun_set_time(seconds + clock_elapsed * rate);
+    const float target = seconds + clock_elapsed * rate;
+    const float error = sky_clock < 0.f ? 1e9f : target - sky_clock;
+    static auto& t_lag = dbg::stat("World/Sky clock/Behind script time", Kind::Value, "game s",
+                                   "Script time minus the sky clock before this frame's step (#644)");
+    static auto& t_snaps = dbg::stat("World/Sky clock/Jumps", Kind::Count, "jumps",
+                                     "Script time changes taken at once (#644)");
+    // Two seconds of game time at the current speed, at least 30.
+    if (!(std::abs(error) <= std::max(30.f, 2.f * rate))) {
+      t_snaps.add(1);
+      sky_clock = target;
+    } else {
+      t_lag.add(error);
+      constexpr float kConverge = 1.5f;  // seconds to close the gap
+      sky_clock += std::max(0.f, step * rate + error * std::min(1.f, step / kConverge));
+    }
+    scene_sun_set_time(sky_clock);
   }
   weather_tick(static_cast<float>(dt));
   lap(t_setup);

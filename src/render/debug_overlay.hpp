@@ -21,7 +21,9 @@ class DebugOverlay {
  public:
   struct RenderOptions {
     bool map_shadows = true;
-    int reflection_faces = 1;
+    // Cube faces captured per frame; a cubemap is published when its six
+    // faces are done. 4 refreshes it every 1.5 frames (#644).
+    int reflection_faces = 4;
     bool vsync = true;
     bool shadows = true;
     bool sun_flare = true;

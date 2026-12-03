@@ -106,8 +106,9 @@ struct RenderDebugOverrides {
   // texels everywhere. 0 follows the sun every frame.
   float shadow_sun_step = .05f;
   // Seconds over which the shadows crossfade from the previous sun step's
-  // atlas to the new one (#371). 0 jumps at once.
-  float shadow_crossfade = .75f;
+  // atlas to the new one (#371). 0 jumps at once. 3 s, about the time
+  // between two steps at timeFactor 4, makes the shadows glide (#644).
+  float shadow_crossfade = 3.f;
   // Reuse the sun's outer-frustum map props across frames (#359).
   bool sun_batch_cache = true;
   // Static depth cells (#613): map props merged per 128 m cell for the sun
