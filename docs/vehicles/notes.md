@@ -5320,8 +5320,14 @@ Validation:
   drive): the `[bench] t=` lines match main exactly (1355 lines). That
   bench has no car at a reduced rate (the racers start about 1.5 km away
   and are not simulated), so it only shows that near cars are unchanged.
-- The gain must be measured in game, in career, with `Physics/Sync/Prepare
-  batch/Cars/Drive and wheel setup/Drive/AI input`.
+- In game, career at 2560x1440 with VSync (19 active cars, 16 at a
+  reduced rate, 12 racers, 4 police, 100 streamed cars): AI input
+  0.214 ms per frame (worst 0.333), against about 0.37 ms more than the
+  car selector before. The frame stays at the VSync limit (60.7 FPS,
+  16.2 ms).
+- The main thread then spends 5.1 ms in physics sync (collision prepare
+  1.3 ms, prepare batch 1.4 ms, feedback 1.3 ms), 7.8 ms in render flush
+  and 1.2 ms in traffic, with periodic traffic ticks of 4.6 to 5.6 ms.
 
 Not fixed:
 
