@@ -69,8 +69,10 @@ What is measured:
   preview draws` time those submissions.
 - `Render/World list/{Entries built, Entries kept, Relinks}` (#642): the
   world list kept between frames. Kept entries only get their matrix, fade
-  and lighting; a relink follows a change in the node sequence or in the
-  drawn nodes.
+  and lighting; a relink follows a change in the node sequence (a lamp
+  switching on or off is handled in place since #664).
+  `Render/World list/{Collect posed, Drawn scan, In place, Relink}` (#664)
+  time the list's phases.
 - `Physics/Cars/...`, `Physics/Bodies/...`, `Physics/Contacts/...`,
   `Physics/Clock/...`: cars in the batch (stepped, kinematic, coarse rate),
   loose and free bodies, pair sweeps and contacts, impacts, solver rate,
