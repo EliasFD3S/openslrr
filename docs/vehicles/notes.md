@@ -5424,16 +5424,32 @@ Fix:
   part the same way (the saved damage restore).
 - New stats: `Physics/Sync/Commit batch/Crush cages/{Step, Publish}`.
 
+- In game (Tsukuba, one car into a wall), the split showed the step, not
+  the publish: `Step` 2.1 to 13.8 ms in spike frames, `Publish` at most
+  0.35 ms. Every cage node asked `scene_instances_sample_floor` for the
+  floor in every cage step, and that query scans every floor mesh of the
+  scene (420 nodes for a chassis cage). The cage's own beams cost 0.7 ms a
+  step (an isolated 420-node chassis cage, no floor).
+- Each active cage now gets a floor patch (`deformation_floor_patch`,
+  `SceneFloorPatch` as the cars' wheels use, #380) over its nodes' box, 3 m
+  wider, built on the host before the step and kept across frames while it
+  covers the cage within a metre. The nodes query the patch; a query outside
+  it falls back to the scene query. Ties between equally high triangles may
+  pick another one's normal, as for the wheels.
+
 Validation:
 
 - **Frame-locked career bench**: the 1355 `[bench]` lines are identical. It
   has no crash, so it only shows the rest is unchanged.
 - **Crash bench** (`--bench-crash head` and `wall` on Flat): the cars do not
   move on the current main, so it could not measure the cages.
-- **In game**: not yet validated.
+- **In game**: the publish split is measured (above); the floor patch is not
+  yet validated.
 
 Not fixed:
 
 - The crash bench's launch no longer moves the cars.
+- The cage's beams still cost about 0.7 ms per 120 Hz cage step on one
+  thread: RoR's explicit sub-steps.
 - The cage scan still visits every record each frame (0.1 ms).
 

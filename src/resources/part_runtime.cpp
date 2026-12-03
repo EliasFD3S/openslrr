@@ -8113,7 +8113,33 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
 // One crush cage advance in three parts (#634): the frame and the wheel
 // mounts touch host state; the cage step between them only reads the scene's
 // floor, so the cages of a frame can step on the worker pool.
-bool step_deformation(Object* part, Record& rec, unsigned steps, const PartMatrix& frame) {
+// The floor triangles under a cage (#654). Every node asks for the floor in
+// every cage step; the scene-wide query scans all the floor meshes, about
+// 2 ms a step for a chassis cage. Built on the host before the step.
+void deformation_floor_patch(Object* part, const Record& rec, const PartMatrix& frame,
+                             SceneFloorPatch& patch) {
+  using physics::Vec3;
+  Vec3 lo, hi;
+  rec.deformation->node_bounds(lo, hi);
+  double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
+  for (int corner = 0; corner < 8; ++corner) {
+    const Vec3 p{corner & 1 ? hi.x : lo.x, corner & 2 ? hi.y : lo.y, corner & 4 ? hi.z : lo.z};
+    const double wx = frame[0] * p.x + frame[4] * p.y + frame[8] * p.z + frame[12];
+    const double wz = frame[2] * p.x + frame[6] * p.y + frame[10] * p.z + frame[14];
+    x0 = std::min(x0, wx);
+    x1 = std::max(x1, wx);
+    z0 = std::min(z0, wz);
+    z1 = std::max(z1, wz);
+  }
+  // Nodes stay within a metre of where they were in one frame's steps.
+  if (!scene_instances_floor_patch_covers(patch, float(x0 - 1), float(z0 - 1), float(x1 + 1),
+                                          float(z1 + 1), part))
+    scene_instances_floor_patch(float(x0 - 3), float(z0 - 3), float(x1 + 3), float(z1 + 3), part,
+                                patch);
+}
+
+bool step_deformation(Object* part, Record& rec, unsigned steps, const PartMatrix& frame,
+                      const SceneFloorPatch* patch) {
   using physics::Vec3;
   const Vec3 x{frame[0], frame[1], frame[2]}, y{frame[4], frame[5], frame[6]},
              z{frame[8], frame[9], frame[10]}, origin{frame[12], frame[13], frame[14]};
@@ -8121,8 +8147,10 @@ bool step_deformation(Object* part, Record& rec, unsigned steps, const PartMatri
     const Vec3 world = origin + x * position.x + y * position.y + z * position.z;
     SceneFloorHit floor;
     // Use a narrow band so overhead surfaces cannot snap a node through a deck.
-    if (!scene_instances_sample_floor(float(world.x), float(world.z),
-                                      float(world.y + .12), part, floor))
+    if (!(patch ? scene_instances_sample_floor(*patch, float(world.x), float(world.z),
+                                               float(world.y + .12), floor)
+                : scene_instances_sample_floor(float(world.x), float(world.z),
+                                               float(world.y + .12), part, floor)))
       return false;
     const Vec3 n{floor.normal[0], floor.normal[1], floor.normal[2]};
     const Vec3 surface = Vec3{world.x, floor.height, world.z} + n * .015 - origin;
@@ -8146,7 +8174,7 @@ void deformation_advanced(Record& rec, bool advanced) {
 bool advance_deformation(Object* part, Record& rec, unsigned steps) {
   PartMatrix frame;
   if (!scene_instances_script_matrix(part, frame.data())) return false;
-  const bool advanced = step_deformation(part, rec, steps, frame);
+  const bool advanced = step_deformation(part, rec, steps, frame, nullptr);
   deformation_advanced(rec, advanced);
   return advanced;
 }
@@ -9602,15 +9630,22 @@ void commit_batch(SimBatch& batch) {
     if (car.steps && current(car) && car.rec->deformation && car.rec->deformation->active())
       cages.push_back({car.chassis, car.rec, car.steps, &car});
   cage_count.set(double(cages.size()));
-  for (auto& cage : cages)
+  // One floor patch per cage slot, kept across frames while it still covers.
+  static std::vector<SceneFloorPatch> cage_floors;
+  if (cage_floors.size() < cages.size()) cage_floors.resize(cages.size());
+  for (size_t i = 0; i < cages.size(); ++i) {
+    auto& cage = cages[i];
     cage.advanced = scene_instances_script_matrix(cage.part, cage.frame.data());
+    if (cage.advanced) deformation_floor_patch(cage.part, *cage.rec, cage.frame, cage_floors[i]);
+  }
   {
     static auto& step_time = dbg::stat("Physics/Sync/Commit batch/Crush cages/Step", dbg::Kind::Time, {},
                                        "Active crush cages stepped on the worker pool");
     dbg::Timer step_timer(step_time);
     jobs_parallel_for(cages.size(), [](size_t i) {
       auto& cage = cages[i];
-      if (cage.advanced) cage.advanced = step_deformation(cage.part, *cage.rec, cage.steps, cage.frame);
+      if (cage.advanced)
+        cage.advanced = step_deformation(cage.part, *cage.rec, cage.steps, cage.frame, &cage_floors[i]);
     });
   }
   // Shapes to publish, in the former order: parts' cages, then cars'.
