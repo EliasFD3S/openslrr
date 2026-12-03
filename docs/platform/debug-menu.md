@@ -59,7 +59,17 @@ What is measured:
 - `CPU/Main thread/Frame blocks/...` (#638): the main loop's blocks that no
   profiler zone covers (window pump, section adopt, input, camera orbit,
   section UI, mechanic inventory, collision events, ambience and
-  triggers, camera/audio/pointers). `.../OSD + debug submission/Debug
+  triggers, camera/audio/pointers). `Ambience and triggers/Ambience` (with
+  the map's emitter count and the emitters updated this frame) and
+  `Ambience and triggers/Triggers` (with `Vehicle positions`, `Volume
+  tests` and the trigger and vehicle counts) split that block (#671).
+- `Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/...` (#671):
+  the pedestrian tick's phases (finished steps taken back, walk area,
+  prune, car block, spawn, walker placement, step submission).
+  `Render flush/Scene collection + residency/Scene instances/Walker
+  palettes/{Scan, Build, Publish, New palettes}` split the walker palettes:
+  the in-view scan, the pose builds (on the job pool past eight walkers),
+  their publication, and the palettes built per second. `.../OSD + debug submission/Debug
   menu` is this menu's own cost (draw, stats publish, and the Vehicle
   tab's vehicle list, built only while that tab is shown).
 - `CPU/Threads/Render workers/Job N` and `Render flush/Worker window/...`

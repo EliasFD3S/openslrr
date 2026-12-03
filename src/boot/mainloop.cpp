@@ -1014,8 +1014,17 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     }
   }
   mark();
-  scene_ambience_tick(sim_seconds);
-  scene_triggers_tick(jvm);
+  {
+    // Split (#671): the map's sound emitters, then the script trigger volumes.
+    static auto& t_sounds = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Ambience", Kind::Time);
+    static auto& t_triggers = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Triggers", Kind::Time);
+    const int64_t start = dbg::now_ns();
+    scene_ambience_tick(sim_seconds);
+    const int64_t middle = dbg::now_ns();
+    scene_triggers_tick(jvm);
+    t_sounds.add(double(middle - start) * 1e-6);
+    t_triggers.add(double(dbg::now_ns() - middle) * 1e-6);
+  }
   lap(t_ambience);
 
   // Last write before the view is built. The chase camera must not cover

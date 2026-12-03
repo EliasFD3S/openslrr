@@ -69,6 +69,9 @@ struct BoneLink {
 // must not advance animation while the simulation is paused.
 float g_character_sim_time = 0.f;
 std::unordered_map<void*, Character> g_characters;
+// Changed by every animation (re)binding and every erasure from the maps
+// below; a CharacterAnimationSlot older than it looks its character up again.
+uint64_t g_character_epoch = 1;
 // The world list asks every render node for its link each frame (#666): a
 // multiplicative hash instead of the standard library's byte-wise one.
 struct PointerHash {
@@ -536,6 +539,7 @@ void store_local(Character& character, int bone, const float* local) {
 void detach_animation(void* animation, void* except) {
   const auto bound = g_animations.find(animation);
   if (bound == g_animations.end() || bound->second == except) return;
+  ++g_character_epoch;
   const auto character = g_characters.find(bound->second);
   if (character != g_characters.end() && character->second.animation == animation) {
     character->second.clip.reset();
@@ -549,6 +553,8 @@ void detach_animation(void* animation, void* except) {
 
 void character_forget(void* key) {
   if (!key) return;
+  // Most removed refs are not characters: keep the slots then.
+  if (g_characters.contains(key) || g_animations.contains(key)) ++g_character_epoch;
   g_characters.erase(key);
   g_links.erase(key);
   for (auto link = g_links.begin(); link != g_links.end();) {
@@ -558,6 +564,7 @@ void character_forget(void* key) {
   for (auto& [owner, character] : g_characters) {
     (void)owner;
     if (character.animation == key) {
+      ++g_character_epoch;
       character.animation = nullptr;
       character.clip.reset();
       character.playing = false;
@@ -565,10 +572,12 @@ void character_forget(void* key) {
     }
   }
   for (auto animation = g_animations.begin(); animation != g_animations.end();) {
-    if (animation->first == key || animation->second == key)
+    if (animation->first == key || animation->second == key) {
+      ++g_character_epoch;
       animation = g_animations.erase(animation);
-    else
+    } else {
       ++animation;
+    }
   }
 }
 
@@ -578,6 +587,7 @@ void character_set_sim_time(double seconds) {
 }
 
 void character_forget_all() {
+  ++g_character_epoch;
   g_skeletons.clear();
   g_clips.clear();
   g_characters.clear();
@@ -922,6 +932,7 @@ void character_bind_animation(void* animation, void* render, int32_t clip_id,
   const int32_t type_id = state ? state->type_id : 0;
   Character* character = ensure_character(render, type_id, &packs);
   if (!character) return;
+  ++g_character_epoch;
   if (character->animation && character->animation != animation)
     g_animations.erase(character->animation);
   character->animation = animation;
@@ -940,6 +951,7 @@ void character_bind_animation(void* animation, void* render, int32_t clip_id,
 }
 
 void character_release_animation(void* animation) {
+  ++g_character_epoch;
   if (Character* character = animation_character(animation)) {
     character->clip.reset();
     character->playing = false;
@@ -951,6 +963,21 @@ void character_release_animation(void* animation) {
 
 void character_set_speed(void* animation, float speed) {
   if (Character* character = animation_character(animation)) {
+    if (!std::isfinite(speed)) return;
+    character->speed = speed;
+    character->fresh = false;
+  }
+}
+
+void character_set_speed(CharacterAnimationSlot& slot, void* animation, float speed) {
+  // std::unordered_map nodes keep their address until erased, and every
+  // erasure or binding change moves the epoch.
+  if (slot.epoch != g_character_epoch || slot.animation != animation) {
+    slot.animation = animation;
+    slot.character = animation_character(animation);
+    slot.epoch = g_character_epoch;
+  }
+  if (auto* character = static_cast<Character*>(slot.character)) {
     if (!std::isfinite(speed)) return;
     character->speed = speed;
     character->fresh = false;
