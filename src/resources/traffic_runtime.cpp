@@ -2,6 +2,7 @@
 // Streaming/controller policy is a host model, not original native pointer/AI
 // parity.
 #include "slrr/debug_stats.hpp"
+#include "slrr/job_system.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
@@ -30,6 +31,10 @@ struct Model {
   float begin = 0, end = 0, wheelbase = 0;
 };
 struct Registration {
+  // The floor triangles around the car's lane pose (#656): publish queries
+  // the floor five times a frame per car, and the scene-wide query scans
+  // every floor mesh. Rebuilt when the car leaves it or the floor changes.
+  SceneFloorPatch floor;
   int32_t id = 0;
   void *ground = nullptr;
   uint64_t ground_incarnation = 0;
@@ -400,7 +405,31 @@ RoadPoint lane_point(const Registration &r, const RoadRoutes &graph, float s) {
 // lane point, and a long bus sweeps its turns. The body follows the plane of
 // the floor under its four wheels: tilted on slopes and camber, the wheels
 // on the ground.
-void publish(Registration &r, const RoadRoutes &graph, float at) {
+// The pose is split in three (#656): the floor patch and the result touch
+// host state, the pose between them only reads the lane and the patch, so the
+// lane cars of a tick compute their poses on the worker pool.
+struct LanePose {
+  RoadPoint p, direction;
+  float yaw = 0, pitch = 0, roll = 0;
+};
+float lane_reach(const Registration &r) {
+  float reach = 1;
+  for (int i = 0; i < r.wheels && i < 4; ++i)
+    reach = std::max(reach, std::hypot(r.wheel_local[i][0], r.wheel_local[i][1]) + 1);
+  return reach;
+}
+// Every floor query of lane_pose lies within lane_reach of the lane point at
+// `at`: the patch covers it, else the query falls back to the scene query
+// (same triangles, same heights).
+void lane_floor_patch(Registration &r, const RoadRoutes &graph, float at) {
+  const auto p = lane_point(r, graph, at);
+  const float reach = lane_reach(r);
+  if (!scene_instances_floor_patch_covers(r.floor, p[0] - reach, p[2] - reach, p[0] + reach,
+                                          p[2] + reach, r.car))
+    scene_instances_floor_patch(p[0] - reach - 8, p[2] - reach - 8, p[0] + reach + 8,
+                                p[2] + reach + 8, r.car, r.floor);
+}
+LanePose lane_pose(const Registration &r, const RoadRoutes &graph, float at) {
   auto p = lane_point(r, graph, at);
   const auto front = lane_point(r, graph, at + r.half_base);
   const auto rear = lane_point(r, graph, at - r.half_base);
@@ -413,7 +442,7 @@ void publish(Registration &r, const RoadRoutes &graph, float at) {
   }
   const float yaw = std::atan2(-direction[0], -direction[2]);
   SceneFloorHit floor;
-  if (scene_instances_sample_floor(p[0], p[2], p[1] + 4, r.car, floor))
+  if (scene_instances_sample_floor(r.floor, p[0], p[2], p[1] + 4, floor))
     p[1] = floor.height;
   float pitch = 0, roll = 0;
   if (r.wheels == 4) {
@@ -426,7 +455,7 @@ void publish(Registration &r, const RoadRoutes &graph, float at) {
       const float lx = r.wheel_local[i][0], lz = r.wheel_local[i][1];
       const float wx = p[0] + right[0] * lx + back[0] * lz, wz = p[2] + right[1] * lx + back[1] * lz;
       SceneFloorHit hit;
-      grounded = scene_instances_sample_floor(wx, wz, p[1] + 3, r.car, hit) && std::fabs(hit.height - p[1]) < 2;
+      grounded = scene_instances_sample_floor(r.floor, wx, wz, p[1] + 3, hit) && std::fabs(hit.height - p[1]) < 2;
       y[i] = hit.height;
       sx += lx, sz += lz, sy += y[i];
     }
@@ -447,7 +476,19 @@ void publish(Registration &r, const RoadRoutes &graph, float at) {
       }
     }
   }
-  gameref_set_matrix(r.car, p[0], p[1], p[2], yaw, lane_pitch_sign() * pitch, lane_roll_sign() * roll);
+  LanePose pose;
+  pose.p = p;
+  pose.direction = direction;
+  pose.yaw = yaw;
+  pose.pitch = pitch;
+  pose.roll = roll;
+  return pose;
+}
+void apply_lane_pose(Registration &r, const LanePose &pose) {
+  const auto &p = pose.p;
+  const auto &direction = pose.direction;
+  gameref_set_matrix(r.car, p[0], p[1], p[2], pose.yaw, lane_pitch_sign() * pose.pitch,
+                     lane_roll_sign() * pose.roll);
   // setMatrix input is a contact point. Park computes the loaded wheel
   // contact origin; a body-mesh bounding box is not a tyre contact plane.
   // A car on its lane keeps its parts: after one full park (wheels, mass,
@@ -467,6 +508,10 @@ void publish(Registration &r, const RoadRoutes &graph, float at) {
     for (int i = 0; i < 3; ++i)
       n->vel[i] = direction[i] * r.speed;
   }
+}
+void publish(Registration &r, const RoadRoutes &graph, float at) {
+  lane_floor_patch(r, graph, at);
+  apply_lane_pose(r, lane_pose(r, graph, at));
 }
 // far (#620): a spot 250-350 m away inside the view cone, for a car that
 // then fades in. Open roads have nothing to hide a spawn behind, so no car
@@ -1116,6 +1161,22 @@ struct TrafficStats {
   dbg::Stat &created = dbg::stat("Traffic/Events/Cars created", K::Count, "cars",
                                  "part_create calls: the pool was empty");
   dbg::Stat &entered = dbg::stat("Traffic/Events/Bots rejoined", K::Count, "cars");
+  // The tick's phases (#656).
+  dbg::Stat &setup = dbg::stat("Traffic/Tick/Setup and rejoins", K::Time, {},
+                               "Clock, view, physical cars, bots rejoining traffic");
+  dbg::Stat &visibility = dbg::stat("Traffic/Tick/Visibility and caps", K::Time, {},
+                                    "Cars hidden over a cap, far away or on a blocked road");
+  dbg::Stat &lane_cars = dbg::stat("Traffic/Tick/Lane cars", K::Time, {},
+                                   "Hidden rivals, cars shown again, lane cars driven");
+  dbg::Stat &following = dbg::stat("Traffic/Tick/Lane cars/Following and stops", K::Time, {},
+                                   "Distance to physical cars and lane peers, stop rule");
+  dbg::Stat &pose = dbg::stat("Traffic/Tick/Lane cars/Speed and lanes", K::Time, {},
+                              "Speed, lane change");
+  dbg::Stat &poses = dbg::stat("Traffic/Tick/Lane cars/Poses", K::Time, {},
+                               "Lane poses on the worker pool, then set on the cars with their wheels");
+  dbg::Stat &spawns = dbg::stat("Traffic/Tick/Spawns", K::Time, {},
+                                "Seeds, streamed cars placed, far spawns");
+  dbg::Stat &police_time = dbg::stat("Traffic/Tick/Police", K::Time, {}, "Patrol spawns");
 };
 TrafficStats &tstats() {
   static TrafficStats s;
@@ -1128,6 +1189,12 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     return;
   auto &stats = tstats();
   dbg::Timer tick_timer(stats.tick);
+  auto lap_start = std::chrono::steady_clock::now();
+  const auto lap = [&](dbg::Stat &stat) {
+    const auto now = std::chrono::steady_clock::now();
+    stat.add(std::chrono::duration<double, std::milli>(now - lap_start).count());
+    lap_start = now;
+  };
   auto phase = [](double seconds) {
     return uint64_t(seconds / 13) * 2 + (std::fmod(seconds, 13) >= 10);
   };
@@ -1205,6 +1272,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     entered.push_back({request.car, r.id});
     stats.entered.add(1);
   }
+  lap(stats.setup);
   auto *focus_car = part_controlled_chassis();
   const auto focus = focus_car ? position(focus_car) : RoadPoint{};
   // Three populations (#620), from the density slider: 0 to 100 streamed
@@ -1301,6 +1369,39 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
           ++police;
       }
     }
+    lap(stats.visibility);
+    // The lane cars' poses wait here and are computed together (#656). They
+    // are flushed before anything that reads other cars' positions (place,
+    // seen), so every read sees what the serial order gave.
+    struct PendingPose {
+      Registration *r;
+      float at, advance;
+      LanePose pose;
+    };
+    static std::vector<PendingPose> pending;
+    pending.clear();
+    const auto flush = [&] {
+      if (pending.empty())
+        return;
+      dbg::Timer poses_timer(stats.poses);
+      for (auto &job : pending)
+        lane_floor_patch(*job.r, *graph, job.at);
+      jobs_parallel_for(pending.size(), [&](size_t i) {
+        pending[i].pose = lane_pose(*pending[i].r, *graph, pending[i].at);
+      });
+      for (auto &job : pending) {
+        auto *node = gameref_get(job.r->car);
+        if (!node)
+          continue;
+        const float previous_yaw = node->ypr[0];
+        apply_lane_pose(*job.r, job.pose);
+        const float delta = std::remainder(node->ypr[0] - previous_yaw, 6.2831853f);
+        part_animate_external_wheels(
+            job.r->car, job.advance,
+            job.advance > .001f ? std::atan(2.5f * delta / job.advance) : 0);
+      }
+      pending.clear();
+    };
     for (auto id : ids) {
       auto it = registrations.find(id);
       if (it == registrations.end())
@@ -1312,6 +1413,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       if (!r.visible && !r.owned && clock_seconds >= r.distant_next) {
         r.distant_next = clock_seconds + 5;
         if (r.unplaced) {
+          flush();
           if (place(r, *graph, *p, focus, true, unseen))
             r.unplaced = false;
         } else if (road_distance(position(r.car), focus) > 300) {
@@ -1344,6 +1446,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         }
       }
       if (!r.visible && !r.owned && rivals < rival_cap) {
+        flush();
         if (r.unplaced && !place(r, *graph, *p, focus, true, unseen))
           continue;
         if (road_distance(position(r.car), focus) > 300 ||
@@ -1417,6 +1520,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         desired = 0;
         r.speed = 0;
       }
+      std::optional<dbg::Timer> following_timer(std::in_place, stats.following);
       // It keeps its distance behind a physical car on its lane (the player,
       // a racer, a learning car), as behind a lane peer.
       {
@@ -1445,6 +1549,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
           desired = std::min(
               desired, std::sqrt(8 * std::max(0.f, peer.along - r.along - 8)));
       }
+      following_timer.reset();
+      dbg::Timer pose_timer(stats.pose);
       r.speed += std::clamp(desired - r.speed, -4.f * seconds, .8f * seconds);
       float advance = r.speed * seconds;
       if (halted)
@@ -1486,14 +1592,11 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
           }
         }
       }
-      const float previous_yaw = n->ypr[0];
-      publish(r, *graph,
-              std::min(r.along, graph->traffic_edges()[r.edge].length));
-      const float delta = std::remainder(n->ypr[0] - previous_yaw, 6.2831853f);
-      part_animate_external_wheels(
-          r.car, advance,
-          advance > .001f ? std::atan(2.5f * delta / advance) : 0);
+      pending.push_back(
+          {&r, std::min(r.along, graph->traffic_edges()[r.edge].length), advance, {}});
     }
+    flush();
+    lap(stats.lane_cars);
     // Positioned reinsertion is a finite request, never a permanent model
     // weight.
     for (auto &seed : p->seeds)
@@ -1605,6 +1708,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // rest of traffic. City tracks them by their model (car_add).
     // A patrol keeps 150 m from the others: they spread over the town instead
     // of gathering in the spawn ring around the player.
+    lap(stats.spawns);
     std::vector<RoadPoint> patrols;
     for (auto id : ids)
       if (auto it = registrations.find(id); it != registrations.end() && it->second.police && it->second.visible)
@@ -1692,6 +1796,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         }
       }
     }
+    lap(stats.police_time);
     stats.streamed.set(visible - rivals - police);
     stats.streamed_cap.set(traffic_cap);
     stats.racers.set(rivals);
