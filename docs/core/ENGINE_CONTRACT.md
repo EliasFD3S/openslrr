@@ -222,7 +222,10 @@ because the caller is a fiber.
 
 The host thread runs the VM, the frame pump, scene collection and bgfx
 submission. Physics steps on its own thread (#203, `PhysicsWorker` in
-`part_runtime.cpp`). bgfx presents from its own render thread, pedestrians
+`part_runtime.cpp`); within a solver step it steps the cars on a small team
+of helper threads (#627, `StepTeam` in `src/platform/step_team.cpp`), each
+car writing only its own state and output, merged in car order. bgfx
+presents from its own render thread, pedestrians
 step on their own worker (`PedSim` in `part_runtime.cpp`), and audio and video
 decoders keep their library threads.
 

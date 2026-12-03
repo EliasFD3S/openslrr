@@ -5111,3 +5111,34 @@ before and after. The reflection now runs continuously over the front wing
 and the door, and the crease above the wheel arch is gone. The edges of
 more than 60 degrees at the back of the arch stay sharp, as authored.
 Only the Baiern was checked in game.
+
+## Parallel car steps (#627)
+
+Cause: in career on Valo City with dense traffic (100 streamed cars, 6-12
+racers, 6-12 police), the vehicles thread stepped 15-17 physical cars one
+after another: 0.33 ms per solver step, 6.8 ms per frame, and the host waited
+about 2 ms per frame for it after `render.flush()`.
+
+Fix:
+
+- `StepTeam` (`src/platform/step_team.cpp`): a caller and up to three helper
+  threads run a round of indices, claimed one at a time through a ticket that
+  holds the round number, so a helper that wakes late cannot run an index of
+  another round. Helpers spin 100 µs between rounds, then sleep.
+- `simulate_step` lists the cars it steps, runs their `sim_step_car` on the
+  team (four cars or more), and merges each car's impacts and prop wake boxes
+  (`SimBatch::StepOut`) in car order before the pair contacts. The listing
+  order, then the live-id sort, is the serial one.
+- `prepare_batch` copies only the body of a kinematic lane car (#620), not its
+  whole `VehicleDynamics`.
+
+Validation: career e-1 on the recorded Valo City drive, same session, serial
+(`SLRR_PHYSICS_THREADS=1`) against the team (24 logical processors, three
+helpers): solver step 0.33 -> 0.10 ms, vehicles thread 6.8 -> 3.4 ms per
+frame, host wait 2.0 -> 0 ms, host physics 5.7 -> 4.4 ms, 66 -> 76 FPS.
+`vehicle_contacts_runtime` (12), `traffic_runtime` (11), `physics_position`
+(4) and `race_vehicle` (2) pass. Not yet validated in game.
+
+Not fixed: `prepare_batch` (about 1 ms per frame, mostly the 20-odd active
+cars' drive and steering setup on the host) and the serial pair, loose-body
+and free-body passes (about 0.1 ms per step).

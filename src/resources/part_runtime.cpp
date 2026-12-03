@@ -32,6 +32,7 @@
 #include "slrr/surface_effects.hpp"
 #include "slrr/water.hpp"
 #include "slrr/steering_feedback.hpp"
+#include "slrr/step_team.hpp"
 #include "slrr/suspension_geometry.hpp"
 #include "slrr/vehicle_dynamics.hpp"
 #include "slrr/vehicle_contacts.hpp"
@@ -7508,6 +7509,14 @@ struct SimBatch {
   unsigned tick = 0, substep = 0, steps_done = 0;
   unsigned horizon_steps = 0;  // open batch: steps expected before the next sync
   std::vector<size_t> vehicles;  // scratch of simulate_step
+  // The cars a solver step advances, and what each one's step leaves for the
+  // batch; merged in car order after the step team returns.
+  struct StepOut {
+    std::vector<SimImpact> impacts;
+    std::vector<WakeBox> wake;
+  };
+  std::vector<size_t> stepping;
+  std::vector<StepOut> step_out;
   std::vector<ContactSphere> spheres;
   std::vector<SimCar> cars;
   std::vector<SimLoose> loose;
@@ -8143,9 +8152,11 @@ void trace_flush() {
 
 // One shared substep of a stepping car (the records loop of the former
 // single-threaded tick). A car that fails restores its pose before the
-// substep and is suspended, as before.
+// substep and is suspended, as before. It runs beside other cars' steps on
+// the step team (#627): it writes only this car and `out`, and reads the
+// batch's snapshots (slipstream, wind) and the prepared scene collision.
 void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep,
-                  std::vector<size_t>& vehicles) {
+                  SimBatch::StepOut& out) {
   auto& car = batch.cars[index];
   const auto saved_body = car.dynamics.body;
   const auto saved_local = car.local;
@@ -8236,9 +8247,10 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
     if (car.released) {
       const auto wall = collide_chassis(car.dynamics.body, car.probe_shift, before,
                                         batch.open ? batch.horizon_steps : batch.ticks - tick,
-                                        batch.wake);
+                                        out.wake);
       const auto& ground = car.dynamics.ground_impact;
-      sim_impact(batch, index, wall.speed >= ground.speed ? wall : ground);
+      const auto& hit = wall.speed >= ground.speed ? wall : ground;
+      if (!(hit.speed < 2)) out.impacts.push_back({index, hit, car.dynamics.body});
       if (ground.speed > .5 && std::getenv("SLRR_GROUND_LOG")) {
         const auto& b = car.dynamics.body;
         const auto at = b.orientation.inverse_rotate(ground.point - b.position) + b.center;
@@ -8308,7 +8320,6 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
     }
     car.previous = before_body;
     car.listed = true;
-    vehicles.push_back(index);
   } catch (const std::exception& error) {
     if (!car.fault_reported) {
       car.message += phys_message("suspended chassis", car.resource, error.what());
@@ -8332,6 +8343,12 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
   }
 }
 
+// Helpers that step the cars of a solver step beside the physics thread (#627).
+StepTeam& step_team() {
+  static StepTeam team(step_team_default_helpers());
+  return team;
+}
+
 // One solver step of the batch at its cursor (#380): a host tick starts
 // when the cursor is at its first substep. The physics thread calls it in a
 // loop, for a whole planned batch or, free-running, one real-time step at a time.
@@ -8347,6 +8364,8 @@ void simulate_step(SimBatch& batch) {
     // SLRR_rev v221 7441a697 vehicle-physics-world.ts: all bodies share
     // substeps and each unordered pair is resolved once.
     vehicles.clear();
+    auto& stepping = batch.stepping;
+    stepping.clear();
     for (size_t i = 0; i < batch.cars.size(); ++i) {
       auto& car = batch.cars[i];
       car.listed = false;
@@ -8371,7 +8390,25 @@ void simulate_step(SimBatch& batch) {
         car.dynamics.defer(physics::VehicleDynamics::timestep);
         continue;
       }
-      sim_step_car(batch, i, tick, substep, vehicles);
+      stepping.push_back(i);
+    }
+    // Each car's step touches only that car (#627): they run on the step team,
+    // and their impacts, prop wake boxes and listing are merged in car order,
+    // as one thread stepping them in turn would leave them.
+    if (batch.step_out.size() < stepping.size()) batch.step_out.resize(stepping.size());
+    const auto step_one = [&](size_t k) {
+      auto& out = batch.step_out[k];
+      out.impacts.clear();
+      out.wake.clear();
+      sim_step_car(batch, stepping[k], tick, substep, out);
+    };
+    if (stepping.size() >= 4) step_team().run(stepping.size(), step_one);
+    else for (size_t k = 0; k < stepping.size(); ++k) step_one(k);
+    for (size_t k = 0; k < stepping.size(); ++k) {
+      auto& out = batch.step_out[k];
+      batch.impacts.insert(batch.impacts.end(), out.impacts.begin(), out.impacts.end());
+      batch.wake.insert(batch.wake.end(), out.wake.begin(), out.wake.end());
+      if (batch.cars[stepping[k]].listed) vehicles.push_back(stepping[k]);
     }
     // Settled parked cars are passive participants. Two parked showroom cars
     // do not collide, but a released car can wake one without inventing a driver.
@@ -8629,7 +8666,9 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       car.incarnation = node->incarnation;
       car.resource = rec.state.resource;
       car.world = frame;
-      car.dynamics = rec.dynamics;
+      // Only its body takes part: contacts, damage and loose-body hits read
+      // nothing else of a kinematic car, and the commit skips it (#627).
+      car.dynamics.body = rec.dynamics.body;
       try {
         car.dynamics.body.set_frame(frame);
       } catch (const std::exception&) {

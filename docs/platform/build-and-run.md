@@ -88,6 +88,8 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 
 `--bench-traffic 0..1` sets the city traffic density for a benchmark; `scripts/perf_baseline.ps1 -Traffic 1` passes it (the stock save has 0: no traffic). Streamed traffic follows its lanes outside the solver and meets other cars as kinematic contact bodies; the slider spans 0 to 100 streamed cars, plus 6 to 12 physical racers and 2 to 4 physical police whatever the density (#620, docs/world/traffic-races.md). `SLRR_TRAFFIC_FULL_PHYSICS=1` keeps every traffic car in the solver, as before #620.
 
+`SLRR_PHYSICS_THREADS=<n>` sets the threads that step the cars of a solver step, the physics thread included: 1 steps them serially, for an A/B or to rule the team out. By default a quarter of the logical processors, at most four (#627, docs/core/KNOWLEDGE_BASE.md §5.10).
+
 That straight run leaves the road after about 12 s. For measurements, replay a
 recorded drive instead: play normally with `--record-path drive.path`, then
 run the benchmark with `--replay-path drive.path` (no `--bench-drive`; the
