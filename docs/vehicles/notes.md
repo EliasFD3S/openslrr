@@ -5142,3 +5142,58 @@ frame, host wait 2.0 -> 0 ms, host physics 5.7 -> 4.4 ms, 66 -> 76 FPS.
 Not fixed: `prepare_batch` (about 1 ms per frame, mostly the 20-odd active
 cars' drive and steering setup on the host) and the serial pair, loose-body
 and free-body passes (about 0.1 ms per step).
+
+## Physics host cost: loose bodies and crush cages (#634)
+
+Cause, from the in-game debug report (#632; Valo City, free-running, 106
+cars in the batch, 91 of them kinematic traffic, 40 FPS):
+
+- **Loose bodies.** 21 loose bodies took 2.4 ms per frame on the physics
+  thread, and up to 26 ms in spikes. `sim_loose_bodies` tested every body
+  against every car of the batch three times per solver step: near, far, and
+  near again before the collision. Each `sim_near` call took the length of
+  the car's extent and of its velocity.
+- **Crush cages.** After impacts, the crush cages stepped one after another
+  in `commit_batch`, and the commit took 9 to 16 ms in spike frames.
+
+Fix:
+
+- `sim_loose_bodies` computes each car's terms once per solver step
+  (`SimReach`). It refreshes them only for the cars a body was tested
+  against, since only those can change. The first loop stops once near and
+  far are both settled, and the body's speed is taken again only after a hit.
+  The arithmetic and its order are unchanged, so the results are the same.
+- `commit_batch` reads the frames of the active cages, steps the cages on the
+  worker pool (`jobs_parallel_for`, `step_deformation`), then publishes them
+  serially in the former order: part cages first, then car cages with their
+  wheel mounts (`deformation_advanced`). A cage step only reads the scene's
+  floor; the physics thread is paused during the commit.
+- New stats:
+  - `Physics/Sync/Commit batch/Crush cages` and `Physics/Cages/Active`;
+  - `Physics/Sync/Prepare batch/Cars/{Kinematic, Drive and wheel setup,
+    State copies}`.
+
+Validation:
+
+- **Frame-locked career bench** (`--bench-career`, replayed drive): the 1355
+  `[bench]` trace lines are identical with and without the change.
+- **Crash bench** (`--bench-crash head`, 60 km/h): it is not reproducible
+  between runs (two runs of one build differ by as many lines), so it
+  measures cost only. The commit in spike frames drops from 7.4 ms on average
+  (9.2 at most) to 3.3 ms (5.6 at most).
+- **Real-time career bench**: 20 loose bodies cost 0.39 ms per frame, where 5
+  cost 0.36 ms before the change, about three times cheaper per body.
+- **Test suites**: `vehicle_contacts_runtime`, `physics_recovery` and
+  `frame_profiler` pass.
+- **In game**: not yet validated.
+
+Not fixed:
+
+- With one or two cars, a crash still costs 2 to 5 ms of cage steps: the pool
+  only helps when several cages run.
+- The loose bodies' own collisions with the scene and with cars are
+  unchanged.
+- `prepare_batch` is only measured (0.6 ms in the bench: setup 0.25 ms,
+  kinematic cars 0.22 ms).
+- The feedback, flaps, poses and particles pass (1.8 ms in game) is
+  untouched.

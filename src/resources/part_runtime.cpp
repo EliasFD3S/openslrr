@@ -34,6 +34,7 @@
 #include "slrr/steering_feedback.hpp"
 #include "slrr/step_team.hpp"
 #include "slrr/debug_stats.hpp"
+#include "slrr/job_system.hpp"
 #include "slrr/suspension_geometry.hpp"
 #include "slrr/vehicle_dynamics.hpp"
 #include "slrr/vehicle_contacts.hpp"
@@ -7500,6 +7501,13 @@ struct ContactSphere {
   double radius = 0;
 };
 
+// A car's terms for sim_near, computed once (#634).
+struct SimReach {
+  physics::Vec3 position;
+  double extent = 0, speed = 0;
+  bool live = false;
+};
+
 struct SimBatch {
   unsigned ticks = 0;
   std::vector<unsigned> step_count, step_base;  // solver steps per host tick (#380)
@@ -7522,6 +7530,7 @@ struct SimBatch {
   std::vector<SimCar> cars;
   std::vector<SimLoose> loose;
   std::vector<SimFree> free;
+  std::vector<SimReach> reach;  // sim_loose_bodies' scratch (#634)
   std::vector<SimImpact> impacts;
   std::vector<WakeBox> wake;
   std::vector<size_t> loose_ended;  // loose bodies that left the batch, in order
@@ -7616,6 +7625,24 @@ bool sim_near(const physics::RigidBody& body, const SimCar& vehicle, double padd
   const double reach = ((car.maximum - car.minimum).length() +
                          (body.maximum - body.minimum).length()) * .5 + 1 + padding +
       (car.velocity.length() + body.velocity.length()) * physics::VehicleDynamics::timestep * 2;
+  return gap.dot(gap) < reach * reach;
+}
+
+// sim_near with a car's terms computed once (#634). sim_near takes the
+// length of the car's extent and of its velocity on every call; the loose
+// bodies of a solver step called it three times per car and body, for every
+// car of the batch. The same arithmetic in the same order, so the same
+// results.
+SimReach sim_reach(const SimCar& car) {
+  const auto& body = car.dynamics.body;
+  return {body.position, (body.maximum - body.minimum).length(), body.velocity.length(),
+          sim_live(car)};
+}
+bool sim_near(const physics::RigidBody& body, double extent, double speed, const SimReach& car,
+              double padding = 0) {
+  const auto gap = body.position - car.position;
+  const double reach = (car.extent + extent) * .5 + 1 + padding +
+      (car.speed + speed) * physics::VehicleDynamics::timestep * 2;
   return gap.dot(gap) < reach * reach;
 }
 
@@ -7735,6 +7762,11 @@ void sim_commit_impacts(SimBatch& batch, const SimContacts& impacts) {
 void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
   using physics::Vec3;
   std::vector<std::pair<size_t, bool>> settled;  // keep the current pose?
+  if (batch.loose.empty()) return;
+  // The cars' reach terms, refreshed for the cars a body touched (#634).
+  auto& reach = batch.reach;
+  reach.resize(batch.cars.size());
+  for (size_t vehicle : vehicles) reach[vehicle] = sim_reach(batch.cars[vehicle]);
   for (size_t index = 0; index < batch.loose.size(); ++index) {
     auto& loose = batch.loose[index];
     if (loose.end != SimLoose::End::None) continue;
@@ -7745,12 +7777,17 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       const unsigned rest_ticks = physics::VehicleDynamics::frequency / 2;
       const bool sleeping = loose.quiet_ticks >= rest_ticks;
       auto& body = loose.body;
+      const double extent = (body.maximum - body.minimum).length();
       bool near = false, far = true;
-      for (size_t vehicle : vehicles) {
-        const auto& car = batch.cars[vehicle];
-        if (!sim_live(car)) continue;
-        near |= sim_near(body, car);
-        far &= !sim_near(body, car, kSettleDistance);
+      {
+        const double speed = body.velocity.length();
+        for (size_t vehicle : vehicles) {
+          const auto& car = reach[vehicle];
+          if (!car.live) continue;
+          near |= sim_near(body, extent, speed, car);
+          far &= !sim_near(body, extent, speed, car, kSettleDistance);
+          if (near && !far) break;  // both settled
+        }
       }
       if (loose.native_dynamic) {
         loose.far_awake_ticks = far && !sleeping ? loose.far_awake_ticks + 1 : 0;
@@ -7776,15 +7813,17 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
         else --loose.exit_ticks;
       }
       bool carrier_contact = false;
+      double speed = body.velocity.length();  // changes only on a hit
       for (size_t vehicle : vehicles) {
+        if (!reach[vehicle].live || !sim_near(body, extent, speed, reach[vehicle])) continue;
         auto& car = batch.cars[vehicle];
-        if (!sim_live(car) || !sim_near(body, car)) continue;
         if (loose.exit_ticks && car.live_id == loose.vehicle) continue;
         carrier_backups.emplace_back(&car, car.dynamics.body);
         physics::VehicleDynamics::Impact hit;
         if (collide_loose_with_car(body, previous, before, car, car.previous.frame(), hit)) {
           carrier_contact = true;
           impacts.emplace_back(vehicle, hit);
+          speed = body.velocity.length();
         }
       }
       if (sleeping && !carrier_contact) continue;
@@ -7812,6 +7851,9 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       batch.loose_ended.push_back(index);
     }
     if (completed) sim_commit_impacts(batch, impacts);
+    // Only the cars this body was tested against can have changed.
+    for (const auto& [car, before] : carrier_backups)
+      reach[static_cast<size_t>(car - batch.cars.data())] = sim_reach(*car);
   }
   for (const auto& [index, keep_pose] : settled) {
     auto& loose = batch.loose[index];
@@ -7821,10 +7863,11 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
   }
 }
 
-bool advance_deformation(Object* part, Record& rec, unsigned steps) {
+// One crush cage advance in three parts (#634): the frame and the wheel
+// mounts touch host state; the cage step between them only reads the scene's
+// floor, so the cages of a frame can step on the worker pool.
+bool step_deformation(Object* part, Record& rec, unsigned steps, const PartMatrix& frame) {
   using physics::Vec3;
-  PartMatrix frame;
-  if (!scene_instances_script_matrix(part, frame.data())) return false;
   const Vec3 x{frame[0], frame[1], frame[2]}, y{frame[4], frame[5], frame[6]},
              z{frame[8], frame[9], frame[10]}, origin{frame[12], frame[13], frame[14]};
   const bool advanced = rec.deformation->advance(steps, [&](Vec3 position, Vec3& point, Vec3& normal) {
@@ -7840,6 +7883,10 @@ bool advance_deformation(Object* part, Record& rec, unsigned steps) {
     normal = {n.dot(x), n.dot(y), n.dot(z)};
     return true;
   });
+  return advanced;
+}
+
+void deformation_advanced(Record& rec, bool advanced) {
   // A chassis cage that has just settled holds its plastic shape: check the
   // wheel mounts against it. Detaching waits for the end of the records loop.
   if (advanced && !rec.deformation->active() && rec.config->native_kind == "car")
@@ -7847,6 +7894,13 @@ bool advance_deformation(Object* part, Record& rec, unsigned steps) {
   // The mounts follow the dent while it happens (#574), not only once the
   // cage has settled.
   if (advanced && rec.config->native_kind == "car") update_wheel_bend(rec);
+}
+
+bool advance_deformation(Object* part, Record& rec, unsigned steps) {
+  PartMatrix frame;
+  if (!scene_instances_script_matrix(part, frame.data())) return false;
+  const bool advanced = step_deformation(part, rec, steps, frame);
+  deformation_advanced(rec, advanced);
   return advanced;
 }
 
@@ -8736,6 +8790,13 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   lap(stats.prepare_peers);
   const auto& options = host_game_options();
   std::vector<size_t> stepping, parked;
+  // Where the car preparation goes (#634).
+  static auto& prep_kinematic = dbg::stat("Physics/Sync/Prepare batch/Cars/Kinematic", dbg::Kind::Time);
+  static auto& prep_setup = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup", dbg::Kind::Time, {},
+                                      "Active cars: frames, configure, wheels, anti-roll, drive, aero");
+  static auto& prep_copy = dbg::stat("Physics/Sync/Prepare batch/Cars/State copies", dbg::Kind::Time, {},
+                                     "Active and parked cars: dynamics and state copied into the batch");
+  int64_t kinematic_ns = 0, setup_ns = 0, copy_ns = 0;
   for (auto& [chassis, rec] : records) {
     const auto ineligible = [&rec = rec] {
       // The per-tick reset every record not in the batch gets.
@@ -8750,6 +8811,11 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     }
     if (rec.external_motion) {
       // Kinematic contact body (#620): the pose and velocity its owner gave.
+      const int64_t kinematic_start = dbg::now_ns();
+      struct Lap {
+        int64_t start, &sum;
+        ~Lap() { sum += dbg::now_ns() - start; }
+      } lap_kinematic{kinematic_start, kinematic_ns};
       ineligible();
       auto* node = gameref_get(chassis);
       PartMatrix frame;
@@ -8785,6 +8851,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       ineligible();
       continue;
     }
+    const int64_t setup_start = dbg::now_ns();
     SimCar car;
     const bool active = !(rec.physics_suspended && !rec.physics_pending_placement);
     PartMatrix frame, parent = eye_matrix();
@@ -8848,6 +8915,12 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       }
       car.local = local;
     }
+    const int64_t copy_start = dbg::now_ns();
+    setup_ns += copy_start - setup_start;
+    struct Lap {
+      int64_t start, &sum;
+      ~Lap() { sum += dbg::now_ns() - start; }
+    } lap_copy{copy_start, copy_ns};
     car.chassis = chassis;
     car.rec = &rec;
     car.incarnation = node->incarnation;
@@ -8910,6 +8983,9 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       gameref_make_live(car.chassis);
       car.live_id = gameref_get(car.chassis)->live_id;
     }
+  prep_kinematic.add(double(kinematic_ns) * 1e-6);
+  prep_setup.add(double(setup_ns) * 1e-6);
+  prep_copy.add(double(copy_ns) * 1e-6);
   lap(stats.prepare_cars);
 
   for (auto it = loose_panels.begin(); it != loose_panels.end();) {
@@ -9210,10 +9286,40 @@ void commit_batch(SimBatch& batch) {
   // Crush cages advance by the substeps the batch ran: other parts' cages as
   // the records loop advanced them, each car's by its own solver steps.
   const unsigned substeps = batch.solver_steps;
-  for (auto& [part, rec] : records) {
-    if (rec.config->native_kind == "car" || !rec.deformation || !rec.deformation->active() ||
-        !advance_deformation(part, rec, substeps))
-      continue;
+  // The active cages step together on the worker pool (#634): after a crash
+  // a dozen cages at 120 Hz cost 10 ms and more on the host. Frames are read
+  // before and results published after, serially, in the former order.
+  struct CageRun {
+    Object* part;
+    Record* rec;
+    unsigned steps;
+    SimCar* car;  // null for a part's cage
+    PartMatrix frame{};
+    bool advanced = false;
+  };
+  static std::vector<CageRun> cages;
+  cages.clear();
+  static auto& cage_time = dbg::stat("Physics/Sync/Commit batch/Crush cages", dbg::Kind::Time, {},
+                                     "Active crush cages stepped on the worker pool, then published");
+  static auto& cage_count = dbg::stat("Physics/Cages/Active", dbg::Kind::Value, "cages");
+  dbg::Timer cage_timer(cage_time);
+  for (auto& [part, rec] : records)
+    if (rec.deformation && rec.deformation->active() && rec.config->native_kind != "car")
+      cages.push_back({part, &rec, substeps, nullptr});
+  for (auto& car : batch.cars)
+    if (car.steps && current(car) && car.rec->deformation && car.rec->deformation->active())
+      cages.push_back({car.chassis, car.rec, car.steps, &car});
+  cage_count.set(double(cages.size()));
+  for (auto& cage : cages)
+    cage.advanced = scene_instances_script_matrix(cage.part, cage.frame.data());
+  jobs_parallel_for(cages.size(), [](size_t i) {
+    auto& cage = cages[i];
+    if (cage.advanced) cage.advanced = step_deformation(cage.part, *cage.rec, cage.steps, cage.frame);
+  });
+  for (auto& cage : cages) {
+    if (cage.car || !cage.advanced) continue;
+    auto& rec = *cage.rec;
+    Object* part = cage.part;
     rec.deformation_upload_ticks += substeps;
     if (rec.deformation_upload_ticks >= 3 || !rec.deformation->active()) {
       publish_deformation(part, rec);
@@ -9223,11 +9329,12 @@ void commit_batch(SimBatch& batch) {
     part->fields["tear"] = Value::make_float(rec.state.tear);
     if (rec.state.parent && rec.deformation->released()) released.push_back(part);
   }
-  for (auto& car : batch.cars) {
-    if (!car.steps || !current(car)) continue;
+  for (auto& cage : cages) {
+    if (!cage.car) continue;
+    auto& car = *cage.car;
     auto& rec = *car.rec;
-    if (rec.deformation && rec.deformation->active() &&
-        advance_deformation(car.chassis, rec, car.steps)) {
+    deformation_advanced(rec, cage.advanced);
+    if (cage.advanced) {
       rec.deformation_upload_ticks += car.steps;
       if (rec.deformation_upload_ticks >= physics::VehicleDynamics::frequency / 20 ||
           !rec.deformation->active()) {
