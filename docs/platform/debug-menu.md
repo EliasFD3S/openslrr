@@ -59,6 +59,11 @@ What is measured:
   triggers, camera/audio/pointers). `.../OSD + debug submission/Debug
   menu` is this menu's own cost (draw, stats publish, and the Vehicle
   tab's vehicle list, built only while that tab is shown).
+- `CPU/Threads/Render workers/Job N` and `Render flush/Worker window/...`
+  (#640): each render worker job, the host's work inside the window and
+  the delay until the first job starts. `Render flush/Game OSD`,
+  `Render flush/Flares, skid marks, particles` and `Render flush/Viewport
+  preview draws` time those submissions.
 - `Physics/Cars/...`, `Physics/Bodies/...`, `Physics/Contacts/...`,
   `Physics/Clock/...`: cars in the batch (stepped, kinematic, coarse rate),
   loose and free bodies, pair sweeps and contacts, impacts, solver rate,

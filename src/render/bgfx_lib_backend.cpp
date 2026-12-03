@@ -1069,6 +1069,22 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     set_view_sequential(world_view);
     enc()->touch(world_view);
 
+    // The game interface (views 7 and 70), once per frame. The world's
+    // worker window submits it while the host would otherwise wait (#640);
+    // a frame without that window submits it after the previews' FMV.
+    bool game_osd_done = false;
+    const auto submit_game_osd = [&] {
+      if (game_osd_done) return;
+      game_osd_done = true;
+      static auto& t_osd = dbg::stat("CPU/Main thread/Render flush/Game OSD", dbg::Kind::Time);
+      dbg::Timer osd_timer(t_osd);
+      // Boot intros own the frame. Menu OSD from the probe must not cover them.
+      if ((garage_ || osd_overlay_ || loading) &&
+          (debug_render.game_osd || loading || osd_has_modal()) &&
+          !video_fmv_block_osd())
+        draw_osd();
+    };
+
     // Menu/Splash: no garage SCX — stock MainMenu uses FMV or Dummy scene.
     if (!covered) {
       // Worker encoders (#270): the AO prepass, car lamp tiles and reflection
@@ -1165,8 +1181,14 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                    BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, world_clear,
                    view, render_proj, sky, [&] {
                      if (garage_ && !parts_.empty()) draw_scene(world_view);
+                     // The interface while the workers finish their passes
+                     // (#640): its views, textures and buffers are the host's
+                     // own; worker jobs read only the texture snapshot.
+                     submit_game_osd();
                    });
 
+      static auto& t_post = dbg::stat("CPU/Main thread/Render flush/Flares, skid marks, particles", dbg::Kind::Time);
+      dbg::Timer post_timer(t_post);
       if (debug_render.sun_flare && video.flares) draw_sun_flare(view, render_proj, world_view);
       // Runtime reports only active-world nitrous children. Never submit this
       // optical glow to previews/reflection/shadow passes or the light arrays.
@@ -1182,11 +1204,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // rest of the interface is view 70.
     if (!covered && !fmv_bg) draw_fmv(kFmvLayer);
     // Boot intros own the frame. Menu OSD from the probe must not cover them.
-    if ((garage_ || osd_overlay_ || loading) &&
-        (debug_render.game_osd || loading || osd_has_modal()) &&
-        !video_fmv_block_osd())
-      draw_osd();
-    if (!covered && !video_fmv_block_osd()) draw_previews();
+    submit_game_osd();
+    {
+      static auto& t_previews = dbg::stat("CPU/Main thread/Render flush/Viewport preview draws", dbg::Kind::Time);
+      dbg::Timer previews_timer(t_previews);
+      if (!covered && !video_fmv_block_osd()) draw_previews();
+    }
 
     if (debug_overlay_.active()) {
       perf::Scope scope(perf::Zone::Osd);
@@ -2404,7 +2427,8 @@ void LibBgfxBackend::update_reflections(const float* eye) {
 }
 
 bgfx::TextureHandle LibBgfxBackend::resolve_texture(const std::string& path) {
-  if (!parallel_window_) return tex_for_osd_icon(path);
+  // Worker jobs read the snapshot; the host thread owns the cache (#640).
+  if (!parallel_window_ || !perf::worker_thread()) return tex_for_osd_icon(path);
   const auto found = resolved_textures_.find(path);
   return found != resolved_textures_.end() ? found->second : white_tex_;
 }
@@ -2492,12 +2516,18 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
   while (worker_binds_.size() < count) worker_binds_.push_back(std::make_unique<BindState>());
   std::vector<char> ran(count, 0);
   std::atomic<int64_t> worker_ticks{0};
+  // Each job's time and the host's share of the window (#640).
+  std::vector<int64_t> job_ticks(count, 0);
+  const int64_t window_start = perf::now_ticks();
+  std::atomic<int64_t> first_job_start{0};
   parallel_window_ = true;
   auto workers = std::async(std::launch::async, [&] {
     jobs_parallel_for(count, [&](size_t i) {
       auto* encoder = bgfx::begin(true);
       if (!encoder) return;  // no free encoder: the host thread runs it after
       const int64_t start = perf::now_ticks();
+      int64_t expected = 0;
+      first_job_start.compare_exchange_strong(expected, start);
       t_encoder_ = encoder;
       t_bind_ = worker_binds_[i].get();
       perf::worker_thread() = true;
@@ -2515,10 +2545,13 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
       t_encoder_ = nullptr;
       bgfx::end(encoder);
       ran[i] = 1;
-      worker_ticks += perf::now_ticks() - start;
+      job_ticks[i] = perf::now_ticks() - start;
+      worker_ticks += job_ticks[i];
     });
   });
+  const int64_t host_start = perf::now_ticks();
   host_work();
+  const int64_t host_ticks = perf::now_ticks() - host_start;
   {
     perf::Scope wait(perf::Zone::SubmitWait);
     workers.get();
@@ -2529,6 +2562,20 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
   worker_jobs_.clear();
   ++worker_submit_runs_;
   if (perf::enabled()) perf::add(perf::Zone::WorkerSubmit, worker_ticks.load());
+  {
+    static auto& t_host = dbg::stat("CPU/Main thread/Render flush/Worker window/Host work", dbg::Kind::Time, {},
+                                    "What the host submits while the workers run (blended world, after-work)");
+    static auto& t_start = dbg::stat("CPU/Main thread/Render flush/Worker window/Until first job starts",
+                                     dbg::Kind::Time, {}, "std::async launch and pool hand-off");
+    static std::vector<dbg::Stat*> t_jobs;
+    while (t_jobs.size() < count) {
+      const std::string path = "CPU/Threads/Render workers/Job " + std::to_string(t_jobs.size());
+      t_jobs.push_back(&dbg::stat(path, dbg::Kind::Time));
+    }
+    t_host.add(double(host_ticks) * 1e-6);
+    if (const int64_t first = first_job_start.load()) t_start.add(double(first - window_start) * 1e-6);
+    for (size_t i = 0; i < count; ++i) t_jobs[i]->add(double(job_ticks[i]) * 1e-6);
+  }
 }
 
 void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* projection) {
