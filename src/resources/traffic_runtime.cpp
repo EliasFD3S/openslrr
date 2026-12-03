@@ -251,7 +251,14 @@ bool in_view(const RoadPoint &p, bool occlusion = false) {
   for (auto &v : direction)
     v /= length;
   float hit[3];
-  if (!scene_instances_pick_static(view.eye, direction, hit))
+  static auto &ray_time = dbg::stat("Traffic/Tick/Occlusion rays", dbg::Kind::Time, {},
+                                    "View rays against the static scene (at most 24 a tick)");
+  bool blocked_ray;
+  {
+    dbg::Timer ray_timer(ray_time);
+    blocked_ray = scene_instances_pick_static(view.eye, direction, hit);
+  }
+  if (!blocked_ray)
     return true;
   const float distance = std::sqrt((hit[0] - view.eye[0]) * (hit[0] - view.eye[0]) +
                                    (hit[1] - view.eye[1]) * (hit[1] - view.eye[1]) +
@@ -1637,8 +1644,10 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // Original Java model weights choose appearance; the user density bounds
     // the active host population independently, as in the v221 stream model.
     // Unseen road can run short; retry next frame rather than search on.
+    // So can the ring before `unseen` holds (#660): 300 failed searches a
+    // tick cost 3 to 4 ms for the first 3 seconds.
     for (int attempt = 0, misses = 0; visible - rivals - police < traffic_cap && !p->models.empty() &&
-                                      attempt < traffic_cap * 3 && (!unseen || misses < 8);
+                                      attempt < traffic_cap * 3 && misses < 8;
          ++attempt) {
       float total = 0;
       for (const auto &m : p->models)

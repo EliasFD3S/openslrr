@@ -421,3 +421,42 @@ Not fixed:
 - Spawns (0.19 ms), visibility and caps (0.07 ms) and setup (0.06 ms) are
   only measured.
 
+## Spawn search cost (#660)
+
+Cause, from an in-game report while traffic filled: `Traffic/Tick/Spawns`
+cost 2.85 ms per frame on average, 4 to 5 ms in most spikes.
+
+- Traffic's occlusion rays (`in_view`, `scene_instances_pick_static`) test a
+  list of static occluders that was collected again whenever
+  `g_floor_revision` changed. Any floor mesh moving changes it (a knocked
+  prop, one of the loose parts), so in a busy career the first ray of a tick
+  could cost the whole collection, about 3 ms.
+- For a population's first 3 s, before `unseen` holds, the streamed-car
+  search had no miss limit: 300 failed `place` searches a tick (about 31,000
+  tries), 3 to 4 ms.
+
+Fix:
+
+- `g_static_revision` changes with the map's own collision only: a section
+  reset, a world change, a ground shell rebuilt or gone. The occluder list is
+  collected again at once when it changes, and at most every 2 s when only a
+  floor mesh moved, so a large moving object is not left out for long.
+- The search stops after 8 failed placements in a tick in both phases, and
+  tries again next tick.
+- `Traffic/Tick/Occlusion rays` times the rays.
+
+Validation:
+
+- Frame-locked career bench: the 1355 `[bench]` lines are identical.
+- Real-time career bench: traffic cost in the first two seconds after the
+  first 3.94 and 3.76 ms to 0.96 and 0.72 ms per frame; unchanged afterwards
+  (the bench does not move floor meshes every frame).
+- In game: not yet validated.
+
+Not fixed:
+
+- After the first seconds a short population still runs 8 searches a tick
+  (about 1,350 tries, 0.2 ms).
+- A floor mesh moving also rebuilds the floor patches of cars, cages and
+  lane cars (`SceneFloorPatch` checks `g_floor_revision`).
+

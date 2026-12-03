@@ -77,7 +77,7 @@ What is measured:
   steps per second, thread load, time dropped, frames waiting.
 - `Traffic/...`: the tick, its phases (#656: setup and rejoins, visibility
   and caps, lane cars with following and stops, speed and lanes, poses;
-  spawns, police) and its script events; streamed cars, racers and
+  spawns, police; occlusion rays, #660) and its script events; streamed cars, racers and
   police against their caps, registrations, pool, kinematic cars; hidden
   cars, police and far spawns, cars created, bots rejoining (#620).
 - `Scripts/GC/...`: collections, objects freed, heap after a collection,
