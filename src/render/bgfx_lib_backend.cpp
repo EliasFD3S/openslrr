@@ -1470,7 +1470,7 @@ void LibBgfxBackend::cache_scene_mesh(
         });
     }
     scene_instances_set_size_filter(nullptr, nullptr);
-    build_car_batches();
+    build_car_batches(&frustum);
     {
     perf::Scope preview_scope(perf::Zone::CollectPreviews);
     previews_.clear();
@@ -1728,6 +1728,7 @@ void LibBgfxBackend::publish_debug_stats() {
     stats.car_tiles = uint32_t(car_shadow_tiles_.size());
     stats.car_batches = uint32_t(car_batch_count_);
     stats.car_batch_parts = car_batched_parts_;
+    stats.car_culled_parts = car_culled_parts_;
     stats.headlight_tiles = uint32_t(headlight_shadow_count_);
     stats.lamp_tile_redraws = lamp_shadow_redraws_;
     stats.car_tile_redraws = car_shadow_redraws_;
@@ -2740,13 +2741,15 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
                               cull_view_[10] * z + cull_view_[14];
           if (ahead < -1.f) continue;
         }
-        // Identical car parts: the batch draws at its leader, in the run
-        // that holds it.
+        // Identical car parts: the batch draws its visible members at its
+        // leader, in the run that holds it. Car parts outside the camera
+        // frustum are skipped (#625).
         if (const auto* batch = car_batch_at(index)) {
-          if (batch->leader == index)
+          if (batch->leader == index && !batch->visible.empty())
             draw_instance(view_id, instance, instance.transform.data(), false, pass, batch);
           continue;
         }
+        if (car_culled(index)) continue;
         draw_instance(view_id, instance, instance.transform.data(), false, pass);
       }
       if (pass == 1) {

@@ -419,12 +419,20 @@ class LibBgfxBackend final : public IRenderBackend {
   struct CarBatch {
     uint32_t leader = 0;
     std::vector<uint32_t> members;  // indices into instances_
+    std::vector<uint32_t> visible;  // the members inside the camera frustum
   };
   std::vector<CarBatch> car_batches_;  // capacity kept across frames
   size_t car_batch_count_ = 0;
   std::vector<uint32_t> car_batch_of_;  // per instance: batch index + 1, 0 drawn alone
-  uint32_t car_batched_parts_ = 0;
-  void build_car_batches();
+  uint32_t car_batched_parts_ = 0, car_culled_parts_ = 0;
+  // Per instance: 0 for a car part outside the main camera's frustum (colour
+  // pass, AO prepass). Empty: nothing culled.
+  std::vector<uint8_t> car_visible_;
+  bool car_culled(size_t index) const {
+    return car_visible_.size() == instances_.size() && index < car_visible_.size() &&
+           !car_visible_[index];
+  }
+  void build_car_batches(const SceneFrustum* camera);
   // The batch drawing instances_[index], or null when it is drawn alone.
   const CarBatch* car_batch_at(size_t index) const {
     return car_batch_of_.size() == instances_.size() && index < car_batch_of_.size() &&

@@ -2267,25 +2267,31 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
   // Cursor/OSD cameras must not draw the unscaled template mesh again.
   // Keep hidden/retired UI rectangles out too: their visibility is owned
   // by the OSD registry, not by the surviving resource instance.
+  static const std::string kRectField = "_rect", kWidgetField = "_osd_wi";
   const auto osd_rectangle = [](const GameRefState* n) {
     const auto* script = static_cast<Object*>(n->script);
     if (!script) return false;
-    const auto rect = script->fields.find("_rect");
-    const auto widget = script->fields.find("_osd_wi");
+    const auto rect = script->fields.find(kRectField);
+    const auto widget = script->fields.find(kWidgetField);
     return rect != script->fields.end() && rect->second.tag == ValueTag::Int &&
            rect->second.v.i != 0 && widget != script->fields.end() &&
            widget->second.tag == ValueTag::Int;
   };
   const auto nodes = render_nodes_in_world(root);
   out.reserve(nodes.size());  // SceneInstance is large; one allocation (#268)
+  // Two field lookups per node: decided once for both loops below (#625).
+  thread_local std::vector<uint8_t> osd;
+  osd.resize(nodes.size());
+  for (size_t i = 0; i < nodes.size(); ++i) osd[i] = osd_rectangle(nodes[i]) ? 1 : 0;
   {
     // A new car or scene brings many meshes at once: read them on the job
     // pool instead of one by one in the loop below. Lamp renders keep their
     // lazy load, as they are only drawn while lit.
     std::vector<uint32_t> missing;
-    for (const auto* n : nodes) {
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const auto* n = nodes[i];
       if ((n->sky_render && n->key != g_sky) || n->light_flags || n->line_geometry ||
-          (n->deformed_geometry && n->deformed_type == n->type_id) || osd_rectangle(n))
+          (n->deformed_geometry && n->deformed_type == n->type_id) || osd[i])
         continue;
       const auto id = static_cast<uint32_t>(n->type_id);
       if (!g_meshes.contains(id) && !g_overrides.contains(id)) missing.push_back(id);
@@ -2296,8 +2302,24 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
       preload_meshes(missing);
     }
   }
-  for (auto *n : nodes) {
-    if (osd_rectangle(n)) continue;
+  // Texture keys of paint and replacement sources, per resource id: every
+  // part of a traffic car names the same few (#625). Valid for this call.
+  thread_local std::unordered_map<uint32_t, std::string> source_keys, texture_paths;
+  source_keys.clear();
+  texture_paths.clear();
+  const auto source_key = [](uint32_t id) -> const std::string& {
+    auto [found, fresh] = source_keys.try_emplace(id);
+    if (fresh) found->second = texture_key(scene_instances_texture(id));
+    return found->second;
+  };
+  const auto texture_path = [](uint32_t id) -> const std::string& {
+    auto [found, fresh] = texture_paths.try_emplace(id);
+    if (fresh) found->second = scene_instances_texture(id);
+    return found->second;
+  };
+  for (size_t node_index = 0; node_index < nodes.size(); ++node_index) {
+    auto* n = nodes[node_index];
+    if (osd[node_index]) continue;
     // Source scripts replace Scene.skydome; a superseded handle may remain
     // alive until script cleanup. Never render it as ordinary foreground.
     if (n->sky_render && n->key != g_sky)
@@ -2375,7 +2397,7 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
       // Match paths without the extension (texture_key); the mesh side is
       // cached per mesh (#268).
       const auto& keys = mesh_texture_keys(instance.geometry);
-      const auto paint = texture_key(scene_instances_texture(n->paint_source));
+      const auto& paint = source_key(n->paint_source);
       if (!paint.empty()) {
         for (size_t i = 0; i < keys.size(); ++i) {
           if (keys[i] == paint) {
@@ -2385,21 +2407,21 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
         }
       }
       for (const auto& [from, to] : n->texture_replacements) {
-        const auto source = texture_key(scene_instances_texture(from));
+        const auto& source = source_key(from);
         if (source.empty()) continue;
         for (size_t i = 0; i < keys.size(); ++i)
           if (source == keys[i])
-            instance.texture_replacements.emplace_back(i, scene_instances_texture(to));
+            instance.texture_replacements.emplace_back(i, texture_path(to));
       }
       for (const auto& [from, path] : n->texture_file_replacements) {
-        const auto source = texture_key(scene_instances_texture(from));
+        const auto& source = source_key(from);
         if (source.empty()) continue;
         for (size_t i = 0; i < keys.size(); ++i)
           if (source == keys[i])
             instance.texture_replacements.emplace_back(i, path);
       }
       if (n->paint_texture)
-        instance.paint_texture = scene_instances_texture(n->paint_texture);
+        instance.paint_texture = texture_path(n->paint_texture);
     }
     out.push_back(std::move(instance));
   }

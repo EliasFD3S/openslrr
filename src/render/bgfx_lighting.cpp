@@ -1271,7 +1271,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         if (!bgfx::isValid(vehicle_inst_program_)) return;
         thread_local std::vector<const SceneInstance*> members;
         members.clear();
-        for (const uint32_t member : batch->members) members.push_back(&instances_[member]);
+        for (const uint32_t member : batch->visible) members.push_back(&instances_[member]);
         if (!car_instance_data(batch_data, members.data(), members.size(), nullptr, true)) return;
       }
       for (const auto& group : part.geo.groups) {

@@ -1012,9 +1012,10 @@ car of the frame, although it only covers 28 m around the followed car.
   draw a batch with `inst_shadow_program_` (`vs_mesh_inst` + the static
   shadow fragment shader), same groups and alpha rules. The car depth map
   now culls parts against its own box (`shadow_bounds_visible`).
-- Debug menu Passes: "Instanced identical car parts"
-  (`render_debug().car_instancing`) turns both off; the menu shows the
-  batches and the parts they draw. Draws keep the Cars kind.
+- Debug menu Passes: "Car draw reduction (instanced parts, camera
+  culling)" (`render_debug().car_instancing`) turns batching and the camera
+  culling below off; the menu shows the batches, the parts they draw and
+  the parts culled. Draws keep the Cars kind.
 
 Same session, instancing off then on. Recorded Valo City drive, day,
 default weather, maximum traffic, all cores (`perf_baseline.ps1 -Traffic 1`):
@@ -1050,3 +1051,44 @@ racers) and the parts of a model seen once; a per-car merge would need a
 rebuild on tuning, damage and opening flaps for a few hundred draws at
 most. The lamp shadow slots, fixture lights, point shadows and the interior
 sun still draw car parts one by one.
+
+### Career flush (#625)
+
+At about 40 fps in career (save e-1, Valo City, 100 traffic cars, racers
+and police, `--bench-realtime`), the frame splits into vehicle physics
+(7 to 9 ms, moving to the job pool separately), traffic (2.5 ms) and the
+render flush (9 to 11 ms). Adding a 3 ms spin inside the flush made the
+frame 3.3 ms longer: the flush is fully on the critical path, nothing
+overlaps it.
+
+- **World list** (`collect_root`, `src/resources/scene_instances.cpp`). The
+  OSD rectangle test (two script field lookups) ran twice per node and
+  is now decided once per call. The texture key and path of paint and
+  texture replacement sources are cached per resource id for the call:
+  every part of a traffic car names the same few. World list 2.3 to
+  1.4 ms.
+- **Camera culling of car parts** (`build_car_batches`). The collection
+  keeps every render node of the world, so every car of the city reached
+  the colour pass and the AO prepass, behind the camera too. Car parts
+  whose box (plus 0.5 m for a dent or a loose panel, since a deformed part
+  keeps its source mesh's box) lies outside the camera frustum are skipped
+  there (`car_culled`, `CarBatch::visible`); the shadow, reflection and
+  lamp passes keep their own culling.
+- Residency never skips in career: about nine deformed traffic parts
+  change every frame, so its "same uses as last frame" shortcut does not
+  apply. An incremental residency update is left for later.
+
+Same session, interleaved runs, 30 s each, camera culling off (temporary
+switch, removed) then on:
+
+| | FPS | Frame ms | Flush ms | Worker submit ms | Render thread ms | GPU ms | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off | 49.5 | 20.27 | 8.63 | 6.13 | 2.98 | 10.03 | 2,755 |
+| On | 49.7 | 20.18 | 8.47 | 5.46 | 2.49 | 8.76 | 2,321 |
+
+Culling removes about 450 draws, 0.7 ms of worker submits, 0.5 ms of
+render thread and 1.3 ms of GPU; the frame moves within noise, as the
+host's critical path is the collection (3.2 ms) and the rest of the flush.
+With the world list change, career runs at 49 to 50 fps against 39 to 48
+before (runs vary between sessions). Screen-edge and damaged cars were not
+checked by a tester in game.

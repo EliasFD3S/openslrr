@@ -17,6 +17,7 @@
 #include <bx/math.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 
@@ -51,13 +52,60 @@ bool same_car_material(const SceneInstance& a, const SceneInstance& b) {
 
 }  // namespace
 
-void LibBgfxBackend::build_car_batches() {
+namespace {
+// shadow_bounds_visible with a margin: a deformed part keeps its source
+// mesh's box, and a dent or a loose panel may leave it by a few decimetres.
+bool car_part_visible(const ScxGeometry& mesh, const std::array<float, 16>& m,
+                      const SceneFrustum& frustum, float margin) {
+  if (!std::isfinite(mesh.position_scale) || mesh.position_scale <= 0) return true;
+  float center[3]{}, extent[3]{};
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(mesh.info.bbox_min[i]) || !std::isfinite(mesh.info.bbox_max[i]) ||
+        mesh.info.bbox_max[i] < mesh.info.bbox_min[i])
+      return true;
+    const float c = (mesh.info.bbox_min[i] + mesh.info.bbox_max[i]) * .5f *
+                    mesh.position_scale * (i == 2 ? -1.f : 1.f);
+    const float e = (mesh.info.bbox_max[i] - mesh.info.bbox_min[i]) * .5f * mesh.position_scale;
+    for (int row = 0; row < 3; ++row) {
+      center[row] += m[i * 4 + row] * c;
+      extent[row] += std::abs(m[i * 4 + row]) * e;
+    }
+  }
+  for (int i = 0; i < 3; ++i) center[i] += m[12 + i];
+  for (const auto& p : frustum) {
+    const float reach = std::abs(p[0]) * extent[0] + std::abs(p[1]) * extent[1] +
+                        std::abs(p[2]) * extent[2] +
+                        margin * std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+    if (p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3] < -reach) return false;
+  }
+  return true;
+}
+}  // namespace
+
+void LibBgfxBackend::build_car_batches(const SceneFrustum* camera) {
   car_batch_count_ = 0;
   car_batched_parts_ = 0;
+  car_culled_parts_ = 0;
   car_batch_of_.clear();
+  car_visible_.clear();
   if (!render_debug().car_instancing) return;
   perf::Scope scope(perf::Zone::CollectInstances);
   car_batch_of_.assign(instances_.size(), 0u);
+  // The collection keeps every render node of the world, so every car of the
+  // city reached the colour pass and the AO prepass, behind the camera too.
+  // Car parts outside the camera frustum are skipped there; the shadow and
+  // lamp passes keep their own culling.
+  if (camera) {
+    car_visible_.assign(instances_.size(), 1u);
+    for (size_t index = 0; index < instances_.size(); ++index) {
+      const auto& instance = instances_[index];
+      if (!instance.vehicle_material || !instance.geometry) continue;
+      if (!car_part_visible(*instance.geometry, instance.transform, *camera, .5f)) {
+        car_visible_[index] = 0;
+        ++car_culled_parts_;
+      }
+    }
+  }
   // Candidate groups per mesh; a mesh rarely has more than a few materials.
   thread_local std::unordered_map<const ScxGeometry*, std::vector<uint32_t>> by_mesh;
   for (auto& [mesh, slots] : by_mesh) slots.clear();
@@ -86,9 +134,13 @@ void LibBgfxBackend::build_car_batches() {
   for (size_t b = 0; b < car_batch_count_; ++b) {
     if (car_batches_[b].members.size() < 2) continue;
     if (kept != b) std::swap(car_batches_[kept], car_batches_[b]);
-    for (const uint32_t member : car_batches_[kept].members)
+    auto& batch = car_batches_[kept];
+    batch.visible.clear();
+    for (const uint32_t member : batch.members) {
       car_batch_of_[member] = uint32_t(kept + 1);
-    car_batched_parts_ += uint32_t(car_batches_[kept].members.size());
+      if (!car_culled(member)) batch.visible.push_back(member);
+    }
+    car_batched_parts_ += uint32_t(batch.members.size());
     ++kept;
   }
   car_batch_count_ = kept;

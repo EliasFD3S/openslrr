@@ -167,7 +167,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       return;
     thread_local std::vector<const SceneInstance *> members;
     members.clear();
-    for (const uint32_t member : batch.members)
+    for (const uint32_t member : batch.visible)
       members.push_back(&instances_[member]);
     bgfx::InstanceDataBuffer idb{};
     if (!car_instance_data(idb, members.data(), members.size(), nullptr, false))
@@ -202,10 +202,13 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
     if (found == instance_meshes_.end())
       continue;
     if (const auto *batch = car_batch_at(index)) {
-      if (batch->leader == index)
+      if (batch->leader == index && !batch->visible.empty())
         draw_batch(found->second, *batch);
       continue;
     }
+    // Car parts outside the camera cover no pixel of this prepass (#625).
+    if (car_culled(index))
+      continue;
     draw(found->second, object.transform.data(), &object);
   }
   float identity[16];
