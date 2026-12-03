@@ -2349,6 +2349,12 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       reflection_sample_origin_ = reflection_origin_;
     }
     const int budget = debug_overlay_.render_options().reflection_faces;
+    // The faces of one frame share one collection (#650): every face has the
+    // same origin, so the instances are collected once inside a box of
+    // far_plane around it and each face's job drops those outside its own
+    // frustum. Collecting per face copied the whole world list each time.
+    std::shared_ptr<const std::vector<SceneInstance>> frame_objects;
+    bool frame_sky = false;
     for (int capture = 0; capture < budget && reflection_face_ < face_count; ++capture) {
       const auto face = reflection_face_;
       if (face == 0)
@@ -2363,7 +2369,21 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       bx::mtxProj(proj, 90.f, 1.f, .15f, far_plane, bgfx::getCaps()->homogeneousDepth);
       const auto frustum = view_frustum(view, proj);
       reverse_scene_projection(proj);
-      const auto objects = scene_instances_collect(&frustum);
+      if (!frame_objects) {
+        const auto& o = reflection_origin_;
+        const SceneFrustum box{{{1.f, 0.f, 0.f, far_plane - o[0]},
+                                {-1.f, 0.f, 0.f, far_plane + o[0]},
+                                {0.f, 1.f, 0.f, far_plane - o[1]},
+                                {0.f, -1.f, 0.f, far_plane + o[1]},
+                                {0.f, 0.f, 1.f, far_plane - o[2]},
+                                {0.f, 0.f, -1.f, far_plane + o[2]}}};
+        auto objects = std::make_shared<std::vector<SceneInstance>>(
+            scene_instances_collect(&box));
+        if (defer_submits_) snapshot_textures(*objects);
+        frame_sky = outdoor_lighting_ || std::any_of(objects->begin(), objects->end(),
+            [](const SceneInstance& object) { return object.sky; });
+        frame_objects = std::move(objects);
+      }
       // This view runs after the main camera. Its results are sampled next frame.
       const auto reflection_view = static_cast<uint16_t>(72 + 2 * capture);
       bgfx::setViewFrameBuffer(reflection_view, reflection_capture_);
@@ -2373,18 +2393,16 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       set_view_sequential(reflection_view);
       // The face's draws are one job (#270): collection, view setup and the
       // blit stay on the host thread; the job may run on a worker encoder.
-      auto face_objects = std::make_shared<std::vector<SceneInstance>>(std::move(objects));
+      auto face_objects = frame_objects;
       auto face_batches = std::make_shared<std::vector<SceneBatch>>();
       scene_instances_collect_batches(&frustum, *face_batches, reflection_origin_.data());
-      if (defer_submits_) snapshot_textures(*face_objects);
-      const bool face_sky = outdoor_lighting_ || std::any_of(face_objects->begin(), face_objects->end(),
-          [](const SceneInstance& object) { return object.sky; });
+      const bool face_sky = frame_sky;
       std::array<float, 16> face_view, face_proj;
       std::copy(view, view + 16, face_view.begin());
       std::copy(proj, proj + 16, face_proj.begin());
       const std::array<float, 3> face_origin = reflection_origin_;
       queue_or_run([this, reflection_view, face_objects, face_batches, face_sky, face_view,
-                    face_proj, face_origin] {
+                    face_proj, face_origin, frustum] {
       enc()->touch(reflection_view);
       if (face_sky)
         draw_sky(reflection_view, face_view.data(), face_proj.data());
@@ -2410,6 +2428,7 @@ void LibBgfxBackend::update_reflections(const float* eye) {
         const float dz = object.transform[14] - origin_z;
         const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (dist > 12.f && extent > 0.f && extent / dist * 128.f < 4.f) continue;
+        if (!reflection_face_visible(object, frustum)) continue;
         draw_instance(reflection_view, object, object.transform.data(), false, 0);
       }
       draw_prop_batches(reflection_view, *face_batches, false);
