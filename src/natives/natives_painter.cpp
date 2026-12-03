@@ -144,12 +144,16 @@ bool has_cursor(const std::vector<Value>& args) {
 void painter_tick() {
   ++g_frame;
   if (!g_temp_textures.empty() && g_frame - g_temp_frame > 2) clear_temps();
+  // Releasing unused painted textures is not urgent, and a texture no part
+  // shows costs a scan of every part and every ref: 0.6 ms per frame in
+  // game (#638). Look every 30 frames, so a texture is freed about 90
+  // frames after its last use; the cheap checks go first.
+  if (g_frame % 30) return;
   paint_texture_collect([](uint32_t id) {
-    if (part_showing_texture(id) || gameref_uses_resource(id)) return true;
     for (const auto& [file, state] : g_host_files)
       for (const auto& blob : state.sdat_blobs)
         if (static_cast<uint32_t>(blob.abs_id) == id) return true;
-    return false;
+    return part_showing_texture(id) || gameref_uses_resource(id);
   });
 }
 

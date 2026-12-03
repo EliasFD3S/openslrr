@@ -544,6 +544,53 @@ ScxMeshInfo parse_scx_file(const std::string& path) {
   return geo.info;
 }
 
+namespace {
+std::string lower_ascii(std::string text) {
+  for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
+// Material overrides (#612): a text file next to the mesh, same name with
+// the .materials extension. Each line names a texture and the material flags
+// its sections take (SCX3: 0x1 alpha cutout, 0x101 blended; SCX4 render
+// flags). It fixes addon maps whose authored flags do not suit this renderer
+// without shipping the mesh again. Texture names come from the mesh (SCX4)
+// or from the sibling .tex list (SCX3).
+void apply_material_overrides(const std::string& path, ScxGeometry& geo) {
+  const auto dot = path.find_last_of('.');
+  const auto slash = path.find_last_of("\\/");
+  if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return;
+  std::ifstream overrides(path.substr(0, dot) + ".materials");
+  if (!overrides) return;
+  std::vector<std::string> names = geo.textures;
+  if (names.empty()) {
+    std::ifstream list(path.substr(0, dot) + ".tex");
+    for (std::string line; std::getline(list, line);) {
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+      names.push_back(line);
+    }
+  }
+  std::unordered_map<std::string, uint32_t> flags;
+  for (std::string line; std::getline(overrides, line);) {
+    const auto hash = line.find('#');
+    if (hash != std::string::npos) line.resize(hash);
+    char name[260] = {};
+    unsigned value = 0;
+    if (std::sscanf(line.c_str(), "%259s %x", name, &value) == 2) flags[lower_ascii(name)] = value;
+  }
+  size_t changed = 0;
+  for (auto& group : geo.groups) {
+    if (group.texture_index >= names.size()) continue;
+    const auto found = flags.find(lower_ascii(names[group.texture_index]));
+    if (found == flags.end()) continue;
+    group.material_flags = found->second;
+    ++changed;
+  }
+  jobs_printf("[scx] %zu sections take material overrides from %s.materials\n", changed,
+              path.substr(0, dot).c_str());
+}
+}  // namespace
+
 ScxGeometry load_scx_geometry(const std::string& path) {
   ScxGeometry geo;
   std::vector<uint8_t> buf;
@@ -555,6 +602,7 @@ ScxGeometry load_scx_geometry(const std::string& path) {
   } else {
     geo.info.error = "unsupported version";
   }
+  if (geo.info.ok) apply_material_overrides(path, geo);
   if (geo.info.ok) {
     jobs_printf("[scx] geometry %s v=%u verts=%zu tris=%zu groups=%zu uvs=%zu\n",
                 path.c_str(), geo.info.version, geo.positions.size() / 3,

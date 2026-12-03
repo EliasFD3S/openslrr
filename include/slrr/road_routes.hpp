@@ -69,6 +69,9 @@ private:
   std::unordered_map<uint32_t, std::vector<uint32_t>> cycles_;
   std::vector<std::pair<uint32_t, RoadPoint>> nodes_;
   std::unordered_map<uint32_t, float> radii_;
+  // The edges leaving each node, in edge order (#668): the route search
+  // visits them without scanning every edge at each node.
+  std::unordered_map<uint32_t, std::vector<size_t>> outgoing_;
   std::unordered_map<uint64_t, std::vector<std::pair<size_t, size_t>>> cells_;
   std::unordered_map<uint64_t, std::vector<std::pair<size_t, size_t>>>
       traffic_cells_;
@@ -82,4 +85,6 @@ std::array<float, 2> road_speed_band(int speed_group);
 float road_distance(const RoadPoint &, const RoadPoint &);
 RoadPoint road_normalize(RoadPoint);
 RoadPoint road_at(const RoadRoute &, float distance);
+// The same walk over a polyline, without building a RoadRoute (#620).
+RoadPoint road_at(const std::vector<RoadPoint> &points, float distance);
 } // namespace slrr

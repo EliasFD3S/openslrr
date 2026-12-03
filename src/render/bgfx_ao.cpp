@@ -120,8 +120,10 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
   bgfx::setViewRect(140, 0, 0, width, height);
   bgfx::setViewClear(140, BGFX_CLEAR_DEPTH, 0, 0.f);
   bgfx::setViewTransform(140, view, depth_projection);
+  // The camera frustum in world space, for the static depth cells (#613).
+  const auto ao_frustum = view_frustum(view, projection);
   // The prepass draws are one job (#270): it may run on a worker encoder.
-  queue_or_run([this] {
+  queue_or_run([this, ao_frustum] {
   enc()->touch(140);
   const float no_apertures[4]{};
   enc()->setUniform(u_alpha_test_, no_apertures);
@@ -146,23 +148,68 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       if (skin)
         enc()->setUniform(u_skin_bones_, object->skin.data(), 48);
       enc()->setVertexBuffer(0, skin ? part.skin_vbh : part.vbh);
-      enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
+      enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
       const auto slot = group.texture_index;
       enc()->setTexture(0, s_tex_,
                        slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                            ? part.tex[slot]
                            : white_tex_);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
+      set_draw_kind(object);
       submit_counted(140, skin ? ao_skin_depth_program_ : static_shadow_program_);
     }
   };
-  for (const auto &object : instances_) {
+  // Identical car parts (car draw reduction): one instanced submit per
+  // section at the batch's leader, the same groups and alpha rules.
+  const auto draw_batch = [&](const ScenePart &part, const CarBatch &batch) {
+    if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh) ||
+        !bgfx::isValid(inst_shadow_program_))
+      return;
+    thread_local std::vector<const SceneInstance *> members;
+    members.clear();
+    for (const uint32_t member : batch.visible)
+      members.push_back(&instances_[member]);
+    bgfx::InstanceDataBuffer idb{};
+    if (!car_instance_data(idb, members.data(), members.size(), nullptr, false))
+      return;
+    for (const auto &group : part.shadow_groups) {
+      const auto surface = scx_surface(part.geo.info.version, group);
+      const float threshold = !surface.cutout ? -1.f
+                              : part.geo.info.version == 4
+                                  ? group.alpha_reference / 255.f
+                                  : .5f;
+      const float params[4] = {0, threshold, float(group.base_map.channel), 0};
+      set_uniform(u_static_shadow_params_, params);
+      enc()->setInstanceDataBuffer(&idb, 0, idb.num);
+      enc()->setVertexBuffer(0, part.vbh);
+      enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
+      const auto slot = group.texture_index;
+      enc()->setTexture(0, s_tex_,
+                       slot < part.tex.size() && bgfx::isValid(part.tex[slot])
+                           ? part.tex[slot]
+                           : white_tex_);
+      enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
+      set_draw_kind(DrawKind::Car);
+      submit_counted(140, inst_shadow_program_);
+    }
+  };
+  for (size_t index = 0; index < instances_.size(); ++index) {
+    const auto &object = instances_[index];
     if (!object.geometry || object.sky || object.emissive_overlay ||
         object.opacity < .99f)
       continue;
     const auto found = instance_meshes_.find(object.geometry.get());
-    if (found != instance_meshes_.end())
-      draw(found->second, object.transform.data(), &object);
+    if (found == instance_meshes_.end())
+      continue;
+    if (const auto *batch = car_batch_at(index)) {
+      if (batch->leader == index && !batch->visible.empty())
+        draw_batch(found->second, *batch);
+      continue;
+    }
+    // Car parts outside the camera cover no pixel of this prepass (#625).
+    if (car_culled(index))
+      continue;
+    draw(found->second, object.transform.data(), &object);
   }
   float identity[16];
   bx::mtxIdentity(identity);
@@ -171,7 +218,10 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       draw(part, identity, nullptr);
   // Local (camera-relative) instance matrices, without toggling
   // static_shadow_local_, which the world's receivers read meanwhile.
-  draw_prop_batches(140, prop_batches_, true, false, true, 1);
+  const bool cells = depth_cells_ready();
+  if (cells)
+    draw_depth_cells(140, ao_frustum, nullptr, BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
+  draw_prop_batches(140, prop_batches_, true, false, true, 1, cells);
   });
   // Depth only, for the particles: no AO passes.
   if (!ao) return;

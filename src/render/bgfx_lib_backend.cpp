@@ -1,7 +1,9 @@
+#include "slrr/debug_stats.hpp"
 #include "slrr/render_backend.hpp"
 #include "slrr/scene_presentation.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/weather.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/scene_sun.hpp"
 #include "slrr/script_lights.hpp"
@@ -23,10 +25,11 @@
 #include <cctype>
 #include <string>
 
-// Only embed the profiles we compile (dxbc + glsl).
-#define BGFX_PLATFORM_SUPPORTS_DXIL 0
+// Only embed the profiles we compile: dxbc (D3D11), dxil (D3D12), glsl and
+// spirv (Vulkan). D3D12 and Vulkan are selected by --renderer (#186).
+#define BGFX_PLATFORM_SUPPORTS_DXIL 1
 #define BGFX_PLATFORM_SUPPORTS_ESSL 0
-#define BGFX_PLATFORM_SUPPORTS_SPIRV 0
+#define BGFX_PLATFORM_SUPPORTS_SPIRV 1
 #define BGFX_PLATFORM_SUPPORTS_WGSL 0
 #define BGFX_PLATFORM_SUPPORTS_METAL 0
 #define BGFX_PLATFORM_SUPPORTS_PSSL 0
@@ -38,6 +41,7 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -71,10 +75,20 @@
 #include "glsl/vs_skin.sc.bin.h"
 #include "glsl/fs_mesh.sc.bin.h"
 #include "dxbc/vs_vehicle.sc.bin.h"
+#include "dxbc/vs_vehicle_inst.sc.bin.h"
 #include "dxbc/fs_vehicle.sc.bin.h"
 #include "glsl/vs_vehicle.sc.bin.h"
+#include "glsl/vs_vehicle_inst.sc.bin.h"
 #include "glsl/fs_vehicle.sc.bin.h"
 #include "dxbc/vs_shadow.sc.bin.h"
+#include "dxbc/vs_depth.sc.bin.h"
+#include "glsl/vs_depth.sc.bin.h"
+#include "dxil/vs_depth.sc.bin.h"
+#include "spirv/vs_depth.sc.bin.h"
+#include "dxbc/fs_depth.sc.bin.h"
+#include "glsl/fs_depth.sc.bin.h"
+#include "dxil/fs_depth.sc.bin.h"
+#include "spirv/fs_depth.sc.bin.h"
 #include "glsl/vs_shadow.sc.bin.h"
 #include "dxbc/fs_static_shadow.sc.bin.h"
 #include "dxbc/vs_ao.sc.bin.h"
@@ -87,11 +101,48 @@
 #include "glsl/fs_bloom.sc.bin.h"
 #include "dxbc/fs_exposure.sc.bin.h"
 #include "glsl/fs_exposure.sc.bin.h"
+#include "dxil/fs_present.sc.bin.h"
+#include "spirv/fs_present.sc.bin.h"
+#include "dxil/fs_bloom.sc.bin.h"
+#include "spirv/fs_bloom.sc.bin.h"
+#include "dxil/fs_exposure.sc.bin.h"
+#include "spirv/fs_exposure.sc.bin.h"
 #include "glsl/fs_static_shadow.sc.bin.h"
 #include "dxbc/vs_particle.sc.bin.h"
 #include "glsl/vs_particle.sc.bin.h"
 #include "dxbc/fs_particle.sc.bin.h"
 #include "glsl/fs_particle.sc.bin.h"
+// The same shaders for D3D12 (DXIL) and Vulkan (SPIR-V), #186.
+#include "dxil/vs_osd_text.sc.bin.h"
+#include "spirv/vs_osd_text.sc.bin.h"
+#include "dxil/fs_osd_text.sc.bin.h"
+#include "spirv/fs_osd_text.sc.bin.h"
+#include "dxil/vs_mesh.sc.bin.h"
+#include "spirv/vs_mesh.sc.bin.h"
+#include "dxil/vs_mesh_inst.sc.bin.h"
+#include "spirv/vs_mesh_inst.sc.bin.h"
+#include "dxil/vs_skin.sc.bin.h"
+#include "spirv/vs_skin.sc.bin.h"
+#include "dxil/fs_mesh.sc.bin.h"
+#include "spirv/fs_mesh.sc.bin.h"
+#include "dxil/vs_vehicle.sc.bin.h"
+#include "dxil/vs_vehicle_inst.sc.bin.h"
+#include "spirv/vs_vehicle.sc.bin.h"
+#include "spirv/vs_vehicle_inst.sc.bin.h"
+#include "dxil/fs_vehicle.sc.bin.h"
+#include "spirv/fs_vehicle.sc.bin.h"
+#include "dxil/vs_shadow.sc.bin.h"
+#include "spirv/vs_shadow.sc.bin.h"
+#include "dxil/fs_static_shadow.sc.bin.h"
+#include "spirv/fs_static_shadow.sc.bin.h"
+#include "dxil/vs_ao.sc.bin.h"
+#include "spirv/vs_ao.sc.bin.h"
+#include "dxil/fs_ao.sc.bin.h"
+#include "spirv/fs_ao.sc.bin.h"
+#include "dxil/vs_particle.sc.bin.h"
+#include "spirv/vs_particle.sc.bin.h"
+#include "dxil/fs_particle.sc.bin.h"
+#include "spirv/fs_particle.sc.bin.h"
 
 #include "bgfx_lib_backend.hpp"
 #include <chrono>
@@ -108,6 +159,7 @@ static const bgfx::EmbeddedShader k_vs[] = {
     BGFX_EMBEDDED_SHADER(vs_mesh),
     BGFX_EMBEDDED_SHADER(vs_mesh_inst),
     BGFX_EMBEDDED_SHADER(vs_shadow),
+    BGFX_EMBEDDED_SHADER(vs_depth),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_skin[] = {
     BGFX_EMBEDDED_SHADER(vs_skin),
@@ -115,6 +167,7 @@ static const bgfx::EmbeddedShader k_skin[] = {
 static const bgfx::EmbeddedShader k_fs[] = {
     BGFX_EMBEDDED_SHADER(fs_mesh),
     BGFX_EMBEDDED_SHADER(fs_static_shadow),
+    BGFX_EMBEDDED_SHADER(fs_depth),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_particle[] = {
     BGFX_EMBEDDED_SHADER(vs_particle), BGFX_EMBEDDED_SHADER(fs_particle),
@@ -128,9 +181,62 @@ static const bgfx::EmbeddedShader k_bloom[] = {
 static const bgfx::EmbeddedShader k_exposure[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_exposure), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_vehicle[] = {
-    BGFX_EMBEDDED_SHADER(vs_vehicle), BGFX_EMBEDDED_SHADER(fs_vehicle),
+    BGFX_EMBEDDED_SHADER(vs_vehicle), BGFX_EMBEDDED_SHADER(vs_vehicle_inst),
+    BGFX_EMBEDDED_SHADER(fs_vehicle),
     BGFX_EMBEDDED_SHADER_END()};
+
+// --renderer NAME (#186). Empty or "auto" leaves the choice to bgfx, which
+// takes Direct3D 11 on Windows.
+std::string g_renderer_request;
+
+std::string lower_ascii(std::string text) {
+  for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
+bool renderer_from_name(const std::string& name, bgfx::RendererType::Enum& type) {
+  const std::string key = lower_ascii(name);
+  if (key.empty() || key == "auto") type = bgfx::RendererType::Count;
+  else if (key == "d3d11") type = bgfx::RendererType::Direct3D11;
+  else if (key == "d3d12") type = bgfx::RendererType::Direct3D12;
+  else if (key == "vulkan") type = bgfx::RendererType::Vulkan;
+  else return false;
+  return true;
+}
+
+// The command line wins; SLRR_RENDERER lets the GPU test executables, which
+// have no options, run on another backend.
+bgfx::RendererType::Enum requested_renderer() {
+  bgfx::RendererType::Enum type = bgfx::RendererType::Count;
+  std::string name = g_renderer_request;
+  if (name.empty()) {
+    if (const char* env = std::getenv("SLRR_RENDERER")) name = env;
+  }
+  if (!renderer_from_name(name, type))
+    std::fprintf(stderr, "[bgfx] unknown renderer '%s', using auto\n", name.c_str());
+  return type;
+}
+
+// SLRR_GPU_VENDOR=nvidia|amd|intel: on a machine with two GPUs each backend
+// otherwise picks its own default adapter, which makes timings incomparable.
+uint16_t requested_gpu_vendor() {
+  const char* env = std::getenv("SLRR_GPU_VENDOR");
+  const std::string key = lower_ascii(env ? env : "");
+  if (key == "nvidia") return BGFX_PCI_ID_NVIDIA;
+  if (key == "amd") return BGFX_PCI_ID_AMD;
+  if (key == "intel") return BGFX_PCI_ID_INTEL;
+  if (!key.empty())
+    std::fprintf(stderr, "[bgfx] unknown SLRR_GPU_VENDOR '%s', using the default adapter\n", key.c_str());
+  return BGFX_PCI_ID_NONE;
+}
 }  // namespace
+
+bool bgfx_request_renderer(const std::string& name) {
+  bgfx::RendererType::Enum type;
+  if (!renderer_from_name(name, type)) return false;
+  g_renderer_request = name;
+  return true;
+}
 
   bool LibBgfxBackend::open(int32_t width, int32_t height, const char* title)
 {
@@ -176,7 +282,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     }
 
     bgfx::Init init;
-    init.type = bgfx::RendererType::Count;
+    const bgfx::RendererType::Enum requested = requested_renderer();
+    init.type = requested;
+    init.vendorId = requested_gpu_vendor();
     // A day frame queues the AO prepass, car tiles, reflection faces, four
     // sun cascades and four opaque world runs (#359). With bgfx's default of
     // eight encoders (the host's included) the jobs left without one ran on
@@ -199,6 +307,16 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
 #endif
 
     const bgfx::RendererType::Enum rt = bgfx::getRendererType();
+#ifdef _WIN32
+    // bgfx falls back to another backend when the requested one cannot start.
+    // A run that asked for one must not silently measure another (#186).
+    if (requested != bgfx::RendererType::Count && rt != requested) {
+      std::fprintf(stderr, "[bgfx] renderer %s is unavailable (bgfx started %s)\n",
+                   bgfx::getRendererName(requested), bgfx::getRendererName(rt));
+      { bgfx::shutdown(); host_encoder_ = nullptr; }
+      return false;
+    }
+#endif
     program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
@@ -256,6 +374,10 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     inst_shadow_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh_inst"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_static_shadow"));
+    depth_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vs, rt, "vs_depth"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_depth"));
+    create_prop_array_programs(rt);
     s_static_shadow_ = bgfx::createUniform("s_staticShadow", bgfx::UniformType::Sampler);
     u_static_shadow_mtx_ = bgfx::createUniform("u_staticShadowMtx", bgfx::UniformType::Mat4);
     u_static_shadow_params_ = bgfx::createUniform("u_staticShadowParams", bgfx::UniformType::Vec4);
@@ -269,6 +391,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     u_shadow_filter_=bgfx::createUniform("u_shadowFilter",bgfx::UniformType::Vec4);
     vehicle_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vehicle, rt, "vs_vehicle"),
+        bgfx::createEmbeddedShader(k_vehicle, rt, "fs_vehicle"));
+    vehicle_inst_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vehicle, rt, "vs_vehicle_inst"),
         bgfx::createEmbeddedShader(k_vehicle, rt, "fs_vehicle"));
     particle_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_particle, rt, "vs_particle"),
@@ -289,6 +414,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     u_mix_uv_ = bgfx::createUniform("u_vehicleMixUv", bgfx::UniformType::Vec4);
     u_env_uv_ = bgfx::createUniform("u_vehicleEnvUv", bgfx::UniformType::Vec4);
     u_diffuse_ = bgfx::createUniform("u_vehicleDiffuse", bgfx::UniformType::Vec4);
+    u_vehicle_fade_ = bgfx::createUniform("u_vehicleFade", bgfx::UniformType::Vec4);
     u_spec_ = bgfx::createUniform("u_vehicleSpec", bgfx::UniformType::Vec4);
     u_sun_diff_ = bgfx::createUniform("u_sunDiff", bgfx::UniformType::Vec4);
     u_sun_amb_ = bgfx::createUniform("u_sunAmb", bgfx::UniformType::Vec4);
@@ -313,6 +439,10 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     u_fog_color_ = bgfx::createUniform("u_fogColor", bgfx::UniformType::Vec4);
     u_fog_range_ = bgfx::createUniform("u_fogRange", bgfx::UniformType::Vec4);
     u_fog_eye_ = bgfx::createUniform("u_fogEye", bgfx::UniformType::Vec4);
+    u_fog_sun_ = bgfx::createUniform("u_fogSun", bgfx::UniformType::Vec4);
+    u_cloud_shadow_ = bgfx::createUniform("u_cloudShadow", bgfx::UniformType::Vec4);
+    u_cloud_params_ = bgfx::createUniform("u_cloudParams", bgfx::UniformType::Vec4);
+    u_fog_sun_dir_ = bgfx::createUniform("u_fogSunDir", bgfx::UniformType::Vec4);
     u_sun_dir_ = bgfx::createUniform("u_sunDir", bgfx::UniformType::Vec4);
     u_point_light_color_ =
         bgfx::createUniform("u_pointLightColor", bgfx::UniformType::Vec4);
@@ -349,7 +479,8 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
         {"mesh", program_}, {"osd_text", text_program_}, {"skin", skin_program_},
         {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
-        {"inst_shadow", inst_shadow_program_}, {"vehicle", vehicle_program_},
+        {"inst_shadow", inst_shadow_program_}, {"depth", depth_program_}, {"vehicle", vehicle_program_},
+        {"vehicle_inst", vehicle_inst_program_},
         {"particle", particle_program_}};
     for (const auto& [name, handle] : programs)
       if (!bgfx::isValid(handle))
@@ -357,6 +488,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     text_layout_.begin()
         .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
         .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+        .end();
+    depth_layout_.begin()
+        .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
         .end();
     layout_.begin()
         .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
@@ -392,8 +526,10 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
     ready_ = true;
     quit_ = false;
     video_fmv_set_hwnd(hwnd_);
-    std::printf("[bgfx] open %dx%d GPU=libbgfx renderer=%s\n", width_, height_,
-                bgfx::getRendererName(rt));
+    // The adapter matters with two GPUs: each backend picks its own default.
+    std::printf("[bgfx] open %dx%d GPU=libbgfx renderer=%s adapter=%04x:%04x\n",
+                width_, height_, bgfx::getRendererName(rt),
+                bgfx::getCaps()->vendorId, bgfx::getCaps()->deviceId);
     return true;
   }
   void LibBgfxBackend::close()
@@ -422,6 +558,9 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       if (bgfx::isValid(kv.second)) bgfx::destroy(kv.second);
     }
     font_tex_.clear();
+    if (bgfx::isValid(sun_query_)) bgfx::destroy(sun_query_);
+    if (bgfx::isValid(sun_ref_query_)) bgfx::destroy(sun_ref_query_);
+    sun_query_ = sun_ref_query_ = BGFX_INVALID_HANDLE;
     if (bgfx::isValid(white_tex_)) {
       bgfx::destroy(white_tex_);
       white_tex_ = BGFX_INVALID_HANDLE;
@@ -488,6 +627,22 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       bgfx::destroy(inst_shadow_program_);
       inst_shadow_program_ = BGFX_INVALID_HANDLE;
     }
+    destroy_depth_cells();
+    destroy_prop_arrays();
+    for (auto* handle : {&prop_array_program_, &prop_indirect_program_})
+      if (bgfx::isValid(*handle)) {
+        bgfx::destroy(*handle);
+        *handle = BGFX_INVALID_HANDLE;
+      }
+    for (auto* handle : {&s_prop_materials_, &u_prop_command_count_})
+      if (bgfx::isValid(*handle)) {
+        bgfx::destroy(*handle);
+        *handle = BGFX_INVALID_HANDLE;
+      }
+    if (bgfx::isValid(depth_program_)) {
+      bgfx::destroy(depth_program_);
+      depth_program_ = BGFX_INVALID_HANDLE;
+    }
     if (bgfx::isValid(skin_program_)) {
       bgfx::destroy(skin_program_);
       skin_program_ = BGFX_INVALID_HANDLE;
@@ -497,6 +652,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       u_skin_bones_ = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(vehicle_program_)) bgfx::destroy(vehicle_program_);
+    if (bgfx::isValid(vehicle_inst_program_)) bgfx::destroy(vehicle_inst_program_);
     if (bgfx::isValid(particle_program_)) bgfx::destroy(particle_program_);
     if (bgfx::isValid(smoke_shadow_fb_)) bgfx::destroy(smoke_shadow_fb_);
     smoke_shadow_fb_ = BGFX_INVALID_HANDLE;
@@ -513,6 +669,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       *handle = BGFX_INVALID_HANDLE;
     }
     vehicle_program_ = BGFX_INVALID_HANDLE;
+    vehicle_inst_program_ = BGFX_INVALID_HANDLE;
     destroy_reflections();
     if (bgfx::isValid(car_depth_fb_)) bgfx::destroy(car_depth_fb_);
     car_depth_fb_ = BGFX_INVALID_HANDLE;
@@ -571,7 +728,7 @@ static const bgfx::EmbeddedShader k_vehicle[] = {
       if (bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
-    for (auto* handle : {&s_mix_, &s_env_, &s_bake_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &u_glass_crack_, &u_glass_axis_, &s_glass_crack_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
+    for (auto* handle : {&s_mix_, &s_env_, &s_bake_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_vehicle_fade_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &u_fog_sun_, &u_fog_sun_dir_, &u_cloud_shadow_, &u_cloud_params_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &u_glass_crack_, &u_glass_axis_, &s_glass_crack_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
       if(bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
@@ -701,6 +858,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       ~FrameCache() { scene_instances_frame_cache(false); }
     } frame_cache;
     view_draws_.fill(0);
+    for (size_t i = 0; i < kind_draws_.size(); ++i)
+      kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
     auto video = host_game_options().video;
     const auto& debug_render = debug_overlay_.render_options();
     // Advanced video options (#377): 3 km by default.
@@ -760,6 +919,9 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     if (world_cam) {
       const float render_eye[3] = {world_eye[0], world_eye[1], -world_eye[2]};
       refresh_distance_fog(render_eye);
+      // Before any depth job of this frame reads them (#613).
+      if (outdoor_lighting_) ensure_depth_cells();
+      ensure_prop_arrays();
     } else {
       fog_enabled_ = false;
     }
@@ -907,6 +1069,22 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     set_view_sequential(world_view);
     enc()->touch(world_view);
 
+    // The game interface (views 7 and 70), once per frame. The world's
+    // worker window submits it while the host would otherwise wait (#640);
+    // a frame without that window submits it after the previews' FMV.
+    bool game_osd_done = false;
+    const auto submit_game_osd = [&] {
+      if (game_osd_done) return;
+      game_osd_done = true;
+      static auto& t_osd = dbg::stat("CPU/Main thread/Render flush/Game OSD", dbg::Kind::Time);
+      dbg::Timer osd_timer(t_osd);
+      // Boot intros own the frame. Menu OSD from the probe must not cover them.
+      if ((garage_ || osd_overlay_ || loading) &&
+          (debug_render.game_osd || loading || osd_has_modal()) &&
+          !video_fmv_block_osd())
+        draw_osd();
+    };
+
     // Menu/Splash: no garage SCX — stock MainMenu uses FMV or Dummy scene.
     if (!covered) {
       // Worker encoders (#270): the AO prepass, car lamp tiles and reflection
@@ -1003,8 +1181,14 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                    BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL, world_clear,
                    view, render_proj, sky, [&] {
                      if (garage_ && !parts_.empty()) draw_scene(world_view);
+                     // The interface while the workers finish their passes
+                     // (#640): its views, textures and buffers are the host's
+                     // own; worker jobs read only the texture snapshot.
+                     submit_game_osd();
                    });
 
+      static auto& t_post = dbg::stat("CPU/Main thread/Render flush/Flares, skid marks, particles", dbg::Kind::Time);
+      dbg::Timer post_timer(t_post);
       if (debug_render.sun_flare && video.flares) draw_sun_flare(view, render_proj, world_view);
       // Runtime reports only active-world nitrous children. Never submit this
       // optical glow to previews/reflection/shadow passes or the light arrays.
@@ -1020,33 +1204,59 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // rest of the interface is view 70.
     if (!covered && !fmv_bg) draw_fmv(kFmvLayer);
     // Boot intros own the frame. Menu OSD from the probe must not cover them.
-    if ((garage_ || osd_overlay_ || loading) &&
-        (debug_render.game_osd || loading || osd_has_modal()) &&
-        !video_fmv_block_osd())
-      draw_osd();
-    if (!covered && !video_fmv_block_osd()) draw_previews();
+    submit_game_osd();
+    {
+      static auto& t_previews = dbg::stat("CPU/Main thread/Render flush/Viewport preview draws", dbg::Kind::Time);
+      dbg::Timer previews_timer(t_previews);
+      if (!covered && !video_fmv_block_osd()) draw_previews();
+    }
 
     if (debug_overlay_.active()) {
       perf::Scope scope(perf::Zone::Osd);
-      std::vector<Object*> vehicles;
-      std::unordered_set<Object*> seen;
-      const auto add = [&](Object* vehicle) {
-        if (vehicle && seen.insert(vehicle).second) vehicles.push_back(vehicle);
+      // The menu's own cost (#638), so a report taken with it open can be
+      // read without it.
+      static auto& t_menu = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu",
+                                      dbg::Kind::Time);
+      static auto& t_publish = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Publish stats",
+                                         dbg::Kind::Time);
+      static auto& t_draw = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Draw",
+                                      dbg::Kind::Time, {}, "ImGui, with the Vehicle tab's vehicle list");
+      dbg::Timer menu_timer(t_menu);
+      int64_t menu_lap = dbg::now_ns();
+      const auto menu_split = [&menu_lap](dbg::Stat& stat) {
+        const int64_t now = dbg::now_ns();
+        stat.add(double(now - menu_lap) * 1e-6);
+        menu_lap = now;
       };
-      const auto collect = [&](const auto& instances) {
-        for (const auto& instance : instances)
-          if (instance.vehicle_material)
-            add(part_debug_chassis(part_render_owner(instance.key)));
+      // Every scene instance's car: only while the Vehicle tab is shown.
+      const auto vehicles = [this] {
+        static auto& t_vehicles = dbg::stat(
+            "CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Vehicle list",
+            dbg::Kind::Time);
+        dbg::Timer timer(t_vehicles);
+        std::vector<Object*> list;
+        std::unordered_set<Object*> seen;
+        const auto add = [&](Object* vehicle) {
+          if (vehicle && seen.insert(vehicle).second) list.push_back(vehicle);
+        };
+        const auto collect = [&](const auto& instances) {
+          for (const auto& instance : instances)
+            if (instance.vehicle_material)
+              add(part_debug_chassis(part_render_owner(instance.key)));
+        };
+        collect(instances_);
+        for (const auto& preview : previews_) collect(preview.instances);
+        add(part_controlled_chassis());
+        return list;
       };
-      collect(instances_);
-      for (const auto& preview : previews_) collect(preview.instances);
-      add(part_controlled_chassis());
       const char* capture = !host_enhanced_graphics().dynamic_reflections ? "disabled"
           : !reflection_scene_ ? "no world camera"
           : reflection_ready_ ? "live cubemap"
           : bgfx::isValid(reflection_cubes_[0]) ? "capturing" : "waiting for render target";
       publish_debug_stats();
+      menu_split(t_publish);
       debug_overlay_.draw(hwnd_, ww, hh, capture, vehicles);
+      menu_split(t_draw);
     }
     debug_was_visible_ = show_debug;
     {
@@ -1080,6 +1290,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       sample.gpu_ms = ms(stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq);
       sample.wait_render_ms = ms(stats->waitRender, stats->cpuTimerFreq);
       sample.draws = stats->numDraw;
+      for (size_t k = 0; k < kDrawKinds; ++k)
+        for (size_t p = 0; p < kDrawPasses; ++p) {
+          const uint32_t n = kind_draws_[k * kDrawPasses + p].load(std::memory_order_relaxed);
+          sample.kind_draws[k] += n;
+          sample.pass_draws[p] += n;
+        }
       for (const auto& instance : instances_) sample.instances += instance.sky ? 0u : 1u;
       for (const auto& batch : prop_batches_)
         sample.batch_instances += static_cast<uint32_t>(batch.instances.size());
@@ -1213,9 +1429,12 @@ void LibBgfxBackend::cache_scene_mesh(
         bgfx::destroy(part.skin_vbh);
       if (bgfx::isValid(part.ibh))
         bgfx::destroy(part.ibh);
+      if (bgfx::isValid(part.depth_ibh))
+        bgfx::destroy(part.depth_ibh);
       part.vbh = BGFX_INVALID_HANDLE;
       part.skin_vbh = BGFX_INVALID_HANDLE;
       part.ibh = BGFX_INVALID_HANDLE;
+      part.depth_ibh = BGFX_INVALID_HANDLE;
       part.revision = source->revision;
       upload_part(part);
       if (textures_changed)
@@ -1300,6 +1519,7 @@ void LibBgfxBackend::cache_scene_mesh(
         });
     }
     scene_instances_set_size_filter(nullptr, nullptr);
+    build_car_batches(&frustum);
     {
     perf::Scope preview_scope(perf::Zone::CollectPreviews);
     previews_.clear();
@@ -1543,6 +1763,7 @@ void LibBgfxBackend::publish_debug_stats() {
     auto& stats = render_debug_stats();
     stats.instances = uint32_t(instances_.size());
     stats.view_draws = view_draws_;
+    stats.kind_draws = kind_draws_last_;
     stats.batches = 0;
     stats.batch_instances = 0;
     for (const auto& batch : prop_batches_) {
@@ -1554,6 +1775,9 @@ void LibBgfxBackend::publish_debug_stats() {
     stats.lamps_shadowed = uint32_t(std::count_if(lamp_shadow_slots_.begin(), lamp_shadow_slots_.end(),
         [](const LampShadowSlot& slot) { return slot.source != nullptr; }));
     stats.car_tiles = uint32_t(car_shadow_tiles_.size());
+    stats.car_batches = uint32_t(car_batch_count_);
+    stats.car_batch_parts = car_batched_parts_;
+    stats.car_culled_parts = car_culled_parts_;
     stats.headlight_tiles = uint32_t(headlight_shadow_count_);
     stats.lamp_tile_redraws = lamp_shadow_redraws_;
     stats.car_tile_redraws = car_shadow_redraws_;
@@ -1657,9 +1881,18 @@ void LibBgfxBackend::update_scenery_lights() {
     // shadow beside the sun's.
     const float night = scene_instances_sun_state().night;
     const uint32_t groups = night > kLampNightMin ? kLightGroupCity : 0u;
+    // Real time, so the fade does not depend on the frame rate.
+    const double now = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Tests fix the step with the lamp shadows' override, as for their fade.
+    const float dt = lamp_shadow_dt_override_ >= 0.f ? lamp_shadow_dt_override_
+        : lamp_fade_clock_ < 0.0 ? 0.f : float(std::clamp(now - lamp_fade_clock_, 0.0, .1));
+    lamp_fade_clock_ = now;
     if (!groups || !scenery_lights_count() || !render_debug().lamp_lighting ||
-        !host_enhanced_graphics().street_lamps)
+        !host_enhanced_graphics().street_lamps) {
+      lamp_fades_.clear();
       return;
+    }
     // cull_eye_ is script space (sync_instances); the lights are render space,
     // like the frustum planes of the culled view.
     const std::array<float, 3> eye{cull_eye_[0], cull_eye_[1], -cull_eye_[2]};
@@ -1671,10 +1904,26 @@ void LibBgfxBackend::update_scenery_lights() {
         int(car_lamp_count_));
     const float distance = overrides.lamp_distance > 0.f
         ? std::min(overrides.lamp_distance, 2000.f) : kSceneryLightMaxDistance;
-    const auto picks = scenery_lights_select(eye, size_t(budget), groups,
+    // #608: a quarter of the budget stays free for lamps still fading out.
+    const float fade_seconds = std::max(overrides.lamp_fade, 0.f);
+    const size_t pick_budget = fade_seconds > 0.f && budget > 4
+        ? size_t(budget - budget / 4) : size_t(budget);
+    const auto picks = scenery_lights_select(eye, pick_budget, groups,
         [](void* parent, float* matrix) {
           return scene_instances_render_matrix(parent, matrix);
         }, &frustum, distance);
+    // A new registry generation (lists attached or removed) invalidates the
+    // SceneryLight addresses the fades are keyed on.
+    if (lamp_fade_generation_ != scenery_lights_generation()) {
+      lamp_fades_.clear();
+      lamp_fade_generation_ = scenery_lights_generation();
+    }
+    // The first lit frame (map load, nightfall, option on) starts at full:
+    // only changes of the lit set fade.
+    const bool first = lamp_fades_.empty();
+    for (auto& entry : lamp_fades_) entry.second.target = 0.f;
+    std::vector<const void*> order;  // the picks' nearest-first order
+    order.reserve(picks.size());
     for (const auto& pick : picks) {
       LampLight lamp;
       lamp.position = pick.position;
@@ -1683,8 +1932,39 @@ void LibBgfxBackend::update_scenery_lights() {
       lamp.intensity = pick.intensity * night;
       lamp.range = pick.range;
       lamp.source = pick.source;
-      if (lamp.valid()) scenery_lamps_.push_back(lamp);
+      if (!lamp.valid() || !lamp.source) continue;
+      auto& fade = lamp_fades_[lamp.source];
+      fade.lamp = lamp;
+      fade.target = lamp.intensity;
+      fade.peak = std::max(fade.peak, fade.target);
+      if (fade_seconds <= 0.f || first) fade.shown = fade.target;
+      order.push_back(lamp.source);
     }
+    // Move each displayed intensity towards its target: a full swing (the
+    // lamp's peak) takes fade_seconds.
+    for (auto it = lamp_fades_.begin(); it != lamp_fades_.end();) {
+      auto& fade = it->second;
+      const float step = fade_seconds > 0.f ? std::max(fade.peak, 1e-4f) * dt / fade_seconds
+                                            : std::numeric_limits<float>::max();
+      fade.shown = fade.shown < fade.target ? std::min(fade.target, fade.shown + step)
+                                            : std::max(fade.target, fade.shown - step);
+      if (fade.target <= 0.f && fade.shown <= 0.f) it = lamp_fades_.erase(it);
+      else ++it;
+    }
+    // The picks first, nearest first; then the lamps fading out, brightest first.
+    const auto push = [&](const LampFade& fade) {
+      if (scenery_lamps_.size() >= size_t(budget) || !(fade.shown > 0.f)) return;
+      LampLight lamp = fade.lamp;
+      lamp.intensity = fade.shown;
+      scenery_lamps_.push_back(lamp);
+    };
+    for (const void* source : order) push(lamp_fades_.at(source));
+    std::vector<const LampFade*> leaving;
+    for (const auto& entry : lamp_fades_)
+      if (entry.second.target <= 0.f) leaving.push_back(&entry.second);
+    std::sort(leaving.begin(), leaving.end(),
+              [](const LampFade* a, const LampFade* b) { return a->shown > b->shown; });
+    for (const auto* fade : leaving) push(*fade);
 }
 
 bgfx::TextureFormat::Enum LibBgfxBackend::hdr_format(uint64_t msaa) const {
@@ -1764,8 +2044,9 @@ void LibBgfxBackend::present_scene() {
   const bool auto_exposure = update_auto_exposure();
   const float intensity = bloom ? std::max(overrides.bloom_strength, 0.f) *
       std::clamp(host_enhanced_graphics().bloom_intensity, 0, 200) * .01f : 0.f;
-  const float params[4] = {std::clamp(overrides.exposure, .01f, 16.f),
-                           float(std::clamp(overrides.tonemap, 0, 3)), intensity,
+  const auto& image = host_enhanced_graphics();
+  const float params[4] = {std::clamp(image.exposure, 25, 400) * .01f,
+                           float(std::clamp(image.tonemap, 0, 3)), intensity,
                            std::clamp(overrides.tonemap_knee, .5f, .99f)};
   enc()->setUniform(u_present_params_, params);
   const float grade[4] = {std::clamp(overrides.grade_gamma, .1f, 4.f),
@@ -1811,7 +2092,8 @@ void LibBgfxBackend::destroy_auto_exposure() {
 
 bool LibBgfxBackend::update_auto_exposure() {
   const auto& overrides = render_debug();
-  if (!overrides.auto_exposure || !bgfx::isValid(exposure_program_) || !bgfx::isValid(scene_color_)) {
+  if (!host_enhanced_graphics().auto_exposure || !bgfx::isValid(exposure_program_) ||
+      !bgfx::isValid(scene_color_)) {
     destroy_auto_exposure();
     return false;
   }
@@ -2067,6 +2349,12 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       reflection_sample_origin_ = reflection_origin_;
     }
     const int budget = debug_overlay_.render_options().reflection_faces;
+    // The faces of one frame share one collection (#650): every face has the
+    // same origin, so the instances are collected once inside a box of
+    // far_plane around it and each face's job drops those outside its own
+    // frustum. Collecting per face copied the whole world list each time.
+    std::shared_ptr<const std::vector<SceneInstance>> frame_objects;
+    bool frame_sky = false;
     for (int capture = 0; capture < budget && reflection_face_ < face_count; ++capture) {
       const auto face = reflection_face_;
       if (face == 0)
@@ -2081,7 +2369,21 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       bx::mtxProj(proj, 90.f, 1.f, .15f, far_plane, bgfx::getCaps()->homogeneousDepth);
       const auto frustum = view_frustum(view, proj);
       reverse_scene_projection(proj);
-      const auto objects = scene_instances_collect(&frustum);
+      if (!frame_objects) {
+        const auto& o = reflection_origin_;
+        const SceneFrustum box{{{1.f, 0.f, 0.f, far_plane - o[0]},
+                                {-1.f, 0.f, 0.f, far_plane + o[0]},
+                                {0.f, 1.f, 0.f, far_plane - o[1]},
+                                {0.f, -1.f, 0.f, far_plane + o[1]},
+                                {0.f, 0.f, 1.f, far_plane - o[2]},
+                                {0.f, 0.f, -1.f, far_plane + o[2]}}};
+        auto objects = std::make_shared<std::vector<SceneInstance>>(
+            scene_instances_collect(&box));
+        if (defer_submits_) snapshot_textures(*objects);
+        frame_sky = outdoor_lighting_ || std::any_of(objects->begin(), objects->end(),
+            [](const SceneInstance& object) { return object.sky; });
+        frame_objects = std::move(objects);
+      }
       // This view runs after the main camera. Its results are sampled next frame.
       const auto reflection_view = static_cast<uint16_t>(72 + 2 * capture);
       bgfx::setViewFrameBuffer(reflection_view, reflection_capture_);
@@ -2091,18 +2393,16 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       set_view_sequential(reflection_view);
       // The face's draws are one job (#270): collection, view setup and the
       // blit stay on the host thread; the job may run on a worker encoder.
-      auto face_objects = std::make_shared<std::vector<SceneInstance>>(std::move(objects));
+      auto face_objects = frame_objects;
       auto face_batches = std::make_shared<std::vector<SceneBatch>>();
       scene_instances_collect_batches(&frustum, *face_batches, reflection_origin_.data());
-      if (defer_submits_) snapshot_textures(*face_objects);
-      const bool face_sky = outdoor_lighting_ || std::any_of(face_objects->begin(), face_objects->end(),
-          [](const SceneInstance& object) { return object.sky; });
+      const bool face_sky = frame_sky;
       std::array<float, 16> face_view, face_proj;
       std::copy(view, view + 16, face_view.begin());
       std::copy(proj, proj + 16, face_proj.begin());
       const std::array<float, 3> face_origin = reflection_origin_;
       queue_or_run([this, reflection_view, face_objects, face_batches, face_sky, face_view,
-                    face_proj, face_origin] {
+                    face_proj, face_origin, frustum] {
       enc()->touch(reflection_view);
       if (face_sky)
         draw_sky(reflection_view, face_view.data(), face_proj.data());
@@ -2128,6 +2428,7 @@ void LibBgfxBackend::update_reflections(const float* eye) {
         const float dz = object.transform[14] - origin_z;
         const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (dist > 12.f && extent > 0.f && extent / dist * 128.f < 4.f) continue;
+        if (!reflection_face_visible(object, frustum)) continue;
         draw_instance(reflection_view, object, object.transform.data(), false, 0);
       }
       draw_prop_batches(reflection_view, *face_batches, false);
@@ -2145,7 +2446,8 @@ void LibBgfxBackend::update_reflections(const float* eye) {
 }
 
 bgfx::TextureHandle LibBgfxBackend::resolve_texture(const std::string& path) {
-  if (!parallel_window_) return tex_for_osd_icon(path);
+  // Worker jobs read the snapshot; the host thread owns the cache (#640).
+  if (!parallel_window_ || !perf::worker_thread()) return tex_for_osd_icon(path);
   const auto found = resolved_textures_.find(path);
   return found != resolved_textures_.end() ? found->second : white_tex_;
 }
@@ -2233,12 +2535,18 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
   while (worker_binds_.size() < count) worker_binds_.push_back(std::make_unique<BindState>());
   std::vector<char> ran(count, 0);
   std::atomic<int64_t> worker_ticks{0};
+  // Each job's time and the host's share of the window (#640).
+  std::vector<int64_t> job_ticks(count, 0);
+  const int64_t window_start = perf::now_ticks();
+  std::atomic<int64_t> first_job_start{0};
   parallel_window_ = true;
   auto workers = std::async(std::launch::async, [&] {
     jobs_parallel_for(count, [&](size_t i) {
       auto* encoder = bgfx::begin(true);
       if (!encoder) return;  // no free encoder: the host thread runs it after
       const int64_t start = perf::now_ticks();
+      int64_t expected = 0;
+      first_job_start.compare_exchange_strong(expected, start);
       t_encoder_ = encoder;
       t_bind_ = worker_binds_[i].get();
       perf::worker_thread() = true;
@@ -2256,10 +2564,13 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
       t_encoder_ = nullptr;
       bgfx::end(encoder);
       ran[i] = 1;
-      worker_ticks += perf::now_ticks() - start;
+      job_ticks[i] = perf::now_ticks() - start;
+      worker_ticks += job_ticks[i];
     });
   });
+  const int64_t host_start = perf::now_ticks();
   host_work();
+  const int64_t host_ticks = perf::now_ticks() - host_start;
   {
     perf::Scope wait(perf::Zone::SubmitWait);
     workers.get();
@@ -2270,10 +2581,27 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
   worker_jobs_.clear();
   ++worker_submit_runs_;
   if (perf::enabled()) perf::add(perf::Zone::WorkerSubmit, worker_ticks.load());
+  {
+    static auto& t_host = dbg::stat("CPU/Main thread/Render flush/Worker window/Host work", dbg::Kind::Time, {},
+                                    "What the host submits while the workers run (blended world, after-work)");
+    static auto& t_start = dbg::stat("CPU/Main thread/Render flush/Worker window/Until first job starts",
+                                     dbg::Kind::Time, {}, "std::async launch and pool hand-off");
+    static std::vector<dbg::Stat*> t_jobs;
+    while (t_jobs.size() < count) {
+      const std::string path = "CPU/Threads/Render workers/Job " + std::to_string(t_jobs.size());
+      t_jobs.push_back(&dbg::stat(path, dbg::Kind::Time));
+    }
+    t_host.add(double(host_ticks) * 1e-6);
+    if (const int64_t first = first_job_start.load()) t_start.add(double(first - window_start) * 1e-6);
+    for (size_t i = 0; i < count; ++i) t_jobs[i]->add(double(job_ticks[i]) * 1e-6);
+  }
 }
 
 void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* projection) {
     perf::Scope perf_scope(perf::Zone::World);
+    // The view of this draw: fog_view() and the per-view caches read it.
+    BindingScope binding(*this, view_id);
+    set_draw_kind(DrawKind::Other);
     if (bgfx::getAvailTransientVertexBuffer(6, layout_) < 6) return;
     bgfx::TransientVertexBuffer vertices;
     bgfx::allocTransientVertexBuffer(&vertices, 6, layout_);
@@ -2296,7 +2624,9 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
     if (!outdoor_lighting_) scene_sun_apply_day_cycle(sun);
     const float sky[4] = {camera[12], camera[13], camera[14],
                           host_enhanced_graphics().volumetric_clouds && render_debug().clouds ? 2.f : 1.f};
-    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, &sun, sky);
+    // The sun's shadow cascades are bound for the sky too: its fog shafts
+    // (fog_shafts.sh) read them toward the sun.
+    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, true, &sun, sky);
     const float sky_mode[4]={0,1,0,0};enc()->setUniform(u_alpha_test_,sky_mode);
     enc()->setTransform(identity);
     enc()->setVertexBuffer(0, &vertices);
@@ -2306,10 +2636,12 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
 
 void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   fog_enabled_ = false;
+  // Every outdoor world view has fog since #612 (the weather's ground fog
+  // must not depend on the camera). Only the host's cockpit camera calls
+  // Camera.setFog; its near/far drive the aerial fade, else 1500-3000 m.
   auto* camera = fullscreen_script_camera();
-  if (!camera || !camera->follow_vehicle || !camera->fog_set || !outdoor_lighting_ ||
-      !render_eye)
-    return;
+  if (!outdoor_lighting_ || !render_eye) return;
+  const bool camera_fog = camera && camera->follow_vehicle && camera->fog_set;
   const auto sun = scene_instances_light();
   const float elevation = sun.has_direction ? -sun.direction[1] : 0.8f;
   const auto smooth = [](float edge0, float edge1, float value) {
@@ -2320,15 +2652,54 @@ void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   const float twilight = smooth(-0.16f, 0.02f, elevation) *
                          (1.f - smooth(0.04f, 0.38f, elevation));
   const float orange[3] = {0.95f, 0.42f, 0.14f};
-  fog_color_[0] = std::lerp(std::lerp(0.07f, 0.57f, day), orange[0], twilight);
-  fog_color_[1] = std::lerp(std::lerp(0.09f, 0.73f, day), orange[1], twilight);
-  fog_color_[2] = std::lerp(std::lerp(0.14f, 0.86f, day), orange[2], twilight);
-  camera->fog_color = (static_cast<int32_t>(fog_color_[0] * 255.f) << 16) |
-                      (static_cast<int32_t>(fog_color_[1] * 255.f) << 8) |
-                      static_cast<int32_t>(fog_color_[2] * 255.f);
-  fog_near_ = camera->fog_near;
-  fog_far_ = camera->fog_far;
+  for (int i = 0; i < 3; ++i) {
+    const float day_colour[3] = {0.57f, 0.73f, 0.86f};
+    const float night_colour[3] = {0.07f, 0.09f, 0.14f};
+    fog_color_[i] = std::lerp(std::lerp(night_colour[i], day_colour[i], day), orange[i], twilight);
+  }
+  // Scene.java's time-of-day fog (GroundRef.setFog) tints it: half the
+  // authored colour, which also darkens it at night and warms the dusk.
+  int32_t map_colour = 0;
+  if (gameref_get_fog(&map_colour, nullptr, nullptr)) {
+    const float authored[3] = {float((map_colour >> 16) & 255) / 255.f,
+                               float((map_colour >> 8) & 255) / 255.f,
+                               float(map_colour & 255) / 255.f};
+    for (int i = 0; i < 3; ++i) fog_color_[i] = std::lerp(fog_color_[i], authored[i], .5f);
+  }
+  // Weather (#612): overcast fog is grey, and dense fog is lit by the dome:
+  // a flat grey a little under the sky's brightness.
+  const auto& weather = weather_current();
+  const float overcast = smooth(.55f, 1.f, weather.cloud_cover);
+  const float luma = fog_color_[0] * .2126f + fog_color_[1] * .7152f + fog_color_[2] * .0722f;
+  const float grey = std::clamp(overcast * .8f + weather.fog * .6f, 0.f, 1.f);
+  for (int i = 0; i < 3; ++i) fog_color_[i] = std::lerp(fog_color_[i], luma * (.95f + .05f * i), grey);
+  if (camera_fog)
+    camera->fog_color = (static_cast<int32_t>(fog_color_[0] * 255.f) << 16) |
+                        (static_cast<int32_t>(fog_color_[1] * 255.f) << 8) |
+                        static_cast<int32_t>(fog_color_[2] * 255.f);
+  fog_near_ = camera_fog ? camera->fog_near : 1500.f;
+  fog_far_ = camera_fog ? camera->fog_far : 3000.f;
   std::memcpy(fog_eye_, render_eye, sizeof(fog_eye_));
+  const auto fog = weather_fog(weather);
+  fog_density_ = fog.density;
+  fog_falloff_ = fog.falloff;
+  // The ground under the driving camera, roughly: the fog sits on the road.
+  fog_base_ = render_eye[1] - 1.5f;
+  // Forward scattering of the sun (its rendered colour, already dimmed by
+  // clouds and the hour). Game space to render space flips z.
+  const float scatter = .15f * fog.sun;
+  for (int i = 0; i < 3; ++i) fog_sun_[i] = sun.diffuse[i] * scatter;
+  fog_sun_[3] = .6f;
+  const float length = std::sqrt(sun.direction[0] * sun.direction[0] +
+                                 sun.direction[1] * sun.direction[1] +
+                                 sun.direction[2] * sun.direction[2]);
+  // w: light shafts on (high sky quality, fog_shafts.sh).
+  fog_sun_dir_[3] = host_enhanced_graphics().sky_quality > 0 ? 1.f : 0.f;
+  if (sun.has_direction && length > 1e-5f) {
+    fog_sun_dir_[0] = -sun.direction[0] / length;
+    fog_sun_dir_[1] = -sun.direction[1] / length;
+    fog_sun_dir_[2] = sun.direction[2] / length;
+  }
   fog_enabled_ = true;
 }
 
@@ -2341,6 +2712,9 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     // drawing into the same target; it takes over the world view's clear.
     // The host submits the blended part (pass 1, night overlays) to the world
     // view meanwhile. Only for kWorldView (not a world drawn over a video).
+    // Map props from texture arrays (#619): this frame's instances and
+    // indirect arguments, on the host before any pass draws them.
+    if (world_view == kWorldView) prepare_prop_arrays();
     const bool split = world_view == kWorldView && parallel_submission_ready();
     if (split) {
       // The opaque world in serial order, cut into consecutive views run in
@@ -2459,6 +2833,15 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
                               cull_view_[10] * z + cull_view_[14];
           if (ahead < -1.f) continue;
         }
+        // Identical car parts: the batch draws its visible members at its
+        // leader, in the run that holds it. Car parts outside the camera
+        // frustum are skipped (#625).
+        if (const auto* batch = car_batch_at(index)) {
+          if (batch->leader == index && !batch->visible.empty())
+            draw_instance(view_id, instance, instance.transform.data(), false, pass, batch);
+          continue;
+        }
+        if (car_culled(index)) continue;
         draw_instance(view_id, instance, instance.transform.data(), false, pass);
       }
       if (pass == 1) {
@@ -2481,8 +2864,10 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::apply_base_view_order()
 {
     // Reset each frame: closing the map must restore normal world/OSD order.
-    std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
+    std::array<uint16_t, 152 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
     size_t base_slot = 0;
+    // The props' indirect arguments (#619) before any view draws them.
+    base_order[base_slot++] = kPropComputeView;
     for (uint16_t i = 0; i < 64; ++i) {
       if (i == kWorldView) {
         for(uint16_t f=128;f<151;++f) base_order[base_slot++]=f;
@@ -2515,8 +2900,9 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
       });
-      std::array<uint16_t, 151 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
+      std::array<uint16_t, 152 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
       size_t slot = 0;
+      order[slot++] = kPropComputeView;
       for (uint16_t i = 0; i < kWorldView; ++i) order[slot++] = i;
       for(uint16_t f=128;f<151;++f) order[slot++]=f;
       if (point_shadow_active_) order[slot++] = 64;
@@ -2597,6 +2983,8 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::destroy_part(ScenePart& p)
 {
     if (bgfx::isValid(p.ibh)) bgfx::destroy(p.ibh);
+    if (bgfx::isValid(p.depth_ibh)) bgfx::destroy(p.depth_ibh);
+    p.depth_ibh = BGFX_INVALID_HANDLE;
     if (bgfx::isValid(p.vbh)) bgfx::destroy(p.vbh);
     if (bgfx::isValid(p.skin_vbh)) bgfx::destroy(p.skin_vbh);
     for (size_t i = 0; i < p.tex.size(); ++i) {
@@ -2645,8 +3033,29 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     auto upload = prepare_scene_mesh(source, part.merge_groups);
     part.geo = std::move(upload.metadata);
     part.shadow_groups = shadow_draw_groups(part.geo);
+    if (source.positions.size() < 3 || source.indices.empty()) return;
+    const auto verts = build_mesh_vertices(source);
+    const bgfx::Memory* vmem = bgfx::copy(
+        verts.data(), static_cast<uint32_t>(verts.size() * sizeof(MeshVertex)));
+    part.vbh = bgfx::createVertexBuffer(vmem, layout_);
+    const auto& indices = upload.indices(source);
+    const bgfx::Memory* imem = bgfx::copy(
+        indices.data(), static_cast<uint32_t>(indices.size() * sizeof(uint32_t)));
+    part.ibh = bgfx::createIndexBuffer(imem, BGFX_BUFFER_INDEX32);
+    std::vector<uint32_t> depth_indices;
+    auto depth_groups = depth_draw_groups(part.geo, indices, depth_indices);
+    if (!depth_groups.empty() && !depth_indices.empty()) {
+      const bgfx::Memory* dmem = bgfx::copy(
+          depth_indices.data(), static_cast<uint32_t>(depth_indices.size() * sizeof(uint32_t)));
+      part.depth_ibh = bgfx::createIndexBuffer(dmem, BGFX_BUFFER_INDEX32);
+      if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(depth_groups);
+    }
+  }
+  // upload_part's vertices: scaled, Z reflected (#619 builds the shared prop
+  // buffer from the same ones).
+  std::vector<MeshVertex> LibBgfxBackend::build_mesh_vertices(const ScxGeometry& source)
+{
     const size_t n = source.positions.size() / 3;
-    if (n == 0 || source.indices.empty()) return;
     bool reverse_tread = false;
     if (source.textures.size() == 1) {
       std::string path = source.textures.front();
@@ -2688,13 +3097,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
                         ((argb >> 16) & 0xffu);
       }
     }
-    const bgfx::Memory* vmem = bgfx::copy(
-        verts.data(), static_cast<uint32_t>(verts.size() * sizeof(MeshVertex)));
-    part.vbh = bgfx::createVertexBuffer(vmem, layout_);
-    const auto& indices = upload.indices(source);
-    const bgfx::Memory* imem = bgfx::copy(
-        indices.data(), static_cast<uint32_t>(indices.size() * sizeof(uint32_t)));
-    part.ibh = bgfx::createIndexBuffer(imem, BGFX_BUFFER_INDEX32);
+    return verts;
   }
   void LibBgfxBackend::upload_skin(ScenePart& part)
 {

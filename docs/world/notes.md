@@ -269,3 +269,60 @@ sand 0.60/0.150, snow 0.35/0.050, each with its cloud, mark and dust),
 kerb lane and the jump, with screenshots. Light textures saturate under the
 noon sun, so they are darker than their real colour. Not checked in the
 original exe.
+
+## Pedestrians and ambience cost (#671)
+
+In career, `CPU/Main thread/Physics sync/Pedestrians` cost 0.28 to 0.35 ms
+per frame and `CPU/Main thread/Frame blocks/Ambience and triggers` 0.35 ms.
+
+Measured with phase timers on the real-time career bench (Valo City, 394
+walkers, 13,750 map sound emitters, 3 trigger volumes, about 88 cars):
+
+- Pedestrians 0.295 ms: `Place walkers` 0.227 ms, every other phase below
+  0.03 ms. The pool held about 1,000 walkers, 394 of them active; each one,
+  retired or not, did two `gameref_get` lookups per frame, and each active
+  one a `character_set_speed` (two more hash lookups). The loop is cache
+  misses on hash nodes, not arithmetic.
+- Ambience 0.131 ms: only 4 to 20 emitters had something to do, but the tick
+  read the `loop`, `scheduled` and `next_time` fields of all 13,750 large
+  `Emitter` records to find them.
+- Triggers 0.284 ms: `Vehicle positions` 0.225 ms. `part_vehicle_positions`
+  still walked every part record (2,000 to 4,000) to keep the cars, the
+  loop #652 moved elsewhere to `car_records()`.
+
+Fix:
+
+- `tick_pedestrians` (`src/resources/part_runtime.cpp`) hides a retired
+  walker's body once and then skips it (`PedAgent::shown`); an active walker
+  is looked up once. The clip speed goes through a `CharacterAnimationSlot`
+  (`include/slrr/skeleton.hpp`): the walker remembers its `Character`, and
+  `src/resources/character.cpp` moves an epoch on every animation binding
+  change and every erasure from its maps, after which the slot looks the
+  character up again. Removing a ref that is not a character does not move
+  it.
+- `scene_ambience_tick` scans a parallel array of due times per shell
+  (`ShellAmbience::due`, minus infinity for a loop or an unscheduled
+  emitter) and touches an emitter only when it is due, in the same order.
+- `part_vehicle_positions` walks `car_records()` in the records' order. The
+  trigger contacts are an `unordered_map` on a packed key; events still
+  follow the trigger and car order.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Real-time career bench** (last second, 103 and 111 FPS): Pedestrians
+  0.295 -> 0.136 ms (`Place walkers` 0.227 -> 0.073), Ambience and triggers
+  0.415 -> 0.133 ms (`Ambience` 0.131 -> 0.029, `Triggers` 0.284 -> 0.104,
+  `Vehicle positions` 0.225 -> 0.055).
+- In game: not yet validated.
+
+Not fixed:
+
+- `Walker palettes` (0.18 to 0.19 ms on the bench, 0.44 to 0.58 ms in game)
+  does not share the cause: it is the pose rebuild of each walker in view
+  (`rebuild` in `src/resources/character.cpp`), already on the job pool.
+  Resolving each bone's clip track once per clip instead of by name on every
+  sample did not change it measurably and was left out. The rebuild's
+  per-call vector allocations remain a candidate.
+- `Vehicle positions` still reads each car's script matrix (0.055 ms for
+  about 88 cars).

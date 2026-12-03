@@ -188,7 +188,11 @@ current gaps to SLRR_rev code are in
   the repository. The probes `--probe` and `--probe-gc` need a game root;
   `--probe-dyno` and `--probe-pacejka` do not.
 - Ctrl+F12 opens the ImGui debug panel (`src/render/debug_overlay.cpp:handle_message`).
-  Its FPS readout is `1000 / cpuTimeFrame`, and VSync defaults to on
+  Its numbers come from the debug stats registry (`include/slrr/debug_stats.hpp`,
+  #632): subsystems publish timers, values and counters by path, and the menu
+  shows them as trees with a spike log and a full text report
+  ([platform/debug-menu.md](../platform/debug-menu.md)). The renderer's own FPS
+  readout is `1000 / cpuTimeFrame`, and VSync defaults to on
   (`src/render/debug_overlay.hpp:RenderOptions`).
 
 ## 4. Subsystem map
@@ -598,6 +602,7 @@ this section is the working guide.
 | --- | --- | --- |
 | Host thread | `src/boot/boot.cpp:boot_game` | VM and script fibers, frame pump, physics preparation and publication, scene collection, bgfx submission, every GameRef and cache mutation |
 | Physics thread | `src/resources/part_runtime.cpp:PhysicsWorker` | The bodies of one frame's physics batch (#203), while the host draws the frame |
+| Step team, up to three helpers | `src/platform/step_team.cpp:StepTeam`, used by `part_runtime.cpp:simulate_step` | The cars of one solver step beside the physics thread (#627) |
 | bgfx render thread | bgfx (`src/render/bgfx_lib_backend.cpp:open`) | Graphics API calls for the frame the host submitted |
 | Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
@@ -632,6 +637,20 @@ Rules for host code:
   starting state the fixed-step benchmark gives the same states in both
   modes. The start itself can differ by a fraction of a millimetre between
   runs: the frames before the benchmark starts use wall-clock time.
+
+**Step team (#627).** Within one solver step each car's `sim_step_car` reads
+only that car, the batch's snapshots (slipstream, wind) and the prepared
+scene collision, and writes only that car and its own `SimBatch::StepOut`
+(impacts, prop wake boxes). With four stepping cars or more, `simulate_step`
+runs them on a `StepTeam` and merges the outputs in car order, so the batch
+ends as a serial run leaves it. Car pairs, loose and free bodies and the
+publication stay serial. The team is not the worker pool: a solver step
+repeats 1000 times a second and needs its helpers at once, while the pool
+wakes every worker and runs serially when the render thread's batch holds it.
+Helpers spin 100 µs between rounds, then sleep. `SLRR_PHYSICS_THREADS` sets
+the threads (caller included; 1 is serial); the default is a quarter of the
+logical processors minus the caller, at most three helpers. A function that
+`sim_step_car` calls must not fill a cache lazily or write shared state.
 
 What changed against the single-threaded tick: the drawn frame shows the state
 before this frame's ticks (one frame of display latency); damage, crush cages,
@@ -1219,4 +1238,4 @@ by subsystem. Each file is a set of independent `## <title> (#issue)` sections.
 | Interface, OSD, cameras, input | [script runtime](../scripting/runtime.md) | [ui/notes.md](../ui/notes.md) |
 | Saves, files, options | [JSON schema](../saves/json-schema.md) | [saves/notes.md](../saves/notes.md) |
 | Resources, audio, video | §5.4 | [resources/notes.md](../resources/notes.md) |
-| Build system | §3 | [platform/build.md](../platform/build.md) |
+| Build system, debug menu | §3, [debug menu](../platform/debug-menu.md) | [platform/build.md](../platform/build.md) |

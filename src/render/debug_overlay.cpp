@@ -11,7 +11,9 @@
 #include "slrr/scene_presentation.hpp"
 #include "slrr/section_machine.hpp"
 #include "slrr/tire_model.hpp"
+#include "slrr/weather.hpp"
 #include "render_debug.hpp"
+#include "debug_menu_stats.hpp"
 
 #include <imgui/imgui.h>
 
@@ -73,6 +75,10 @@ void draw_render_session(Jvm* vm) {
   const auto audio = host_sfx_stats();
   ImGui::Text("SFX voices: %u | Coalesced: %llu", audio.active,
               static_cast<unsigned long long>(audio.coalesced));
+}
+
+// Game clock and weather (#612).
+void draw_world(Jvm* vm) {
   if (vm) {
     float hour = std::fmod(scene_sun_time(), 86400.f) / 3600.f;
     const int minutes = static_cast<int>(hour * 60.f);
@@ -87,6 +93,31 @@ void draw_render_session(Jvm* vm) {
     if (ImGui::SliderFloat("Clock speed", &rate, 0.f, 240.f, "%.1fx"))
       vm->set_static("java.game.GameLogic", "timeFactor", Value::make_float(rate));
   }
+  // Weather (#612): presets blend over the transition time (0 = at once,
+  // the default, so a choice shows immediately); the sliders edit the target
+  // directly.
+  static float transition = 0.f;
+  static int preset = int(WeatherPreset::Scattered);
+  const auto& now = weather_current();
+  ImGui::Text("Weather: cover %.2f | haze %.2f | fog %.2f | wind %.1f m/s %.0f deg",
+              now.cloud_cover, now.haze, now.fog, now.wind_speed, now.wind_heading);
+  if (weather_changing())
+    ImGui::Text("Changing to cover %.2f, haze %.2f", weather_target().cloud_cover,
+                weather_target().haze);
+  const char* names[int(WeatherPreset::Count)];
+  for (int i = 0; i < int(WeatherPreset::Count); ++i)
+    names[i] = weather_preset_name(WeatherPreset(i));
+  if (ImGui::Combo("Weather", &preset, names, int(WeatherPreset::Count)))
+    weather_set_preset(WeatherPreset(preset), transition);
+  ImGui::SliderFloat("Weather transition", &transition, 0.f, 120.f, "%.0f s");
+  WeatherState target = weather_target();
+  bool changed = ImGui::SliderFloat("Cloud cover", &target.cloud_cover, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Haze", &target.haze, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Fog", &target.fog, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Cirrus", &target.cirrus, 0.f, 1.f, "%.2f");
+  changed |= ImGui::SliderFloat("Wind speed", &target.wind_speed, 0.f, 20.f, "%.1f m/s");
+  changed |= ImGui::SliderFloat("Wind heading", &target.wind_heading, 0.f, 360.f, "%.0f deg");
+  if (changed) weather_set_target(target, 0.f);
 }
 
 // Rolling window for the renderer timings (#243): 120 frames.
@@ -310,7 +341,7 @@ std::string render_timing_dump() {
 
 // Writes the snapshot next to the executable, in perf/ (#243). Returns the
 // path, or an error text.
-std::string write_render_dump(const std::string& text) {
+std::string write_render_dump(const std::string& text, const char* prefix = "renderer_debug") {
   wchar_t module[MAX_PATH] = {};
   const DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
   std::error_code error;
@@ -320,8 +351,9 @@ std::string write_render_dump(const std::string& text) {
   const std::time_t now = std::time(nullptr);
   std::tm local{};
   localtime_s(&local, &now);
-  char name[64];
-  std::strftime(name, sizeof(name), "renderer_debug_%Y%m%d_%H%M%S.txt", &local);
+  char stamp[32], name[96];
+  std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
+  std::snprintf(name, sizeof(name), "%s_%s.txt", prefix, stamp);
   const auto path = directory / name;
   std::ofstream out(path, std::ios::binary | std::ios::app);
   if (!out) return "cannot write " + path.string();
@@ -354,6 +386,32 @@ void draw_render_timings() {
   ImGui::Text("Draws %.0f | primitives %.0f | instances %u | batches %u (%u placements)",
               t.draws.average(), t.triangles.average(), s.instances, s.batches,
               s.batch_instances);
+  ImGui::Text("Instanced car parts: %u batches drawing %u parts | %u parts culled", s.car_batches,
+              s.car_batch_parts, s.car_culled_parts);
+  // Draws by kind x pass (#613), last frame.
+  if (ImGui::TreeNode("Draws by kind and pass")) {
+    static const char* const kinds[] = {"Batched props", "Props", "Pedestrians", "Cars", "Other"};
+    static const char* const passes[] = {"World", "Cascades", "AO", "Refl.", "Lamp tiles", "Other"};
+    if (ImGui::BeginTable("draw-kinds", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+      ImGui::TableSetupColumn("Kind");
+      for (const char* pass : passes) ImGui::TableSetupColumn(pass);
+      ImGui::TableSetupColumn("Total");
+      ImGui::TableHeadersRow();
+      for (size_t k = 0; k < std::size(kinds); ++k) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(kinds[k]);
+        uint32_t total = 0;
+        for (size_t p = 0; p < std::size(passes); ++p) {
+          const uint32_t n = s.kind_draws[k * std::size(passes) + p];
+          total += n;
+          ImGui::TableNextColumn(); ImGui::Text("%u", n);
+        }
+        ImGui::TableNextColumn(); ImGui::Text("%u", total);
+      }
+      ImGui::EndTable();
+    }
+    ImGui::TreePop();
+  }
   ImGui::Text("Textures %u (%.1f MB) | render targets %u (%.1f MB)", t.textures,
               t.texture_memory >= 0 ? t.texture_memory / 1048576. : 0., t.frame_buffers,
               t.target_memory >= 0 ? t.target_memory / 1048576. : 0.);
@@ -401,17 +459,14 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("HDR scene target (present pass)", &o.hdr_scene_target);
   ImGui::SameLine();
   ImGui::Checkbox("Compact RG11B10F", &o.hdr_compact_format);
-  ImGui::Combo("Tonemap", &o.tonemap, "None\0ACES\0Shoulder\0GT7\0");
-  if (o.tonemap == 3) {
+  if (host_enhanced_graphics().tonemap == 3) {
     ImGui::SliderFloat("GT7 blend ratio", &o.gt7_blend, 0.f, 1.f, "%.2f");
     ImGui::SliderFloat("GT7 chroma fade start", &o.gt7_fade_start, .1f, 2.f, "%.2f");
     ImGui::SliderFloat("GT7 chroma fade end", &o.gt7_fade_end, .1f, 2.f, "%.2f");
     ImGui::SliderFloat("GT7 input scale", &o.gt7_input_scale, .5f, 5.f, "%.2f");
   }
   ImGui::SliderFloat("Shoulder knee", &o.tonemap_knee, .5f, .99f, "%.2f");
-  ImGui::SliderFloat("Exposure", &o.exposure, .25f, 4.f, "%.2f");
-  ImGui::Checkbox("Auto exposure", &o.auto_exposure);
-  if (o.auto_exposure) {
+  if (host_enhanced_graphics().auto_exposure) {
     ImGui::SliderFloat("AE target (avg luminance)", &o.auto_exposure_target, .005f, .5f, "%.3f", ImGuiSliderFlags_Logarithmic);
     ImGui::SliderFloat("AE min gain", &o.auto_exposure_min, .1f, 1.f, "%.2f");
     ImGui::SliderFloat("AE max gain", &o.auto_exposure_max, 1.f, 8.f, "%.2f");
@@ -443,6 +498,11 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Shadow caching (off: redraw every frame)", &o.shadow_caching);
   ImGui::Checkbox("Far cascades on alternate frames while moving", &o.cascade_alternation);
   ImGui::Checkbox("Reuse the sun's map props across frames", &o.sun_batch_cache);
+  ImGui::Checkbox("Static depth cells (cascades, AO prepass)", &o.depth_cells);
+  ImGui::Checkbox("Skip casters a finer cascade covers", &o.cascade_caster_skip);
+  ImGui::Checkbox("Far LOD meshes in the coarse cascades", &o.cascade_far_lod);
+  ImGui::Checkbox("Map props from texture arrays (indirect)", &o.prop_arrays);
+  ImGui::Checkbox("Car draw reduction (instanced parts, camera culling)", &o.car_instancing);
   ImGui::Checkbox("Worker encoders (AO prepass, car tiles, sun cascades, reflections)", &o.worker_encoders);
   ImGui::Checkbox("Headlight shadows", &o.headlight_shadows);
   ImGui::Checkbox("Map shadows", &options.map_shadows);
@@ -452,6 +512,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Street lamp lighting", &o.lamp_lighting);
   ImGui::Checkbox("Car lights (headlight beams, brake lights)", &o.car_lights);
   ImGui::Checkbox("Street lamp shadows", &o.lamp_shadows);
+  ImGui::SliderFloat("Street lamp fade (s)", &o.lamp_fade, 0.f, 3.f, "%.2f");
   ImGui::Checkbox("Car lamp shadow tiles", &o.car_lamp_tiles);
   ImGui::Checkbox("Lamp shadow reference path (slow)", &o.lamp_shadow_reference);
   ImGui::Checkbox("Reflections", &o.reflections);
@@ -547,6 +608,10 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   ImGui::SliderInt("AO radius (cm)",&enhanced.ao_radius,25,300);
   ImGui::Combo("Shadow quality",&enhanced.shadow_quality,"Low\0Medium\0High\0");
   ImGui::Combo("Shadow smoothing",&enhanced.shadow_smoothing,"Sharp\0Soft\0Very soft\0");
+  ImGui::Combo("Tonemap", &enhanced.tonemap, "None\0ACES\0Shoulder\0GT7\0");
+  ImGui::SliderInt("Exposure (%)", &enhanced.exposure, 25, 400);
+  ImGui::Combo("Sky quality", &enhanced.sky_quality, "Low\0High\0");
+  ImGui::Checkbox("Auto exposure", &enhanced.auto_exposure);
   ImGui::Checkbox("Bloom", &enhanced.bloom);
   ImGui::SameLine();
   ImGui::SliderInt("Bloom intensity (%)", &enhanced.bloom_intensity, 0, 200);
@@ -561,10 +626,38 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   if (enhanced != previous_enhanced) host_save_graphics_options();
 }
 
+void draw_render_flush_tree() {
+  ImGui::BeginChild("flush-tree", ImVec2(0, 260));
+  debug_menu::draw_stats_tree("render-flush", "CPU/Main thread/Render flush");
+  ImGui::EndChild();
+}
+
+// The whole report: session, every stat, physics clock and the renderer
+// snapshot. Paste it in an issue to compare two builds or settings.
+std::string full_report(const SectionMachine* sections) {
+  std::string out = "OpenSLRR debug report\n";
+  {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_s(&local, &now);
+    char line[256];
+    std::strftime(line, sizeof line, "%Y-%m-%d %H:%M:%S", &local);
+    out += std::string("time ") + line + " | section " +
+           (sections ? sections->actual_name() : std::string("(none)")) + "\n";
+    const auto clock = part_physics_clock_stats();
+    std::snprintf(line, sizeof line,
+                  "physics clock: %u Hz, %s, %.0f steps/s, thread load %.0f %%, dropped %.2f, host wait %.0f %%\n",
+                  clock.hz, clock.free_running ? "free-running" : "frame-locked", clock.steps_per_second,
+                  clock.thread_load * 100, clock.dropped, clock.host_wait * 100);
+    out += line;
+  }
+  out += "\n== Stats ==\n" + debug_menu::stats_report();
+  out += "\n== Renderer ==\n" + render_timing_dump();
+  return out;
+}
+
 void draw_render(uint16_t width, uint16_t height, DebugOverlay::RenderOptions& options,
                  Jvm* vm, const char* reflection_status) {
-  sample_render_timings();
-  dump_context() = {&options, width, height};
   ImGui::Text("%s | %u x %u", bgfx::getRendererName(bgfx::getRendererType()), width, height);
   // Each section has its own ID scope: some labels repeat across sections.
   const auto section = [](const char* title, ImGuiTreeNodeFlags flags, const auto& body) {
@@ -578,6 +671,8 @@ void draw_render(uint16_t width, uint16_t height, DebugOverlay::RenderOptions& o
   section("Budgets and quality (debug overrides)", 0, [&] { draw_render_budgets(options); });
   section("Buffers", 0, [&] { draw_render_views(); });
   section("Session and host", 0, [&] { draw_render_session(vm); });
+  section("Stats tree (CPU/Main thread/Render flush)", 0,
+          [&] { draw_render_flush_tree(); });
   section("Options (saved)", 0, [&] { draw_render_options(options, reflection_status); });
 }
 
@@ -1030,7 +1125,7 @@ void DebugOverlay::draw_telemetry(uint16_t width, uint16_t height) {
 }
 
 void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* reflection_status,
-                        std::span<Object* const> vehicles) {
+                        const std::function<std::vector<Object*>()>& vehicles) {
   if (!open_ && !telemetry_) return;
   if(!perf::enabled())perf::enable("");
   if (!initialized_) {
@@ -1059,14 +1154,38 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
     imguiEndFrame();
     return;
   }
-  ImGui::SetNextWindowSize(ImVec2(std::min(640.f, width * .9f),
-                                 std::min(380.f, height * .7f)), ImGuiCond_FirstUseEver);
+  // The renderer numbers feed the report too: sample them on every frame
+  // the menu is open, whichever tab shows.
+  sample_render_timings();
+  dump_context() = {&render_options_, width, height};
+  ImGui::SetNextWindowSize(ImVec2(std::min(900.f, width * .9f),
+                                 std::min(680.f, height * .8f)), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowPos(ImVec2(20, 100), ImGuiCond_FirstUseEver);
   if (ImGui::Begin("OpenSLRR Debug", &open_)) {
     ImGui::Text("Section: %s", sections_ ? sections_->actual_name().c_str() : "(none)");
-    if (ImGui::BeginTabBar("debug-tabs")) {
+    if (ImGui::BeginTabBar("debug-tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
+      const auto tab = [](const char* name, const auto& body) {
+        if (!ImGui::BeginTabItem(name)) return;
+        body();
+        ImGui::EndTabItem();
+      };
+      tab("Overview", [&] {
+        debug_menu::draw_overview([&] { return full_report(sections_); },
+                                  [](const std::string& text) { return write_render_dump(text, "debug_report"); });
+      });
+      tab("CPU", [] { debug_menu::draw_stats_tree("cpu", "CPU"); });
+      tab("Physics", [] { debug_menu::draw_stats_tree("physics", "Physics"); });
+      tab("Traffic", [] { debug_menu::draw_stats_tree("traffic", "Traffic"); });
+      tab("Scripts", [&] {
+        if (jvm_)
+          ImGui::Text("%d classes | heap %zu objects | last GC freed %zu", jvm_->classes_loaded(),
+                      jvm_->heap_size(), jvm_->gc_last_freed());
+        debug_menu::draw_stats_tree("scripts", "Scripts");
+      });
+      tab("World", [&] { draw_world(jvm_); });
       if (ImGui::BeginTabItem("Vehicle")) {
-        draw_vehicle_tab(vehicles);
+        const auto list = vehicles();
+        draw_vehicle_tab(list);
         ImGui::EndTabItem();
       }
       if (ImGui::BeginTabItem("Tuning")) {
@@ -1091,6 +1210,7 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
         draw_input();
         ImGui::EndTabItem();
       }
+      tab("All stats", [] { debug_menu::draw_stats_tree("all", ""); });
       ImGui::EndTabBar();
     }
   }

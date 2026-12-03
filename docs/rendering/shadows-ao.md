@@ -60,7 +60,7 @@ Contract: [contract.md](contract.md#shadows).
   direction stays as drawn, with the matrices of its tiles
   (`shadow_cascade_prev_matrices_`); the two atlases swap and the new one is
   drawn in full. Receivers fade from the previous atlas to the new one over
-  `render_debug().shadow_crossfade` seconds (0.75 by default): the cascade
+  `render_debug().shadow_crossfade` seconds (3 s by default since #644, 0.75 before): the cascade
   sampling functions live in `shaders/scene_shadow_cascade.sh`, included
   twice by `scene_shadow.sh`, the second time on `s_staticShadowPrev`
   (stage 13 in `fs_mesh` and `fs_vehicle`) with `u_shadowCascadesPrev`. Where

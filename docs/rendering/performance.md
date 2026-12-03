@@ -732,3 +732,775 @@ costs more CPU than it saves. Read this before retrying occlusion culling.
   Worker submission rose by 0.05 to 0.16 ms: each cascade culls the slightly
   larger cached set. A first measurement with another game running on the
   GPU read all-core frames as slower; it was discarded.
+
+## Weather sky, cloud shadows and fog shafts (#612)
+
+Recorded Valo City drive, day, all cores, saved options (RTX 4080,
+i7-13700KF), `scripts/perf_baseline.ps1 -Scenes day -Cpus all -Presets saved
+-ReplayPath assetsalidation\perf-baseline\drive.path` with the new
+`-Weather` option; the reference is the last #609 build (b9eefe33). Same
+session, back to back. ms are means over the drive.
+
+| Run | GPU total | GPU world | Frame (CPU) | Frame p95 |
+| --- | --- | --- | --- | --- |
+| Before #612 | 4.36 | 1.97 | 5.12 | 5.84 |
+| Scattered (default) | 4.67 | 2.30 | 5.25 | 6.07 |
+| Broken | 4.82 | 2.55 | 5.27 | 6.01 |
+| Fog | 5.00 | 2.91 | 5.37 | 6.23 |
+| Clear (first session) | 4.00 | 1.44 | 5.46 | 6.20 |
+
+- The frame stays CPU-bound on this machine; the weather adds GPU time:
+  +0.3 ms scattered, +0.45 ms broken, +0.65 ms fog (light shafts), almost
+  all in the world pass (sky raymarch, cloud shadows on every receiver,
+  shafts). Clear skips the raymarch and costs less than before #612. On a
+  GPU four to six times slower this would be 1.5-4 ms.
+- A hash without sine in the cloud noise, two sun samples per cloud step
+  instead of three and three cloud-shadow samples instead of four changed
+  the totals by about 0.1 ms, within noise: ALU in the noise is not the
+  bottleneck. Remaining levers, not done: the sky and clouds in a reduced
+  resolution target, fewer shaft taps, a cloud/shaft quality option.
+
+Sky quality option (host option 44, docs/rendering/backend.md), same drive,
+one session (GPU timings drifted about 10 % from the session above; compare
+only within this table). `perf_baseline.ps1 -Presets saved,skylow`; the
+script's option variants now edit `openslrr_options.json` (they still wrote
+the retired key=value file).
+
+| Weather | High: GPU / world | Low: GPU / world | Saved |
+| --- | --- | --- | --- |
+| Scattered | 5.18 / 2.58 | 4.84 / 2.26 | 0.34 ms |
+| Fog | 5.16 / 3.00 | 4.70 / 2.08 | 0.46 ms (world 0.92) |
+
+Low brings the fog world pass back to about its pre-#612 cost.
+
+## Draws by kind and pass, prop batches merged per mesh (#613)
+
+Direct3D 12 and Vulkan do not lower the submission cost (#479), so the draw
+count has to come down. Every submit now records a kind and a pass:
+`count_draw` (via `submit_counted` and the direct submits) adds to an atomic
+counter per kind x pass; the kind is a thread-local set by the drawing loops
+(`set_draw_kind`: batched props, props, pedestrians from `gpu_skin`, cars
+from `vehicle_material`/`occupant`, other), the pass comes from the view id.
+Views outside the scene passes (OSD, previews) count as Other. The perf log
+gains `draws_<kind>` and `draws_<pass>` columns; the debug menu shows the
+matrix under "Draws by kind and pass".
+
+Recorded Valo City drive, day, all cores, scattered weather (per frame):
+
+| Kind | Draws | | Pass | Draws |
+| --- | --- | --- | --- | --- |
+| Batched props | 1,513 | | World | 1,016 |
+| Other (city meshes, sky, OSD) | 732 | | Sun cascades | 743 |
+| Cars | 192 | | AO prepass | 359 |
+| Pedestrians | 139 | | Reflections | 219 |
+| Single props | 9 | | Other views | 248 |
+
+- The two city meshes are already merged per material at upload
+  (`merge_scene_materials`: city 624 sections to 99, city2 748 to 69;
+  13-25 depth sections). Pedestrians are about 5 % of the draws.
+- The prop batches are the bulk: 852 batches for only 230 distinct meshes and
+  2,426 placements, because the collection splits a mesh's placements across
+  world list zones (#264, #266), and each batch costs one draw per section
+  (3,026 sections in all) in every pass.
+- `draw_prop_batches` now merges the batches of one mesh under the same light
+  into one before drawing (thread-local scratch, workers draw lists at once).
+
+Same session, merge off then on (all cores / 4 E-cores):
+
+| | Frame ms | Render thread ms | Draws | Batched draws |
+| --- | --- | --- | --- | --- |
+| Before, all | 5.45 | 2.40 | 2,589 | 1,500 |
+| After, all | 5.31 | 2.23 | 2,368 | 1,279 |
+| Before, e4 | 8.45 | 3.64 | 2,605 | 1,515 |
+| After, e4 | 8.36 | 3.46 | 2,378 | 1,289 |
+
+About 220 draws fewer: the zones of one mesh are less often visible together
+than the batch count suggested. The depth-only passes (sun cascades and AO,
+1,100 draws) are the next target: they need no textures for opaque sections,
+so the static props could be merged into a few depth meshes.
+
+Depth index buffers (#613, second step): `upload_part` builds a second index
+buffer (`ScenePart::depth_ibh`, `depth_draw_groups` in scene_mesh_data.hpp)
+when it saves draws: every opaque section of a mesh in one run, the alpha
+cutouts one run per texture, channel, reference and flags. `shadow_groups`
+index it (`shadow_ibh()`); the nine depth loops (sun cascades, prop batches in
+depth, AO prepass, lamp and car tiles, interior sun) use it. Same session,
+off then on: draws 2,368 to 2,310, cascade draws 637 to 594, frame 5.16 to
+5.11 ms (all cores) and 8.21 to 8.17 ms (4 E-cores); scene_shadow_gpu 29/29.
+The adjacent-run merge of `shadow_draw_groups` already left most meshes at
+one or two depth sections: the depth passes now cost about one draw per
+visible distinct mesh. Going lower means merging different meshes (static
+depth meshes per world cell).
+
+Static depth cells (#613, third step). The depth passes still cost about one
+draw per visible distinct mesh, so the map props' opaque sections are merged
+across meshes for depth:
+
+- `ensure_depth_cells` (bgfx_shadows.cpp, on the API thread each frame
+  before the depth jobs, rebuilt when `scene_instances_world()` changes)
+  collects every map batch (`scene_instances_collect_batches(nullptr)`),
+  keeps each mesh's opaque, non-blended sections, compacts their vertices and
+  writes every placement in world space, positions only (`depth_layout_`, 12
+  bytes), into 128 m cells keyed by the placement's x/z. Valo City: 356
+  cells, 504 meshes, 53.8 MB.
+- `vs_depth.sc`/`fs_depth.sc` (`depth_program_`): position only, the model
+  transform kept apart from the view-projection like vs_shadow.
+- The sun cascades and the AO prepass draw the cells that intersect their
+  world-space frustum (`draw_depth_cells`, offset by the shadow origin in the
+  cascades), then `draw_prop_batches(..., skip_cell_opaque)` draws only the
+  alpha-cutout sections of the meshes the cells hold (`depth_cell_meshes_`).
+  Lamp and car tiles are unchanged.
+- Debug menu Passes: "Static depth cells (cascades, AO prepass)" turns them
+  off (`render_debug().depth_cells`).
+
+Recorded Valo City drive, day, scattered, same session, cells off then on:
+
+| | Frame ms | p95 ms | Render thread ms | GPU ms | Draws | Cascade draws |
+| --- | --- | --- | --- | --- | --- | --- |
+| Off, all cores | 5.53 | 6.27 | 2.35 | 4.69 | 2,310 | 594 |
+| On, all cores | 5.30 | 6.01 | 1.95 | 4.70 | 1,857 | 263 |
+| Off, 4 E-cores | 8.53 | 9.47 | 3.50 | 5.46 | 2,320 | 598 |
+| On, 4 E-cores | 7.80 | 8.61 | 2.84 | 5.07 | 1,865 | 268 |
+
+The 4 E-core frame is 9 % faster; the GPU time does not change. The t00
+captures of both runs match except for under 0.5 % of the pixels (foliage
+cutouts and the car's rear, at most 73/255), which differ between any two
+runs. scene_shadow_gpu 29/29, render_programs_gpu pass.
+
+#613 so far (draws per day frame): 2,589 to 1,857, -28 %.
+
+## Generated map trees and their sun shadows (#613 follow-up)
+
+The stock trees (fa03a, fa06a_03/_04, fa12a_03/_04 and their LODs lod_fa3,
+lod_fa6, lod_fa12) are replaced by generated oaks and ashes:
+
+- `tools/tree_gen/gen.mjs` (Node, EZ-Tree 1.1.0 and three 0.187.0, MIT,
+  `npm install` in that folder; `node_modules` is git-ignored) builds each
+  mesh from an EZ-Tree preset, scales it to the stock height and writes JSON.
+  Near meshes: 1,740 to 4,320 triangles, about 70 % leaf cards; far LODs:
+  300 to 380 triangles, crossed leaf cards. Leaf normals point out of the
+  crown's box ("rounded normals").
+- `scripts/build_trees.py <json folder> <patch root>` writes the SCX v4
+  meshes (centimetres, Z mirrored like the stock ones; leaves cutout and
+  two-sided with alpha reference 128) and the DDS textures Lomb3, Lomb4,
+  tree04tru and fa_lod (DXT5, alpha mips that keep the cutout coverage).
+- The outputs Elias validated in game are shipped in `patch/objects/meshes`
+  and `patch/maps/textures` (patch/README.md, "Generated map trees").
+
+Denser crowns cost the sun cascades: the cascade GPU time rose from 0.72 to
+0.97 ms on the recorded drive, nearly all of it in the two coarse cascades
+(turning the props off per cascade: 0.04, 0.09, 0.16 and 0.33 ms). Two
+general changes bring it back down; they apply to every map prop:
+
+- **Far LOD in the coarse cascades.** `scene_instances_shadow_proxy` maps the
+  near mesh of a LOD chain (one render at its nearest level, one at its
+  farthest, the same far mesh for every placement) to its far mesh and the
+  relative render pose. `sun_prop_batches` builds a second batch list with
+  those swaps (`sun_far_batch_cache_`); cascades 2 and 3 (0.4 m and 1 m
+  texels) draw it. Debug menu Passes: "Far LOD meshes in the coarse
+  cascades" (`render_debug().cascade_far_lod`).
+- **Casters a finer cascade covers.** Receivers pick their cascade by eye
+  distance and blend into the next one from 85 % of the radius. A caster
+  whose shadow (its box swept along the sun until it has dropped its own
+  height plus 2 m) stays within 85 % of the finer radius is skipped
+  (`shadow_inside_finer_cascade`). A low sun stretches the sweep and keeps
+  the caster. Debug menu Passes: "Skip casters a finer cascade covers"
+  (`render_debug().cascade_caster_skip`).
+
+Recorded Valo City drive, day, scattered, all cores, both changes off then
+on, two interleaved pairs:
+
+| | Cascade GPU ms | GPU ms | Frame ms |
+| --- | --- | --- | --- |
+| Off | 0.99 / 0.99 | 5.41 / 5.61 | 5.69 / 5.74 |
+| On | 0.58 / 0.58 | 5.56 / 5.27 | 5.72 / 5.43 |
+
+The cascade time drops by 0.41 ms in both pairs. The total GPU and frame
+times vary by about 0.3 ms from run to run (the world pass alone moved by
+0.34 ms between runs), more than the gain, so they do not show it on their
+own. The far-LOD swap brings almost all of the gain; the caster skip alone
+saved 0.07 ms. Not yet validated by a tester in game.
+
+## Map props from texture arrays and multi-draw indirect (#619)
+
+The batched props still cost one instanced submit per mesh section in the
+colour pass: about 450 of a Valo City day frame's 1,720 draws. A bake per
+cell would not help. Valo City's props use 252 textures (all 64-1024 px,
+DXT1/3/5), so a cell would still need one draw per texture it holds.
+Instead, the engine groups the textures and the meshes once per world:
+
+- **Texture arrays** (`ensure_prop_arrays`, `src/render/bgfx_prop_arrays.cpp`).
+  Every texture the batched meshes use is read again on the job pool and
+  copied as a layer of an array per format, size and mip chain. The DXT
+  blocks are copied as they are, not re-encoded. Arrays get at least two
+  layers, since bgfx makes a single layer a plain 2D texture. Valo City:
+  23 arrays, 30 MB with the buffers below, built in about 40 ms.
+- **One shared vertex/index buffer**. Each section's vertices are copied,
+  carrying the row of their material in a small RGBA32F table
+  (`s_propMaterials`, six rows: the `u_alphaTest` values, uv sets, base
+  and mix uv transforms, tint, layers). A mesh's sections are sorted into
+  one run per key: base array, mix array, and state (two-sided, foliage
+  coverage). Valo City: 535 meshes (every LOD level), 22 keys,
+  161 materials.
+- **Per frame** (`prepare_prop_arrays`, host thread, before the passes).
+  The world's prop batches become one instance list per mesh (same 80-byte
+  matrix and colour as before) and one command per mesh run, grouped by
+  key. A compute pass (`cs_prop_indirect.sc`, view `kPropComputeView` 190,
+  ordered before every other view) copies the commands into the indirect
+  buffer. bgfx lets only the GPU write an indirect buffer; the commands go
+  through a uint32 index buffer because this bgfx gives compute shaders a
+  float view of vertex buffers.
+- **Drawing** (`draw_prop_arrays`, called from `draw_prop_batches` for
+  `prop_batches_`). One indirect submit per key draws every visible mesh of
+  it. On D3D11, bgfx turns it into one NVAPI/AGS multi-draw where the
+  driver offers it, a loop of indirect draws otherwise. `fs_mesh_arr.sc`
+  is `fs_mesh_body.sh` (the former `fs_mesh.sc`) with `PROP_ARRAY`: the
+  material comes from the table row (`v_material`, from `vs_mesh_arr.sc`)
+  and the maps from the arrays.
+- **What stays on the per-mesh path**. Sections with a missing, paint-stub
+  or unsupported texture (8 on Valo City), batches under another light than
+  the first, and every other pass: shadows and AO use the depth cells,
+  reflections their own lists. Debug menu Passes: "Map props from texture
+  arrays (indirect)" (`render_debug().prop_arrays`).
+
+Recorded Valo City drive, day, scattered, arrays off then on (all cores
+once, 4 E-cores in two interleaved pairs):
+
+| | Draws | Render thread ms | GPU ms | World GPU ms | Frame ms |
+| --- | --- | --- | --- | --- | --- |
+| Off, all cores | 1,718 | 1.84 | 4.43 | 2.28 | 5.22 |
+| On, all cores | 1,269 | 1.40 | 4.28 | 2.09 | 5.27 |
+| Off, 4 E-cores | 1,766 / 1,726 | 2.82 / 2.63 | 4.97 / 4.72 | 2.43 / 2.29 | 8.23 / 7.66 |
+| On, 4 E-cores | 1,281 / 1,273 | 2.03 / 1.97 | 4.71 / 4.55 | 2.18 / 2.11 | 7.98 / 7.37 |
+
+The render thread drops by a quarter and the world pass by about 0.2 ms
+of GPU. The 4 E-core frame is 3-4 % faster; the all-core frame does not
+move, since it is bound elsewhere. The cascade timer reads 0.08-0.17 ms
+more with the arrays on. It probably takes the compute dispatch that runs
+just before cascade 0; the total GPU time still drops.
+
+The t00/t30/t60/t100 captures match the per-mesh path except for the
+pedestrians, which stand elsewhere in each run. Vulkan and D3D12 build
+the same arrays and render the props alike. scene_shadow_gpu,
+render_programs_gpu and scene_mesh_cache pass. Not yet validated by a
+tester in game.
+
+## Instanced identical car parts (#625)
+
+With streamed traffic (#620) cars became the largest draw kind: every part
+of a car is its own `SceneInstance`, drawn section by section in the colour
+pass, the car depth map (view 1, counted under the Other pass), the AO
+prepass and the car lamp tiles. The car depth map also drew every visible
+car of the frame, although it only covers 28 m around the followed car.
+
+- **Batches** (`build_car_batches`, `src/render/bgfx_car_batches.cpp`, on
+  the host after the main collection). The mesh cache hands every car of a
+  model the same `ScxGeometry` pointers; a deformed part gets its own copy.
+  Parts that share a mesh, a paint slot and texture, texture replacements,
+  back-face culling and a light form a batch when there are two or more of
+  them. Lamps, occupants, skinned meshes, cracked glass and see-through
+  parts stay alone. A batch is drawn at its leader (its first member in
+  `instances_`); the loops skip the other members (`car_batch_at`).
+- **Colour pass**. `draw_instance` with a batch submits once per section
+  with `vehicle_inst_program_` (`vs_vehicle_inst.sc` + `fs_vehicle.sc`). The
+  80-byte instance data carries the model matrix, the paint colour (rgb,
+  negative for no paint) and the hidden share of a fading car (w).
+  `fs_vehicle` applies the paint as `draw_instance` does (multiply the
+  diffuse for a textured, unpainted section, replace it for an untextured
+  one; `u_dynamicReflection.z` says which) and dithers on
+  `max(u_vehicleFade.x, v_tint.w)`. `vs_vehicle` writes a neutral `v_tint`,
+  so a single part keeps the uniforms.
+- **Depth passes**. The car depth map, the AO prepass and the car lamp tiles
+  draw a batch with `inst_shadow_program_` (`vs_mesh_inst` + the static
+  shadow fragment shader), same groups and alpha rules. The car depth map
+  now culls parts against its own box (`shadow_bounds_visible`).
+- Debug menu Passes: "Car draw reduction (instanced parts, camera
+  culling)" (`render_debug().car_instancing`) turns batching and the camera
+  culling below off; the menu shows the batches, the parts they draw and
+  the parts culled. Draws keep the Cars kind.
+
+Same session, instancing off then on. Recorded Valo City drive, day,
+default weather, maximum traffic, all cores (`perf_baseline.ps1 -Traffic 1`):
+
+| | FPS | Frame ms | p95 ms | Flush ms | Render thread ms | GPU ms | Draws | Car draws |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Off | 91.2 | 11.48 | 14.32 | 5.52 | 3.12 | 7.27 | 3,111 | 1,322 |
+| On | 105.4 | 9.70 | 11.40 | 4.68 | 1.61 | 4.97 | 1,403 | 249 |
+
+Career save e-1 on Valo City (`--bench-career save/carrer/e-1 --bench-map
+ValoCity --bench-drive 40 --bench-traffic 1`, on a copy of the game):
+
+| | FPS | Frame ms | Flush ms | Render thread ms | GPU ms | Physics ms | Draws | Car draws |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Off | 37.5 | 26.77 | 9.25 | 6.74 | 10.43 | 12.63 | 8,415 | 4,360 |
+| On | 38.0 | 26.45 | 9.21 | 3.09 | 9.46 | 12.43 | 2,775 | 893 |
+
+Car draws drop by about 80 % and the bgfx render thread by half. The
+career frame does not move: this fixed-step bench is bound by vehicle
+physics (12.5 ms), which the job-pool islands work addresses. The GPU time
+drop on the drive mostly comes from the car depth map no longer drawing
+every visible car.
+
+The drive's t10 captures match for the traffic cars (paint, decals, taxis);
+pedestrians and the player car's live reflection differ between any two
+runs. The t00 captures differ by the camera's settling, so they do not
+compare pixel by pixel. render_programs_gpu and scene_shadow_gpu pass. Not
+yet validated by a tester in game.
+
+Not done: merging a car's static parts per material into one mesh. After
+instancing, the remaining car draws are mostly the unique cars (player,
+racers) and the parts of a model seen once; a per-car merge would need a
+rebuild on tuning, damage and opening flaps for a few hundred draws at
+most. The lamp shadow slots, fixture lights, point shadows and the interior
+sun still draw car parts one by one.
+
+### Career flush (#625)
+
+At about 40 fps in career (save e-1, Valo City, 100 traffic cars, racers
+and police, `--bench-realtime`), the frame splits into vehicle physics
+(7 to 9 ms, moving to the job pool separately), traffic (2.5 ms) and the
+render flush (9 to 11 ms). Adding a 3 ms spin inside the flush made the
+frame 3.3 ms longer: the flush is fully on the critical path, nothing
+overlaps it.
+
+- **World list** (`collect_root`, `src/resources/scene_instances.cpp`). The
+  OSD rectangle test (two script field lookups) ran twice per node and
+  is now decided once per call. The texture key and path of paint and
+  texture replacement sources are cached per resource id for the call:
+  every part of a traffic car names the same few. World list 2.3 to
+  1.4 ms.
+- **Camera culling of car parts** (`build_car_batches`). The collection
+  keeps every render node of the world, so every car of the city reached
+  the colour pass and the AO prepass, behind the camera too. Car parts
+  whose box (plus 0.5 m for a dent or a loose panel, since a deformed part
+  keeps its source mesh's box) lies outside the camera frustum are skipped
+  there (`car_culled`, `CarBatch::visible`); the shadow, reflection and
+  lamp passes keep their own culling.
+- Residency never skips in career: about nine deformed traffic parts
+  change every frame, so its "same uses as last frame" shortcut does not
+  apply. An incremental residency update is left for later.
+
+Same session, interleaved runs, 30 s each, camera culling off (temporary
+switch, removed) then on:
+
+| | FPS | Frame ms | Flush ms | Worker submit ms | Render thread ms | GPU ms | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Off | 49.5 | 20.27 | 8.63 | 6.13 | 2.98 | 10.03 | 2,755 |
+| On | 49.7 | 20.18 | 8.47 | 5.46 | 2.49 | 8.76 | 2,321 |
+
+Culling removes about 450 draws, 0.7 ms of worker submits, 0.5 ms of
+render thread and 1.3 ms of GPU; the frame moves within noise, as the
+host's critical path is the collection (3.2 ms) and the rest of the flush.
+With the world list change, career runs at 49 to 50 fps against 39 to 48
+before (runs vary between sessions). Screen-edge and damaged cars were not
+checked by a tester in game.
+
+## Render main thread cost (#638)
+
+Cause:
+
+- **In game** (2560x1440, 20 active cars, 100 streamed cars), the main
+  thread was the limit:
+  - render flush took 9.0 ms per frame, against 6.5 ms of GPU;
+  - about 3.2 ms of main-thread time fell outside every profiler zone.
+- **World list build:** `collect_root` ran `chain_matrix` for each of its
+  ~2300 render nodes. That call walks the node's parents and rebuilds each
+  ancestor's matrix (Euler angles, bone links). It also walked up to eight
+  ancestors again for the fade.
+- **Debug menu:** with it open, the menu listed the cars of every scene
+  instance on every frame (`part_render_owner` for each car part) for the
+  Vehicle tab. That cost 0.26 ms per frame in the bench, whether or not the
+  tab was shown.
+
+Fix:
+
+- `collect_posed` replaces `render_nodes_in_world` in `collect_root`. It
+  visits the same nodes and builds each one's drawn matrix and fade from
+  its parent's, in one pass from the root down. The Z reflection is then
+  applied as `chain_matrix` did.
+- The debug menu lists the vehicles only while its Vehicle tab is drawn.
+- **Painted texture release:** `painter_tick` checked every painted texture
+  on every frame to release the unused ones. A texture that no part shows
+  cost a scan of every part record and every ref: 0.6 ms per frame in game,
+  under `Painter, cursor, camera orbit`.
+  - It now looks every 30 frames, so a texture is freed about 90 frames
+    after its last use instead of 3.
+  - The cheap check (the save's sdat blobs) runs first.
+- New timers:
+  - `CPU/Main thread/Frame blocks/...` cover the main loop's blocks outside
+    the profiler zones: window pump, section adopt, input, camera orbit,
+    section UI, mechanic inventory, collision events, ambience and
+    triggers, camera/audio/pointers.
+  - `.../OSD + debug submission/Debug menu` gives the menu's own cost (draw,
+    stats publish, vehicle list), so a report taken with the menu open can
+    be read without it.
+
+Validation:
+
+- **Matrices and fades:** a check build compared `collect_posed` with
+  `chain_matrix` and the fade walk for every world node through a
+  real-time career bench. That is 19.1 million comparisons, with no
+  difference above 1e-4 (relative) and no failed chain.
+- **Real-time career bench:**
+  - world list build 0.67 to 0.60 ms;
+  - render flush 4.7 to 4.2 ms;
+  - with the menu open, the menu 0.59 to 0.32 ms.
+- **Frame-locked career bench:** the 1355 `[bench]` lines are identical to
+  main.
+- **In game (2560x1440, VSync on, 19 active cars, 12 racers, 100 streamed),
+  with the debug menu open:**
+  - the frame went from 19.6 ms (50 FPS) to 16.7 ms, held at 60 FPS by
+    VSync;
+  - OSD and debug submission 2.1 to 0.98 ms, the menu itself 0.30 ms;
+  - world list build 1.4 to 1.15 ms;
+  - unmeasured main-thread time 3.2 to 1.25 ms;
+  - the GPU took 7.7 ms.
+- **In game, with the painter change:**
+  - `Painter, cursor, camera orbit` went from 0.6 to 0.016 ms (worst
+    0.44 ms on its 30th frame);
+  - unmeasured main-thread time went from 1.25 to 0.63 ms;
+  - 58.7 FPS, median frame 16.7 ms, with the debug menu open.
+- **Remaining costs in that report:**
+  - render flush 8.6 ms, of which:
+    - scene collection 2.8 ms;
+    - sun cascades 1.5 ms (caster collection 0.56 ms);
+    - wait for render workers 1.24 ms;
+  - the `Painter, cursor, camera orbit` block, 0.6 ms;
+  - the window pump, 0.26 ms;
+  - ambience and triggers, 0.29 ms.
+
+Not fixed:
+
+- Every 30th frame still pays the full painted-texture check (0.6 ms in
+  game, 0.27 ms in the bench).
+- The world list is still rebuilt on every frame. The remaining
+  per-node work (geometry, shadow info, texture keys) is about 0.25 us per
+  node.
+- The career bench spawns no racers, so it does not reproduce the in-game
+  load of 20 active cars.
+
+## Render worker wait (#640)
+
+Cause:
+
+- In game, the main thread waited 1.25 ms per frame in `run_worker_submits`
+  for the render workers.
+- New timers split the window in the real-time career bench:
+  - the host's own share (blended world, garage scene) took only 0.07 ms;
+  - the first job started after 0.055 ms;
+  - the longest of the ten jobs took about 0.75 ms;
+  - the host waited 0.86 ms.
+
+Fix:
+
+- The game interface (`draw_osd`, views 7 and 70) is submitted inside the
+  worker window, in the world's `host_after`. It is no longer submitted
+  after the flares, skid marks and particles.
+  - Its views, buffers and textures belong to the host. Worker jobs read
+    only the texture snapshot taken at the window's start.
+  - A frame without the window (menus, FMV) submits it at its old place.
+  - `submit_game_osd` runs it once per frame.
+- `resolve_texture` reads the snapshot only on worker threads. On the host
+  thread during the window, it uses the texture cache, which no worker
+  touches.
+- New timers:
+  - `CPU/Threads/Render workers/Job N`;
+  - `Render flush/Worker window/{Host work, Until first job starts}`;
+  - `Render flush/Game OSD`;
+  - `Render flush/Flares, skid marks, particles`;
+  - `Render flush/Viewport preview draws`.
+
+Validation:
+
+- **Real-time career bench:**
+  - wait for render workers 0.86 to 0.14-0.26 ms;
+  - render flush 4.1 to 3.6 ms;
+  - 111 to 121-123 FPS.
+- **Frame-locked career bench:** the 1355 `[bench]` lines are identical to
+  main.
+- **`--bench-shots` capture:** the interface (top bar, GPS, gauges, car
+  status) draws as before.
+- **In game** (2560x1440, VSync on, 18 active cars, 100 streamed, debug menu
+  open):
+  - wait for render workers 1.25 to 0.37 ms, with the game OSD (0.89 ms)
+    inside the window;
+  - render flush 8.9 to 8.4 ms;
+  - the interface draws normally.
+  - The session had crashes (crush cages up to 5.5 ms), so its frame times
+    (median 17.4 ms) do not compare with the earlier report.
+
+Not fixed:
+
+- The flares, skid marks and particles (0.31 ms in the bench) still run after
+  the window. They share world state (fog, lighting) that would need an
+  audit before they could overlap.
+- The longest worker job (about 0.75 ms) is not split.
+
+## World list cache (#642)
+
+Cause:
+
+- `world_instances` rebuilt every `SceneInstance` of the world on every
+  frame (about 1,050 drawn nodes in the career bench): mesh lookup, shadow
+  flags, texture keys, paint slot, texture replacements.
+- Almost none of these inputs change from one frame to the next; only the
+  matrix, the fade and the lighting do.
+
+Fix (`src/resources/scene_instances.cpp`, `update_world_list`):
+
+- The world list is kept between frames, with one `WorldEntry` per render
+  node. The entry records the inputs its instance was built from: key,
+  kind, source mesh and its revision, type id, deformed type, colour,
+  paint, light flags, vehicle material, occupant, glass, sky, alias and
+  texture replacements.
+- While the node sequence and the drawn nodes are unchanged, an entry whose
+  inputs are unchanged gets only this frame's matrix, fade and lighting, in
+  place. A changed entry is rebuilt in place.
+- Otherwise the list is relinked: each node whose inputs are unchanged moves
+  its instance into the new list, found by node pointer; only the others are
+  built. A lamp turning on or a car part appearing no longer rebuilds the
+  whole list.
+- `WorldRefresh` says how an entry follows its node:
+  - `Place` (most nodes): matrix, fade and lighting;
+  - `Pose`: a CPU-posed character (drivers) also asks `character_posed` for
+    its current pose;
+  - `Rebuild`: rebuilt every frame (a line mesh edited in place, a skin
+    palette, a flags-640 cue, which also follows a change of render owner).
+  - A deferred GPU-skinned walker keeps its bind mesh, so it is `Place`.
+- `g_mesh_generation` counts the changes that can swap the mesh of an id
+  already cached (a cache clear, `scene_instances_override_mesh`). A kept
+  entry skips the two mesh cache lookups while it is unchanged.
+- The build code is shared with `collect_root` (`build_instance`), which
+  other roots (previews, inventory) still use for a fresh list.
+- New stats: `Render/World list/{Entries built, Entries kept, Relinks}`.
+
+Validation:
+
+- **Check build (frame-locked career bench):**
+  - a temporary build compared the kept list with a full `collect_root`
+    every frame, field by field: 12.46 million instances, 0 differences;
+  - the 1355 `[bench]` lines are identical to main.
+- **Real-time career bench:**
+  - about 47 entries built per second against 100,000 kept, about 10
+    relinks per second;
+  - world list build 0.71-0.77 to 0.49-0.60 ms;
+  - scene collection and residency 1.34-1.45 to 1.02-1.24 ms.
+- **In game:** not yet validated.
+
+Not fixed:
+
+- The node walk (`collect_posed`) still costs about 0.29 ms in the bench:
+  per node, a `gameref_get` and a `character_linked_bone` lookup and the
+  interpolated render matrix.
+- The skip decisions (OSD rectangle fields, lit lamps) cost about 0.14 ms;
+  they are read again every frame.
+- `Pose` entries still pose their character each frame (about 60 drivers
+  in the bench).
+
+## Per-frame scans of every ref (#646)
+
+Cause:
+
+- `CPU/Main thread/Physics sync/Collision prepare` cost about 1.3 ms per
+  frame in career. Sub-timers on the bench showed that the render node walk
+  and the matrices took about 0.15 ms. `gameref_process_collision_requests`
+  took the rest, about 0.55 ms: it visited every entry of `g_refs`, about
+  10000 refs in career, to find the few queued collision activations.
+- `gameref_poll_timers` (frame start, counted under `CPU/Main
+  thread/Scripts`) visited every ref the same way, for the few that hold a
+  timer: about 0.68 ms on the bench.
+- The cost is the visit itself: each `GameRefState` is large, so each
+  entry is a cache miss.
+
+Fix:
+
+- `gameref.cpp` keeps the keys of the refs given a timer
+  (`gameref_add_timer`) and of the refs with a queued collision activation
+  (`gameref_request_active_collision`). The poll and the promotion visit
+  only those.
+- A stale key (ref removed, timers cleared, collision already active) is
+  dropped at its next visit. `gameref_clear` empties both.
+- Timers due on the same frame fire in the order of the timer set rather
+  than of `g_refs`. Both orders follow pointer hashes and were never
+  defined.
+
+Validation:
+
+- Frame-locked career bench (seed 3, recorded drive): identical to main
+  (1355 lines).
+- Real-time bench, two runs against two runs before: collision prepare
+  0.17 ms (was 0.62 and 0.74), scripts 0.30 ms (was 0.91 and 1.03).
+- In game, career at 2560x1440 with VSync (18 active cars, 12 racers,
+  100 streamed cars): collision prepare 0.34 ms (was 1.28), scripts
+  0.36 ms (was 1.69), physics sync 4.1 ms (was 5.1); 63.3 FPS, 15.7 ms
+  per frame (was 60.7 FPS, 16.2 ms).
+- The same report includes #645's four reflection faces per frame:
+  reflections 1.9 ms on the main thread (was 0.64 with one face), so the
+  render flush rose from 7.8 to 9.2 ms.
+
+## One reflection collection per frame (#650)
+
+Cause:
+
+- Since #644 the renderer captures four reflection faces per frame by
+  default. `CPU/Main thread/Render flush/Reflections` rose to about 1.9 ms
+  in career (0.64 ms with one face).
+- Each face ran its own `scene_instances_collect`. That copies the whole
+  world list (about 1100 instances on the bench) and filters the map props
+  for the face's frustum. On the bench, with three faces per frame, the
+  collections took 0.34 ms of the 0.60 ms, the prop batches 0.14 ms and
+  the texture snapshots 0.02 ms.
+
+Fix:
+
+- `update_reflections` makes one collection per frame for all its faces.
+  They share one origin, so the collection covers a box of `far_plane`
+  (150 m) around it.
+- Each face's job drops the instances outside its own frustum with
+  `reflection_face_visible` (`src/render/reflection_capture.hpp`). The test
+  uses a sphere that encloses the scaled mesh box. World list instances
+  were not culled per face before, so a face draws no more than it did.
+- The texture snapshot and the sky test also run once per frame.
+- The prop batches are still collected per face, for their own frustum.
+
+Validation:
+
+- Real-time career bench, two runs: reflections 0.40 and 0.39 ms
+  (0.60 ms before), world list copies 0.09 ms (0.13 ms).
+- In game, career at 2560x1440 with VSync and four faces per frame:
+  reflections 0.90 ms (was 1.93), render flush 8.1 ms (was 9.2), 69.8 FPS
+  and 13.9 ms per frame (was 63.3 FPS, 15.7 ms). The faces' GPU time is
+  unchanged (views 72 to 78: 0.27, 0.35, 0.11 and 0.04 ms, against 0.29,
+  0.30, 0.12 and 0.04 ms).
+
+## World list lamp toggles (#664)
+
+In career (2560x1440, about 2400 entries), `World list build` cost 1.17 ms
+per frame, with 38 relinks per second.
+
+Cause: a relink followed any change in the drawn nodes, and the lamp mesh of
+every traffic car's brake light is drawn only while its pedal is pressed
+(`part_lamp_lit`). Each brake rebuilt the whole list by node, and built the
+lamp's instance again.
+
+Fix (`src/resources/scene_instances.cpp`, `update_world_list`):
+
+- The list relinks only when the node sequence changes. In place, a node that
+  stops being drawn removes its instance by moving the last one into its slot
+  (`g_world_owner` gives the entry of each instance); a node that starts being
+  drawn appends its instance.
+- The list's order then no longer follows the node order. The consumers do
+  not depend on it: the frame's collections filter it, and the ground shells
+  never switch.
+- New stats: `Render/World list/{Collect posed, Drawn scan, In place,
+  Relink}`.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Real-time career bench** (about 1170 entries): relinks in the last second
+  5 to 0. The list costs 0.55 ms: the tree walk 0.26, the drawn scan 0.14 and
+  the in-place pass 0.15 ms.
+- **In game** (career, about 2550 entries): relinks 38.5 to 5.9 per second;
+  `World list build` 1.17 to 1.08 ms. The tree walk costs 0.50 ms, the drawn
+  scan 0.31 ms, the in-place pass 0.22 ms and the relinks 0.05 ms.
+
+Not fixed:
+
+- The tree walk and the drawn scan visit every node each frame on the host
+  thread: a hash lookup per node for its bone link and its children, and two
+  script field lookups for the OSD rectangle test.
+- The frame's collections still copy the whole list (`World list copies`,
+  0.25 ms in game).
+
+## World list walk and drawn scan (#666)
+
+After #664, in career (about 2550 nodes), the world list still cost 1.08 ms
+per frame: the tree walk 0.50 ms and the drawn scan 0.31 ms.
+
+Cause (cycle counts in the career bench): cache misses, not arithmetic.
+
+- The drawn scan's OSD rectangle test (`osd_rectangle`) read two fields of
+  every node's script object: the object and its field map are cold.
+- The walk looked every node up in the character bone links
+  (`character_linked_bone`), a map that holds a few dozen children.
+
+Fix:
+
+- `GameRefState::osd_rect` marks the nodes whose script object a Rectangle
+  constructor gave the `_rect` field (`natives_renderref.cpp`; `setMatrix`
+  sets it again for a projected rectangle). `osd_rectangle` reads the fields
+  only for those. Only that constructor writes `_rect`.
+- `character_linked_bone` first tests a 4096-bit set of the linked children's
+  hashes (`g_link_bits` in `src/resources/character.cpp`), cleared with the
+  links; the map uses a multiplicative pointer hash.
+- `car()` in `part_runtime.cpp` bounds its walk instead of filling a set: a
+  heap allocation per call. `part_lamp_lit` names the game clock's class and
+  field with static strings.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Real-time career bench** (about 1170 drawn nodes): drawn scan 0.30 to
+  0.02 ms, tree walk 0.26 to 0.21 ms, `World list build` 0.55 to 0.37 ms.
+- **In game** (career, about 2650 entries): drawn scan 0.31 to 0.08 ms,
+  `World list build` 1.08 to 0.89 ms. The tree walk stays at 0.49 ms.
+
+Not fixed:
+
+- The walk still resolves each child through the GameRef map (a cache miss
+  per node).
+- A node whose GameRef state is created again for a Rectangle's script object
+  without its constructor or `setMatrix` would lose `osd_rect`; no such path
+  is known.
+
+## Sun shadow caster collection (#669)
+
+In career, `CPU/Main thread/Render flush/Shadows/Sun cascades/Caster
+collection` cost 0.57-0.65 ms per frame in game, with worst frames at 1.6-1.9
+ms.
+
+Cause (phase stats `Render/Sun casters/...`, real-time career bench):
+
+- `Instances`, the outer-frustum `scene_instances_collect`, was almost all of
+  the average: 0.34-0.60 ms. It copied the whole world list (about 1,200
+  instances, with their texture replacement vectors; vehicles, walkers and
+  lamps included, which no sun cascade draws) and then walked every placement
+  of every visible map cell, batched ones included, to find the few unbatched
+  props.
+- The worst frames are the 60-frame rebuild of the cached map-prop batches
+  (`sun_prop_batches`, #359): batch collection about 1.1 ms and a serial
+  far-LOD swap (#613) about 0.7 ms under load.
+
+Fix:
+
+- `scene_instances_collect_casters` (`src/resources/scene_instances.cpp`)
+  copies only the world instances a static depth pass can draw (geometry, not
+  sky, vehicle, occupant, skinned, lamp or emissive) and skips emissive
+  props and the signal glow; the ground props still hang from the unfiltered
+  world list. The sun cascades and the lamp tiles' static scenery use it.
+  Their own filters are the same, so the casters (and the caster-cache stamps)
+  are those of before, in the same order: about 160 instances per frame
+  instead of 1,200.
+- Each map cell keeps the ascending indices of its unbatched props
+  (`GroundPropCell::unbatched`) and each map the cells that have any
+  (`GroundPropMap::unbatched_cells`, in `cells` order, filled once the cells
+  are complete). Every `scene_instances_collect` (main view, reflections,
+  shadows) walks those instead of every placement; the output is unchanged.
+- `sun_prop_batches` gives each near batch its far-LOD slot and range on the
+  host thread, then places the instances on the job pool in the serial order.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Real-time career bench**, back to back with the same build without the
+  fix (the machine was shared with other builds, so FPS varied): `Caster
+  collection` 0.37 / 0.63 ms to 0.15 / 0.14 ms; `Instances` 0.34 / 0.60 ms to
+  0.15 / 0.12 ms. The rebuild frames' far-LOD swap went from 0.72 to 0.37 ms.
+- No capture: the set and order of draws is unchanged by construction.
+
+Not fixed:
+
+- The 60-frame rebuild of the sun's map-prop batches still costs about
+  1 ms in one frame (collection over the widened outer box, already on the
+  job pool).

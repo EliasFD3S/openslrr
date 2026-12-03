@@ -27,13 +27,23 @@ struct EnhancedGraphics {
   bool car_lights = true;        // headlight beams and brake lights
   bool headlight_shadows = true;
   bool street_lamps = true;      // street lamps light the scene at night
-  int shadowed_lamps = 6;        // street lamps with a shadow tile, 0-6
+  // Street lamps with a shadow tile, 0-6. 2 by default (#608): each casts its
+  // own shadow of every car and character; six read as copied shadows.
+  int shadowed_lamps = 2;
   // Tyre smoke and dust (#454), percent: scales how much smoke the tyres'
   // sliding power makes (emit_tyre_dust).
   int tyre_smoke_density = 100;
   // Bloom on the HDR scene target (#599): on/off and strength in percent.
   bool bloom = true;
   int bloom_intensity = 100;
+  // Present pass (#609): tonemap 0 none, 1 ACES, 2 shoulder, 3 GT7 (default,
+  // #600); auto exposure (#605); manual exposure in percent.
+  int tonemap = 3;
+  bool auto_exposure = false;
+  int exposure = 100;
+  // Sky (#612): 1 high (48-step eroded clouds, fog light shafts), 0 low
+  // (24 steps, base shapes, one sun sample, no shafts).
+  int sky_quality = 1;
   bool operator==(const EnhancedGraphics&) const = default;
 };
 EnhancedGraphics& host_enhanced_graphics();

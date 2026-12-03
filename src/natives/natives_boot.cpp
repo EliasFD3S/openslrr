@@ -608,6 +608,7 @@ void register_boot_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
   register_renderref_natives(jvm, rpk, sections);
   register_resref_natives(jvm, rpk, sections);
   register_script_natives(jvm, rpk, sections);
+  register_weather_natives(jvm);
   register_part_natives(jvm,rpk);
   register_race_natives(jvm,rpk,sections);
   register_painter_natives(jvm);

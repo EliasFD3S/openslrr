@@ -53,9 +53,9 @@ struct RenderDebugOverrides {
   bool hdr_compact_format = true;
   // Present tonemap (#600): 0 none, 1 ACES, 2 shoulder (identity below the
   // knee, hue-preserving roll-off above). ACES shifted the stock art.
-  // 3: GT7 (Polyphony's operator, ICtCp), the default since Elias's in-game
-  // comparison with the shoulder.
-  int tonemap = 3;
+  // The tonemap mode, auto exposure on/off and the manual exposure are saved
+  // options since #609 (host_enhanced_graphics().tonemap, auto_exposure,
+  // exposure); their tuning stays here.
   float gt7_blend = .6f;           // GT7: per-channel vs chroma-faded mix
   float gt7_fade_start = .98f;     // GT7: chroma fade, x target luminance
   float gt7_fade_end = 1.16f;
@@ -67,11 +67,9 @@ struct RenderDebugOverrides {
   float grade_saturation = 1.f;
   float grade_contrast = 1.f;
   float grade_vignette = 0.f;
-  float exposure = 1.f;            // multiplies the scene before the tonemap
   // Auto exposure (#605): the linear gain target / average luminance, clamped,
   // adapted over time. Target: the Tsukuba noon average (log2 -3.42), so noon
   // stays at 1; min/max: Assetto Corsa's 0.2-0.5 around its 0.28 exposure.
-  bool auto_exposure = false;
   float auto_exposure_target = .093f;
   float auto_exposure_min = .7f;
   float auto_exposure_max = 1.8f;
@@ -94,6 +92,9 @@ struct RenderDebugOverrides {
   // Budgets. Negative or zero means "renderer default" where noted.
   int lamp_budget = -1;            // frustum-selected lamps, default 40
   float lamp_distance = -1.f;      // metres, default 500
+  // Seconds a street lamp takes to reach its new intensity when the lit
+  // set changes (#608), as the lamp shadow slots fade; 0 switches at once.
+  float lamp_fade = .8f;
   int shadowed_lamps = -1;         // scenery lamp shadow slots, default 6
   int car_tiles = -1;              // car-only tiles, default 16
   int headlight_tiles = -1;        // headlight shadow tiles, default 6
@@ -105,10 +106,25 @@ struct RenderDebugOverrides {
   // texels everywhere. 0 follows the sun every frame.
   float shadow_sun_step = .05f;
   // Seconds over which the shadows crossfade from the previous sun step's
-  // atlas to the new one (#371). 0 jumps at once.
-  float shadow_crossfade = .75f;
+  // atlas to the new one (#371). 0 jumps at once. 3 s, about the time
+  // between two steps at timeFactor 4, makes the shadows glide (#644).
+  float shadow_crossfade = 3.f;
   // Reuse the sun's outer-frustum map props across frames (#359).
   bool sun_batch_cache = true;
+  // Static depth cells (#613): map props merged per 128 m cell for the sun
+  // cascades and the AO prepass.
+  bool depth_cells = true;
+  // Casters whose whole shadow lies where a finer cascade is read skip the
+  // coarser cascades (#613).
+  bool cascade_caster_skip = true;
+  // The two coarse cascades draw map props' near meshes as their far LOD (#613).
+  bool cascade_far_lod = true;
+  // Map props' colour pass from texture arrays, one indirect draw per key (#619).
+  bool prop_arrays = true;
+  // Identical car parts of several cars drawn as one instanced submit
+  // (colour, car depth, AO prepass, car tiles); car parts culled to the
+  // camera (colour, AO prepass) and to the car depth map's box (#625).
+  bool car_instancing = true;
   float ao_resolution_scale = 1.f; // multiplies the half-res AO buffer (0.25-2, 2 = full)
   bool ao_reference = false;       // AO pass 1 samples the full-res depth (pre-#256)
   float lod_bias = 1.f;            // map prop LOD distance multiplier (>1: lower detail sooner)
@@ -120,6 +136,8 @@ struct RenderDebugOverrides {
 // Per-frame numbers the renderer publishes for the menu.
 struct RenderDebugStats {
   uint32_t instances = 0, batches = 0, batch_instances = 0;
+  uint32_t car_batches = 0, car_batch_parts = 0;  // instanced car parts
+  uint32_t car_culled_parts = 0;  // car parts outside the camera (colour, AO)
   uint32_t lamps_registered = 0, lamps_lit = 0, lamps_shadowed = 0, car_tiles = 0;
   uint32_t headlight_tiles = 0;  // headlight shadow tiles drawn this frame (#283)
   uint64_t lamp_tile_redraws = 0, car_tile_redraws = 0, sun_atlas_redraws = 0;
@@ -129,6 +147,9 @@ struct RenderDebugStats {
   bgfx::TextureHandle ao_texture = BGFX_INVALID_HANDLE;
   uint16_t fixture_tile = 0, sun_atlas_size = 0, ao_width = 0, ao_height = 0;
   std::array<uint32_t, 256> view_draws{};  // draws submitted per view (#264)
+  // Draws by kind x pass (#613), kind-major: batched, prop, ped, car, other x
+  // world, sun cascades, AO, reflections, lamp tiles, other.
+  std::array<uint32_t, 30> kind_draws{};
 };
 
 inline RenderDebugOverrides &render_debug() {
@@ -171,6 +192,11 @@ inline std::string render_debug_overrides_text(const RenderDebugOverrides &o) {
   flag("shadow caching", o.shadow_caching, d.shadow_caching);
   flag("cascade alternation", o.cascade_alternation, d.cascade_alternation);
   flag("sun prop cache", o.sun_batch_cache, d.sun_batch_cache);
+  flag("static depth cells", o.depth_cells, d.depth_cells);
+  flag("cascade caster skip", o.cascade_caster_skip, d.cascade_caster_skip);
+  flag("cascade far LOD", o.cascade_far_lod, d.cascade_far_lod);
+  flag("prop texture arrays", o.prop_arrays, d.prop_arrays);
+  flag("car instancing", o.car_instancing, d.car_instancing);
   flag("worker encoders", o.worker_encoders, d.worker_encoders);
   flag("character casters", o.skinned_casters, d.skinned_casters);
   flag("garage fixture shadows", o.fixture_shadows, d.fixture_shadows);

@@ -5111,3 +5111,437 @@ before and after. The reflection now runs continuously over the front wing
 and the door, and the crease above the wheel arch is gone. The edges of
 more than 60 degrees at the back of the arch stay sharp, as authored.
 Only the Baiern was checked in game.
+
+## Parallel car steps (#627)
+
+Cause: in career on Valo City with dense traffic (100 streamed cars, 6-12
+racers, 6-12 police), the vehicles thread stepped 15-17 physical cars one
+after another: 0.33 ms per solver step, 6.8 ms per frame, and the host waited
+about 2 ms per frame for it after `render.flush()`.
+
+Fix:
+
+- `StepTeam` (`src/platform/step_team.cpp`): a caller and up to three helper
+  threads run a round of indices, claimed one at a time through a ticket that
+  holds the round number, so a helper that wakes late cannot run an index of
+  another round. Helpers spin 100 µs between rounds, then sleep.
+- `simulate_step` lists the cars it steps, runs their `sim_step_car` on the
+  team (four cars or more), and merges each car's impacts and prop wake boxes
+  (`SimBatch::StepOut`) in car order before the pair contacts. The listing
+  order, then the live-id sort, is the serial one.
+- `prepare_batch` copies only the body of a kinematic lane car (#620), not its
+  whole `VehicleDynamics`.
+
+Validation: career e-1 on the recorded Valo City drive, same session, serial
+(`SLRR_PHYSICS_THREADS=1`) against the team (24 logical processors, three
+helpers): solver step 0.33 -> 0.10 ms, vehicles thread 6.8 -> 3.4 ms per
+frame, host wait 2.0 -> 0 ms, host physics 5.7 -> 4.4 ms, 66 -> 76 FPS.
+`vehicle_contacts_runtime` (12), `traffic_runtime` (11), `physics_position`
+(4) and `race_vehicle` (2) pass. Not yet validated in game.
+
+Not fixed: `prepare_batch` (about 1 ms per frame, mostly the 20-odd active
+cars' drive and steering setup on the host) and the serial pair, loose-body
+and free-body passes (about 0.1 ms per step).
+
+## Physics host cost: loose bodies and crush cages (#634)
+
+Cause, from the in-game debug report (#632; Valo City, free-running, 106
+cars in the batch, 91 of them kinematic traffic, 40 FPS):
+
+- **Loose bodies.** 21 loose bodies took 2.4 ms per frame on the physics
+  thread, and up to 26 ms in spikes. `sim_loose_bodies` tested every body
+  against every car of the batch three times per solver step: near, far, and
+  near again before the collision. Each `sim_near` call took the length of
+  the car's extent and of its velocity.
+- **Crush cages.** After impacts, the crush cages stepped one after another
+  in `commit_batch`, and the commit took 9 to 16 ms in spike frames.
+
+Fix:
+
+- `sim_loose_bodies` computes each car's terms once per solver step
+  (`SimReach`). It refreshes them only for the cars a body was tested
+  against, since only those can change. The first loop stops once near and
+  far are both settled, and the body's speed is taken again only after a hit.
+  The arithmetic and its order are unchanged, so the results are the same.
+- `commit_batch` reads the frames of the active cages, steps the cages on the
+  worker pool (`jobs_parallel_for`, `step_deformation`), then publishes them
+  serially in the former order: part cages first, then car cages with their
+  wheel mounts (`deformation_advanced`). A cage step only reads the scene's
+  floor; the physics thread is paused during the commit.
+- New stats:
+  - `Physics/Sync/Commit batch/Crush cages` and `Physics/Cages/Active`;
+  - `Physics/Sync/Prepare batch/Cars/{Kinematic, Drive and wheel setup,
+    State copies}`.
+
+Validation:
+
+- **Frame-locked career bench** (`--bench-career`, replayed drive): the 1355
+  `[bench]` trace lines are identical with and without the change.
+- **Crash bench** (`--bench-crash head`, 60 km/h): it is not reproducible
+  between runs (two runs of one build differ by as many lines), so it
+  measures cost only. The commit in spike frames drops from 7.4 ms on average
+  (9.2 at most) to 3.3 ms (5.6 at most).
+- **Real-time career bench**: 20 loose bodies cost 0.39 ms per frame, where 5
+  cost 0.36 ms before the change, about three times cheaper per body.
+- **Test suites**: `vehicle_contacts_runtime`, `physics_recovery` and
+  `frame_profiler` pass.
+- **In game**: not yet validated.
+
+Not fixed:
+
+- With one or two cars, a crash still costs 2 to 5 ms of cage steps: the pool
+  only helps when several cages run.
+- The loose bodies' own collisions with the scene and with cars are
+  unchanged.
+- `prepare_batch` is only measured (0.6 ms in the bench: setup 0.25 ms,
+  kinematic cars 0.22 ms).
+- The feedback, flaps, poses and particles pass (1.8 ms in game) is
+  untouched.
+
+## Car setup and parking cost (#636)
+
+Cause:
+
+- The in-game report after #634 gave 1.45 ms per frame for the active cars'
+  setup in `prepare_batch`. New timers split it in the real-time career bench
+  (7 active cars, about 80 streamed cars):
+  - `configure_drive` is almost all the race AI (`race_drive_input`,
+    0.15 ms);
+  - `dynamics_wheels` walked the installed parts twice per call;
+  - `Jvm::tree_instance_of` climbed the class chain with a string copy and
+    a class lookup at each level, and the clutch and flywheel class names
+    were built anew for every part;
+  - `stock_diff` and `stock_gearbox` copied the class name for every part.
+- `dynamics_wheels` ran 85 times per frame, and the setup accounted for few
+  of these calls. Streamed traffic's `publish` calls `part_park_chassis`
+  for every visible car on every frame, which reruns wheels, mass centre,
+  loaded springs and wheel poses: 1.05 ms per frame, half the traffic tick.
+
+Fix:
+
+- `Jvm::tree_instance_of` keeps its results by class name and type.
+  - Classes are only ever added, each with its whole superclass name, so a
+    resolved chain never changes.
+  - A result that met a class that failed to load is not kept.
+- `dynamics_wheels` walks the parts once, with constant class names.
+  `stock_diff` and `stock_gearbox` compare a view of the name.
+- Every active car runs `dynamics_wheels` on every frame. In game, with 19
+  active cars, its part walk cost 0.77 ms per frame. The walk's results
+  (clutch grip, stock differentials and gearbox) are now kept with the
+  `part_tree_revision` they were computed at. The walk runs again:
+  - when that revision changes;
+  - after a `dynamics_configure`;
+  - every 64 calls, for part fields a script writes directly.
+- Parking a car on its lane:
+  - `park_chassis` keeps the chassis-local ground point it computed
+    (`part_park_contact`).
+  - A lane car whose parts have not changed gets only the shift and the
+    flags (`part_park_shift`), with the same arithmetic.
+  - `part_tree_revision` changes on a part install or detach, a wheel setter
+    (`WheelRef`), a physics-dirty mark, and a switch to or from external
+    motion. Traffic parks in full again when it changes, when the car
+    changes, or when the car leaves its lane.
+
+Validation:
+
+- **Real-time career bench:**
+  - park 1.05 to 0.02 ms per frame (8260 shifts and 14 full parks per
+    second);
+  - traffic tick 1.93 to 0.86 ms;
+  - part tree walks 0.60 to 0.35 ms with the single walk, then 0.01 ms with
+    the kept walk;
+  - about 97 to 113 FPS.
+- **Frame-locked career bench:** the 1355 `[bench]` trace lines are identical
+  to main.
+- **Test suites:** `traffic_runtime`, `vehicle_contacts_runtime`,
+  `physics_recovery`, `vm_lookup`, `class_lifetime`, `race_vehicle` and
+  `physics_position` pass. `swaybars` fails 8 of 9 cases at
+  `tests/test_swaybars.cpp:183` both before and after the change; that
+  failure is pre-existing.
+- **In game, first build (19 active cars, 100 streamed, 2560x1440):**
+  - traffic 2.8 to 1.04 ms;
+  - the part walk of the active cars still cost 0.77 ms, which led to
+    keeping the walk.
+  - The frame stays bound by render flush (10.3 ms) and physics sync
+    (7.4 ms).
+- **In game, with the kept walk (20 active cars, 100 streamed):**
+  - part walks 0.77 to 0.09 ms;
+  - physics sync 7.4 to 5.4 ms;
+  - about 47 to 50 FPS.
+  - The main thread is still the limit: render flush 9.0 ms, GPU 6.5 ms.
+  - Full parks still run about 480 times per second (0.2 ms per frame,
+    worst 2.5 ms). Any spawn's part installs bump the global revision, which
+    re-parks every lane car.
+
+Not fixed:
+
+- A script that changes a lane car's part fields directly (not through a
+  `WheelRef` setter or an install) takes effect at its next full park. That
+  park happens when the car leaves its lane or when anything else bumps the
+  revision.
+- The race AI's `race_drive_input` (about 16 to 20 us per autonomous car
+  per frame) is unchanged.
+- `part_tree_revision` is global: a streamed car's spawn re-parks every
+  lane car once. A per-car revision would remove that.
+- A clutch or flywheel field written directly by a script reaches the drive
+  within 64 frames.
+- `GameRef.getPos` on a car still parks in full (about 100 us per call); the
+  scripts call it about twice per frame.
+
+## Race AI of far cars (#647)
+
+Cause:
+
+- In career (19 active cars: 12 racers, 4 police) the host physics costs
+  about 1.2 ms more per frame than in the car selector. Most of that
+  scales with the number of AI cars: AI input (+0.37 ms), wheels, the
+  batch commit and engine audio.
+- `race_drive_input` ran for every autonomous car on every frame, however
+  far from the player. Only native traffic has a reduced solver rate
+  (`traffic_stride`); racers and police have Java part trees and step at
+  the full rate.
+
+Fix:
+
+- `prepare_batch` stores in each AI car's record (`Record::ai_stride`) the
+  `traffic_stride` of its distance to the player: 125 Hz beyond
+  `kCoarseDistance` (60 m), 60 Hz beyond `kFarDistance` (150 m). This
+  covers racers and police, not only native traffic. The next frame's
+  `configure_drive` reads it.
+- A car at the 125 Hz rate keeps its last `RaceDriveInput` for one frame,
+  a car at the 60 Hz rate for three. The next call gets the elapsed time
+  since the last one as its `dt`, so the AI's timers keep the same pace.
+- A car near the player (stride 1), the player's car and any car without a
+  valid last input call the AI every frame, as before.
+
+Validation:
+
+- Frame-locked bench (`--bench-career save/carrer/e-1`, seed 3, recorded
+  drive): the `[bench] t=` lines match main exactly (1355 lines). That
+  bench has no car at a reduced rate (the racers start about 1.5 km away
+  and are not simulated), so it only shows that near cars are unchanged.
+- In game, career at 2560x1440 with VSync (19 active cars, 16 at a
+  reduced rate, 12 racers, 4 police, 100 streamed cars): AI input
+  0.214 ms per frame (worst 0.333), against about 0.37 ms more than the
+  car selector before. The frame stays at the VSync limit (60.7 FPS,
+  16.2 ms).
+- The main thread then spends 5.1 ms in physics sync (collision prepare
+  1.3 ms, prepare batch 1.4 ms, feedback 1.3 ms), 7.8 ms in render flush
+  and 1.2 ms in traffic, with periodic traffic ticks of 4.6 to 5.6 ms.
+
+Not fixed:
+
+- Wheels, the batch commit, engine audio and feedback still run per frame
+  for far cars.
+- An AI car switches between the reduced and the full rate when it crosses
+  60 m; its input is at most 1/15 s old at that moment.
+
+## Per-frame loops over every part record (#652)
+
+Cause:
+
+- `records` holds one entry per part: about 2000 on the career bench, more
+  in game with twelve racers. Each `Record` is large, so each visit is a
+  cache miss: on the bench a loop over all of them took 0.07 to 0.085 ms.
+- About a dozen per-frame loops on the main thread visited every record to
+  keep only the car chassis: race AI peers and the car loop of
+  `prepare_batch`, `publish_render_poses`, `pose_steering_wheels`,
+  `pose_cockpit_needles`, the engine audio loop and its slide count in
+  `finish_physics_frame`, and both loops of `update_traffic_engine_audio`.
+
+Fix:
+
+- `car_records()` returns the chassis records ("car" kind) in `records`'
+  iteration order. Every insertion into or erasure from `records` marks
+  the list dirty, and it is rebuilt on its next use. Its order is
+  therefore always the map's, and the batch order, the AI peers and the
+  physics stay identical.
+- A loop holds the shared list it started with. A record created inside the
+  loop builds a new list and leaves the loop's list intact (records keep
+  their addresses in the map).
+- `prepare_batch` no longer resets the batch flags of non-car records: only
+  cars enter the batch or have those flags set.
+- The list is used only on the main thread. Renderer-side loops
+  (`part_flame_jets`, `part_car_lights`) still visit every record.
+
+Validation:
+
+- Frame-locked career bench: identical to main (1355 lines).
+- Real-time career bench, two runs against two runs before: physics sync
+  1.44 and 1.54 ms (was 1.96 and 1.97), prepare batch 0.52 ms (0.73 and
+  0.77), engine audio 0.12 and 0.14 ms (0.25 and 0.24), feedback block
+  0.44 and 0.49 ms (0.58 and 0.55).
+
+Not fixed:
+
+- `advance_flaps`, `part_car_lights`, `part_flame_jets`, the crush cage
+  scan and `commit_batch` still visit every record.
+- In game, career at 2560x1440 with VSync (20 active cars, 12 racers,
+  100 streamed cars), against the report before: physics sync 3.69 ms
+  (3.94), prepare batch 1.17 ms (1.34), AI peers 0.04 ms (0.11), engine
+  audio 0.18 ms (0.30), render poses 0.01 ms (0.04); 70.8 FPS, 13.65 ms
+  per frame (69.8 FPS, 13.93 ms). The feedback block stays at 1.30 ms
+  (1.34): its cost is elsewhere. It is now split in the debug menu
+  (force feedback, flaps, render poses, steering wheels and needles,
+  driver, pedestrians, particles) to find it.
+
+Force feedback's tyre probes (found with that split):
+
+- In game, `Force feedback` cost 0.68 ms of the block's 1.25 ms. Timers
+  around the device call showed it at 0.001 ms: the cost was the
+  computation. `SteeringFeedback::update` probed the Magic Formula 360
+  times per frame: 120 slip angles per front wheel for its peak (the
+  vibration's threshold) and 120 for the full steering moment at the
+  reference load (the torque's scale).
+- Both results now stay cached across frames. The peaks are probed again
+  when their wheel's load moves by more than 2 %, the full moment when the
+  smoothed reference load moves by more than 1 %, and either when the tyre
+  or the caster trail changes. The torque and vibration differ from the
+  exact probe by at most that tolerance's effect on the curve.
+- A first attempt moved the device writes to their own thread; it was
+  reverted because the device call was not the cost.
+- Frame-locked bench identical (1355 lines): the force does not feed the
+  physics.
+
+## Crush cage publish spikes (#654)
+
+Cause, from the in-game report after #652 (career, 118 cars in the batch):
+`Physics/Sync/Commit batch/Crush cages` reached 2 to 8.6 ms on single frames
+after crashes, half of the logged spikes. The cage steps already ran on the
+worker pool (#634). `publish_deformation`, which moves every vertex of the
+part's collision and render meshes by the cage (three cage probes for each
+moved render vertex, for its normal) after copying each render mesh, ran
+serially on the host, every 3 substeps for a part's cage and at 20 Hz for a
+car's.
+
+Fix:
+
+- `publish_deformations` publishes a frame's cages together: it gathers the
+  meshes on the host, copies the render meshes on the worker pool (one job
+  per mesh), moves the vertices in chunks of 2048 (`jobs_parallel_for`), then
+  hands the results to the nodes and places the children on the host, in the
+  former order (parts' cages, then cars'). `publish_deformation` publishes one
+  part the same way (the saved damage restore).
+- New stats: `Physics/Sync/Commit batch/Crush cages/{Step, Publish}`.
+
+- In game (Tsukuba, one car into a wall), the split showed the step, not
+  the publish: `Step` 2.1 to 13.8 ms in spike frames, `Publish` at most
+  0.35 ms. Every cage node asked `scene_instances_sample_floor` for the
+  floor in every cage step, and that query scans every floor mesh of the
+  scene (420 nodes for a chassis cage). The cage's own beams cost 0.7 ms a
+  step (an isolated 420-node chassis cage, no floor).
+- Each active cage now gets a floor patch (`deformation_floor_patch`,
+  `SceneFloorPatch` as the cars' wheels use, #380) over its nodes' box, 3 m
+  wider, built on the host before the step and kept across frames while it
+  covers the cage within a metre. The nodes query the patch; a query outside
+  it falls back to the scene query. Ties between equally high triangles may
+  pick another one's normal, as for the wheels.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical. It
+  has no crash, so it only shows the rest is unchanged.
+- **Crash bench** (`--bench-crash head` and `wall` on Flat): the cars do not
+  move on the current main, so it could not measure the cages.
+- **In game**: the publish split is measured (above); the floor patch is not
+  yet validated.
+
+Not fixed:
+
+- The crash bench's launch no longer moves the cars.
+- The cage's beams still cost about 0.7 ms per 120 Hz cage step on one
+  thread: RoR's explicit sub-steps.
+- The cage scan still visits every record each frame (0.1 ms).
+
+
+## Driver pose cost (#662)
+
+In career, `Physics/Sync/Feedback, flaps, poses, particles/Driver` cost 1.1 ms
+on every frame, against 0.05 to 0.1 ms in the bench.
+
+Cause: `pose_driver` aims the spine and solves both arms with
+`character_aim_bone` and `character_solve_limb`. Each solve rebuilds the
+pose (`rebuild` in `src/resources/character.cpp`), and with a clip on the
+character each rebuild sampled it again with `clip_sample`, which looks every
+bone's track and length donor up by name: about a dozen samples a frame at the
+same clip time.
+
+Fix: the character keeps the clip as last sampled over the bind locals, keyed
+on the clip, the bind and length skeletons and the clip time. A rebuild at the
+same key copies it; the blend and the stored bone locals are applied after, as
+before, so the pose is the same.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **In game** (career, Valo City, 2560x1440): `Driver` went from 1.15 to
+  0.06 ms per frame on average, which confirms the clip.
+
+Not fixed:
+
+- Some frames still spend 1.1 to 1.25 ms in `Driver`. Their cause is not
+  known; the next step is sub-timers in `pose_driver`.
+- Each solve still rebuilds the whole skeleton.
+
+## AI input spikes (#668)
+
+In career, `.../Drive/AI input` averaged 0.55 to 0.63 ms per frame, with
+isolated frames of 6.5 to 17.5 ms.
+
+Cause:
+
+- Sub-timers under `AI input` and a temporary per-call log on the career
+  bench (real time) showed every slow call was a pursuer's route: a police
+  car in `AI_follow` replans every 0.5 s with `pursuit_route`. Over the
+  bench, 91 calls above 1 ms, average 6.1 ms, worst 17.5 ms; 85 of them in
+  `direct_route` (average 5.6 ms, worst 16.0 ms), the rest in the road query
+  (0.8 to 1.9 ms).
+- `pursuit_route` built the direct route first on every replan, even when it
+  then used the road route. Each of its up to seven obstacle rays
+  (`clear_distance`) called `scene_instances_pick`, which collected the whole
+  world list again (`scene_instances_collect_root`). That collection cost
+  about 6 ms with about 2500 instances, 5 ms of it in the skin palettes of
+  about 1000 walker meshes, which a pick does not use. The ray itself was
+  unbounded and looked up every instance's matrix again: 0.5 to 1.5 ms.
+- The road query (`RoadRoutes::between`, Dijkstra) scanned every edge at each
+  node it settled.
+
+Fix:
+
+- `pursuit_route` builds the direct route only on the paths that return it.
+- `ScenePicker` (`include/slrr/scene_instances.hpp`) casts several rays
+  against one collection of the world. It collects only what a pick tests
+  (`collect_pick_root`: the same nodes and meshes as `collect_root`, a
+  walker's bind mesh when its palette would build, decided by
+  `character_skin_palette_ready` without posing it), keeps each instance's
+  matrix and inverse after its first ray, and stops a ray at a maximum
+  distance. `clear_distance` gives it the distance its caller compares, plus
+  1 m: a nearer mesh is found as before, and a farther one gave a distance
+  that compares the same as INFINITY.
+- `RoadRoutes` keeps the edges leaving each node in edge order
+  (`outgoing_`); the search visits them in the same order, so it finds the
+  same routes. Scripts' `findRoute` and `getRouteLength` use the same search.
+- New stats under `AI input`: brain lookup, halted check (street and lane
+  projections), traffic route (and calls per second), pursuit route (with
+  obstacle rays and road query, and calls), enter traffic, following speed,
+  lane change, reverse.
+
+Validation:
+
+- Frame-locked career bench: the 1355 `[bench] t=` lines match main. That
+  bench replans pursuits (about ten obstacle-ray calls), so the bounded rays
+  and the lean collection give the same AI decisions there.
+- Real-time career bench, same temporary per-call log: `direct_route` went
+  from 5.6 ms average and 16.0 ms worst (85 calls) to 0.85 ms average and
+  1.5 ms worst (18 calls); no AI input call above 1.6 ms remained (before:
+  91 above 1 ms, worst 17.5 ms). The collection went from 6.2 to 0.4 to 1.1
+  ms, the first ray from 0.9 to 0.2 to 0.4 ms.
+- In game: not yet validated.
+
+Not fixed:
+
+- A replan still collects the world once (0.4 to 2 ms on the bench) and
+  walks its pose tree; several police replanning in the same frame add up.
+- Walkers' animation time is no longer advanced by a pursuer's pick (the
+  palette is not built); it advances from the next render or pick as before.
+- `race_traffic_halted` occasionally takes 0.5 to 0.9 ms for one car.

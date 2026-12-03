@@ -1,4 +1,5 @@
 #include "slrr/frame_profiler.hpp"
+#include "slrr/debug_stats.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,8 @@ struct State {
   std::vector<double> frame_ms;
   double render_thread = 0., gpu = 0., wait_render = 0.;
   double draws = 0., instances = 0., batch_instances = 0.;
+  std::array<double, 5> kind_draws{};
+  std::array<double, 6> pass_draws{};
   std::array<double, static_cast<size_t>(GpuPass::Count)> gpu_passes{};
   uint32_t render_samples = 0;
   uint32_t second = 0;
@@ -47,6 +50,51 @@ State &state() {
 }
 
 double to_ms(int64_t ticks) { return static_cast<double>(ticks) * 1e-6; }
+
+// The zones in the debug menu's tree (#632): where each one is nested.
+constexpr const char *kZonePaths[] = {
+    "CPU/Main thread/Scripts",
+    "CPU/Main thread/Physics sync",
+    "CPU/Main thread/Render flush",
+    "CPU/Main thread/Render flush/Scene collection + residency",
+    "CPU/Main thread/Render flush/Shadows",
+    "CPU/Main thread/Render flush/Reflections",
+    "CPU/Main thread/Render flush/World submission",
+    "CPU/Main thread/Render flush/OSD + debug submission",
+    "CPU/Main thread/Render flush/Present wait",
+    "CPU/Main thread/Traffic",
+    "CPU/Threads/Physics thread (beside the host)",
+    "CPU/Main thread/Physics sync/Pedestrians",
+    "CPU/Main thread/Physics sync/Collision prepare",
+    "CPU/Main thread/GC",
+    "CPU/Main thread/Render flush/Scene collection + residency/Instanced prop batches",
+    "CPU/Main thread/Render flush/Shadows/Sun cascades",
+    "CPU/Main thread/Render flush/Shadows/Vehicle depth",
+    "CPU/Main thread/Render flush/Garage fixture shadows",
+    "CPU/Main thread/Render flush/Street lamp selection",
+    "CPU/Main thread/Render flush/Shadows/Lamp tiles",
+    "CPU/Main thread/Render flush/Ambient occlusion",
+    "CPU/Main thread/Render flush/Scene collection + residency/Instanced prop batches/World list build",
+    "CPU/Main thread/Render flush/Scene collection + residency/World list copies",
+    "CPU/Main thread/Render flush/Scene collection + residency/Scene instances",
+    "CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes",
+    "CPU/Main thread/Render flush/Scene collection + residency/Viewport previews",
+    "CPU/Main thread/Render flush/Scene collection + residency/GPU residency",
+    "CPU/Threads/Render workers (sum)",
+    "CPU/Main thread/Render flush/Wait for render workers",
+    "CPU/Main thread/Physics sync/Render poses",
+    "CPU/Main thread/Render flush/Shadows/Sun cascades/Caster collection"};
+static_assert(std::size(kZonePaths) == static_cast<size_t>(Zone::Count));
+
+dbg::Stat &zone_stat(Zone zone) {
+  static const auto stats = [] {
+    std::array<dbg::Stat *, static_cast<size_t>(Zone::Count)> out{};
+    for (size_t i = 0; i < out.size(); ++i)
+      out[i] = &dbg::stat(kZonePaths[i], dbg::Kind::Time);
+    return out;
+  }();
+  return *stats[static_cast<size_t>(zone)];
+}
 
 } // namespace
 
@@ -80,6 +128,10 @@ void enable(const std::string &csv_path) {
                           "instances,batch_instances");
       for (const char *name : kGpuPassNames)
         std::fprintf(s.csv, ",gpu_%s_ms", name);
+      for (const char *name : {"batched", "prop", "ped", "car", "other"})
+        std::fprintf(s.csv, ",draws_%s", name);
+      for (const char *name : {"world", "cascades", "ao", "reflections", "lamp_tiles", "other_pass"})
+        std::fprintf(s.csv, ",draws_%s", name);
       std::fprintf(s.csv, "\n");
       std::fflush(s.csv);
     } else {
@@ -100,6 +152,8 @@ void restart(int frames_per_window) {
   s.frame_ms.clear();
   s.render_thread = s.gpu = s.wait_render = 0.;
   s.draws = s.instances = s.batch_instances = 0.;
+  s.kind_draws.fill(0.);
+  s.pass_draws.fill(0.);
   s.gpu_passes.fill(0.);
   s.render_samples = 0;
   s.second = 0;
@@ -108,6 +162,7 @@ void restart(int frames_per_window) {
 
 void add(Zone zone, int64_t ticks) {
   state().frame_zones[static_cast<size_t>(zone)] += ticks;
+  zone_stat(zone).add(to_ms(ticks));
 }
 
 void set_render_sample(const RenderSample &sample) {
@@ -120,6 +175,8 @@ void set_render_sample(const RenderSample &sample) {
   s.draws += sample.draws;
   s.instances += sample.instances;
   s.batch_instances += sample.batch_instances;
+  for (size_t i = 0; i < s.kind_draws.size(); ++i) s.kind_draws[i] += sample.kind_draws[i];
+  for (size_t i = 0; i < s.pass_draws.size(); ++i) s.pass_draws[i] += sample.pass_draws[i];
   for (size_t i = 0; i < s.gpu_passes.size(); ++i)
     s.gpu_passes[i] += sample.gpu_pass_ms[i];
   ++s.render_samples;
@@ -186,6 +243,10 @@ void end_frame() {
                  s.instances / samples, s.batch_instances / samples);
     for (const double pass : s.gpu_passes)
       std::fprintf(s.csv, ",%.3f", pass / samples);
+    for (const double kind : s.kind_draws)
+      std::fprintf(s.csv, ",%.0f", kind / samples);
+    for (const double pass : s.pass_draws)
+      std::fprintf(s.csv, ",%.0f", pass / samples);
     std::fprintf(s.csv, "\n");
     std::fflush(s.csv);
   }
@@ -193,6 +254,8 @@ void end_frame() {
   s.window_zones.fill(0.);
   s.render_thread = s.gpu = s.wait_render = 0.;
   s.draws = s.instances = s.batch_instances = 0.;
+  s.kind_draws.fill(0.);
+  s.pass_draws.fill(0.);
   s.gpu_passes.fill(0.);
   s.render_samples = 0;
   s.window_start = now;

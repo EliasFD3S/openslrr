@@ -2,7 +2,9 @@
 
 #include "slrr/part_runtime.hpp"
 
+#include <functional>
 #include <span>
+#include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -19,7 +21,9 @@ class DebugOverlay {
  public:
   struct RenderOptions {
     bool map_shadows = true;
-    int reflection_faces = 1;
+    // Cube faces captured per frame; a cubemap is published when its six
+    // faces are done. 4 refreshes it every 1.5 frames (#644).
+    int reflection_faces = 4;
     bool vsync = true;
     bool shadows = true;
     bool sun_flare = true;
@@ -35,8 +39,10 @@ class DebugOverlay {
   void set_visible(bool open) { open_ = open; }
   const RenderOptions& render_options() const { return render_options_; }
   RenderOptions& render_options() { return render_options_; }
+  // `vehicles` lists the cars the Vehicle tab can pick; it walks every
+  // scene instance, so it is called only while that tab is shown (#638).
   void draw(HWND hwnd, uint16_t width, uint16_t height, const char* reflection_status,
-            std::span<Object* const> vehicles);
+            const std::function<std::vector<Object*>()>& vehicles);
   void shutdown();
   bool captures_mouse() const;
   bool handle_message(HWND hwnd, UINT message, WPARAM key, LPARAM detail,

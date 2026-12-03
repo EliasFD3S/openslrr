@@ -41,17 +41,18 @@ RoadPoint road_normalize(RoadPoint p) {
       v /= l;
   return p;
 }
-RoadPoint road_at(const RoadRoute &r, float distance) {
-  if (r.points.empty())
+RoadPoint road_at(const RoadRoute &r, float distance) { return road_at(r.points, distance); }
+RoadPoint road_at(const std::vector<RoadPoint> &points, float distance) {
+  if (points.empty())
     return {};
-  for (size_t i = 1; i < r.points.size(); ++i) {
-    float l = road_distance(r.points[i - 1], r.points[i]);
+  for (size_t i = 1; i < points.size(); ++i) {
+    float l = road_distance(points[i - 1], points[i]);
     if (distance <= l)
-      return lerp(r.points[i - 1], r.points[i],
+      return lerp(points[i - 1], points[i],
                   l > 0 ? std::clamp(distance / l, 0.f, 1.f) : 0);
     distance -= l;
   }
-  return r.points.back();
+  return points.back();
 }
 RoadRoutes::RoadRoutes(const RoadNetwork &net,
                        const std::vector<RoadPoint> &fixtures) {
@@ -282,6 +283,8 @@ RoadRoutes::RoadRoutes(const RoadNetwork &net,
         branches.push_back(branch);
     }
   }
+  for (size_t ei = 0; ei < edges_.size(); ++ei)
+    outgoing_[edges_[ei].from].push_back(ei);
   // v221's 64 m segment grid keeps traffic's repeated projections local.
   for (size_t ei = 0; ei < edges_.size(); ++ei)
     for (size_t i = 1; i < edges_[ei].points.size(); ++i) {
@@ -457,10 +460,12 @@ std::optional<RoadRoute> RoadRoutes::between(const RoadPoint &s,
     queue.pop();
     if (d != distance[current])
       continue;
-    for (size_t i = 0; i < edges_.size(); ++i) {
+    // The same edges, in the same order, as a scan of every edge would give.
+    const auto leaving = outgoing_.find(current);
+    if (leaving == outgoing_.end())
+      continue;
+    for (const size_t i : leaving->second) {
       const auto &e = edges_[i];
-      if (e.from != current)
-        continue;
       float cost = d + e.length;
       auto found = distance.find(e.to);
       if (found == distance.end() || cost < found->second) {

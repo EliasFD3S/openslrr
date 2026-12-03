@@ -75,6 +75,10 @@ struct RenderSample {
   uint32_t draws = 0;
   uint32_t instances = 0;       // individually submitted scene instances
   uint32_t batch_instances = 0; // instanced prop placements
+  // Draws by kind (batched, prop, ped, car, other) and by pass (world, sun
+  // cascades, AO, reflections, lamp tiles, other), #613.
+  std::array<uint32_t, 5> kind_draws{};
+  std::array<uint32_t, 6> pass_draws{};
   // Per-pass GPU times from the bgfx profiler, on while profiling (#362).
   std::array<double, static_cast<size_t>(GpuPass::Count)> gpu_pass_ms{};
 };

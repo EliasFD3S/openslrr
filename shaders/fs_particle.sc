@@ -30,9 +30,7 @@ uniform vec4 u_particleAmbient;   // rgb: the sky's ambient
 uniform vec4 u_particleCam[4];    // right, up, forward (into the screen), eye
 uniform vec4 u_particleParams;    // time, soft depth on, 1/width, 1/height
 uniform vec4 u_particleDepth;     // projection A/B, homogeneous depth
-uniform vec4 u_fogColor;
-uniform vec4 u_fogRange;
-uniform vec4 u_fogEye;
+#include "fog.sh"
 
 float hash3(vec3 p) {
 	p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.13));
@@ -71,13 +69,6 @@ float linearDepth(float d) {
 	return u_particleDepth.y / (abs(divisor) > 1e-8 ? divisor : -1e-8);
 }
 
-vec3 applyFog(vec3 colour, vec3 worldPos) {
-	if (u_fogColor.a < 0.5) return colour;
-	float span = max(u_fogRange.y - u_fogRange.x, 1.0);
-	float t = saturate((length(worldPos - u_fogEye.xyz) - u_fogRange.x) / span);
-	t = t * t * (3.0 - 2.0 * t);
-	return mix(colour, u_fogColor.rgb, t);
-}
 
 void main() {
 	float mode = v_texcoord2.y;

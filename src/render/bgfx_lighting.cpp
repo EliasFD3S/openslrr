@@ -14,6 +14,7 @@
 #include "slrr/ptx_image.hpp"
 #include "slrr/slrr_font.hpp"
 #include "slrr/video_fmv.hpp"
+#include "slrr/weather.hpp"
 
 #include <bx/math.h>
 
@@ -24,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -32,6 +34,15 @@ namespace slrr {
 thread_local LibBgfxBackend::BindState* LibBgfxBackend::t_bind_ = nullptr;
 thread_local bgfx::Encoder* LibBgfxBackend::t_encoder_ = nullptr;
 bgfx::Encoder* LibBgfxBackend::host_encoder_ = nullptr;
+
+const char* LibBgfxBackend::draw_kind_name(size_t kind) {
+  static const char* const names[] = {"Batched props", "Props", "Pedestrians", "Cars", "Other"};
+  return kind < std::size(names) ? names[kind] : "?";
+}
+const char* LibBgfxBackend::draw_pass_name(size_t pass) {
+  static const char* const names[] = {"World", "Sun cascades", "AO", "Reflections", "Lamp tiles", "Other"};
+  return pass < std::size(names) ? names[pass] : "?";
+}
 
 LibBgfxBackend::BindingScope::BindingScope(LibBgfxBackend& b, uint16_t view) : backend(b) {
   auto& st = b.bind();
@@ -141,7 +152,74 @@ void flare_sprite(MeshVertex* vertices, uint16_t* indices, unsigned next,
   constexpr uint16_t quad[] = {0, 1, 2, 1, 3, 2};
   for (unsigned i = 0; i < 6; ++i) indices[next * 6 + i] = base + quad[i];
 }
+// The OpenSLRR flare atlas (#612, scripts/build_flare_atlas.py) sits next to
+// the stock Flares.ptx and keeps its layout; the stock file is the fallback.
+std::string host_flare_atlas(const std::string& stock) {
+  static std::string last_stock, last_atlas;
+  if (stock == last_stock) return last_atlas;
+  last_stock = stock;
+  last_atlas = stock;
+  const auto slash = stock.find_last_of("\\/");
+  if (slash != std::string::npos) {
+    const std::string candidate = stock.substr(0, slash + 1) + "openslrr_flares.png";
+    std::error_code error;
+    if (std::filesystem::exists(candidate, error)) last_atlas = candidate;
+  }
+  return last_atlas;
+}
 } // namespace
+
+float LibBgfxBackend::probe_sun_visibility(const float* inverse, float aspect, float x,
+                                           float y, const float* camera_position,
+                                           uint16_t view_id) {
+  if (bgfx::getCaps()->limits.maxOcclusionQueries < 2) return 1.f;
+  if (!bgfx::isValid(sun_query_)) {
+    sun_query_ = bgfx::createOcclusionQuery();
+    sun_ref_query_ = bgfx::createOcclusionQuery();
+    if (!bgfx::isValid(sun_query_) || !bgfx::isValid(sun_ref_query_)) return 1.f;
+  }
+  // Last frames' counts: visible samples over the same quad's full count.
+  int32_t passed = 0, total = 0;
+  if (bgfx::getResult(sun_query_, &passed) != bgfx::OcclusionQueryResult::NoResult &&
+      bgfx::getResult(sun_ref_query_, &total) != bgfx::OcclusionQueryResult::NoResult &&
+      total > 0) {
+    const float measured = std::clamp(float(passed) / float(total), 0.f, 1.f);
+    sun_visibility_ += (measured - sun_visibility_) * .35f;
+  }
+  if (bgfx::getAvailTransientVertexBuffer(8, layout_) < 8 ||
+      bgfx::getAvailTransientIndexBuffer(12) < 12)
+    return sun_visibility_;
+  const bool clouds = host_enhanced_graphics().volumetric_clouds && render_debug().clouds;
+  float identity[16];
+  bx::mtxIdentity(identity);
+  // About 1.5 % of the screen height: a few hundred samples.
+  const float half = .015f;
+  for (int pass = 0; pass < 2; ++pass) {
+    bgfx::TransientVertexBuffer vb;
+    bgfx::TransientIndexBuffer ib;
+    bgfx::allocTransientVertexBuffer(&vb, 4, layout_);
+    bgfx::allocTransientIndexBuffer(&ib, 6);
+    flare_sprite(reinterpret_cast<MeshVertex*>(vb.data), reinterpret_cast<uint16_t*>(ib.data), 0,
+                 inverse, aspect, .001f, x, y, half, half, 0, 0, 0, 0, 0);
+    const float sky[4] = {camera_position[0], camera_position[1], camera_position[2], 0.f};
+    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, nullptr, sky);
+    // Pass 0 tests depth (sky only) and the clouds; pass 1 is the reference.
+    const float settings[4] = {pass == 0 && clouds ? 1.f : 0.f, 6.f, 0.f, 0.f};
+    enc()->setUniform(u_alpha_test_, settings);
+    enc()->setTransform(identity);
+    enc()->setVertexBuffer(0, &vb);
+    enc()->setIndexBuffer(&ib);
+    set_texture(0, s_tex_, white_tex_);
+    // No colour write. The blend keeps the probe in the blended group, after
+    // the opaque world it is tested against.
+    enc()->setState((pass == 0 ? BGFX_STATE_DEPTH_TEST_GREATER : BGFX_STATE_DEPTH_TEST_ALWAYS) |
+                    BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE) |
+                    BGFX_STATE_MSAA);
+    count_draw(view_id);
+    enc()->submit(view_id, program_, pass == 0 ? sun_query_ : sun_ref_query_);
+  }
+  return sun_visibility_;
+}
 
 void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, uint16_t view_id) {
   if (!interior_sun_active_ && std::none_of(instances_.begin(), instances_.end(),
@@ -166,14 +244,29 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
                                    direction.z * view[9]) / depth;
   const float edge = std::max(std::abs(x), std::abs(y));
   if (edge >= 1.1f) return;
-  const float visibility = std::clamp((1.1f - edge) * 5.f, 0.f, 1.f);
-  const auto texture = tex_for_osd_icon(interior_sun_active_
-      ? scene_instances_daylight_flare_texture() : scene_instances_texture(flare.texture));
+  const float on_screen = std::clamp((1.1f - edge) * 5.f, 0.f, 1.f);
+  const auto texture = tex_for_osd_icon(host_flare_atlas(interior_sun_active_
+      ? scene_instances_daylight_flare_texture() : scene_instances_texture(flare.texture)));
   if (texture.idx == white_tex_.idx) return;
   float combined[16], inverse[16], identity[16];
   bx::mtxMul(combined, view, projection);
   bx::mtxInverse(inverse, combined);
   bx::mtxIdentity(identity);
+  const float aspect = float(height_) / width_;
+  float camera[16]; bx::mtxInverse(camera, view);
+  const float camera_position[4] = {camera[12],camera[13],camera[14],0.f};
+  // Outdoors, buildings and clouds in front of the sun fade the whole flare
+  // instead of cutting each sprite where it overlaps them.
+  float visibility = on_screen * (interior_sun_active_ ? 1.f
+      : probe_sun_visibility(inverse, aspect, x, y, camera_position, view_id));
+  // The weather's height fog toward the sun (fog.sh, closed form for an
+  // infinite ray): mist dims the flare, fog hides it.
+  if (!interior_sun_active_ && fog_enabled_ && fog_density_ > 0.f) {
+    const float rise = std::max(direction.y / std::max(bx::length(direction), 1e-5f), .01f);
+    const float base = std::exp(-std::clamp((camera_position[1] - fog_base_) * fog_falloff_, -20.f, 20.f));
+    visibility *= std::exp(-std::min(fog_density_ * base / (fog_falloff_ * rise), 30.f));
+  }
+  if (visibility < .005f) return;
 
   const uint32_t count = 1 + flare.rays + flare.flares;
   if (bgfx::getAvailTransientVertexBuffer(count * 4, layout_) < count * 4 ||
@@ -184,7 +277,6 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
   bgfx::allocTransientIndexBuffer(&ib, count * 6);
   auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
   auto* indices = reinterpret_cast<uint16_t*>(ib.data);
-  const float aspect = float(height_) / width_;
   unsigned next = 0;
   auto sprite = [&](float cx, float cy, float half_x, float half_y, float angle,
                     float u, float v, float w, float h) {
@@ -195,14 +287,19 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
   const float size = .02f * std::lerp(std::min(flare.min_size, flare.max_size),
                                      flare.max_size, visibility);
   sprite(x, y, size, size, 0, 0, 0, .5f, .5f);
+  // The atlas holds four streaks, one per 128 px row; the stock lights have
+  // lf_ray_rotating, so the star turns as the sun crosses the screen.
+  const float turn = std::atan2(y, x / aspect) * .5f;
   for (int i = 0; i < flare.rays; ++i) {
-    const float angle = 3.14159265f * i / flare.rays;
-    sprite(x, y, size * (1.25f + .65f * (i % 3)), size * .10f,
-           angle, .5f, 0, .5f, .125f);
+    // Broad beams (the OpenSLRR atlas widens them away from the sun), spread
+    // unevenly so they do not read as a regular star.
+    const float angle = turn + 3.14159265f * i / flare.rays + .22f * std::sin(i * 2.3f);
+    sprite(x, y, size * (2.2f + 1.2f * (i % 3)), size * .8f,
+           angle, .5f, .125f * (i % 4), .5f, .125f);
   }
   for (int i = 0; i < flare.flares; ++i) {
     const float t = 1.f - 1.8f * (i + 1) / (flare.flares + 1);
-    const float radius = size * (.16f + .07f * (i % 4));
+    const float radius = size * (.26f + .11f * (i % 4));
     sprite(x * t, y * t, radius, radius, 0, .25f * (i % 4),
            .5f + .25f * ((i / 4) % 2), .25f, .25f);
   }
@@ -211,8 +308,6 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
                         alpha * float((flare.color >> 16) & 255) / 255.f,
                         alpha * float((flare.color >> 8) & 255) / 255.f, 1.f};
   const float settings[] = {0.f, 1.f, 0.f, interior_sun_active_ ? -4.f : 0.f};
-  float camera[16]; bx::mtxInverse(camera, view);
-  const float camera_position[4] = {camera[12],camera[13],camera[14],0.f};
   bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, nullptr,
                    interior_sun_active_ ? camera_position : nullptr);
   // Gate every ghost/ray with the same camera-to-sun visibility, not its own
@@ -225,7 +320,6 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
   enc()->setIndexBuffer(&ib);
   set_texture(0, s_tex_, texture);
   enc()->setState(BGFX_STATE_WRITE_RGB |
-                 (interior_sun_active_ ? uint64_t(0) : BGFX_STATE_DEPTH_TEST_GREATER) |
                  BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE));
   submit_counted(view_id, program_);
 }
@@ -449,12 +543,15 @@ void LibBgfxBackend::bind_particle_uniforms(const float* view, uint16_t view_id)
   set_texture(1, s_particle_depth_, soft ? ao_depth_tex_ : white_tex_,
               BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
   const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                              fog_enabled_ && render_debug().fog && host_enhanced_graphics().fog ? 1.f : 0.f};
-  const float fog_range[4] = {fog_near_, fog_far_, 0.f, 0.f};
-  const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], 0.f};
+                              fog_enabled_ && fog_view(view_id) && render_debug().fog &&
+                              host_enhanced_graphics().fog ? 1.f : 0.f};
+  const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
+  const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
   set_uniform(u_fog_color_, fog_color);
   set_uniform(u_fog_range_, fog_range);
   set_uniform(u_fog_eye_, fog_eye);
+  set_uniform(u_fog_sun_, fog_sun_);
+  set_uniform(u_fog_sun_dir_, fog_sun_dir_);
 }
 
 // Tyre smoke and ground dust (particle_cloud.hpp, #454): every live particle
@@ -1039,6 +1136,18 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
     if (smoke) set_uniform(u_smoke_shadow_mtx_, smoke_shadow_matrix_.data(), 16);
     set_texture(14, s_smoke_shadow_, smoke ? smoke_shadow_tex_ : white_tex_,
                 BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    // Cloud shadows (#612, clouds.sh): the sky's field, outdoors with the
+    // volumetric clouds on. They fade out as the sky closes, where the
+    // weather dims the sun evenly instead.
+    const auto& weather = weather_current();
+    const bool clouds = enabled && outdoor_lighting_ && host_enhanced_graphics().volumetric_clouds &&
+                        render_debug().clouds && weather.cloud_cover >= .02f;
+    float offset[2];
+    weather_cloud_offset(offset);
+    const float closing = std::clamp((weather.cloud_cover - .55f) / .45f, 0.f, 1.f);
+    const float cloud_shadow[4] = {offset[0], offset[1], weather.cloud_cover,
+                                   clouds ? 1.f - closing * closing * (3.f - 2.f * closing) : 0.f};
+    set_uniform(u_cloud_shadow_, cloud_shadow);
 }
 
 bool LibBgfxBackend::bind_point_light(bool enabled) {
@@ -1075,11 +1184,16 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
     set_uniform(u_local_light_, no_sky);
     set_uniform(u_cloud_sky_, sky ? sky : no_sky);
     if (sky) {
-      // Noon is the reference field from the early procedural sky.
-      // Keep animation without starting every day kilometres downwind.
-      const float cloud_time = scene_sun_time() - 12.f * 3600.f;
-      const float wind[4] = {cloud_time * 1.5f, cloud_time * .55f, 0.f, 0.f};
+      // xy: cloud field offset (noon is the reference field of the early
+      // procedural sky); zw: cloud cover and haze from the weather (#612).
+      float offset[2];
+      weather_cloud_offset(offset);
+      const auto& weather = weather_current();
+      const float wind[4] = {offset[0], offset[1], weather.cloud_cover, weather.haze};
       set_uniform(u_cloud_wind_, wind);
+      const float params[4] = {weather.cirrus,
+                               float(std::clamp(host_enhanced_graphics().sky_quality, 0, 1)), 0.f, 0.f};
+      set_uniform(u_cloud_params_, params);
     }
     float direction[4]{};
     if (sun && sun->set && sun->has_direction) {
@@ -1121,15 +1235,20 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       set_uniform(u_sun_amb_, amb);
     }
     const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                                fog_enabled_ && render_debug().fog && host_enhanced_graphics().fog ? 1.f : 0.f};
-    const float fog_range[4] = {fog_near_, fog_far_, 0.f, 0.f};
-    const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], 0.f};
+                                fog_enabled_ && fog_view(bind().binding_view) && render_debug().fog &&
+                                host_enhanced_graphics().fog ? 1.f : 0.f};
+    const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
+    const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
     if (bgfx::isValid(u_fog_color_)) set_uniform(u_fog_color_, fog_color);
     if (bgfx::isValid(u_fog_range_)) set_uniform(u_fog_range_, fog_range);
     if (bgfx::isValid(u_fog_eye_)) set_uniform(u_fog_eye_, fog_eye);
+    if (bgfx::isValid(u_fog_sun_)) set_uniform(u_fog_sun_, fog_sun_);
+    if (bgfx::isValid(u_fog_sun_dir_)) set_uniform(u_fog_sun_dir_, fog_sun_dir_);
   }
-  void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass)
+  void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
+                                     const CarBatch* batch)
 {
+    set_draw_kind(&instance);
     // The view of this draw: per-view light arrays (#246), uniform values
     // and kept texture stages (#262).
     BindingScope binding(*this, view_id);
@@ -1144,6 +1263,17 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       return slot < part.tex.size() && bgfx::isValid(part.tex[slot]) ? part.tex[slot] : white_tex_;
     };
     if (instance.vehicle_material && bgfx::isValid(vehicle_program_)) {
+      // A batch (car draw reduction) draws every member of it here, one
+      // instanced submit per section; `instance` is its leader and gives the
+      // shared material state. Matrix, paint colour and fade come per member.
+      bgfx::InstanceDataBuffer batch_data{};
+      if (batch) {
+        if (!bgfx::isValid(vehicle_inst_program_)) return;
+        thread_local std::vector<const SceneInstance*> members;
+        members.clear();
+        for (const uint32_t member : batch->visible) members.push_back(&instances_[member]);
+        if (!car_instance_data(batch_data, members.data(), members.size(), nullptr, true)) return;
+      }
       for (const auto& group : part.geo.groups) {
         auto base = texture(group.texture_index);
         const bool painted = instance.paint_slot >= 0 && group.texture_index == instance.paint_slot;
@@ -1233,8 +1363,11 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         float diffuse[4]={1,1,1,group.diffuse[3]};
         if(!has_tex || (!tex_family && !painted))
           std::copy(group.diffuse,group.diffuse+3,diffuse);
+        // A batch applies each member's paint in fs_vehicle: 1 multiplies
+        // the diffuse, 2 replaces it (the two branches below).
+        const float paint_mode = painted ? 0.f : has_tex ? 1.f : 2.f;
         // The create string's colour index. White is "no paint".
-        if (instance.color != 0xffffffu) {
+        if (!batch && instance.color != 0xffffffu) {
           const float paint[3] = {((instance.color >> 16) & 255) / 255.f,
                                   ((instance.color >> 8) & 255) / 255.f,
                                   (instance.color & 255) / 255.f};
@@ -1270,6 +1403,10 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         bind_point_light(!preview && !instance.light_flags);
         bind_ambient_occlusion(!preview && !transparent && !instance.light_flags && ao_receiver_view(view_id));
         enc()->setUniform(u_diffuse_,diffuse);
+        // Traffic fading in far ahead (#620): the share still hidden, dithered.
+        // A batch carries each member's share in its instance data.
+        const float fade[4] = {batch ? 0.f : 1.f - std::clamp(instance.fade, 0.f, 1.f), 0.f, 0.f, 0.f};
+        enc()->setUniform(u_vehicle_fade_, fade);
         const float spec[4] = {group.specular[0], group.specular[1], group.specular[2],
                                group.shininess > 0.f ? group.shininess : 1.f};
         enc()->setUniform(u_spec_, spec);
@@ -1295,7 +1432,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         const bool two_sided = part.geo.info.version != 4 ||
             (group.material_flags & 0x02000000u) != 0;
         const float reflection[4] = {live_env ? 1.f : enhanced_env ? 2.f : 0.f,
-                                     two_sided ? 1.f : 0.f, 0.f, 0.f};
+                                     two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f, 0.f};
         enc()->setUniform(u_dynamic_reflection_, reflection);
         if (live_env) {
           set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);
@@ -1307,7 +1444,9 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
           enc()->setUniform(u_reflection_box_min_, low);
           enc()->setUniform(u_reflection_box_max_, high);
         }
-        enc()->setTransform(matrix);enc()->setVertexBuffer(0,part.vbh);enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
+        if (batch) enc()->setInstanceDataBuffer(&batch_data, 0, batch_data.num);
+        else enc()->setTransform(matrix);
+        enc()->setVertexBuffer(0,part.vbh);enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
         // Lamp glass sits 0.5 mm in front of its lens since #284
         // (snap_lamp_glass): a depth tie with the lens must keep the glass.
         uint64_t state=BGFX_STATE_WRITE_RGB|BGFX_STATE_WRITE_A|BGFX_STATE_MSAA|
@@ -1328,7 +1467,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
           state |= BGFX_STATE_BLEND_ALPHA;
         else
           state |= BGFX_STATE_WRITE_Z;
-        enc()->setState(state);submit_bound(view_id,vehicle_program_,group.index_count);
+        enc()->setState(state);
+        submit_bound(view_id, batch ? vehicle_inst_program_ : vehicle_program_, group.index_count);
       }
       return;
     }
@@ -1382,6 +1522,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const uint32_t color = preview || instance.cull_backfaces ? instance.color : 0xffffffu;
       float tint[4]={((color>>16)&255)/255.f,((color>>8)&255)/255.f,(color&255)/255.f,1};
       tint[3] *= instance.opacity;
+      // A traffic car fading in (#620): fs_mesh dithers a negative alpha.
+      if (instance.fade < .999f) tint[3] = -std::max(instance.fade, .001f);
       if (group && part.geo.info.version == 3 && texture_index == 0xffff)
         for (int i = 0; i < 4; ++i) tint[i] *= group->diffuse[i];
       if (material_mix)
@@ -1484,6 +1626,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       !bgfx::isValid(part.ibh))
     return;
   BindingScope binding(*this, view_id);
+  set_draw_kind(DrawKind::Batched);
   float identity[16];
   bx::mtxIdentity(identity);
   const auto texture = [&](uint16_t slot) {
@@ -1639,13 +1782,53 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       draw(g.index_start, g.index_count, g.texture_index, g.material_flags, &g);
 }
 
+namespace {
+bool same_batch_light(const SceneSun& a, const SceneSun& b) {
+  return a.set == b.set && a.has_direction == b.has_direction &&
+         std::equal(std::begin(a.diffuse), std::end(a.diffuse), std::begin(b.diffuse)) &&
+         std::equal(std::begin(a.ambient), std::end(a.ambient), std::begin(b.ambient)) &&
+         std::equal(std::begin(a.specular), std::end(a.specular), std::begin(b.specular)) &&
+         std::equal(std::begin(a.direction), std::end(a.direction), std::begin(b.direction));
+}
+}  // namespace
+
 void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
-                                       const std::vector<SceneBatch>& batches,
+                                       const std::vector<SceneBatch>& zone_batches,
                                        bool shadow, bool conservative, bool reversed_depth,
-                                       int shadow_local) {
+                                       int shadow_local, bool skip_cell_opaque) {
   const bool local = shadow_local < 0 ? static_shadow_local_ : shadow_local != 0;
   const auto program = shadow ? inst_shadow_program_ : inst_program_;
-  if (!bgfx::isValid(program) || batches.empty()) return;
+  if (!bgfx::isValid(program) || zone_batches.empty()) return;
+  // The collection splits a mesh's placements across world list zones
+  // (#264, #266): 852 batches for 230 meshes on the Valo City drive, and every
+  // batch costs one draw per section in every pass. Draw each mesh's visible
+  // placements as one batch (#613). Same light only: batches of one mesh
+  // under different lights stay apart. Per thread: workers draw lists at once.
+  thread_local std::vector<SceneBatch> merged;
+  thread_local std::unordered_map<const ScxGeometry*, size_t> slot_of;
+  merged.clear();
+  slot_of.clear();
+  for (const auto& batch : zone_batches) {
+    if (batch.instances.empty() || !batch.geometry) continue;
+    const auto found = slot_of.find(batch.geometry.get());
+    if (found != slot_of.end() && same_batch_light(merged[found->second].lighting, batch.lighting)) {
+      auto& into = merged[found->second].instances;
+      into.insert(into.end(), batch.instances.begin(), batch.instances.end());
+      continue;
+    }
+    slot_of[batch.geometry.get()] = merged.size();
+    merged.push_back(batch);
+  }
+  const std::vector<SceneBatch>& batches = merged;
+  if (batches.empty()) return;
+  // The world's prop batches go through the texture arrays first (#619);
+  // this path then draws only the sections they could not take.
+  const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();
+  if (arrays) draw_prop_arrays(view_id);
+  const auto array_mesh = [&](const SceneBatch& batch) -> const PropArrayMesh* {
+    return arrays ? prop_array_mesh(batch.geometry.get(), batch.lighting) : nullptr;
+  };
+  set_draw_kind(DrawKind::Batched);
   BindingScope binding(*this, view_id);
   float identity[16];
   bx::mtxIdentity(identity);
@@ -1662,6 +1845,15 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     const auto& part = found->second;
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh)) return nullptr;
     if (shadow && part.shadow_groups.empty()) return nullptr;
+    if (const auto* mesh = array_mesh(batch); mesh && !mesh->any_legacy) return nullptr;
+    // The depth cells drew this mesh's opaque sections: nothing left unless
+    // it has alpha cutouts.
+    if (skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get())) {
+      bool cutout = false;
+      for (const auto& group : part.shadow_groups)
+        cutout = cutout || scx_surface(part.geo.info.version, group).cutout;
+      if (!cutout) return nullptr;
+    }
     return &part;
   };
   // One transient allocation for the whole list (#270): bgfx takes its
@@ -1707,8 +1899,12 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
         dst[i].color[2] = (src.color & 255) / 255.f;
         dst[i].color[3] = 1.f;
       }
+      const bool cell_opaque = skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get());
+      const PropArrayMesh* in_arrays = array_mesh(batch);
       for (uint32_t group_index = 0; group_index < group_count; ++group_index) {
         const ScxGroup* group = groups.empty() ? nullptr : &groups[group_index];
+        if (cell_opaque && (!group || !scx_surface(part.geo.info.version, *group).cutout)) continue;
+        if (in_arrays && group_index < in_arrays->legacy.size() && !in_arrays->legacy[group_index]) continue;
         const uint32_t first = group ? group->index_start : 0;
         const uint32_t index_count = group ? group->index_count
                                            : static_cast<uint32_t>(part.geo.index_count);
@@ -1731,7 +1927,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
           set_texture(0, s_tex_, tex);
           enc()->setTransform(identity);
           enc()->setVertexBuffer(0, part.vbh);
-          enc()->setIndexBuffer(part.ibh, first, index_count);
+          enc()->setIndexBuffer(part.shadow_ibh(), first, index_count);
           // Like a single caster in update_static_shadow: both faces cast.
           uint64_t state = BGFX_STATE_WRITE_Z | (reversed_depth ? BGFX_STATE_DEPTH_TEST_GREATER : BGFX_STATE_DEPTH_TEST_LESS);
           if (conservative) state |= BGFX_STATE_CONSERVATIVE_RASTER;

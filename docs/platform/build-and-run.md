@@ -82,6 +82,14 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
   --perf-log city.csv
 ```
 
+`--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
+
+`--renderer auto|d3d11|d3d12|vulkan` (#479) runs on another bgfx backend; `auto` is Direct3D 11, the default and the fastest here (docs/rendering/backend.md). `SLRR_RENDERER` does the same for the GPU test executables, and `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs. `scripts/perf_baseline.ps1 -Renderers auto,d3d12,vulkan` adds them to the benchmark matrix.
+
+`--bench-traffic 0..1` sets the city traffic density for a benchmark; `scripts/perf_baseline.ps1 -Traffic 1` passes it (the stock save has 0: no traffic). Streamed traffic follows its lanes outside the solver and meets other cars as kinematic contact bodies; the slider spans 0 to 100 streamed cars, plus 6 to 12 physical racers and 2 to 4 physical police whatever the density (#620, docs/world/traffic-races.md). `SLRR_TRAFFIC_FULL_PHYSICS=1` keeps every traffic car in the solver, as before #620.
+
+`SLRR_PHYSICS_THREADS=<n>` sets the threads that step the cars of a solver step, the physics thread included: 1 steps them serially, for an A/B or to rule the team out. By default a quarter of the logical processors, at most four (#627, docs/core/KNOWLEDGE_BASE.md §5.10).
+
 That straight run leaves the road after about 12 s. For measurements, replay a
 recorded drive instead: play normally with `--record-path drive.path`, then
 run the benchmark with `--replay-path drive.path` (no `--bench-drive`; the
@@ -101,7 +109,12 @@ wall-clock durations. `--bench-traffic 0..1` sets the city traffic density for
 the run (the perf roots have none); with 1, about 100 cars share the physics
 thread.
 
-Opening the debug overlay starts frame timing automatically. The Renderer tab
+Opening the debug overlay starts frame timing automatically. Its **Overview**
+tab gives FPS, frame percentiles, the main thread split and the spike log;
+**CPU**, **Physics**, **Traffic** and **Scripts** break every phase down, and
+**Copy/Save full report** gives all of it as text (docs/platform/debug-menu.md,
+#632). `--debug-report FILE` writes that report's stats when the game loop
+ends, for example after a bench. The Renderer tab's session section
 shows CPU scripts, traffic, physics (with vehicle, pedestrian and collision
 subtimes), collection, shadows, reflections, presentation wait and GC. Physics
 and flush totals include their subtimes; do not sum every displayed row.
@@ -141,7 +154,7 @@ Crash bench (#570): `--bench-crash head|offset|tbone|rear` puts a second car on 
 The CSV's `interpolation_ms` field measures render-pose publication inside Physics, not downstream pose readers or scene-cache work. Do not add it to the inclusive Physics total.
 During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. On a map without ground props, such as the drag strip (`--bench-map Drag_Track`, about 12 s of straight road), the drive starts once the car has rested on all its wheels for 5 s.
 
-Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
+**World** sets the game clock and the weather. Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
 telemetry** to hold a sample. **Tuning** changes tyre parameters and
 simulation speed live. **Renderer** has visual toggles. **Section** shows
 VM statistics and lets you opt into editing numeric fields of the active

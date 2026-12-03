@@ -528,6 +528,17 @@ float DeformationCage::condition() const {
   return static_cast<float>(1 / (1 + scaled * scaled));
 }
 
+void DeformationCage::node_bounds(Vec3& lo, Vec3& hi) const {
+  lo = {1e30, 1e30, 1e30};
+  hi = {-1e30, -1e30, -1e30};
+  for (const auto& node : nodes_) {
+    lo = {std::min(lo.x, node.position.x), std::min(lo.y, node.position.y),
+          std::min(lo.z, node.position.z)};
+    hi = {std::max(hi.x, node.position.x), std::max(hi.y, node.position.y),
+          std::max(hi.z, node.position.z)};
+  }
+}
+
 Vec3 DeformationCage::displacement(Vec3 point) const {
   const Vec3 relative = point - minimum_;
   const auto coordinate = [](double t, int count) {

@@ -81,6 +81,9 @@ struct GameRefState {
   int32_t event_mask = 0;
   bool empty = true;
   bool streamed_hidden = false; // Inactive traffic keeps its script identity, not geometry/physics.
+  // Fade-in of traffic that appears far ahead (#620): 0 hidden, 1 drawn.
+  // Applies to the node and every render below it (dithered).
+  float fade = 1.f;
   float pos[3] = {0, 0, 0};
   float ypr[3] = {0, 0, 0};
   float vel[3] = {0, 0, 0};
@@ -197,6 +200,9 @@ struct GameRefState {
   // Optional bound mesh (RenderRef / GroundRef).
   bool has_mesh = false;
   bool sky_render = false;
+  // Its script object was built as a Rectangle (the `_rect` field, #666):
+  // the world list reads that object's fields only for these nodes.
+  bool osd_rect = false;
   uint32_t color = 0xffffff;
   uint32_t paint_source = 0, paint_texture = 0;
   std::vector<std::pair<uint32_t, uint32_t>> texture_replacements;

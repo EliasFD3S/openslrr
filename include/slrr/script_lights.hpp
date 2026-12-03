@@ -69,6 +69,9 @@ using SceneryLightList = std::shared_ptr<const std::vector<SceneryLight>>;
 // list, attaches nothing.
 bool scenery_lights_attach(void *parent, SceneryLightList lights);
 size_t scenery_lights_count();
+// Changes whenever a list is attached or removed; SceneryLight addresses
+// (LampLight::source) are stable identities only within one generation.
+uint64_t scenery_lights_generation();
 // (canonical parent key, list) pairs; order is unspecified.
 std::vector<std::pair<void *, SceneryLightList>> scenery_lights_all();
 

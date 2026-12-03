@@ -14,6 +14,9 @@ struct Entry {
 std::unordered_map<void *, Entry> g_script_lights;
 uint64_t g_script_light_order = 0;
 std::unordered_map<void *, SceneryLightList> g_scenery_lights;
+// Bumped whenever a list is attached or removed (#608): a SceneryLight
+// address is only a stable identity within one generation.
+uint64_t g_scenery_generation = 0;
 } // namespace
 
 bool script_lights_create(void *key, void *parent, ScriptLightKind kind) {
@@ -43,12 +46,14 @@ void script_lights_forget_parent(void *parent) {
   for (auto it = g_script_lights.begin(); it != g_script_lights.end();)
     it = it->second.light.parent == parent ? g_script_lights.erase(it)
                                            : std::next(it);
-  g_scenery_lights.erase(parent);
+  // Every forgotten GameRef comes here; only a parent with lamps changes them.
+  if (g_scenery_lights.erase(parent)) ++g_scenery_generation;
 }
 
 void script_lights_clear() {
   g_script_lights.clear();
   g_scenery_lights.clear();
+  ++g_scenery_generation;
 }
 
 size_t script_lights_count() { return g_script_lights.size(); }
@@ -81,8 +86,11 @@ bool scenery_lights_attach(void *parent, SceneryLightList lights) {
   if (!node || !lights || lights->empty())
     return false;
   g_scenery_lights[node->key] = std::move(lights);
+  ++g_scenery_generation;
   return true;
 }
+
+uint64_t scenery_lights_generation() { return g_scenery_generation; }
 
 size_t scenery_lights_count() {
   size_t count = 0;

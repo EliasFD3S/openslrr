@@ -168,6 +168,7 @@ def validate_stock(document: dict) -> list[dict]:
 # ternaries, and local helper lambdas that forward to register_method).
 
 STRING_RE = r'"(?:\\.|[^"\\])*"'
+RAW_STRING_RE = re.compile(r'R"([^()\\\s]{0,16})\(')
 
 
 def strip_comments(text: str) -> str:
@@ -176,6 +177,19 @@ def strip_comments(text: str) -> str:
     while i < len(text):
         ch, nxt = text[i], text[i + 1] if i + 1 < len(text) else ""
         if state == "code":
+            raw = RAW_STRING_RE.match(text, i) if ch == "R" and (
+                i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) else None
+            if raw:
+                # Blank a raw string's body (keeping newlines) so the quotes
+                # and brackets inside it cannot desynchronize the scanners.
+                close = text.find(")" + raw.group(1) + '"', raw.end())
+                end = len(text) if close < 0 else close + len(raw.group(1)) + 2
+                for j in range(i, end):
+                    if text[j] != "\n":
+                        out[j] = " "
+                out[i + 1] = out[end - 1] = '"'
+                i = end
+                continue
             if ch in "\"'":
                 state = ch
             elif ch == "/" and nxt == "/":
@@ -305,6 +319,9 @@ def evaluate(expr: str, env: dict, constants: dict):
         else:
             raise ValueError(f"unsupported condition: {condition}")
         return evaluate(expr[question + 1:colon] if selected else expr[colon + 1:], env, constants)
+    wrapped = re.fullmatch(r"std::string\s*\((.*)\)", expr, re.S)
+    if wrapped and matching(expr, expr.index("(")) == len(expr) - 1:
+        return evaluate(wrapped.group(1), env, constants)
     pieces = split_top_level(expr, "+")
     if len(pieces) > 1:
         return "".join(str(evaluate(piece, env, constants)) for piece in pieces)
@@ -412,13 +429,25 @@ def helper_lambdas(text: str) -> dict[str, tuple[list[str], list[str], int, int]
         body_close = matching(text, body_open)
         body = text[body_open:body_close]
         calls = list(re.finditer(r"\bregister_method\s*\(", body))
-        if len(calls) != 1:
+        if not calls:
             continue
-        args, _ = call_arguments(body, calls[0].end() - 1)
-        params = [re.search(r"(\w+)\s*$", p).group(1)
+        forwarded = [call_arguments(body, call.end() - 1)[0] for call in calls]
+        params = [parameter_name(p)
                   for p in split_top_level(text[params_open + 1:params_close]) if p]
-        helpers[match.group(1)] = (params, args, capture_end, body_close)
+        if None in params:
+            continue
+        helpers[match.group(1)] = (params, forwarded, capture_end, body_close)
     return helpers
+
+
+def parameter_name(declaration: str) -> str | None:
+    """Name declared by one lambda parameter, including function pointers
+    such as `double (*fn)(double)`; None when it declares no name."""
+    pointer = re.search(r"\(\s*[*&]\s*(\w+)\s*\)\s*\(", declaration)
+    if pointer:
+        return pointer.group(1)
+    name = re.search(r"(\w+)\s*(?:=[^=].*)?$", declaration)
+    return name.group(1) if name else None
 
 
 def descriptor_parameters(descriptor: str) -> str:
@@ -473,15 +502,24 @@ def host_registrations() -> dict[tuple[str, str, str], str]:
                 args, _ = call_arguments(text, match.end() - 1)
                 if len(args) != len(params):
                     continue
-                sites.append((match.start(), forwarded, dict(zip(params, args))))
+                for call in forwarded:
+                    sites.append((match.start(), call, dict(zip(params, args))))
         for offset, args, params in sites:
             line = text.count("\n", 0, offset) + 1
             if len(args) < 4:
                 raise SystemExit(f"native coverage: {relative}:{line}: incomplete register_method call")
             for env in environments(loops, offset):
                 try:
+                    # Helper parameters also resolve inside larger
+                    # expressions, e.g. std::string("set") + name.
+                    scope = dict(env)
+                    for param, value in params.items():
+                        try:
+                            scope[param] = evaluate(value, env, constants)
+                        except (ValueError, TypeError):
+                            pass
                     resolved = [
-                        evaluate(params.get(arg.strip(), arg), env, constants) for arg in args[:3]
+                        evaluate(params.get(arg.strip(), arg), scope, constants) for arg in args[:3]
                     ]
                     validate_runtime_descriptor(resolved[2])
                     key = (resolved[0], resolved[1], resolved[2])

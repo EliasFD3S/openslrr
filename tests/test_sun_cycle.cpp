@@ -1,4 +1,5 @@
 #include "slrr/scene_sun.hpp"
+#include "slrr/weather.hpp"
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -28,6 +29,25 @@ int main() {
     check(finite,"finite nonnegative cycle");
   }
   auto next=at(36);check(std::abs(luma(next.diffuse)-luma(noon.diffuse))<1e-5f,"24 hour repeat");
+  // Weather (#612): the default is the scattered sky and leaves the light as it was.
+  using slrr::WeatherPreset;
+  check(std::abs(slrr::weather_current().cloud_cover-.45f)<1e-6f,"default weather is scattered");
+  slrr::weather_set_preset(WeatherPreset::Overcast,0.f);
+  auto grey=at(12);
+  check(luma(grey.diffuse)<luma(noon.diffuse)*.3f,"overcast hides the direct sun");
+  check(luma(grey.ambient)>luma(noon.ambient)+.1f,"overcast brightens the ambient");
+  check(std::abs(grey.ambient[0]-grey.ambient[2])<std::abs(noon.ambient[0]-noon.ambient[2])+.05f,"overcast ambient stays grey");
+  auto grey_night=at(0);
+  check(std::abs(grey_night.ambient[1]-night.ambient[1])<.02f,"overcast night unchanged");
+  slrr::weather_set_preset(WeatherPreset::Clear,0.f);
+  check(std::abs(luma(at(12).diffuse)-luma(noon.diffuse))<1e-5f,"clear keeps the full sun");
+  slrr::weather_set_preset(WeatherPreset::Overcast,10.f);
+  slrr::weather_tick(5.f);
+  const float half=slrr::weather_current().cloud_cover;
+  check(half>.1f && half<.9f,"transition is gradual");
+  slrr::weather_tick(6.f);
+  check(std::abs(slrr::weather_current().cloud_cover-.97f)<1e-6f,"transition reaches the target");
+  slrr::weather_set_preset(WeatherPreset::Scattered,0.f);
   slrr::scene_sun_set_time(43200.f);
   return failed?1:0;
 }
