@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include <bgfx/bgfx.h>
 
@@ -150,6 +151,17 @@ struct RenderDebugStats {
   // Draws by kind x pass (#613), kind-major: batched, prop, ped, car, other x
   // world, sun cascades, AO, reflections, lamp tiles, other.
   std::array<uint32_t, 30> kind_draws{};
+  const char* reflection_status = "";  // the Renderer tab's reflection line
+};
+
+// The bgfx frame stats the debug menu shows (#676). The submission copies
+// them after bgfx::frame while the menu is open; the menu reads the copy
+// while the collection builds it, so it makes no bgfx call of its own.
+struct RenderFrameStats {
+  bool valid = false;
+  bgfx::Stats stats{};
+  std::vector<bgfx::ViewStats> views;
+  const bgfx::Stats* get() const { return valid ? &stats : nullptr; }
 };
 
 inline RenderDebugOverrides &render_debug() {
@@ -159,6 +171,22 @@ inline RenderDebugOverrides &render_debug() {
 inline RenderDebugStats &render_debug_stats() {
   static RenderDebugStats stats;
   return stats;
+}
+inline RenderFrameStats &render_frame_stats() {
+  static RenderFrameStats stats;
+  return stats;
+}
+// Submission side: copy bgfx's stats, view list included (bgfx reuses it).
+inline void render_frame_stats_capture() {
+  auto &copy = render_frame_stats();
+  const bgfx::Stats *live = bgfx::getStats();
+  copy.valid = live != nullptr;
+  if (!live) return;
+  copy.stats = *live;
+  copy.views.assign(live->viewStats, live->viewStats + live->numViews);
+  copy.stats.viewStats = copy.views.data();
+  copy.stats.numEncoders = 0;
+  copy.stats.encoderStats = nullptr;
 }
 
 // Effective budgets (overrides clamped to what the shaders hold).

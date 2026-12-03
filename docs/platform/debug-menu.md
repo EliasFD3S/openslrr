@@ -73,9 +73,12 @@ What is measured:
   `Render flush/Scene collection + residency/Scene instances/Walker
   palettes/{Scan, Build, Publish, New palettes}` split the walker palettes:
   the in-view scan, the pose builds (on the job pool past eight walkers),
-  their publication, and the palettes built per second. `.../OSD + debug submission/Debug
-  menu` is this menu's own cost (draw, stats publish, and the Vehicle
-  tab's vehicle list, built only while that tab is shown).
+  their publication, and the palettes built per second. `Render flush/Debug menu build`
+  is this menu's own cost in the collection (the ImGui widgets and the
+  Vehicle tab's vehicle list, built only while that tab is shown);
+  `.../OSD + debug submission/Debug menu render` and `.../Debug menu stats`
+  are its submission side (the draw lists to bgfx, then the renderer
+  counters and bgfx stats copied after the frame for the next build, #676).
 - `CPU/Threads/Render workers/Job N` and `Render flush/Worker window/...`
   (#640): each render worker job, the host's work inside the window and
   the delay until the first job starts. `Render flush/Game OSD`,

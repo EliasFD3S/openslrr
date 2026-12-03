@@ -1049,6 +1049,50 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       // Car, street and garage lights: live reads, no bgfx call.
       update_local_light();
     }
+    // The debug menu (#676): its widgets read and edit the game, so it is
+    // built here; the submission only renders it.
+    if (debug_overlay_.active()) {
+      perf::Scope scope(perf::Zone::Osd);
+      // The menu's own cost (#638), so a report taken with it open can be
+      // read without it.
+      static auto& t_menu = dbg::stat("CPU/Main thread/Render flush/Debug menu build", dbg::Kind::Time, {},
+                                      "ImGui widgets, with the Vehicle tab's vehicle list");
+      dbg::Timer menu_timer(t_menu);
+      render_debug_stats().lamps_registered = uint32_t(scenery_lights_count());
+      // Every scene instance's car: only while the Vehicle tab is shown.
+      const auto vehicles = [this] {
+        static auto& t_vehicles = dbg::stat("CPU/Main thread/Render flush/Debug menu build/Vehicle list",
+                                            dbg::Kind::Time);
+        dbg::Timer timer(t_vehicles);
+        std::vector<Object*> list;
+        std::unordered_set<Object*> seen;
+        const auto add = [&](Object* vehicle) {
+          if (vehicle && seen.insert(vehicle).second) list.push_back(vehicle);
+        };
+        const auto collect = [&](const auto& instances) {
+          for (const auto& instance : instances)
+            if (instance.vehicle_material)
+              add(part_debug_chassis(part_render_owner(instance.key)));
+        };
+        collect(instances_);
+        for (const auto& preview : previews_) collect(preview.instances);
+        add(part_controlled_chassis());
+        return list;
+      };
+      debug_overlay_.build(hwnd_, static_cast<uint16_t>(width_), static_cast<uint16_t>(height_), vehicles);
+    }
+    debug_was_visible_ = show_debug;
+    // Host input: a pointer the menu takes leaves the game's hover.
+    auto& input = host_input();
+    const bool capture = !lmb_down_ && !input.rmb_down && debug_overlay_.captures_mouse();
+    if (capture && !input.debug_mouse_capture) {
+      input.pointer_valid = false;
+      osd_set_hover_at(-100.f, -100.f);
+    }
+    input.debug_mouse_capture = capture;
+    // The swap chain is filled while the window is hidden. Showing it first
+    // presented one clear (0x1a2230) before the movie or the splash plate.
+    f.reveal = video_fmv_frame_ready() || garage_ || osd_overlay_ || show_debug;
     return true;
   }
 
@@ -1269,52 +1313,11 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
 
     if (debug_overlay_.active()) {
       perf::Scope scope(perf::Zone::Osd);
-      // The menu's own cost (#638), so a report taken with it open can be
-      // read without it.
-      static auto& t_menu = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu",
-                                      dbg::Kind::Time);
-      static auto& t_publish = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Publish stats",
-                                         dbg::Kind::Time);
-      static auto& t_draw = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Draw",
-                                      dbg::Kind::Time, {}, "ImGui, with the Vehicle tab's vehicle list");
-      dbg::Timer menu_timer(t_menu);
-      int64_t menu_lap = dbg::now_ns();
-      const auto menu_split = [&menu_lap](dbg::Stat& stat) {
-        const int64_t now = dbg::now_ns();
-        stat.add(double(now - menu_lap) * 1e-6);
-        menu_lap = now;
-      };
-      // Every scene instance's car: only while the Vehicle tab is shown.
-      const auto vehicles = [this] {
-        static auto& t_vehicles = dbg::stat(
-            "CPU/Main thread/Render flush/OSD + debug submission/Debug menu/Vehicle list",
-            dbg::Kind::Time);
-        dbg::Timer timer(t_vehicles);
-        std::vector<Object*> list;
-        std::unordered_set<Object*> seen;
-        const auto add = [&](Object* vehicle) {
-          if (vehicle && seen.insert(vehicle).second) list.push_back(vehicle);
-        };
-        const auto collect = [&](const auto& instances) {
-          for (const auto& instance : instances)
-            if (instance.vehicle_material)
-              add(part_debug_chassis(part_render_owner(instance.key)));
-        };
-        collect(instances_);
-        for (const auto& preview : previews_) collect(preview.instances);
-        add(part_controlled_chassis());
-        return list;
-      };
-      const char* capture = !host_enhanced_graphics().dynamic_reflections ? "disabled"
-          : !reflection_scene_ ? "no world camera"
-          : reflection_ready_ ? "live cubemap"
-          : bgfx::isValid(reflection_cubes_[0]) ? "capturing" : "waiting for render target";
-      publish_debug_stats();
-      menu_split(t_publish);
-      debug_overlay_.draw(hwnd_, ww, hh, capture, vehicles);
-      menu_split(t_draw);
+      static auto& t_render = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu render",
+                                        dbg::Kind::Time, {}, "ImGui's draw lists to bgfx (#676)");
+      dbg::Timer render_timer(t_render);
+      debug_overlay_.render();
     }
-    debug_was_visible_ = show_debug;
     {
       // Per-view GPU times need the bgfx profiler: on while the debug menu
       // is open, and for the per-pass --perf-log columns (#362).
@@ -1324,16 +1327,18 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
         bgfx::setDebug(profiler ? BGFX_DEBUG_PROFILER : BGFX_DEBUG_NONE);
       }
     }
-    auto& input = host_input();
-    const bool capture = !lmb_down_ && !input.rmb_down && debug_overlay_.captures_mouse();
-    if (capture && !input.debug_mouse_capture) {
-      input.pointer_valid = false;
-      osd_set_hover_at(-100.f, -100.f);
-    }
-    input.debug_mouse_capture = capture;
     {
       perf::Scope scope(perf::Zone::Present);
       bgfx::frame();
+    }
+    if (debug_overlay_.active()) {
+      // What the next collection's menu shows (#676): renderer counters
+      // and bgfx's stats, copied after the frame.
+      static auto& t_publish = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu stats",
+                                         dbg::Kind::Time);
+      dbg::Timer publish_timer(t_publish);
+      publish_debug_stats();
+      render_frame_stats_capture();
     }
     if (perf::enabled()) {
       // bgfx reports the frame its render thread finished last.
@@ -1363,10 +1368,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       }
       perf::set_render_sample(sample);
     }
-    // The swap chain is filled while the window is hidden. Showing it first
-    // presented one clear (0x1a2230) before the movie or the splash plate.
-    const bool reveal = video_fmv_frame_ready() || garage_ || osd_overlay_ || show_debug;
-    if (!shown_ && reveal && hwnd_) {
+    if (!shown_ && f.reveal && hwnd_) {
       ShowWindow(hwnd_, SW_SHOW);
       shown_ = true;
     }
@@ -1838,7 +1840,6 @@ void LibBgfxBackend::publish_debug_stats() {
       stats.batches += batch.instances.empty() ? 0u : 1u;  // the layout keeps empty slots (#260)
       stats.batch_instances += uint32_t(batch.instances.size());
     }
-    stats.lamps_registered = uint32_t(scenery_lights_count());
     stats.lamps_lit = uint32_t(scenery_lamps_.size());
     stats.lamps_shadowed = uint32_t(std::count_if(lamp_shadow_slots_.begin(), lamp_shadow_slots_.end(),
         [](const LampShadowSlot& slot) { return slot.source != nullptr; }));
@@ -1861,6 +1862,10 @@ void LibBgfxBackend::publish_debug_stats() {
     stats.sun_atlas_size = static_shadow_size_;
     stats.ao_width = ao_width_;
     stats.ao_height = ao_height_;
+    stats.reflection_status = !host_enhanced_graphics().dynamic_reflections ? "disabled"
+        : !reflection_scene_ ? "no world camera"
+        : reflection_ready_ ? "live cubemap"
+        : bgfx::isValid(reflection_cubes_[0]) ? "capturing" : "waiting for render target";
 }
 
 // Car lights (#279): one spot per lit headlight part, one red light per lit
@@ -2715,6 +2720,9 @@ void LibBgfxBackend::capture_frame_osd(bool draw) {
                                      "Copying the OSD registry the interface draws from (#676)");
   dbg::Timer capture_timer(t_capture);
   auto& o = osd_frame_;
+  // The tooltip font, asked for by the submission (#676).
+  if (tip_font_wanted_.exchange(false))
+    if (void* font_key = slrr_font_ui_small()) slrr_font_load(font_key, "slii11");
   o.draw = draw;
   if (!draw) return;
 #ifdef _WIN32

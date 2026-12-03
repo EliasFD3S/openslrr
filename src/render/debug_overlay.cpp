@@ -35,7 +35,7 @@ constexpr bgfx::ViewId kDebugView = 71;
 constexpr double kDegrees = 57.29577951308232;
 
 void draw_render_session(Jvm* vm) {
-  if (const auto* stats = bgfx::getStats()) {
+  if (const auto* stats = render_frame_stats().get()) {
     const auto ms = [](int64_t ticks, int64_t frequency) {
       return frequency > 0 ? ticks * 1000. / frequency : 0.;
     };
@@ -167,7 +167,7 @@ RenderTimings& render_timings() {
 
 void sample_render_timings() {
   auto& t = render_timings();
-  const auto* stats = bgfx::getStats();
+  const auto* stats = render_frame_stats().get();
   if (!stats || t.frozen) return;
   const auto ms = [](int64_t ticks, int64_t frequency) {
     return frequency > 0 ? float(double(ticks) * 1000. / double(frequency)) : 0.f;
@@ -1124,11 +1124,14 @@ void DebugOverlay::draw_telemetry(uint16_t width, uint16_t height) {
   ImGui::End();
 }
 
-void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* reflection_status,
-                        const std::function<std::vector<Object*>()>& vehicles) {
-  if (!open_ && !telemetry_) return;
-  if(!perf::enabled())perf::enable("");
+void DebugOverlay::render() {
+  if (!open_ && !telemetry_) {
+    built_ = false;
+    return;
+  }
   if (!initialized_) {
+    // bgfx programs, uniforms and the font atlas: submission side (#676).
+    // The next collection builds the first frame.
     imguiCreate();
     ImGui::GetIO().IniFilename = nullptr;
     // bgfx's Dear ImGui build disables the Win32 clipboard, so Ctrl+C and
@@ -1143,17 +1146,30 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
       return text.c_str();
     };
     initialized_ = true;
+    return;
   }
+  if (!built_) return;
+  built_ = false;
+  bgfx::setViewName(kDebugView, "OpenSLRR debug overlay");
+  // ImGui::Render, then the draw lists to bgfx.
+  imguiEndFrame();
+}
+
+void DebugOverlay::build(HWND hwnd, uint16_t width, uint16_t height,
+                         const std::function<std::vector<Object*>()>& vehicles) {
+  built_ = false;
+  if (!open_ && !telemetry_) return;
+  if(!perf::enabled())perf::enable("");
+  if (!initialized_) return;  // render creates ImGui first
   POINT point{};
   if (!GetCursorPos(&point) || !ScreenToClient(hwnd, &point))
     point = {-1, -1};
+  // NewFrame only: bgfx::getCaps is its one bgfx call.
   imguiBeginFrame(point.x, point.y, mouse_buttons_, 0, width, height, -1, kDebugView);
-  bgfx::setViewName(kDebugView, "OpenSLRR debug overlay");
+  built_ = true;
   if (telemetry_) draw_telemetry(width, height);
-  if (!open_) {
-    imguiEndFrame();
-    return;
-  }
+  if (!open_) return;
+  const char* reflection_status = render_debug_stats().reflection_status;
   // The renderer numbers feed the report too: sample them on every frame
   // the menu is open, whichever tab shows.
   sample_render_timings();
@@ -1215,7 +1231,6 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
     }
   }
   ImGui::End();
-  imguiEndFrame();
 }
 
 bool DebugOverlay::captures_mouse() const {
@@ -1281,7 +1296,7 @@ bool DebugOverlay::handle_message(HWND hwnd, UINT message, WPARAM key,
 
 void DebugOverlay::shutdown() {
   if (initialized_) imguiDestroy();
-  initialized_ = open_ = shortcut_down_ = false;
+  initialized_ = open_ = shortcut_down_ = built_ = false;
   freeze_vehicle_ = have_vehicle_ = false;
   edit_fields_ = false;
   selected_vehicle_ = 0;

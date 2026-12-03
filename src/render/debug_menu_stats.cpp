@@ -4,6 +4,7 @@
 #include "slrr/host_clipboard.hpp"
 #include "slrr/host_sfx.hpp"
 #include "slrr/scene_instances.hpp"
+#include "render_debug.hpp"
 
 #include <bgfx/bgfx.h>
 #include <imgui/imgui.h>
@@ -275,7 +276,7 @@ void draw_overview(const std::function<std::string()>& report,
   // CPU or GPU.
   double gpu = 0, render_cpu = 0;
   unsigned draws = 0;
-  if (const auto* stats = bgfx::getStats()) {
+  if (const auto* stats = render_frame_stats().get()) {
     const auto ms = [](int64_t ticks, int64_t frequency) { return frequency > 0 ? ticks * 1000. / frequency : 0.; };
     gpu = ms(stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq);
     render_cpu = ms(stats->cpuTimeEnd - stats->cpuTimeBegin, stats->cpuTimerFreq);
