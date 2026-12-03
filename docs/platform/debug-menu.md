@@ -43,7 +43,8 @@ What is measured:
   steps (the step team, #627), car pairs, loose and free bodies, publish; the
   slowest single car step; the step team's threads.
 - `Physics/Sync/...`: the host side of the free-running physics thread:
-  catch-up wait, join, commit (with its crush cages, #634), engine
+  catch-up wait, join, commit (with its crush cages, #634, split into
+  their step and the publish of their shapes, #654), engine
   audio/skids/tyres, feedback/flaps/poses/particles (split into force
   feedback, flaps, render poses, steering wheels and needles, driver,
   pedestrians and particles, #652), prepare batch (AI peers,

@@ -43,6 +43,9 @@ public:
   // projection.
   static bool use_ror();
   Vec3 displacement(Vec3 point) const;
+  // The box round the nodes where they are now, in the cage's frame (#654:
+  // the floor patch a step's ground queries read).
+  void node_bounds(Vec3& lo, Vec3& hi) const;
   Matrix carry_frame(const Matrix& original) const;
   bool active() const { return active_; }
   bool released() const { return released_; }
