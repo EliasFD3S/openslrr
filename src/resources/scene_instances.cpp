@@ -2478,6 +2478,7 @@ bool build_instance(GameRefState* n, const PosedNode& posed, void* root, bool de
   }
   instance.cull_backfaces = instance.geometry->ground_polygons;
   instance.key = n->key;
+  instance.deformed = n->deformed_geometry && n->deformed_geometry.get() == instance.geometry.get();
   instance.type_id = n->type_id;
   instance.sky = n->key == g_sky;
   instance.color = n->color;
@@ -2830,6 +2831,7 @@ bool pick_instance(GameRefState* n, SceneInstance& instance) {
       instance.geometry = std::move(pose);
   }
   instance.key = n->key;
+  instance.deformed = n->deformed_geometry && n->deformed_geometry.get() == instance.geometry.get();
   instance.type_id = n->type_id;
   instance.sky = n->key == g_sky;
   instance.vehicle_material = n->vehicle_material;

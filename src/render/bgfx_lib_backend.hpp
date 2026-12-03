@@ -198,9 +198,15 @@ class LibBgfxBackend final : public IRenderBackend {
   uint64_t residency_skips_ = 0;       // for tests
   bool residency_cache_ = true;        // tests: false rebuilds every frame
 
+  // `deformed`: the source is the owner's crash-deformed mesh
+  // (SceneInstance::deformed).
   void cache_scene_mesh(const std::shared_ptr<const ScxGeometry>& source,
-                        void* owner, bool map_prop);
+                        void* owner, bool map_prop, bool deformed = false);
   void sync_instances(const float* view, const float* projection);
+  // The GPU half of sync_instances (#676): meshes made resident, skins
+  // uploaded and unused meshes freed, from what the collection kept.
+  void update_residency();
+  std::vector<std::shared_ptr<const ScxGeometry>> resident_props_;
   static SceneFrustum view_frustum(const float* view, const float* projection);
   void apply_video_mode(const VideoMode& mode);
   void update_static_shadow(const float* eye, const VideoOptions& video);
@@ -936,6 +942,27 @@ class LibBgfxBackend final : public IRenderBackend {
     float now = 0.f;             // gameref_now(), for the tooltip delay
   };
   FrameOsd osd_frame_;
+  // flush() = collect_frame() + submit_frame() (#676). The collection reads
+  // the game (camera, window, instances, lights, the snapshots above) and
+  // makes no bgfx call; the submission reads only this, the snapshots and
+  // the renderer's own state. The debug menu and the host input at the end
+  // of the submission are the exceptions.
+  struct FrameCollect {
+    VideoOptions video;
+    bool loading = false, covered = false;
+    bool reset = false;  // the swap chain needs bgfx::reset
+    uint32_t reset_flags = 0;
+    float world_eye[3] = {}, world_at[3] = {}, world_up[3] = {};
+    float world_fov = 60.f, world_zn = .05f, world_zf = 500.f;
+    bool world_cam = false, world_inset = false;
+    bool follow_vehicle = false;  // the full-screen script camera follows a car
+    std::array<float, 4> world_vp{};  // its viewport x, y, w, h
+    float view[16] = {}, proj[16] = {};
+    bool fmv_bg = false, show_debug = false;
+  };
+  bool reset_pending_ = false;
+  bool collect_frame(FrameCollect& f);
+  void submit_frame(FrameCollect& f);
   void capture_frame_osd(bool draw);
   const OsdWidget* frame_osd_widget(int32_t index) const {
     return index >= 0 && size_t(index) < osd_frame_.widgets.size()
