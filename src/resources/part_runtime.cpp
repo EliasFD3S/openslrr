@@ -33,6 +33,7 @@
 #include "slrr/water.hpp"
 #include "slrr/steering_feedback.hpp"
 #include "slrr/step_team.hpp"
+#include "slrr/debug_stats.hpp"
 #include "slrr/suspension_geometry.hpp"
 #include "slrr/vehicle_dynamics.hpp"
 #include "slrr/vehicle_contacts.hpp"
@@ -8343,6 +8344,68 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
   }
 }
 
+// Debug menu numbers for the vehicle solver (#632). Thread stats are summed
+// over the steps of a frame.
+struct PhysicsStats {
+  using K = dbg::Kind;
+  dbg::Stat& step = dbg::stat("Physics/Thread/Solver steps (sum)", K::Time, {},
+      "Physics thread time in solver steps this frame, all phases");
+  dbg::Stat& car_steps = dbg::stat("Physics/Thread/Solver steps (sum)/Car steps", K::Time, {},
+      "Cars stepped on the step team (#627): wheels, drive, floor and wall probes");
+  dbg::Stat& pairs = dbg::stat("Physics/Thread/Solver steps (sum)/Car pairs", K::Time, {},
+      "Listing, broadphase and swept car-to-car contacts, serial");
+  dbg::Stat& loose = dbg::stat("Physics/Thread/Solver steps (sum)/Loose and free bodies", K::Time, {},
+      "Detached parts, woken props and PhysicsRef bodies, serial");
+  dbg::Stat& publish = dbg::stat("Physics/Thread/Solver steps (sum)/Publish", K::Time);
+  dbg::Stat& slowest_car = dbg::stat("Physics/Thread/Slowest car step", K::Value, "ms",
+      "The slowest single car step in the last solver step");
+  dbg::Stat& steps = dbg::stat("Physics/Thread/Solver steps", K::Count, "steps");
+  dbg::Stat& stepped = dbg::stat("Physics/Cars/Stepped per solver step", K::Value, "cars");
+  dbg::Stat& listed = dbg::stat("Physics/Cars/Contact bodies per solver step", K::Value, "cars",
+      "Stepped, parked and kinematic cars in the pair broadphase");
+  dbg::Stat& pair_tests = dbg::stat("Physics/Contacts/Pair sweeps", K::Count, "pairs",
+      "Car pairs whose swept spheres overlap: resolve_swept_vehicle_contact runs");
+  dbg::Stat& pair_hits = dbg::stat("Physics/Contacts/Pair contacts", K::Count, "contacts");
+  dbg::Stat& impacts = dbg::stat("Physics/Contacts/Impacts committed", K::Count, "impacts");
+  dbg::Stat& team = dbg::stat("Physics/Thread/Step team threads", K::Value, "threads",
+      "Threads that step the cars, the physics thread included (SLRR_PHYSICS_THREADS)");
+  // Host side.
+  dbg::Stat& catch_up = dbg::stat("Physics/Sync/Catch-up wait", K::Time, {},
+      "Main thread waiting for the free-running thread to run the steps due");
+  dbg::Stat& join = dbg::stat("Physics/Sync/Join", K::Time, {},
+      "Main thread waiting for the physics thread to pause (or a frame-locked batch to end)");
+  dbg::Stat& commit = dbg::stat("Physics/Sync/Commit batch", K::Time, {},
+      "Bodies written back, damage, crush cages, loose bodies, collisions");
+  dbg::Stat& car_effects = dbg::stat("Physics/Sync/Engine audio, skids, tyres", K::Time);
+  dbg::Stat& effects = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles", K::Time);
+  dbg::Stat& prepare = dbg::stat("Physics/Sync/Prepare batch", K::Time);
+  dbg::Stat& prepare_peers = dbg::stat("Physics/Sync/Prepare batch/AI peers", K::Time);
+  dbg::Stat& prepare_cars = dbg::stat("Physics/Sync/Prepare batch/Cars", K::Time, {},
+      "Drive, steering, wheels and body copies of every car in the batch");
+  dbg::Stat& prepare_bodies = dbg::stat("Physics/Sync/Prepare batch/Loose and free bodies", K::Time);
+  dbg::Stat& prepare_shells = dbg::stat("Physics/Sync/Prepare batch/Shells and slipstream", K::Time);
+  dbg::Stat& damage = dbg::stat("Physics/Sync/Pending damage and relinks", K::Time);
+  dbg::Stat& cars = dbg::stat("Physics/Cars/In batch", K::Value, "cars");
+  dbg::Stat& active = dbg::stat("Physics/Cars/Active (solver)", K::Value, "cars");
+  dbg::Stat& kinematic = dbg::stat("Physics/Cars/Kinematic (lane traffic)", K::Value, "cars");
+  dbg::Stat& coarse = dbg::stat("Physics/Cars/Coarse rate (125 or 60 Hz)", K::Value, "cars",
+      "Distant native traffic stepped every few solver steps (#380)");
+  dbg::Stat& loose_count = dbg::stat("Physics/Bodies/Loose parts and props", K::Value, "bodies");
+  dbg::Stat& free_count = dbg::stat("Physics/Bodies/Free PhysicsRef bodies", K::Value, "bodies");
+  dbg::Stat& hz = dbg::stat("Physics/Clock/Solver rate", K::Value, "Hz");
+  dbg::Stat& steps_per_second = dbg::stat("Physics/Clock/Steps per second", K::Value, "steps/s");
+  dbg::Stat& load = dbg::stat("Physics/Clock/Thread load", K::Value, "%",
+      "Share of wall time the physics thread steps");
+  dbg::Stat& dropped = dbg::stat("Physics/Clock/Time dropped", K::Value, "ms/s",
+      "Game time dropped because the thread fell behind real time");
+  dbg::Stat& host_wait = dbg::stat("Physics/Clock/Frames waiting", K::Value, "%",
+      "Share of wall time the main thread waits for the thread to catch up");
+};
+PhysicsStats& pstats() {
+  static PhysicsStats s;
+  return s;
+}
+
 // Helpers that step the cars of a solver step beside the physics thread (#627).
 StepTeam& step_team() {
   static StepTeam team(step_team_default_helpers());
@@ -8353,6 +8416,8 @@ StepTeam& step_team() {
 // when the cursor is at its first substep. The physics thread calls it in a
 // loop, for a whole planned batch or, free-running, one real-time step at a time.
 void simulate_step(SimBatch& batch) {
+  auto& stats = pstats();
+  const int64_t step_start = dbg::now_ns();
   if (batch.open && batch.substep == 0) {
     batch.step_base.push_back(batch.steps_done);
     batch.step_count.push_back(1);
@@ -8396,14 +8461,26 @@ void simulate_step(SimBatch& batch) {
     // and their impacts, prop wake boxes and listing are merged in car order,
     // as one thread stepping them in turn would leave them.
     if (batch.step_out.size() < stepping.size()) batch.step_out.resize(stepping.size());
+    std::atomic<int64_t> slowest{0};
     const auto step_one = [&](size_t k) {
       auto& out = batch.step_out[k];
       out.impacts.clear();
       out.wake.clear();
+      const int64_t start = dbg::now_ns();
       sim_step_car(batch, stepping[k], tick, substep, out);
+      const int64_t spent = dbg::now_ns() - start;
+      for (int64_t seen = slowest.load(std::memory_order_relaxed);
+           spent > seen && !slowest.compare_exchange_weak(seen, spent, std::memory_order_relaxed);) {
+      }
     };
+    const int64_t cars_start = dbg::now_ns();
     if (stepping.size() >= 4) step_team().run(stepping.size(), step_one);
     else for (size_t k = 0; k < stepping.size(); ++k) step_one(k);
+    const int64_t cars_end = dbg::now_ns();
+    stats.car_steps.add(double(cars_end - cars_start) * 1e-6);
+    stats.slowest_car.set(double(slowest.load()) * 1e-6);
+    stats.stepped.set(double(stepping.size()));
+    stats.team.set(double(step_team().threads()));
     for (size_t k = 0; k < stepping.size(); ++k) {
       auto& out = batch.step_out[k];
       batch.impacts.insert(batch.impacts.end(), out.impacts.begin(), out.impacts.end());
@@ -8428,6 +8505,8 @@ void simulate_step(SimBatch& batch) {
     // (resolve_swept_vehicle_contact rejects it too, after copying and
     // validating both bodies). A contact moves its cars: refresh their spheres.
     auto& spheres = batch.spheres;
+    unsigned pair_sweeps = 0, pair_contacts = 0;
+    stats.listed.set(double(vehicles.size()));
     spheres.resize(vehicles.size());
     for (size_t i = 0; i < vehicles.size(); ++i) spheres[i] = contact_sphere(batch.cars[vehicles[i]]);
     for (size_t i = 0; i < vehicles.size(); ++i) {
@@ -8441,6 +8520,7 @@ void simulate_step(SimBatch& batch) {
           continue;
         const double reach = spheres[i].radius + spheres[j].radius;
         if ((spheres[i].center - spheres[j].center).length() > reach * 1.001 + 1e-6) continue;
+        ++pair_sweeps;
         auto& body_a = a.dynamics.body;
         auto& body_b = b.dynamics.body;
         const auto before_a = body_a, before_b = body_b;
@@ -8473,6 +8553,7 @@ void simulate_step(SimBatch& batch) {
           continue;
         }
         if (!hit) continue;
+        ++pair_contacts;
         spheres[i] = contact_sphere(a);
         spheres[j] = contact_sphere(b);
         if (hit->normal_impulse > 1) {
@@ -8496,8 +8577,14 @@ void simulate_step(SimBatch& batch) {
         }
       }
     }
+    const int64_t pairs_end = dbg::now_ns();
+    stats.pairs.add(double(pairs_end - cars_end) * 1e-6);
+    if (pair_sweeps) stats.pair_tests.add(pair_sweeps);
+    if (pair_contacts) stats.pair_hits.add(pair_contacts);
     sim_loose_bodies(batch, vehicles);
     sim_free_bodies(batch, vehicles);
+    const int64_t loose_end = dbg::now_ns();
+    stats.loose.add(double(loose_end - pairs_end) * 1e-6);
     for (size_t index : vehicles) {
       auto& car = batch.cars[index];
       if (!sim_live(car) || car.kinematic) continue;
@@ -8509,6 +8596,10 @@ void simulate_step(SimBatch& batch) {
         sim_suspend_contact(car, error.what());
       }
     }
+    const int64_t step_end = dbg::now_ns();
+    stats.publish.add(double(step_end - loose_end) * 1e-6);
+    stats.step.add(double(step_end - step_start) * 1e-6);
+    stats.steps.add(1);
   }
   ++solver_step_clock;
   ++batch.steps_done;
@@ -8583,6 +8674,13 @@ void suspend_chassis(Object* chassis, Record& rec, GameRefState& node,
 // reads GameRef, scripts, input or options, with the configuration the
 // former tick did at its first substep.
 SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps = 0) {
+  auto& stats = pstats();
+  int64_t phase = dbg::now_ns();
+  const auto lap = [&](dbg::Stat& stat) {
+    const int64_t now = dbg::now_ns();
+    stat.add(double(now - phase) * 1e-6);
+    phase = now;
+  };
   SimBatch batch;
   batch.ticks = open ? 0 : ticks;
   batch.open = open;
@@ -8635,6 +8733,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     }
     race_set_peers(std::move(peers));
   }
+  lap(stats.prepare_peers);
   const auto& options = host_game_options();
   std::vector<size_t> stepping, parked;
   for (auto& [chassis, rec] : records) {
@@ -8811,6 +8910,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       gameref_make_live(car.chassis);
       car.live_id = gameref_get(car.chassis)->live_id;
     }
+  lap(stats.prepare_cars);
 
   for (auto it = loose_panels.begin(); it != loose_panels.end();) {
     auto current = it++;
@@ -8925,6 +9025,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     batch.free.push_back(std::move(sim));
   }
   std::erase_if(free_bodies, [&](const auto& entry) { return !live.contains(entry.first); });
+  lap(stats.prepare_bodies);
 
   // Car shells for loose and free bodies; parts keep their place on the
   // chassis during a batch. Only a car that can reach such a body within the
@@ -8965,6 +9066,20 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     if (!car.released || !(body.velocity.length() > 5)) continue;
     batch.slipstream.push_back(
         {i, body.position, body.velocity, std::max(.5, .5 * (body.maximum.x - body.minimum.x))});
+  }
+  lap(stats.prepare_shells);
+  {
+    size_t kinematic = 0, coarse = 0;
+    for (const auto& car : batch.cars) {
+      kinematic += car.kinematic;
+      coarse += car.stride > 1;
+    }
+    stats.cars.set(double(batch.cars.size()));
+    stats.kinematic.set(double(kinematic));
+    stats.active.set(double(stepping.size()));
+    stats.coarse.set(double(coarse));
+    stats.loose_count.set(double(batch.loose.size()));
+    stats.free_count.set(double(batch.free.size()));
   }
   return batch;
 }
@@ -10702,9 +10817,18 @@ void settle_coolant(Record &rec) {
 }
 
 void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
+  auto& stats = pstats();
+  int64_t phase = dbg::now_ns();
+  const auto lap = [&](dbg::Stat& stat) {
+    const int64_t now = dbg::now_ns();
+    stat.add(double(now - phase) * 1e-6);
+    phase = now;
+  };
   if (committed) {
     if (perf::enabled()) perf::add(perf::Zone::Vehicles, physics_batch.thread_ticks);
+    stats.impacts.add(double(physics_batch.impacts.size()));
     commit_batch(physics_batch);
+    lap(stats.commit);
     // Traffic slide loops (#454): at most two, within 40 m, so the mixer's
     // loop budget stays with the engines. A voice already playing keeps its
     // place until its slide ends.
@@ -10736,6 +10860,7 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
       }
     }
     update_traffic_engine_audio();
+    lap(stats.car_effects);
   }
   update_force_feedback(frame_seconds, committed);
   // After the batch, so the hinges see this frame's carrier motion.
@@ -10749,6 +10874,7 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
   // Every frame, so smoke drifts on while the physics waits (#454).
   script_particles_update(frame_seconds);
   particles_update(frame_seconds);
+  lap(stats.effects);
 }
 
 // Free-running frame (#380): pause the clock, commit what it ran since the
@@ -10757,8 +10883,13 @@ double last_sync_seconds = 0;  // wall time the last sync kept the thread paused
 void free_running_sync(double seconds) {
   const auto sync_start = std::chrono::steady_clock::now();
   unsigned rate_change = 0;
+  auto& stats = pstats();
   const double waited = physics_clock_running ? physics_clock().catch_up(.05) : 0.0;
-  part_physics_join();
+  stats.catch_up.add(waited * 1000);
+  {
+    dbg::Timer timer(stats.join);
+    part_physics_join();
+  }
   const auto now = std::chrono::steady_clock::now();
   const double wall = physics_last_sync.time_since_epoch().count()
       ? std::chrono::duration<double>(now - physics_last_sync).count() : 0.0;
@@ -10782,6 +10913,10 @@ void free_running_sync(double seconds) {
       clock_stats.thread_load = window_busy * 1e-9 / window_wall;  // profiler ticks are ns
       clock_stats.dropped = window_dropped / window_wall;
       clock_stats.host_wait = window_wait / window_wall;
+      stats.steps_per_second.set(clock_stats.steps_per_second);
+      stats.load.set(clock_stats.thread_load * 100);
+      stats.dropped.set(clock_stats.dropped * 1000);
+      stats.host_wait.set(clock_stats.host_wait * 100);
       // Room for twice the rate: twice the load fits in 80 % of the time
       // the thread is not paused by the sync.
       const double room = std::max(0.0, 1 - window_sync / window_wall) * .8;
@@ -10815,12 +10950,16 @@ void free_running_sync(double seconds) {
     } clear;
     finish_physics_frame(seconds, 1.0, ran);
   }
-  if (!repair_relink_pending.empty()) {
-    for (Object* part : repair_relink_pending)
-      if (record(part)) relink_one(part);
-    repair_relink_pending.clear();
+  {
+    dbg::Timer timer(stats.damage);
+    if (!repair_relink_pending.empty()) {
+      for (Object* part : repair_relink_pending)
+        if (record(part)) relink_one(part);
+      repair_relink_pending.clear();
+    }
+    if (!pending_damage.empty()) apply_pending_damage();
   }
-  if (!pending_damage.empty()) apply_pending_damage();
+  stats.hz.set(physics::VehicleDynamics::frequency);
   if (rate_change && rate_change != physics::VehicleDynamics::frequency) {
     std::fprintf(stderr, "[phys] solver rate %u -> %u Hz (%s)%c",
                  physics::VehicleDynamics::frequency, rate_change,
@@ -10833,7 +10972,10 @@ void free_running_sync(double seconds) {
   const double frame = wall > 0 ? std::min(wall, .1) : kPhysicsTick;
   const unsigned horizon = static_cast<unsigned>(
       std::ceil(frame * 1.5 * physics::VehicleDynamics::frequency));
-  physics_batch = prepare_batch(0, true, horizon);
+  {
+    dbg::Timer timer(stats.prepare);
+    physics_batch = prepare_batch(0, true, horizon);
+  }
   physics_batch.vehicles.reserve(physics_batch.cars.size());
   // Game seconds per wall second: time warp, and 0 while the game is paused.
   const double scale = wall > 0 ? seconds / wall : (seconds > 0 ? 1.0 : 0.0);
@@ -10874,7 +11016,10 @@ void part_physics_begin(double seconds) {
   physics_batch_pending = true;
   if (!ticks) return;
   {perf::Scope scope(perf::Zone::Collision);scene_instances_prepare_physics();}
-  physics_batch = prepare_batch(ticks);
+  {
+    dbg::Timer timer(pstats().prepare);
+    physics_batch = prepare_batch(ticks);
+  }
   if (physics_threaded) {
     physics_batch_running = true;
     physics_worker().start(physics_batch);
@@ -10891,7 +11036,10 @@ void part_physics_end() {
     struct Clear {
       ~Clear() { physics_batch = {}; }
     } clear;
-    part_physics_join();
+    {
+      dbg::Timer timer(pstats().join);
+      part_physics_join();
+    }
     finish_physics_frame(physics_frame_seconds, physics_elapsed / kPhysicsTick, true);
     return;
   }

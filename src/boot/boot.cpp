@@ -2,6 +2,7 @@
 #include "slrr/boot.hpp"
 #include "slrr/drive_path.hpp"
 #include "slrr/frame_profiler.hpp"
+#include "slrr/debug_stats.hpp"
 
 #include "slrr/gameref.hpp"
 #include "slrr/host_cursor.hpp"
@@ -594,6 +595,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         jvm.gc_safe_point();
       }
       perf::end_frame();
+      dbg::end_frame(real_dt * 1000.);
       if (bench_running) {
         if (opt.bench_realtime) {
           bench_wall += real_dt;
@@ -863,6 +865,13 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         // With VSync on, presentation still paces the loop.
         SwitchToThread();
 #endif
+      }
+    }
+    if (!opt.debug_report_path.empty()) {
+      if (std::FILE* file = std::fopen(opt.debug_report_path.c_str(), "wb")) {
+        const std::string text = dbg::report_text();
+        std::fwrite(text.data(), 1, text.size(), file);
+        std::fclose(file);
       }
     }
     host_set_script_pump(nullptr);

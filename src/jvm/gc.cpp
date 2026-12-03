@@ -1,4 +1,5 @@
 #include "slrr/jvm.hpp"
+#include "slrr/debug_stats.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/slrr_font.hpp"
 #include <algorithm>
@@ -161,6 +162,17 @@ int Jvm::collect_garbage() {
   }
   gc_allocated_ = 0;
   gc_threshold_ = std::max<size_t>(8192, heap_.size() / 2);
+  {
+    using K = dbg::Kind;
+    static auto &runs = dbg::stat("Scripts/GC/Collections", K::Count, "runs");
+    static auto &freed = dbg::stat("Scripts/GC/Objects freed", K::Count, "objects");
+    static auto &alive = dbg::stat("Scripts/GC/Heap after collection", K::Value, "objects");
+    static auto &threshold = dbg::stat("Scripts/GC/Next threshold", K::Value, "allocations");
+    runs.add(1);
+    freed.add(double(gc_last_freed_));
+    alive.set(double(heap_.size()));
+    threshold.set(double(gc_threshold_));
+  }
   std::printf("[gc] before=%zu alive=%zu freed=%zu finalized=%zu "
               "finalizer_lookups=%zu\n",
               before, heap_.size(), gc_last_freed_, finalizers.size(),

@@ -13,6 +13,7 @@
 #include "slrr/tire_model.hpp"
 #include "slrr/weather.hpp"
 #include "render_debug.hpp"
+#include "debug_menu_stats.hpp"
 
 #include <imgui/imgui.h>
 
@@ -74,6 +75,10 @@ void draw_render_session(Jvm* vm) {
   const auto audio = host_sfx_stats();
   ImGui::Text("SFX voices: %u | Coalesced: %llu", audio.active,
               static_cast<unsigned long long>(audio.coalesced));
+}
+
+// Game clock and weather (#612).
+void draw_world(Jvm* vm) {
   if (vm) {
     float hour = std::fmod(scene_sun_time(), 86400.f) / 3600.f;
     const int minutes = static_cast<int>(hour * 60.f);
@@ -336,7 +341,7 @@ std::string render_timing_dump() {
 
 // Writes the snapshot next to the executable, in perf/ (#243). Returns the
 // path, or an error text.
-std::string write_render_dump(const std::string& text) {
+std::string write_render_dump(const std::string& text, const char* prefix = "renderer_debug") {
   wchar_t module[MAX_PATH] = {};
   const DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
   std::error_code error;
@@ -346,8 +351,9 @@ std::string write_render_dump(const std::string& text) {
   const std::time_t now = std::time(nullptr);
   std::tm local{};
   localtime_s(&local, &now);
-  char name[64];
-  std::strftime(name, sizeof(name), "renderer_debug_%Y%m%d_%H%M%S.txt", &local);
+  char stamp[32], name[96];
+  std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
+  std::snprintf(name, sizeof(name), "%s_%s.txt", prefix, stamp);
   const auto path = directory / name;
   std::ofstream out(path, std::ios::binary | std::ios::app);
   if (!out) return "cannot write " + path.string();
@@ -617,10 +623,38 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
   if (enhanced != previous_enhanced) host_save_graphics_options();
 }
 
+void draw_render_flush_tree() {
+  ImGui::BeginChild("flush-tree", ImVec2(0, 260));
+  debug_menu::draw_stats_tree("render-flush", "CPU/Main thread/Render flush");
+  ImGui::EndChild();
+}
+
+// The whole report: session, every stat, physics clock and the renderer
+// snapshot. Paste it in an issue to compare two builds or settings.
+std::string full_report(const SectionMachine* sections) {
+  std::string out = "OpenSLRR debug report\n";
+  {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_s(&local, &now);
+    char line[256];
+    std::strftime(line, sizeof line, "%Y-%m-%d %H:%M:%S", &local);
+    out += std::string("time ") + line + " | section " +
+           (sections ? sections->actual_name() : std::string("(none)")) + "\n";
+    const auto clock = part_physics_clock_stats();
+    std::snprintf(line, sizeof line,
+                  "physics clock: %u Hz, %s, %.0f steps/s, thread load %.0f %%, dropped %.2f, host wait %.0f %%\n",
+                  clock.hz, clock.free_running ? "free-running" : "frame-locked", clock.steps_per_second,
+                  clock.thread_load * 100, clock.dropped, clock.host_wait * 100);
+    out += line;
+  }
+  out += "\n== Stats ==\n" + debug_menu::stats_report();
+  out += "\n== Renderer ==\n" + render_timing_dump();
+  return out;
+}
+
 void draw_render(uint16_t width, uint16_t height, DebugOverlay::RenderOptions& options,
                  Jvm* vm, const char* reflection_status) {
-  sample_render_timings();
-  dump_context() = {&options, width, height};
   ImGui::Text("%s | %u x %u", bgfx::getRendererName(bgfx::getRendererType()), width, height);
   // Each section has its own ID scope: some labels repeat across sections.
   const auto section = [](const char* title, ImGuiTreeNodeFlags flags, const auto& body) {
@@ -634,6 +668,8 @@ void draw_render(uint16_t width, uint16_t height, DebugOverlay::RenderOptions& o
   section("Budgets and quality (debug overrides)", 0, [&] { draw_render_budgets(options); });
   section("Buffers", 0, [&] { draw_render_views(); });
   section("Session and host", 0, [&] { draw_render_session(vm); });
+  section("Stats tree (CPU/Main thread/Render flush)", 0,
+          [&] { draw_render_flush_tree(); });
   section("Options (saved)", 0, [&] { draw_render_options(options, reflection_status); });
 }
 
@@ -1115,12 +1151,35 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
     imguiEndFrame();
     return;
   }
-  ImGui::SetNextWindowSize(ImVec2(std::min(640.f, width * .9f),
-                                 std::min(380.f, height * .7f)), ImGuiCond_FirstUseEver);
+  // The renderer numbers feed the report too: sample them on every frame
+  // the menu is open, whichever tab shows.
+  sample_render_timings();
+  dump_context() = {&render_options_, width, height};
+  ImGui::SetNextWindowSize(ImVec2(std::min(900.f, width * .9f),
+                                 std::min(680.f, height * .8f)), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowPos(ImVec2(20, 100), ImGuiCond_FirstUseEver);
   if (ImGui::Begin("OpenSLRR Debug", &open_)) {
     ImGui::Text("Section: %s", sections_ ? sections_->actual_name().c_str() : "(none)");
-    if (ImGui::BeginTabBar("debug-tabs")) {
+    if (ImGui::BeginTabBar("debug-tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
+      const auto tab = [](const char* name, const auto& body) {
+        if (!ImGui::BeginTabItem(name)) return;
+        body();
+        ImGui::EndTabItem();
+      };
+      tab("Overview", [&] {
+        debug_menu::draw_overview([&] { return full_report(sections_); },
+                                  [](const std::string& text) { return write_render_dump(text, "debug_report"); });
+      });
+      tab("CPU", [] { debug_menu::draw_stats_tree("cpu", "CPU"); });
+      tab("Physics", [] { debug_menu::draw_stats_tree("physics", "Physics"); });
+      tab("Traffic", [] { debug_menu::draw_stats_tree("traffic", "Traffic"); });
+      tab("Scripts", [&] {
+        if (jvm_)
+          ImGui::Text("%d classes | heap %zu objects | last GC freed %zu", jvm_->classes_loaded(),
+                      jvm_->heap_size(), jvm_->gc_last_freed());
+        debug_menu::draw_stats_tree("scripts", "Scripts");
+      });
+      tab("World", [&] { draw_world(jvm_); });
       if (ImGui::BeginTabItem("Vehicle")) {
         draw_vehicle_tab(vehicles);
         ImGui::EndTabItem();
@@ -1147,6 +1206,7 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
         draw_input();
         ImGui::EndTabItem();
       }
+      tab("All stats", [] { debug_menu::draw_stats_tree("all", ""); });
       ImGui::EndTabBar();
     }
   }

@@ -1,4 +1,5 @@
 #include "slrr/frame_profiler.hpp"
+#include "slrr/debug_stats.hpp"
 
 #include <algorithm>
 #include <array>
@@ -49,6 +50,51 @@ State &state() {
 }
 
 double to_ms(int64_t ticks) { return static_cast<double>(ticks) * 1e-6; }
+
+// The zones in the debug menu's tree (#632): where each one is nested.
+constexpr const char *kZonePaths[] = {
+    "CPU/Main thread/Scripts",
+    "CPU/Main thread/Physics sync",
+    "CPU/Main thread/Render flush",
+    "CPU/Main thread/Render flush/Scene collection + residency",
+    "CPU/Main thread/Render flush/Shadows",
+    "CPU/Main thread/Render flush/Reflections",
+    "CPU/Main thread/Render flush/World submission",
+    "CPU/Main thread/Render flush/OSD + debug submission",
+    "CPU/Main thread/Render flush/Present wait",
+    "CPU/Main thread/Traffic",
+    "CPU/Threads/Physics thread (beside the host)",
+    "CPU/Main thread/Physics sync/Pedestrians",
+    "CPU/Main thread/Physics sync/Collision prepare",
+    "CPU/Main thread/GC",
+    "CPU/Main thread/Render flush/Scene collection + residency/Instanced prop batches",
+    "CPU/Main thread/Render flush/Shadows/Sun cascades",
+    "CPU/Main thread/Render flush/Shadows/Vehicle depth",
+    "CPU/Main thread/Render flush/Garage fixture shadows",
+    "CPU/Main thread/Render flush/Street lamp selection",
+    "CPU/Main thread/Render flush/Shadows/Lamp tiles",
+    "CPU/Main thread/Render flush/Ambient occlusion",
+    "CPU/Main thread/Render flush/Scene collection + residency/Instanced prop batches/World list build",
+    "CPU/Main thread/Render flush/Scene collection + residency/World list copies",
+    "CPU/Main thread/Render flush/Scene collection + residency/Scene instances",
+    "CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes",
+    "CPU/Main thread/Render flush/Scene collection + residency/Viewport previews",
+    "CPU/Main thread/Render flush/Scene collection + residency/GPU residency",
+    "CPU/Threads/Render workers (sum)",
+    "CPU/Main thread/Render flush/Wait for render workers",
+    "CPU/Main thread/Physics sync/Render poses",
+    "CPU/Main thread/Render flush/Shadows/Sun cascades/Caster collection"};
+static_assert(std::size(kZonePaths) == static_cast<size_t>(Zone::Count));
+
+dbg::Stat &zone_stat(Zone zone) {
+  static const auto stats = [] {
+    std::array<dbg::Stat *, static_cast<size_t>(Zone::Count)> out{};
+    for (size_t i = 0; i < out.size(); ++i)
+      out[i] = &dbg::stat(kZonePaths[i], dbg::Kind::Time);
+    return out;
+  }();
+  return *stats[static_cast<size_t>(zone)];
+}
 
 } // namespace
 
@@ -116,6 +162,7 @@ void restart(int frames_per_window) {
 
 void add(Zone zone, int64_t ticks) {
   state().frame_zones[static_cast<size_t>(zone)] += ticks;
+  zone_stat(zone).add(to_ms(ticks));
 }
 
 void set_render_sample(const RenderSample &sample) {

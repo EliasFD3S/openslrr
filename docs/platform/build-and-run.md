@@ -109,7 +109,12 @@ wall-clock durations. `--bench-traffic 0..1` sets the city traffic density for
 the run (the perf roots have none); with 1, about 100 cars share the physics
 thread.
 
-Opening the debug overlay starts frame timing automatically. The Renderer tab
+Opening the debug overlay starts frame timing automatically. Its **Overview**
+tab gives FPS, frame percentiles, the main thread split and the spike log;
+**CPU**, **Physics**, **Traffic** and **Scripts** break every phase down, and
+**Copy/Save full report** gives all of it as text (docs/platform/debug-menu.md,
+#632). `--debug-report FILE` writes that report's stats when the game loop
+ends, for example after a bench. The Renderer tab's session section
 shows CPU scripts, traffic, physics (with vehicle, pedestrian and collision
 subtimes), collection, shadows, reflections, presentation wait and GC. Physics
 and flush totals include their subtimes; do not sum every displayed row.
@@ -149,7 +154,7 @@ Crash bench (#570): `--bench-crash head|offset|tbone|rear` puts a second car on 
 The CSV's `interpolation_ms` field measures render-pose publication inside Physics, not downstream pose readers or scene-cache work. Do not add it to the inclusive Physics total.
 During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. On a map without ground props, such as the drag strip (`--bench-map Drag_Track`, about 12 s of straight road), the drive starts once the car has rested on all its wheels for 5 s.
 
-Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
+**World** sets the game clock and the weather. Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
 telemetry** to hold a sample. **Tuning** changes tyre parameters and
 simulation speed live. **Renderer** has visual toggles. **Section** shows
 VM statistics and lets you opt into editing numeric fields of the active
