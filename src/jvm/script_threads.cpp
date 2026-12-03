@@ -1,10 +1,12 @@
 #include "slrr/script_threads.hpp"
 #include "slrr/jvm.hpp"
 #include "slrr/natives_boot.hpp"
+#include "slrr/debug_stats.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -63,8 +65,24 @@ void resume(Scheduler& s,Thread& t){
   s.current=&t;s.deadline=Clock::now()+std::chrono::milliseconds(slice);
   s.vm->exchange_execution_state(s.host_execution);
   s.vm->exchange_execution_state(t.execution);
+  const auto started=Clock::now();
   SwitchToFiber(t.fiber);
   s.current=nullptr;
+  // Slice use (#670): a MAX_PRIORITY loader may hold the frame for 16 ms.
+  static auto& t_run=dbg::stat("Scripts/Threads/Run time",dbg::Kind::Time);
+  static auto& t_loader=dbg::stat("Scripts/Threads/Run time/MAX_PRIORITY loaders",dbg::Kind::Time,{},
+                                  "Threads at priority 10: up to a 16 ms slice per frame");
+  const double ran=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+  t_run.add(ran);
+  if(priority>=10)t_loader.add(ran);
+  // SLRR_THREAD_STATS=1 names the threads whose slice took over 2 ms.
+  static const bool log=std::getenv("SLRR_THREAD_STATS")!=nullptr;
+  if(log&&ran>2.0){
+    auto n=t.object->fields.find("_thread_name");
+    const bool named=n!=t.object->fields.end()&&n->second.tag==ValueTag::Obj&&n->second.v.o;
+    std::printf("[thread-stats] %s class=%s priority=%d %.2fms alive=%d\n",named?n->second.v.o->str.c_str():"?",
+                t.object->class_name.c_str(),priority,ran,int(t.alive));
+  }
   if(!t.alive && t.fiber){DeleteFiber(t.fiber);t.fiber=nullptr;}
 }
 #endif

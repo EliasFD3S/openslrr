@@ -167,7 +167,7 @@ In the garage, **right-click and drag**, the **arrow keys**, and the **scroll wh
 
 You can also set the game path with `$env:SLRR_GAME_ROOT`. The `--root` option takes priority. Without either, the host looks for `data/game`, then `game` and `../game`. Run `slrr_host.exe --help` for all options.
 
-Every Java VM collection prints a `[gc]` line with its pause split into roots, trace, finalize and sweep milliseconds. Set `$env:SLRR_GC_STATS = "1"` to add `[gc-stats]` lines: finalizer time per class and the most freed classes and strings. See [scripting/vm-gc.md](../scripting/vm-gc.md).
+Every Java VM collection prints a `[gc]` line with its pause split into roots and trace (both marking passes), finalizer discovery, finalizer calls and sweep milliseconds. Set `$env:SLRR_GC_STATS = "1"` to add `[gc-stats]` lines (finalizer time per class, the most freed classes and strings) and `[gc-roots]` lines (time per root provider). Set `$env:SLRR_THREAD_STATS = "1"` to log every script thread slice over 2 ms with the thread's name and priority. See [scripting/vm-gc.md](../scripting/vm-gc.md).
 
 Cars out in the world drive through a gusty wind: by default a 4 m/s breeze, as a weather report measures it at 10 m height, blowing towards 60° from +Z towards +X. `--wind M/S[,HEADING]` changes it, and `--wind 0` gives calm air, for example to compare bench runs.
 

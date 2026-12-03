@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -143,6 +144,9 @@ void host_input_create_hotkey(Jvm& jvm, Object* key, Object* handler,
                               Object* owner, int axis, int flags, int events);
 void host_input_delete_hotkey(Object* key);
 void host_input_forget(Object* object);
+// One pass for a whole sweep (#670): drops the hotkeys whose key, owner or
+// handler `dead` reports, instead of a pass per freed object.
+void host_input_forget_dead(const std::function<bool(const Object*)>& dead);
 void host_input_check_hotkeys(Jvm& jvm, Object* controller, Object* focus);
 // One press in a menu or dialog. The same id is ignored for a short while so
 // it cannot run twice back to back. A key release still passes. Driving axes
