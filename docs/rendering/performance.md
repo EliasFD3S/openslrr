@@ -1687,3 +1687,51 @@ Validation:
 - **Frame-locked career bench** (first 30 s): identical.
 - The bench has no preview slot; the garage parts bar, the catalog and the
   inset cameras need the in-game check.
+
+## Collection and submission split (#676, step 1f)
+
+The last part of step 1 makes `flush()` two phases.
+
+- `LibBgfxBackend::collect_frame` (`src/render/bgfx_lib_backend.cpp`) reads
+  the game and returns false when the frame is not presented. It covers:
+  - the snapshots (environment, draws, movie);
+  - the window size and swap chain flags;
+  - the camera and the distance fog;
+  - `sync_instances`;
+  - the decision to show the frame;
+  - the OSD copy;
+  - `collect_frame_scene` and `update_local_light`.
+  It makes no bgfx call apart from `bgfx::getCaps`. What the submission
+  needs from it is in `FrameCollect`: the video options, the loading and
+  covered flags, the reset flags, the camera, the world viewport, the view
+  and projection, the movie backdrop and the debug flag.
+- `LibBgfxBackend::submit_frame` starts with the GPU work that used to be
+  interleaved with the collection: `bgfx::reset` (a size change stays
+  pending in `reset_pending_` across frames that stop after the
+  collection), `ensure_depth_cells`, `ensure_prop_arrays` and
+  `update_residency`. Then come the passes, the world, the OSD, the
+  previews, the debug menu and `bgfx::frame`.
+- `update_residency` is the second half of the old `sync_instances`. It
+  and `cache_scene_mesh` take the deformed state from `SceneInstance::deformed`,
+  which `scene_instances` sets when it builds an instance (the node's
+  `deformed_geometry` is the drawn mesh). They no longer call `gameref_get`.
+- The OSD copy, `collect_frame_scene` and `update_local_light` now run
+  before the first view is set up instead of between the passes. They make
+  no bgfx call, so the frame is unchanged.
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical.
+- **Captures** (against step 1d): the HUD region differs in one pixel, the
+  day shot in distant trees and traffic, the night shot in 46 pixels.
+- **Real-time bench** (30 s, day): 92.2 FPS against 93.4 with step 1d. A
+  first run at 83.6 FPS was slower in every stat, physics thread included,
+  so the machine was loaded.
+
+Not fixed:
+
+- The debug menu (ImGui, the Vehicle tab's `part_render_owner`) and the
+  host input handling still run in the submission.
+- `scene_instances_collect*` in the shadow and reflection passes read the
+  per-frame world list: step 2 must double-buffer it in `scene_instances`.
+- The tooltip may load its font from the submission side.

@@ -869,6 +869,19 @@ Main responsibilities:
 | `scene_sun.cpp` | Light/time state used by the scene |
 | `shaders/` | The actual material, sky, and sampling calculations |
 
+A frame is `flush()` = `collect_frame()` + `submit_frame()` (#676). The
+collection reads the game: window size, camera, the environment, particle
+and movie snapshots, `sync_instances`, the OSD copy, the scene graph reads
+of the light passes and `update_local_light`. It makes no bgfx call
+(`bgfx::getCaps` aside). The submission starts with `bgfx::reset`, the prop
+arrays, the depth cells and the mesh residency. After that it reads only
+`FrameCollect`, the snapshots (`env_`, `draws_`, `scene_`, `osd_frame_`,
+`previews_`, `instances_`) and renderer state. The world queries of the
+shadow and reflection passes (`scene_instances_collect*`) read the world
+list that is built once per frame. The debug menu and the host input
+handling at the end of the submission still read the game. A new pass reads
+the game in the collection, never in its draw.
+
 The detailed contracts for reflections, mesh CPU/GPU ownership, shadows, sky
 and lights, script and scenery light sources and the renderer debug overrides
 are in [rendering/contract.md](../rendering/contract.md).

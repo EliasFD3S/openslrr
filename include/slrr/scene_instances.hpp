@@ -24,6 +24,10 @@ struct SceneInstance {
   float opacity = 1.f;
   // Dithered fade-in (#620): the product of its node's and ancestors' fade.
   float fade = 1.f;
+  // `geometry` is its node's crash-deformed mesh (GameRefState::
+  // deformed_geometry), found at collection so the renderer does not read
+  // the node while it submits (#676).
+  bool deformed = false;
   bool sky = false;
   bool emissive_overlay = false;  // authored night facade, drawn after opaque geometry
   uint32_t color = 0xffffff;

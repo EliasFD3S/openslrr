@@ -858,6 +858,15 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       FrameCache() { scene_instances_frame_cache(true); }
       ~FrameCache() { scene_instances_frame_cache(false); }
     } frame_cache;
+    // Collection reads the game; submission reads only what the collection
+    // kept and the renderer's own state (#676).
+    FrameCollect frame;
+    if (!collect_frame(frame)) return;
+    submit_frame(frame);
+  }
+
+  bool LibBgfxBackend::collect_frame(FrameCollect& f)
+{
     {
       static auto& t_snapshot = dbg::stat("CPU/Main thread/Render flush/Frame snapshot", dbg::Kind::Time, {},
                                           "Copying the frame's environment, particles, skid marks, jets and car lights (#676)");
@@ -865,10 +874,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       capture_frame_env();
       capture_frame_draws();
     }
-    view_draws_.fill(0);
-    for (size_t i = 0; i < kind_draws_.size(); ++i)
-      kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
-    auto video = host_game_options().video;
+    auto& video = f.video;
+    video = host_game_options().video;
     const auto& debug_render = debug_overlay_.render_options();
     // Advanced video options (#377): 3 km by default.
     video.view_distance = float(std::clamp(host_enhanced_graphics().view_distance, 500, 3000));
@@ -878,7 +885,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // A yielded section change must not expose its half-destroyed world.
     // Loading plates can present, as can a modal that blocks enter() after
     // loading finishes, such as the welcome dialog in a new career.
-    if (scene_transition_blocks_presentation() && !loading && !osd_has_modal()) return;
+    if (scene_transition_blocks_presentation() && !loading && !osd_has_modal()) return false;
 
     const auto old_width = width_, old_height = height_;
 #ifdef _WIN32
@@ -892,10 +899,6 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       }
     }
 #endif
-    bgfx::SwapChain sc{};
-    sc.nwh = hwnd_;
-    sc.width = static_cast<uint32_t>(width_);
-    sc.height = static_cast<uint32_t>(height_);
     const uint32_t msaa[] = {BGFX_RESET_NONE, BGFX_RESET_MSAA_X2,
                              BGFX_RESET_MSAA_X4, BGFX_RESET_MSAA_X8};
     // Debug overrides (#243) switch MSAA / anisotropy off without saving.
@@ -907,12 +910,20 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                            | (window_msaa ? msaa[std::clamp(host_enhanced_graphics().msaa, 0, 3)] : BGFX_RESET_NONE)
                            | (host_enhanced_graphics().anisotropic_filtering && overrides.anisotropic
                                   ? BGFX_RESET_MAXANISOTROPY : 0);
-    if (width_ != old_width || height_ != old_height || flags != reset_flags_) {
-      bgfx::reset(flags, &sc);
-      reset_flags_ = flags;
-    }
-    float world_eye[3], world_at[3], world_up[3], world_fov = 60.f, world_zn = 0.05f,
-                                     world_zf = 500.f;
+    // The swap chain is reset at the start of the submission; a size change
+    // stays pending across frames that stop after the collection.
+    if (width_ != old_width || height_ != old_height) reset_pending_ = true;
+    f.reset = reset_pending_ || flags != reset_flags_;
+    f.reset_flags = flags;
+    float* const world_eye = f.world_eye;
+    float* const world_at = f.world_at;
+    float* const world_up = f.world_up;
+    float& world_fov = f.world_fov;
+    float& world_zn = f.world_zn;
+    float& world_zf = f.world_zf;
+    world_fov = 60.f;
+    world_zn = 0.05f;
+    world_zf = 500.f;
     // Garage, dealer and car lot all use the script camera, which looks
     // at the car (or the empty bay). The free orbit is only a fallback.
     const auto* script_camera = fullscreen_script_camera();
@@ -921,15 +932,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     const bool world_cam = gameref_world_camera(world_eye, world_at, &world_fov,
                                                  &world_zn, &world_zf, world_up);
 
-    float view[16];
-    float proj[16];
+    float* const view = f.view;
+    float* const proj = f.proj;
     outdoor_lighting_ = world_cam && scene_instances_outdoor();
     if (world_cam) {
       const float render_eye[3] = {world_eye[0], world_eye[1], -world_eye[2]};
       refresh_distance_fog(render_eye);
-      // Before any depth job of this frame reads them (#613).
-      if (outdoor_lighting_) ensure_depth_cells();
-      ensure_prop_arrays();
     } else {
       fog_enabled_ = false;
     }
@@ -1020,7 +1028,59 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
           break;
         }
     const bool show_debug = debug_overlay_.visible();
-    if (shown_ && !show && !show_debug && !debug_was_visible_) return;
+    if (shown_ && !show && !show_debug && !debug_was_visible_) return false;
+    f.loading = loading;
+    f.covered = covered;
+    f.world_cam = world_cam;
+    f.world_inset = world_inset;
+    f.follow_vehicle = script_camera && script_camera->follow_vehicle;
+    if (world_vp)
+      f.world_vp = {world_vp->vp_x, world_vp->vp_y, world_vp->vp_w, world_vp->vp_h};
+    f.fmv_bg = fmv_bg;
+    f.show_debug = show_debug;
+    // The interface the frame draws (#676). Boot intros own the frame. Menu
+    // OSD from the probe must not cover them.
+    capture_frame_osd((garage_ || osd_overlay_ || loading) &&
+                      (debug_render.game_osd || loading || osd_has_modal()) &&
+                      !video_fmv_block_osd());
+    // Menu/Splash: no garage SCX — stock MainMenu uses FMV or Dummy scene.
+    if (!covered) {
+      collect_frame_scene(script_camera, video);
+      // Car, street and garage lights: live reads, no bgfx call.
+      update_local_light();
+    }
+    return true;
+  }
+
+  void LibBgfxBackend::submit_frame(FrameCollect& f)
+{
+    auto& video = f.video;
+    const auto& debug_render = debug_overlay_.render_options();
+    const auto& overrides = render_debug();
+    const bool loading = f.loading, covered = f.covered, world_cam = f.world_cam,
+               world_inset = f.world_inset, fmv_bg = f.fmv_bg, show_debug = f.show_debug;
+    const float* const world_eye = f.world_eye;
+    const float* const world_at = f.world_at;
+    float* const view = f.view;
+    float* const proj = f.proj;
+    view_draws_.fill(0);
+    for (size_t i = 0; i < kind_draws_.size(); ++i)
+      kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
+    if (f.reset) {
+      bgfx::SwapChain sc{};
+      sc.nwh = hwnd_;
+      sc.width = static_cast<uint32_t>(width_);
+      sc.height = static_cast<uint32_t>(height_);
+      bgfx::reset(f.reset_flags, &sc);
+      reset_flags_ = f.reset_flags;
+      reset_pending_ = false;
+    }
+    if (world_cam) {
+      // Before any depth job of this frame reads them (#613).
+      if (outdoor_lighting_) ensure_depth_cells();
+      ensure_prop_arrays();
+    }
+    if (!covered) update_residency();
     // Offscreen shadow views run before either world view.
     float render_proj[16];
     std::memcpy(render_proj, proj, sizeof(render_proj));
@@ -1067,11 +1127,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       bgfx::setViewClear(world_view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
                          world_clear, 0.f, 0);
     if (world_cam && world_inset) {
-      const int x = std::clamp(int(world_vp->vp_x * width_), 0, width_ - 1);
-      const int y = std::clamp(int(world_vp->vp_y * height_), 0, height_ - 1);
+      const auto& vp = f.world_vp;
+      const int x = std::clamp(int(vp[0] * width_), 0, width_ - 1);
+      const int y = std::clamp(int(vp[1] * height_), 0, height_ - 1);
       world_rect = {uint16_t(x), uint16_t(y),
-                    uint16_t(std::clamp(int(world_vp->vp_w * width_), 1, width_ - x)),
-                    uint16_t(std::clamp(int(world_vp->vp_h * height_), 1, height_ - y))};
+                    uint16_t(std::clamp(int(vp[2] * width_), 1, width_ - x)),
+                    uint16_t(std::clamp(int(vp[3] * height_), 1, height_ - y))};
       bgfx::setViewRect(world_view, world_rect[0], world_rect[1], world_rect[2], world_rect[3]);
     }
     bgfx::setViewTransform(world_view, view, render_proj);
@@ -1081,10 +1142,6 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // The game interface (views 7 and 70), once per frame. The world's
     // worker window submits it while the host would otherwise wait (#640);
     // a frame without that window submits it after the previews' FMV.
-    // Boot intros own the frame. Menu OSD from the probe must not cover them.
-    capture_frame_osd((garage_ || osd_overlay_ || loading) &&
-                      (debug_render.game_osd || loading || osd_has_modal()) &&
-                      !video_fmv_block_osd());
     bool game_osd_done = false;
     const auto submit_game_osd = [&] {
       if (game_osd_done) return;
@@ -1100,8 +1157,6 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       // faces queue their draws and run beside the world submission.
       resolved_textures_.clear();
       defer_submits_ = parallel_submission_ready();
-      collect_frame_scene(script_camera, video);
-      update_local_light();
       update_static_shadow(world_cam ? world_eye : nullptr, video);
       {
         perf::Scope fixture_scope(perf::Zone::FixtureShadows);
@@ -1128,7 +1183,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       // Every world camera reflects its scene. The car dealers have a map and a
       // script camera but neither the garage flag nor a followed car, so their
       // cars used to lose the cubemap and render matte.
-      reflection_scene_ = garage_ || world_cam || (script_camera && script_camera->follow_vehicle);
+      reflection_scene_ = garage_ || world_cam || f.follow_vehicle;
       float reflection_position[3];
       const float* capture_position = position;
       // Script-space centre of a vehicle part, lowered by the height that
@@ -1412,10 +1467,9 @@ SceneFrustum LibBgfxBackend::view_frustum(const float* view, const float* projec
 
 void LibBgfxBackend::cache_scene_mesh(
     const std::shared_ptr<const ScxGeometry> &source, void *owner,
-    bool map_prop) {
+    bool map_prop, bool deformed) {
   const auto *key = source.get();
-  const auto *node = owner ? gameref_get(owner) : nullptr;
-  const bool deformed = node && node->deformed_geometry.get() == key;
+  deformed = deformed && owner;
   if (auto found = instance_meshes_.find(key);
       found != instance_meshes_.end()) {
     ScenePart &part = found->second;
@@ -1481,7 +1535,8 @@ void LibBgfxBackend::cache_scene_mesh(
     const bool inset = main_vp && (main_vp->vp_w < .99f || main_vp->vp_h < .99f);
     scene_instances_set_size_filter(inset ? nullptr : &LibBgfxBackend::screen_size_keep, this);
     const auto frustum = view_frustum(view, projection);
-    std::vector<std::shared_ptr<const ScxGeometry>> resident_props;
+    auto& resident_props = resident_props_;
+    resident_props.clear();
     // Map prop LOD from the main camera (#252); the other passes reuse it.
     ScenePropLodView lod_view;
     lod_view.eye = {cull_eye_[0], cull_eye_[1], cull_eye_[2]};
@@ -1546,25 +1601,31 @@ void LibBgfxBackend::cache_scene_mesh(
     preview_main_inset_ = inset;
     preview_main_pri_ = main_vp ? main_vp->vp_pri : 0;
     }
+  }
+
+  void LibBgfxBackend::update_residency()
+{
     perf::Scope residency_scope(perf::Zone::Residency);
+    const auto& resident_props = resident_props_;
     // Residency (#262): the meshes this frame keeps, with their revisions.
+    // Whether a mesh is its owner's deformed one was found at collection
+    // (SceneInstance::deformed, #676).
     auto& uses = residency_scratch_;
     uses.clear();
-    auto note = [&](const ScxGeometry* key, void* owner) {
-      const auto* node = owner ? gameref_get(owner) : nullptr;
-      uses.push_back({key, owner, key ? key->revision : 0u,
-                      node && node->deformed_geometry.get() == key});
+    auto note = [&](const ScxGeometry* key, void* owner, bool deformed) {
+      uses.push_back({key, owner, key ? key->revision : 0u, owner && deformed});
     };
-    for (const auto* mesh : shadow_meshes_) note(mesh, nullptr);
+    for (const auto* mesh : shadow_meshes_) note(mesh, nullptr, false);
     for (const auto& slot : lamp_shadow_slots_) {
-      for (const auto& caster : slot.statics) note(caster.geometry.get(), nullptr);
-      for (const auto& batch : slot.static_batches) note(batch.geometry.get(), nullptr);
+      for (const auto& caster : slot.statics) note(caster.geometry.get(), nullptr, false);
+      for (const auto& batch : slot.static_batches) note(batch.geometry.get(), nullptr, false);
     }
-    for (const auto& mesh : resident_props) note(mesh.get(), nullptr);
+    for (const auto& mesh : resident_props) note(mesh.get(), nullptr, false);
     for (const auto& instance : instances_)
-      if (!instance.sky) note(instance.geometry.get(), instance.key);
+      if (!instance.sky) note(instance.geometry.get(), instance.key, instance.deformed);
     for (const auto& preview : previews_)
-      for (const auto& instance : preview.instances) note(instance.geometry.get(), instance.key);
+      for (const auto& instance : preview.instances)
+        note(instance.geometry.get(), instance.key, instance.deformed);
     auto ensure_skin = [&](const SceneInstance& instance) {
       if (!instance.gpu_skin || !instance.geometry) return;
       auto found = instance_meshes_.find(instance.geometry.get());
@@ -1590,40 +1651,40 @@ void LibBgfxBackend::cache_scene_mesh(
     }
     std::unordered_map<void*, const ScxGeometry*> current_deformed;
     auto cache = [&](const std::shared_ptr<const ScxGeometry>& source, void* owner,
-                     bool map_prop = false) {
+                     bool map_prop = false, bool deformed = false) {
       const auto* key = source.get();
       used[key] = true;
-      const auto* node = owner ? gameref_get(owner) : nullptr;
-      const bool deformed = node && node->deformed_geometry.get() == key;
+      deformed = deformed && owner;
       if (deformed) current_deformed[owner] = key;
-      cache_scene_mesh(source, owner, map_prop);
+      cache_scene_mesh(source, owner, map_prop, deformed);
     };
     // A map or a car brings many new meshes in one frame. Decode all of their
     // texture files together on the job pool; cache() then creates them.
     std::vector<std::pair<const ScxGeometry*, bool>> fresh;
     std::unordered_set<const ScxGeometry*> queued;
     auto prefetch = [&](const std::shared_ptr<const ScxGeometry>& source, void* owner,
-                        bool map_prop = false) {
+                        bool map_prop = false, bool deformed = false) {
       const auto* key = source.get();
       if (!key || instance_meshes_.contains(key) || !queued.insert(key).second) return;
       // A redeformed mesh usually keeps its previous textures.
-      const auto* node = owner ? gameref_get(owner) : nullptr;
-      if (node && node->deformed_geometry.get() == key && deformed_meshes_.contains(owner)) return;
+      if (owner && deformed && deformed_meshes_.contains(owner)) return;
       fresh.emplace_back(key, map_prop);
     };
     for (const auto& mesh : resident_props) prefetch(mesh, nullptr, true);
     for (const auto& instance : instances_)
-      if (!instance.sky) prefetch(instance.geometry, instance.key);
+      if (!instance.sky) prefetch(instance.geometry, instance.key, false, instance.deformed);
     for (const auto& preview : previews_)
-      for (const auto& instance : preview.instances) prefetch(instance.geometry, instance.key);
+      for (const auto& instance : preview.instances)
+        prefetch(instance.geometry, instance.key, false, instance.deformed);
     if (!fresh.empty()) prefetch_part_textures(fresh);
     // Resident map models are shared by their placements. Camera culling only
     // affects draw submission; leaving the map releases the GPU resources.
     for (const auto& mesh : resident_props) cache(mesh, nullptr, true);
     for (const auto& instance : instances_)
-      if (!instance.sky) cache(instance.geometry, instance.key);
+      if (!instance.sky) cache(instance.geometry, instance.key, false, instance.deformed);
     for (const auto& preview : previews_)
-      for (const auto& instance : preview.instances) cache(instance.geometry, instance.key);
+      for (const auto& instance : preview.instances)
+        cache(instance.geometry, instance.key, false, instance.deformed);
     prefetched_textures_.clear();
     for (const auto& instance : instances_) ensure_skin(instance);
     for (const auto& preview : previews_)

@@ -832,7 +832,14 @@ the world. Rules:
   and text copies and every per-widget answer `draw_osd` asked the registry
   or the scripts. `draw_previews` (step 1e) reads each slot camera's
   `Preview::placed` and the main viewport's inset and priority, found when
-  `sync_instances` collects the previews.
+  `sync_instances` collects the previews. Since step 1f `flush()` is
+  `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::collect_frame` followed by
+  `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::submit_frame`. The
+  residency that used to end `sync_instances` is
+  `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::update_residency`, at the
+  start of the submission. It reads `SceneInstance::deformed` (set by the
+  world list) instead of the node's deformed mesh, and so does
+  `cache_scene_mesh`.
 - `draw_prop_batches` allocates one instance buffer per list: bgfx takes its
   resource lock per transient allocation, and a granted count can be smaller
   than asked when another encoder allocates in between.

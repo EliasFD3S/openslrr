@@ -104,7 +104,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
         instance.emissive_overlay || instance.gpu_skin ||
         (instance.vehicle_material && !debug_overlay_.render_options().shadows))
       continue;
-    cache_scene_mesh(instance.geometry, instance.key, false);
+    cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
     const auto &part = instance_meshes_.at(instance.geometry.get());
     stamps.push_back({instance.geometry.get(), instance.geometry->revision,
                       part.vbh.idx, part.ibh.idx, instance.transform});
@@ -1032,7 +1032,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
         instance.emissive_overlay || instance.gpu_skin ||
         (instance.vehicle_material && !debug_overlay_.render_options().shadows))
       continue;
-    cache_scene_mesh(instance.geometry, instance.key, false);
+    cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
     const auto &part = instance_meshes_.at(instance.geometry.get());
     stamps.push_back({instance.geometry.get(), instance.geometry->revision,
                       part.vbh.idx, part.ibh.idx, instance.transform});
@@ -1507,7 +1507,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           (instance.vehicle_material &&
            !debug_overlay_.render_options().shadows))
         continue;
-      cache_scene_mesh(instance.geometry, instance.key, false);
+      cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
       const auto &part = instance_meshes_.at(instance.geometry.get());
       if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
         continue;
