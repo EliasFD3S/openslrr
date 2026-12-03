@@ -1330,4 +1330,10 @@ Validation:
   (1355 lines).
 - Real-time bench, two runs against two runs before: collision prepare
   0.17 ms (was 0.62 and 0.74), scripts 0.30 ms (was 0.91 and 1.03).
-- In game: to be measured with a career debug report.
+- In game, career at 2560x1440 with VSync (18 active cars, 12 racers,
+  100 streamed cars): collision prepare 0.34 ms (was 1.28), scripts
+  0.36 ms (was 1.69), physics sync 4.1 ms (was 5.1); 63.3 FPS, 15.7 ms
+  per frame (was 60.7 FPS, 16.2 ms).
+- The same report includes #645's four reflection faces per frame:
+  reflections 1.9 ms on the main thread (was 0.64 with one face), so the
+  render flush rose from 7.8 to 9.2 ms.
