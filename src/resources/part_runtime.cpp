@@ -567,8 +567,12 @@ struct PedAgent {
   int kind = 0;
   float x = 0.f, z = 0.f, yaw = 0.f;
   bool placed = false;
+  // The body was last left in the scene (#671): a retired walker is hidden
+  // once, not looked up again on every frame.
+  bool shown = false;
   uint32_t sim_gen = 0;
   PedestrianWalker line;
+  CharacterAnimationSlot animation;
 };
 struct PedCrowd {
   float density = 0.f;
@@ -10411,6 +10415,21 @@ PedView ped_view() {
 }
 
 void tick_pedestrians(double seconds) {
+  // The tick's phases (#671), each from the end of the previous one.
+  using K = dbg::Kind;
+  static auto& ped_results = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/Results", K::Time);
+  static auto& ped_area = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/Walk area", K::Time);
+  static auto& ped_prune = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/Prune", K::Time);
+  static auto& ped_block = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/Car block", K::Time);
+  static auto& ped_spawn = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/Spawn", K::Time);
+  static auto& ped_place = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/Place walkers", K::Time);
+  static auto& ped_submit = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/Submit", K::Time);
+  int64_t ped_mark = dbg::now_ns();
+  const auto ped_lap = [&ped_mark](dbg::Stat& stat) {
+    const int64_t now = dbg::now_ns();
+    stat.add(double(now - ped_mark) * 1e-6);
+    ped_mark = now;
+  };
   const float dt = static_cast<float>(std::min(seconds, 0.1));
   for (auto it = crowds.begin(); it != crowds.end();) {
     if (!gameref_get(it->first)) {
@@ -10454,6 +10473,7 @@ void tick_pedestrians(double seconds) {
   const PartMatrix parent_inv = rooted ? part_matrix_inverse_rigid(parent_m) : eye_matrix();
   static double clock = 0;
   clock += seconds;
+  ped_lap(ped_results);
   for (auto& entry : crowds) {
     PedCrowd& crowd = entry.second;
     if (crowd.kinds.size() != crowd.types.size()) crowd.kinds.resize(crowd.types.size());
@@ -10489,6 +10509,7 @@ void tick_pedestrians(double seconds) {
       area = lines.area_within(car_x, car_y, car_z, kRadius);
       want = static_cast<int>(crowd.density * area);
     }
+    ped_lap(ped_area);
     auto retire = [](PedAgent& agent) {
       agent.line.ok = false;
       agent.placed = false;
@@ -10559,6 +10580,7 @@ void tick_pedestrians(double seconds) {
       active = remaining;
       crowd.prune_at = clock + 0.5;
     }
+    ped_lap(ped_prune);
     PedestrianBlock car_block{car_x, car_y, car_z, 2.5f};
     if (const auto* body = gameref_get(chassis)) {
       car_block.vx = body->vel[0];
@@ -10577,6 +10599,7 @@ void tick_pedestrians(double seconds) {
         if (radius >= 1.f && radius <= 12.f) car_block.radius = radius;
       }
     }
+    ped_lap(ped_block);
     if (routed && active < want && clock >= crowd.refill_at) {
       // A full refill in one tick is the hitch, and it puts people on the
       // street in front of the camera. A few per frame, off screen, walk in.
@@ -10626,11 +10649,15 @@ void tick_pedestrians(double seconds) {
       std::fprintf(stderr, "[ped] %d walkers\n", active);
       crowd.announced = true;
     }
+    ped_lap(ped_spawn);
     for (auto& agent : crowd.agents) {
-      if (!agent.render || !gameref_get(agent.render)) continue;
+      // Retired walkers are most of the pool; their bodies are already hidden.
+      if (!agent.render || (!agent.line.ok && !agent.shown)) continue;
       auto* node = gameref_get(agent.render);
+      if (!node) continue;
       if (!agent.line.ok) {
         node->empty = true;
+        agent.shown = false;
         continue;
       }
       if (routed) {
@@ -10641,7 +10668,7 @@ void tick_pedestrians(double seconds) {
         agent.placed = true;
         // The original advances the walk clip by the distance moved plus
         // half the turn, so one metre walked is one second of clip.
-        character_set_speed(agent.render, agent.line.gait);
+        character_set_speed(agent.animation, agent.render, agent.line.gait);
       }
       const PedKind& kind = crowd.kinds[static_cast<size_t>(agent.kind)];
       // Feet on the corridor point. The cfg render offset is not part of the
@@ -10663,7 +10690,9 @@ void tick_pedestrians(double seconds) {
       // not on the frame the camera turns toward them. The draw itself
       // skips anyone behind the camera.
       node->empty = false;
+      agent.shown = true;
     }
+    ped_lap(ped_place);
   }
   // Pause still consumes a finished job and publishes render poses above,
   // but must not submit zero-duration snapshots with the previous gait.
@@ -10708,6 +10737,7 @@ void tick_pedestrians(double seconds) {
     }
   }
   if (wake) ped_sim().cv.notify_one();
+  ped_lap(ped_submit);
 }
 
 // Hinged panels (flap_hinge.hpp) run at a fixed 240 Hz on frame time, so a
@@ -12024,8 +12054,13 @@ Object* part_controlled_chassis() {
 
 std::vector<PartVehiclePosition> part_vehicle_positions() {
   std::vector<PartVehiclePosition> out;
-  for (auto& [object, rec] : records) {
-    if (rec.config->native_kind != "car" || rec.state.parent) continue;
+  // The car list, not every part record (#671): the trigger tick asks each
+  // frame, and the records' order is kept.
+  const auto cars = car_records();
+  out.reserve(cars->size());
+  for (const auto& [object, rec_ptr] : *cars) {
+    Record& rec = *rec_ptr;
+    if (rec.state.parent) continue;
     PartMatrix frame;
     if (!scene_instances_script_matrix(object, frame.data())) continue;
     const auto* state = gameref_get(object);

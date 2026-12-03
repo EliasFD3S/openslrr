@@ -3132,6 +3132,17 @@ std::vector<SceneInstance> scene_instances_collect(
       bool skinned = false;
     };
     static std::vector<Fresh> fresh;  // host thread only, capacity kept
+    // The palette phases (#671).
+    static auto& skin_scan = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Scan", dbg::Kind::Time);
+    static auto& skin_build = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Build", dbg::Kind::Time);
+    static auto& skin_publish = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Publish", dbg::Kind::Time);
+    static auto& skin_count = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/New palettes", dbg::Kind::Count);
+    int64_t skin_mark = dbg::now_ns();
+    const auto skin_lap = [&skin_mark](dbg::Stat& stat) {
+      const int64_t now = dbg::now_ns();
+      stat.add(double(now - skin_mark) * 1e-6);
+      skin_mark = now;
+    };
     fresh.clear();
     std::vector<SceneInstance*> repeats;
     for (auto& instance : out) {
@@ -3152,6 +3163,8 @@ std::vector<SceneInstance> scene_instances_collect(
       fresh.push_back({&instance, character_skin_prepare(instance.key, instance.type_id,
                                                          *g_resources)});
     }
+    skin_lap(skin_scan);
+    skin_count.add(double(fresh.size()));
     const auto build = [&](size_t i) {
       fresh[i].skinned = skin_palette_prepared(*fresh[i].instance, fresh[i].prepared);
     };
@@ -3159,6 +3172,7 @@ std::vector<SceneInstance> scene_instances_collect(
       jobs_parallel_for(fresh.size(), build);
     else
       for (size_t i = 0; i < fresh.size(); ++i) build(i);
+    skin_lap(skin_build);
     for (auto& item : fresh) {
       auto& instance = *item.instance;
       if (!item.skinned)
@@ -3168,6 +3182,7 @@ std::vector<SceneInstance> scene_instances_collect(
       g_frame_characters[instance.key] = {instance.skin, instance.geometry, instance.gpu_skin};
     }
     for (auto* instance : repeats) complete_skin(*instance);
+    skin_lap(skin_publish);
   }
   if (g_ground_props.empty()) {
     if (night_batches) night_batches->clear();

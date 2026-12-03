@@ -143,6 +143,15 @@ void character_bind_animation(void* animation, void* render, int32_t clip_id,
                               const RpkIndex& packs);
 void character_release_animation(void* animation);
 void character_set_speed(void* animation, float speed);
+// The character an animation drives, remembered by a caller that sets it on
+// every frame (#671): the lookup is redone only after a binding changed
+// (bind, release, forget). Starts empty.
+struct CharacterAnimationSlot {
+  void* animation = nullptr;
+  void* character = nullptr;
+  uint64_t epoch = 0;
+};
+void character_set_speed(CharacterAnimationSlot& slot, void* animation, float speed);
 void character_set_fade(void* animation, float fade);
 void character_play(void* animation, bool loop);
 void character_pause(void* animation);

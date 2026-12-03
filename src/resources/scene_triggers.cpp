@@ -1,5 +1,6 @@
 #include "slrr/scene_triggers.hpp"
 
+#include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/jvm.hpp"
 #include "slrr/part_runtime.hpp"
@@ -8,7 +9,6 @@
 
 #include <array>
 #include <cmath>
-#include <map>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -28,8 +28,13 @@ struct Contact {
   uint64_t seen = 0;
 };
 // Keyed by trigger and car live ids, so a freed and reallocated object
-// cannot inherit an old state.
-std::map<std::pair<int32_t, int32_t>, Contact> g_contacts;
+// cannot inherit an old state. Events follow the trigger and car order, not
+// this map's, so it is hashed (#671).
+uint64_t contact_key(int32_t trigger, int32_t car) {
+  return (static_cast<uint64_t>(static_cast<uint32_t>(trigger)) << 32) |
+         static_cast<uint32_t>(car);
+}
+std::unordered_map<uint64_t, Contact> g_contacts;
 std::unordered_map<int32_t, std::array<float, 3>> g_last_position;
 uint64_t g_tick = 0;
 
@@ -46,9 +51,20 @@ void scene_triggers_tick(Jvm& jvm) {
     scene_triggers_reset();
     return;
   }
+  static auto& t_cars = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Triggers/Vehicle positions", dbg::Kind::Time);
+  static auto& t_volumes = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Triggers/Volume tests", dbg::Kind::Time);
+  static auto& n_triggers = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Triggers/Triggers", dbg::Kind::Value);
+  static auto& n_cars = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Triggers/Vehicles", dbg::Kind::Value);
+  int64_t mark = dbg::now_ns();
   const auto vehicles = part_vehicle_positions();
+  t_cars.add(double(dbg::now_ns() - mark) * 1e-6);
+  mark = dbg::now_ns();
+  n_triggers.set(double(triggers.size()));
+  n_cars.set(double(vehicles.size()));
   ++g_tick;
+  // Per vehicle id, as before; a repeated id takes its last entry's answer.
   std::unordered_map<int32_t, bool> teleported;
+  teleported.reserve(vehicles.size());
   for (const auto& vehicle : vehicles) {
     const std::array<float, 3> now = {vehicle.position[0], vehicle.position[1],
                                       vehicle.position[2]};
@@ -59,6 +75,8 @@ void scene_triggers_tick(Jvm& jvm) {
                    now[2] - last->second[2]) > kTeleportDistance;
     g_last_position[vehicle.id] = now;
   }
+  std::vector<char> jumped(vehicles.size());
+  for (size_t i = 0; i < vehicles.size(); ++i) jumped[i] = teleported[vehicles[i].id];
   struct Event {
     Object* trigger;
     int32_t car;
@@ -71,7 +89,8 @@ void scene_triggers_tick(Jvm& jvm) {
     PartMatrix world;
     if (!scene_instances_script_matrix(key, world.data())) continue;
     const auto inverse = part_matrix_inverse_rigid(world);
-    for (const auto& vehicle : vehicles) {
+    for (size_t car = 0; car < vehicles.size(); ++car) {
+      const auto& vehicle = vehicles[car];
       const float* p = vehicle.position;
       float local[3];
       for (int axis = 0; axis < 3; ++axis)
@@ -79,9 +98,9 @@ void scene_triggers_tick(Jvm& jvm) {
                       inverse[8 + axis] * p[2] + inverse[12 + axis];
       const bool inside =
           trigger_volume_contains(trigger->trigger_shape, trigger->trigger_size, local);
-      auto& contact = g_contacts[{trigger->live_id, vehicle.id}];
+      auto& contact = g_contacts[contact_key(trigger->live_id, vehicle.id)];
       contact.seen = g_tick;
-      const auto edge = trigger_contact_update(contact.state, inside, teleported[vehicle.id]);
+      const auto edge = trigger_contact_update(contact.state, inside, jumped[car] != 0);
       if (edge != TriggerEdge::None)
         events.push_back({static_cast<Object*>(key), vehicle.id, edge == TriggerEdge::Enter});
     }
@@ -91,6 +110,7 @@ void scene_triggers_tick(Jvm& jvm) {
     if (!teleported.contains(it->first)) it = g_last_position.erase(it);
     else ++it;
   }
+  t_volumes.add(double(dbg::now_ns() - mark) * 1e-6);
   if (events.empty()) return;
   Jvm::RootScope roots(jvm, [&](const GcRootVisitor& visit) {
     for (const auto& event : events) visit(event.trigger);
