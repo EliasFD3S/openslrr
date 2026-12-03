@@ -132,6 +132,9 @@ struct PlacementLod {
 struct GroundPropCell {
   std::vector<GroundProp> props;
   std::vector<GroundPropBatch> batches;
+  // Indices of the props neither batched nor signal, ascending (#669):
+  // scene_instances_collect reads only these instead of every placement.
+  std::vector<uint32_t> unbatched;
   std::array<float, 3> center{};
   float radius = 0.f;
   std::array<float, 3> world_center{};  // for GroundPropMap::cached_shell (#260)
@@ -156,6 +159,9 @@ struct GroundPropMap {
   std::vector<DormantProp> dormant;
   std::unordered_map<uint64_t, std::vector<uint32_t>> dormant_grid;
   std::unordered_map<uint64_t, GroundPropCell> cells;
+  // The cells with unbatched props, in `cells` order (#669); filled once the
+  // map's cells are complete (no cell is added afterwards).
+  std::vector<const GroundPropCell*> unbatched_cells;
   std::vector<uint32_t> resources;
   std::vector<StaticMesh> collision_meshes;
   collision::StaticIndex collision_shapes;
@@ -3103,10 +3109,16 @@ constexpr size_t kParallelSkinMin = 8;
 // Placements below which collect_batches merges on the calling thread (#359).
 constexpr size_t kParallelMergeMin = 8192;
 
-std::vector<SceneInstance> scene_instances_collect(
-    const SceneFrustum* frustum,
-    std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
-    bool complete_character_palettes, std::vector<SceneBatch>* night_batches) {
+namespace {
+bool static_caster(const SceneInstance& instance) {
+  return instance.geometry && !instance.sky && !instance.vehicle_material && !instance.occupant &&
+         !instance.gpu_skin && !instance.light_flags && !instance.emissive_overlay;
+}
+
+std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
+                                         std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
+                                         bool complete_character_palettes,
+                                         std::vector<SceneBatch>* night_batches, bool casters_only) {
   std::vector<SceneInstance> out;
   // Night layout (#264): entries keep their instance vectors' capacity.
   size_t night_total = 0;
@@ -3115,7 +3127,20 @@ std::vector<SceneInstance> scene_instances_collect(
   // Copying the frame's world list measured at ~0 in the harness (#260):
   // taking it instead would make later collections (reflections, shadows)
   // rebuild it, so it is copied.
-  if (const auto& world = world_instances(out); &world != &out) {
+  // The ground props below hang from world instances that the caster filter
+  // may drop: they are read from `bases`, the unfiltered list.
+  std::vector<SceneInstance> local;
+  const std::vector<SceneInstance>* bases = &out;
+  if (casters_only) {
+    const auto& world = world_instances(local);
+    bases = &world;
+    perf::Scope scope(perf::Zone::WorldCopy);
+    size_t kept = 0;
+    for (const auto& instance : world) kept += static_caster(instance) ? 1 : 0;
+    out.reserve(kept);
+    for (const auto& instance : world)
+      if (static_caster(instance)) out.push_back(instance);
+  } else if (const auto& world = world_instances(out); &world != &out) {
     perf::Scope scope(perf::Zone::WorldCopy);
     out = world;
   }
@@ -3173,17 +3198,17 @@ std::vector<SceneInstance> scene_instances_collect(
     if (night_batches) night_batches->clear();
     return out;
   }
-  const size_t base_count = out.size();
+  const size_t base_count = bases->size();
   for (size_t i = 0; i < base_count; ++i) {
-    const auto found = g_ground_props.find(static_cast<uint32_t>(out[i].type_id));
+    const auto found = g_ground_props.find(static_cast<uint32_t>((*bases)[i].type_id));
     if (found == g_ground_props.end()) continue;
     PartMatrix shell;
-    if (!scene_instances_script_matrix(out[i].key, shell.data())) continue;
+    if (!scene_instances_script_matrix((*bases)[i].key, shell.data())) continue;
     if (resident_props)
       for (const auto id : found->second.resources)
         if (auto mesh = geometry(id)) resident_props->push_back(std::move(mesh));
     refresh_world_cache(found->second, shell);
-    const SceneSun lighting = out[i].lighting;
+    const SceneSun lighting = (*bases)[i].lighting;
     const size_t night_offset = night_total;
     if (night_batches) {
       const auto& meshes = found->second.night_geometry;
@@ -3195,7 +3220,7 @@ std::vector<SceneInstance> scene_instances_collect(
         batch.lighting = lighting;
       }
     }
-    auto glow = signal_geometry(found->second);
+    auto glow = casters_only ? nullptr : signal_geometry(found->second);
     if (glow && !glow->indices.empty()) {
       SceneInstance instance;
       instance.geometry = std::move(glow);
@@ -3208,16 +3233,19 @@ std::vector<SceneInstance> scene_instances_collect(
             instance.transform[col * 4 + row] *= -1;
       out.push_back(std::move(instance));
     }
-    for (const auto& [key, cell] : found->second.cells) {
+    for (const auto* cell_ptr : found->second.unbatched_cells) {
+        const auto& cell = *cell_ptr;
         if (!sphere_visible(frustum, cell.world_center, cell.radius)) continue;
         if (g_size_filter &&
             !g_size_filter(cell.world_center.data(), cell.radius, g_size_filter_user)) continue;
-        for (const auto& prop : cell.props) {
-          if (prop.signal || prop.batched || prop.hidden || (prop.night_only && !night_props_visible())) continue;
+        for (const auto index : cell.unbatched) {
+          const auto& prop = cell.props[index];
+          if (prop.hidden || (prop.night_only && !night_props_visible())) continue;
           if (!prop_lod_visible(found->second, prop, shell)) continue;
           if (!sphere_visible(frustum, prop.world_center, prop.radius)) continue;
           if (g_size_filter &&
               !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) continue;
+          if (casters_only && prop.night_only) continue;  // emissive, never a caster
           if (night_batches && prop.night_only && prop.night_slot >= 0) {
             auto& batch = (*night_batches)[night_offset + static_cast<size_t>(prop.night_slot)];
             if (batch.geometry) batch.instances.push_back({prop.render_matrix, prop.color});
@@ -3240,6 +3268,18 @@ std::vector<SceneInstance> scene_instances_collect(
   }
   if (night_batches) night_batches->resize(night_total);
   return out;
+}
+}  // namespace
+
+std::vector<SceneInstance> scene_instances_collect(
+    const SceneFrustum* frustum,
+    std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
+    bool complete_character_palettes, std::vector<SceneBatch>* night_batches) {
+  return collect_scene(frustum, resident_props, complete_character_palettes, night_batches, false);
+}
+
+std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* frustum) {
+  return collect_scene(frustum, nullptr, false, nullptr, true);
 }
 
 
@@ -3854,6 +3894,9 @@ void build_prop_batches(GroundPropCell& cell, const std::unordered_set<uint32_t>
     for (const auto index : indices) cell.props[index].batched = true;
     cell.batches.push_back({id, std::move(indices)});
   }
+  cell.unbatched.clear();
+  for (uint32_t index = 0; index < cell.props.size(); ++index)
+    if (!cell.props[index].signal && !cell.props[index].batched) cell.unbatched.push_back(index);
 }
 }
 
@@ -4146,6 +4189,9 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
   for (auto& [key, cell] : cells)
     if (!cell.props.empty()) jobs.push_back(&cell);
   jobs_parallel_for(jobs.size(), [&](size_t job) { build_prop_batches(*jobs[job], batchable); });
+  props_map.unbatched_cells.clear();
+  for (const auto& [key, cell] : cells)
+    if (!cell.unbatched.empty()) props_map.unbatched_cells.push_back(&cell);
   // Persistent batch layout (#260): a slot per batchable mesh of this map.
   {
     std::unordered_map<uint32_t, uint32_t> slot_of;

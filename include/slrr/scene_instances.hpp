@@ -127,6 +127,12 @@ std::vector<SceneInstance> scene_instances_collect(
     std::vector<std::shared_ptr<const ScxGeometry>>* resident_props = nullptr,
     bool complete_character_palettes = true,
     std::vector<SceneBatch>* night_batches = nullptr);
+// The instances a static depth pass can draw (#669): scene_instances_collect
+// without palettes, keeping only world instances with geometry that are not
+// sky, vehicle, occupant, skinned, lamp or emissive, and no emissive props.
+// Same order as the full collection with those entries removed; the frame's
+// world list is filtered instead of copied whole.
+std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* frustum);
 // Repeated opaque props already grouped per cell. reflection_origin, in
 // render metres, drops placements that cover fewer than about four pixels
 // of a 256² reflection face.

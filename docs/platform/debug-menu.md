@@ -67,6 +67,10 @@ What is measured:
   the delay until the first job starts. `Render flush/Game OSD`,
   `Render flush/Flares, skid marks, particles` and `Render flush/Viewport
   preview draws` time those submissions.
+- `Render/Sun casters/{Instances, Instances kept, Prop batches}` (#669):
+  the sun cascades' outer-frustum collection (inside `Sun cascades/Caster
+  collection`); `Prop batches/{Collect, Far LOD swap}` time the rebuild of
+  the cached map-prop batches (at most every 60 frames).
 - `Render/World list/{Entries built, Entries kept, Relinks}` (#642): the
   world list kept between frames. Kept entries only get their matrix, fade
   and lighting; a relink follows a change in the node sequence (a lamp

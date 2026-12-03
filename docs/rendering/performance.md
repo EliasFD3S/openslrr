@@ -1453,3 +1453,54 @@ Not fixed:
 - A node whose GameRef state is created again for a Rectangle's script object
   without its constructor or `setMatrix` would lose `osd_rect`; no such path
   is known.
+
+## Sun shadow caster collection (#669)
+
+In career, `CPU/Main thread/Render flush/Shadows/Sun cascades/Caster
+collection` cost 0.57-0.65 ms per frame in game, with worst frames at 1.6-1.9
+ms.
+
+Cause (phase stats `Render/Sun casters/...`, real-time career bench):
+
+- `Instances`, the outer-frustum `scene_instances_collect`, was almost all of
+  the average: 0.34-0.60 ms. It copied the whole world list (about 1,200
+  instances, with their texture replacement vectors; vehicles, walkers and
+  lamps included, which no sun cascade draws) and then walked every placement
+  of every visible map cell, batched ones included, to find the few unbatched
+  props.
+- The worst frames are the 60-frame rebuild of the cached map-prop batches
+  (`sun_prop_batches`, #359): batch collection about 1.1 ms and a serial
+  far-LOD swap (#613) about 0.7 ms under load.
+
+Fix:
+
+- `scene_instances_collect_casters` (`src/resources/scene_instances.cpp`)
+  copies only the world instances a static depth pass can draw (geometry, not
+  sky, vehicle, occupant, skinned, lamp or emissive) and skips emissive
+  props and the signal glow; the ground props still hang from the unfiltered
+  world list. The sun cascades and the lamp tiles' static scenery use it.
+  Their own filters are the same, so the casters (and the caster-cache stamps)
+  are those of before, in the same order: about 160 instances per frame
+  instead of 1,200.
+- Each map cell keeps the ascending indices of its unbatched props
+  (`GroundPropCell::unbatched`) and each map the cells that have any
+  (`GroundPropMap::unbatched_cells`, in `cells` order, filled once the cells
+  are complete). Every `scene_instances_collect` (main view, reflections,
+  shadows) walks those instead of every placement; the output is unchanged.
+- `sun_prop_batches` gives each near batch its far-LOD slot and range on the
+  host thread, then places the instances on the job pool in the serial order.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Real-time career bench**, back to back with the same build without the
+  fix (the machine was shared with other builds, so FPS varied): `Caster
+  collection` 0.37 / 0.63 ms to 0.15 / 0.14 ms; `Instances` 0.34 / 0.60 ms to
+  0.15 / 0.12 ms. The rebuild frames' far-LOD swap went from 0.72 to 0.37 ms.
+- No capture: the set and order of draws is unchanged by construction.
+
+Not fixed:
+
+- The 60-frame rebuild of the sun's map-prop batches still costs about
+  1 ms in one frame (collection over the widened outer box, already on the
+  job pool).
