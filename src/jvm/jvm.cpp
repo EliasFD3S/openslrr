@@ -555,9 +555,11 @@ int Jvm::tree_field_kind(const std::string& owner, const std::string& field) {
 
 bool Jvm::tree_instance_of(Object* obj, const std::string& type) {
   if (!obj || type.empty() || obj->class_name.empty()) return false;
+  auto& known = instance_of_cache_[obj->class_name];
+  if (const auto found = known.find(type); found != known.end()) return found->second;
   std::string cur = obj->class_name;
   for (int i = 0; i < 24 && !cur.empty(); ++i) {
-    if (cur == type) return true;
+    if (cur == type) return known[type] = true;
     const TufaClass* c = find_class(cur);
     if (!c) {
       if (!load_class(cur)) return false;
@@ -565,7 +567,7 @@ bool Jvm::tree_instance_of(Object* obj, const std::string& type) {
       if (!c) return false;
     }
     std::string next = c->super_name();
-    if (next.empty() || next == cur) return false;
+    if (next.empty() || next == cur) return known[type] = false;
     cur = std::move(next);
   }
   return false;

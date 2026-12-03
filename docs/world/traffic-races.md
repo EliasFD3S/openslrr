@@ -360,3 +360,12 @@ the existing damage/hinge/mount logic and distance accumulation; a controlled
 engine-less car also receives the existing cockpit lean. Those are consequences
 of removing the engine gate, not newly implemented damage or camera models.
 This validated partial change is not acceptance of the entire #197 checklist.
+
+## Parking lane cars (#636)
+
+`publish` places a lane car with `gameref_set_matrix` and parks it. The full
+park (`part_park_chassis`: wheels, mass centre, loaded springs, wheel poses)
+runs once per car. It runs again whenever `part_tree_revision` changes or the
+car leaves its lane. On the other frames, `part_park_shift` applies the
+ground point that full park kept (`part_park_contact`). Notes:
+docs/vehicles/notes.md, "Car setup and parking cost (#636)".

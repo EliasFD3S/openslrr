@@ -5197,3 +5197,93 @@ Not fixed:
   kinematic cars 0.22 ms).
 - The feedback, flaps, poses and particles pass (1.8 ms in game) is
   untouched.
+
+## Car setup and parking cost (#636)
+
+Cause:
+
+- The in-game report after #634 gave 1.45 ms per frame for the active cars'
+  setup in `prepare_batch`. New timers split it in the real-time career bench
+  (7 active cars, about 80 streamed cars):
+  - `configure_drive` is almost all the race AI (`race_drive_input`,
+    0.15 ms);
+  - `dynamics_wheels` walked the installed parts twice per call;
+  - `Jvm::tree_instance_of` climbed the class chain with a string copy and
+    a class lookup at each level, and the clutch and flywheel class names
+    were built anew for every part;
+  - `stock_diff` and `stock_gearbox` copied the class name for every part.
+- `dynamics_wheels` ran 85 times per frame, and the setup accounted for few
+  of these calls. Streamed traffic's `publish` calls `part_park_chassis`
+  for every visible car on every frame, which reruns wheels, mass centre,
+  loaded springs and wheel poses: 1.05 ms per frame, half the traffic tick.
+
+Fix:
+
+- `Jvm::tree_instance_of` keeps its results by class name and type.
+  - Classes are only ever added, each with its whole superclass name, so a
+    resolved chain never changes.
+  - A result that met a class that failed to load is not kept.
+- `dynamics_wheels` walks the parts once, with constant class names.
+  `stock_diff` and `stock_gearbox` compare a view of the name.
+- Every active car runs `dynamics_wheels` on every frame. In game, with 19
+  active cars, its part walk cost 0.77 ms per frame. The walk's results
+  (clutch grip, stock differentials and gearbox) are now kept with the
+  `part_tree_revision` they were computed at. The walk runs again:
+  - when that revision changes;
+  - after a `dynamics_configure`;
+  - every 64 calls, for part fields a script writes directly.
+- Parking a car on its lane:
+  - `park_chassis` keeps the chassis-local ground point it computed
+    (`part_park_contact`).
+  - A lane car whose parts have not changed gets only the shift and the
+    flags (`part_park_shift`), with the same arithmetic.
+  - `part_tree_revision` changes on a part install or detach, a wheel setter
+    (`WheelRef`), a physics-dirty mark, and a switch to or from external
+    motion. Traffic parks in full again when it changes, when the car
+    changes, or when the car leaves its lane.
+
+Validation:
+
+- **Real-time career bench:**
+  - park 1.05 to 0.02 ms per frame (8260 shifts and 14 full parks per
+    second);
+  - traffic tick 1.93 to 0.86 ms;
+  - part tree walks 0.60 to 0.35 ms with the single walk, then 0.01 ms with
+    the kept walk;
+  - about 97 to 113 FPS.
+- **Frame-locked career bench:** the 1355 `[bench]` trace lines are identical
+  to main.
+- **Test suites:** `traffic_runtime`, `vehicle_contacts_runtime`,
+  `physics_recovery`, `vm_lookup`, `class_lifetime`, `race_vehicle` and
+  `physics_position` pass. `swaybars` fails 8 of 9 cases at
+  `tests/test_swaybars.cpp:183` both before and after the change; that
+  failure is pre-existing.
+- **In game, first build (19 active cars, 100 streamed, 2560x1440):**
+  - traffic 2.8 to 1.04 ms;
+  - the part walk of the active cars still cost 0.77 ms, which led to
+    keeping the walk.
+  - The frame stays bound by render flush (10.3 ms) and physics sync
+    (7.4 ms).
+- **In game, with the kept walk (20 active cars, 100 streamed):**
+  - part walks 0.77 to 0.09 ms;
+  - physics sync 7.4 to 5.4 ms;
+  - about 47 to 50 FPS.
+  - The main thread is still the limit: render flush 9.0 ms, GPU 6.5 ms.
+  - Full parks still run about 480 times per second (0.2 ms per frame,
+    worst 2.5 ms). Any spawn's part installs bump the global revision, which
+    re-parks every lane car.
+
+Not fixed:
+
+- A script that changes a lane car's part fields directly (not through a
+  `WheelRef` setter or an install) takes effect at its next full park. That
+  park happens when the car leaves its lane or when anything else bumps the
+  revision.
+- The race AI's `race_drive_input` (about 16 to 20 us per autonomous car
+  per frame) is unchanged.
+- `part_tree_revision` is global: a streamed car's spawn re-parks every
+  lane car once. A per-car revision would remove that.
+- A clutch or flywheel field written directly by a script reaches the drive
+  within 64 frames.
+- `GameRef.getPos` on a car still parks in full (about 100 us per call); the
+  scripts call it about twice per frame.

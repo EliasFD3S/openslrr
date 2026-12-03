@@ -47,7 +47,12 @@ What is measured:
   audio/skids/tyres, feedback/flaps/poses/particles, prepare batch (AI peers,
   cars split into kinematic, drive and wheel setup and state copies, loose
   and free bodies, shells), pending damage. `Physics/Cages/Active` counts
-  the crush cages stepping.
+  the crush cages stepping. The active cars' setup is split into
+  configure, wheels (with their part tree walks), wheel rates, anti-roll,
+  drive (AI input, engine curves) and aero (#636). `Physics/Park chassis`
+  and `Physics/Park chassis (known contact)` time setMatrix parking and
+  the lane cars' shift; `Scripts/Natives/GameRef.getPos on a car` times
+  that native.
 - `Physics/Cars/...`, `Physics/Bodies/...`, `Physics/Contacts/...`,
   `Physics/Clock/...`: cars in the batch (stepped, kinematic, coarse rate),
   loose and free bodies, pair sweeps and contacts, impacts, solver rate,

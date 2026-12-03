@@ -66,6 +66,12 @@ struct Registration {
   std::vector<float> ride_samples;  // solver heights over the floor while learning
   // A streamed car kept hidden for reuse instead of destroyed (#620).
   bool pooled = false;
+  // The last full park of this car on its lane (#636): its ground point and
+  // the part revision it was computed at.
+  Object *park_car = nullptr;
+  uint64_t park_revision = 0;
+  double park_contact[3] = {};
+  bool park_ready = false;
   // Clock time until which a lane car stays stopped after a hit.
   double hit_until = -1;
   // A police patrol car (the career's cars/misc/Police model): physical, with
@@ -444,7 +450,17 @@ void publish(Registration &r, const RoadRoutes &graph, float at) {
   gameref_set_matrix(r.car, p[0], p[1], p[2], yaw, lane_pitch_sign() * pitch, lane_roll_sign() * roll);
   // setMatrix input is a contact point. Park computes the loaded wheel
   // contact origin; a body-mesh bounding box is not a tyre contact plane.
-  part_park_chassis(r.car);
+  // A car on its lane keeps its parts: after one full park (wheels, mass,
+  // loaded springs, about 15 us) only the shift is applied, until anything
+  // it depends on changes (#636).
+  if (r.kinematic && r.park_ready && r.park_car == r.car && r.park_revision == part_tree_revision()) {
+    part_park_shift(r.car, r.park_contact);
+  } else {
+    part_park_chassis(r.car);
+    r.park_car = r.car;
+    r.park_revision = part_tree_revision();
+    r.park_ready = r.kinematic && part_park_contact(r.car, r.park_contact);
+  }
   if (auto *n = gameref_get(r.car)) {
     if (const auto offset = ride_offsets.find(r.type); offset != ride_offsets.end())
       n->pos[1] += offset->second;
