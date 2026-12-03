@@ -1178,3 +1178,53 @@ Not fixed:
   node.
 - The career bench spawns no racers, so it does not reproduce the in-game
   load of 20 active cars.
+
+## Render worker wait (#640)
+
+Cause:
+
+- In game, the main thread waited 1.25 ms per frame in `run_worker_submits`
+  for the render workers.
+- New timers split the window in the real-time career bench:
+  - the host's own share (blended world, garage scene) took only 0.07 ms;
+  - the first job started after 0.055 ms;
+  - the longest of the ten jobs took about 0.75 ms;
+  - the host waited 0.86 ms.
+
+Fix:
+
+- The game interface (`draw_osd`, views 7 and 70) is submitted inside the
+  worker window, in the world's `host_after`. It is no longer submitted
+  after the flares, skid marks and particles.
+  - Its views, buffers and textures belong to the host. Worker jobs read
+    only the texture snapshot taken at the window's start.
+  - A frame without the window (menus, FMV) submits it at its old place.
+  - `submit_game_osd` runs it once per frame.
+- `resolve_texture` reads the snapshot only on worker threads. On the host
+  thread during the window, it uses the texture cache, which no worker
+  touches.
+- New timers:
+  - `CPU/Threads/Render workers/Job N`;
+  - `Render flush/Worker window/{Host work, Until first job starts}`;
+  - `Render flush/Game OSD`;
+  - `Render flush/Flares, skid marks, particles`;
+  - `Render flush/Viewport preview draws`.
+
+Validation:
+
+- **Real-time career bench:**
+  - wait for render workers 0.86 to 0.14-0.26 ms;
+  - render flush 4.1 to 3.6 ms;
+  - 111 to 121-123 FPS.
+- **Frame-locked career bench:** the 1355 `[bench]` lines are identical to
+  main.
+- **`--bench-shots` capture:** the interface (top bar, GPS, gauges, car
+  status) draws as before.
+- **In game:** not yet validated.
+
+Not fixed:
+
+- The flares, skid marks and particles (0.31 ms in the bench) still run after
+  the window. They share world state (fog, lighting) that would need an
+  audit before they could overlap.
+- The longest worker job (about 0.75 ms) is not split.
