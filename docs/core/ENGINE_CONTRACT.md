@@ -225,8 +225,7 @@ submission. Physics steps on its own thread (#203, `PhysicsWorker` in
 `part_runtime.cpp`); within a solver step it steps the cars on a small team
 of helper threads (#627, `StepTeam` in `src/platform/step_team.cpp`), each
 car writing only its own state and output, merged in car order. bgfx
-presents from its own render thread, force feedback is sent to the wheel
-from its own thread (#652, `HostInputDevices::send_requests`), pedestrians
+presents from its own render thread, pedestrians
 step on their own worker (`PedSim` in `part_runtime.cpp`), and audio and video
 decoders keep their library threads.
 
@@ -974,10 +973,7 @@ stock reader skips the extra slots, so it loses only the pad and wheel
 bindings. Regression: `scripts/run_save_io_tests.ps1 -Suite sdl_input`
 uses virtual peripherals; real rig calibration remains a separate hardware check.
 
-Force feedback (#395) is SDL haptics: the host thread computes it, and a
-force thread (`HostInputDevices::send_requests`, #652) sends the latest
-values to the device, since each DirectInput update blocks for about 0.7 ms.
-`stop_force` wins over any request left before it. A constant force
+Force feedback (#395) is SDL haptics on the host thread: a constant force
 and a damper on the steering axis (`SDL_HAPTIC_STEERING_AXIS`) of the first
 steering binding whose device has haptics. The torque comes from the
 controlled car's front tyres after each committed physics batch
