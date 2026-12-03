@@ -6147,71 +6147,165 @@ const ScxGeometry& part_collision_mesh(Record& rec) {
   return rec.deformed_collision ? *rec.deformed_collision : *rec.collision;
 }
 
-void publish_deformation(Object* part, Record& rec) {
+// Publishing a cage's shape moves every vertex of the part's collision mesh
+// and render meshes (#654). The gather and the results touch host state; the
+// vertex work between them only reads the cage and the source meshes, so the
+// publishes of a frame run it on the worker pool, in chunks of vertices.
+namespace {
+struct DeformRender {
+  GameRefState* node;
+  std::shared_ptr<const ScxGeometry> mesh;
+  PartMatrix local;
+  std::shared_ptr<ScxGeometry> deformed;
+  double maximum = 0;
+};
+struct DeformPublish {
+  Object* part;
+  Record* rec;
+  size_t first_render, render_count;
+};
+struct DeformChunk {
+  size_t publish;
+  size_t render;  // SIZE_MAX: the collision mesh
+  size_t begin, end;  // vertices
+  double maximum = 0;
+};
+constexpr size_t kDeformChunk = 2048;
+
+double deform_render_vertices(const physics::DeformationCage& cage, const DeformRender& job,
+                              size_t begin, size_t end) {
   using physics::Vec3;
-  // The car's shape changed: its shard surface follows (#587).
-  if (auto* chassis = car(part))
-    if (auto* vehicle = record(chassis)) vehicle->glass_surface_dirty = true;
-  invalidate_body_support(part);
-  part_collision_mesh(rec);
-  if (!rec.collision->indices.empty()) {
-    if (!rec.deformed_collision)
-      rec.deformed_collision = std::make_unique<ScxGeometry>(*rec.collision);
-    const auto& source = rec.collision->positions;
-    auto& target = rec.deformed_collision->positions;
-    for (size_t i = 0; i + 2 < source.size(); i += 3) {
-      const Vec3 point{source[i], source[i + 1], source[i + 2]};
-      const Vec3 moved = point + rec.deformation->displacement(point);
-      target[i] = float(moved.x);
-      target[i + 1] = float(moved.y);
-      target[i + 2] = float(moved.z);
-    }
-    update_collision_bounds(*rec.deformed_collision);
-  }
-  for (auto* render : rec.renders) {
-    auto* node = gameref_get(render);
-    if (!node || node->light_flags) continue;
-    auto mesh = scene_instances_geometry(static_cast<uint32_t>(node->type_id));
-    if (!mesh) continue;
-    const auto m = node_local(render);
-    const Vec3 x{m[0], m[1], m[2]}, y{m[4], m[5], m[6]}, z{m[8], m[9], m[10]};
-    const Vec3 origin{m[12], m[13], m[14]};
-    auto deformed = std::make_shared<ScxGeometry>(*mesh);
-    const double scale = mesh->position_scale;
-    if (!(scale > 0)) continue;
-    double maximum = 0;
-    for (size_t i = 0; i + 2 < mesh->positions.size(); i += 3) {
-      const Vec3 p = origin + (x * mesh->positions[i] + y * mesh->positions[i + 1] +
-                               z * mesh->positions[i + 2]) * scale;
-      const Vec3 movement = rec.deformation->displacement(p);
-      maximum = std::max(maximum, movement.dot(movement));
-      const Vec3 delta = movement / scale;
-      deformed->positions[i] += float(delta.dot(x));
-      deformed->positions[i + 1] += float(delta.dot(y));
-      deformed->positions[i + 2] += float(delta.dot(z));
-      if (movement.dot(movement) > 1e-10 && i + 2 < mesh->normals.size()) {
-        const Vec3 n = (x * mesh->normals[i] + y * mesh->normals[i + 1] +
-                        z * mesh->normals[i + 2]).normalized();
-        const Vec3 u = n.cross(std::abs(n.y) < .9 ? Vec3{0, 1, 0}
-                                                 : Vec3{1, 0, 0}).normalized();
-        const Vec3 v = n.cross(u);
-        constexpr double offset = .005;
-        const Vec3 du = u * offset + rec.deformation->displacement(p + u * offset) - movement;
-        const Vec3 dv = v * offset + rec.deformation->displacement(p + v * offset) - movement;
-        const Vec3 normal = du.cross(dv).normalized();
-        if (normal.dot(normal) > .5) {
-          deformed->normals[i] = float(normal.dot(x));
-          deformed->normals[i + 1] = float(normal.dot(y));
-          deformed->normals[i + 2] = float(normal.dot(z));
-        }
+  const auto& m = job.local;
+  const auto& mesh = *job.mesh;
+  auto& deformed = *job.deformed;
+  const Vec3 x{m[0], m[1], m[2]}, y{m[4], m[5], m[6]}, z{m[8], m[9], m[10]};
+  const Vec3 origin{m[12], m[13], m[14]};
+  const double scale = mesh.position_scale;
+  double maximum = 0;
+  for (size_t i = begin * 3; i < end * 3; i += 3) {
+    const Vec3 p = origin + (x * mesh.positions[i] + y * mesh.positions[i + 1] +
+                             z * mesh.positions[i + 2]) * scale;
+    const Vec3 movement = cage.displacement(p);
+    maximum = std::max(maximum, movement.dot(movement));
+    const Vec3 delta = movement / scale;
+    deformed.positions[i] += float(delta.dot(x));
+    deformed.positions[i + 1] += float(delta.dot(y));
+    deformed.positions[i + 2] += float(delta.dot(z));
+    if (movement.dot(movement) > 1e-10 && i + 2 < mesh.normals.size()) {
+      const Vec3 n = (x * mesh.normals[i] + y * mesh.normals[i + 1] +
+                      z * mesh.normals[i + 2]).normalized();
+      const Vec3 u = n.cross(std::abs(n.y) < .9 ? Vec3{0, 1, 0}
+                                               : Vec3{1, 0, 0}).normalized();
+      const Vec3 v = n.cross(u);
+      constexpr double offset = .005;
+      const Vec3 du = u * offset + cage.displacement(p + u * offset) - movement;
+      const Vec3 dv = v * offset + cage.displacement(p + v * offset) - movement;
+      const Vec3 normal = du.cross(dv).normalized();
+      if (normal.dot(normal) > .5) {
+        deformed.normals[i] = float(normal.dot(x));
+        deformed.normals[i + 1] = float(normal.dot(y));
+        deformed.normals[i + 2] = float(normal.dot(z));
       }
     }
-    node->deformed_geometry = maximum > 1e-6 ? std::move(deformed) : nullptr;
-    node->deformed_type = node->type_id;
   }
-  for (const auto& [slot, child] : rec.children)
-    if (const auto* installed = record(child); installed && installed->config->category == 2)
-      place_child(part, slot, false);
+  return maximum;
+}
+
+void deform_collision_vertices(const physics::DeformationCage& cage, const ScxGeometry& mesh,
+                               ScxGeometry& deformed, size_t begin, size_t end) {
+  using physics::Vec3;
+  const auto& source = mesh.positions;
+  auto& target = deformed.positions;
+  for (size_t i = begin * 3; i < end * 3; i += 3) {
+    const Vec3 point{source[i], source[i + 1], source[i + 2]};
+    const Vec3 moved = point + cage.displacement(point);
+    target[i] = float(moved.x);
+    target[i + 1] = float(moved.y);
+    target[i + 2] = float(moved.z);
+  }
+}
+
+void add_deform_chunks(std::vector<DeformChunk>& chunks, size_t publish, size_t render,
+                       size_t vertices) {
+  for (size_t begin = 0; begin < vertices; begin += kDeformChunk)
+    chunks.push_back({publish, render, begin, std::min(vertices, begin + kDeformChunk)});
+}
+}  // namespace
+
+void publish_deformations(const std::vector<std::pair<Object*, Record*>>& parts) {
+  static auto& gather_time = dbg::stat("Physics/Sync/Commit batch/Crush cages/Publish", dbg::Kind::Time,
+                                       {}, "Cage shapes moved onto the collision and render meshes");
+  dbg::Timer timer(gather_time);
+  static std::vector<DeformPublish> publishes;
+  static std::vector<DeformRender> renders;
+  static std::vector<DeformChunk> chunks;
+  publishes.clear();
+  renders.clear();
+  chunks.clear();
+  for (const auto& [part, rec_ptr] : parts) {
+    auto& rec = *rec_ptr;
+    // The car's shape changed: its shard surface follows (#587).
+    if (auto* chassis = car(part))
+      if (auto* vehicle = record(chassis)) vehicle->glass_surface_dirty = true;
+    invalidate_body_support(part);
+    part_collision_mesh(rec);
+    const size_t index = publishes.size();
+    publishes.push_back({part, &rec, renders.size(), 0});
+    if (!rec.collision->indices.empty()) {
+      if (!rec.deformed_collision)
+        rec.deformed_collision = std::make_unique<ScxGeometry>(*rec.collision);
+      add_deform_chunks(chunks, index, SIZE_MAX, rec.collision->positions.size() / 3);
+    }
+    for (auto* render : rec.renders) {
+      auto* node = gameref_get(render);
+      if (!node || node->light_flags) continue;
+      auto mesh = scene_instances_geometry(static_cast<uint32_t>(node->type_id));
+      if (!mesh || !(mesh->position_scale > 0)) continue;
+      renders.push_back({node, std::move(mesh), node_local(render)});
+    }
+    publishes.back().render_count = renders.size() - publishes.back().first_render;
+  }
+  // The copies first, one render each, then the vertices in chunks.
+  jobs_parallel_for(renders.size(), [](size_t i) {
+    renders[i].deformed = std::make_shared<ScxGeometry>(*renders[i].mesh);
+  });
+  for (size_t p = 0; p < publishes.size(); ++p)
+    for (size_t r = 0; r < publishes[p].render_count; ++r) {
+      const size_t index = publishes[p].first_render + r;
+      add_deform_chunks(chunks, p, index, renders[index].mesh->positions.size() / 3);
+    }
+  jobs_parallel_for(chunks.size(), [](size_t i) {
+    auto& chunk = chunks[i];
+    auto& rec = *publishes[chunk.publish].rec;
+    if (chunk.render == SIZE_MAX)
+      deform_collision_vertices(*rec.deformation, *rec.collision, *rec.deformed_collision,
+                                chunk.begin, chunk.end);
+    else
+      chunk.maximum = deform_render_vertices(*rec.deformation, renders[chunk.render],
+                                             chunk.begin, chunk.end);
+  });
+  for (const auto& chunk : chunks)
+    if (chunk.render != SIZE_MAX)
+      renders[chunk.render].maximum = std::max(renders[chunk.render].maximum, chunk.maximum);
+  for (const auto& publish : publishes) {
+    auto& rec = *publish.rec;
+    if (rec.deformed_collision && !rec.collision->indices.empty())
+      update_collision_bounds(*rec.deformed_collision);
+    for (size_t r = 0; r < publish.render_count; ++r) {
+      auto& job = renders[publish.first_render + r];
+      job.node->deformed_geometry = job.maximum > 1e-6 ? std::move(job.deformed) : nullptr;
+      job.node->deformed_type = job.node->type_id;
+    }
+    for (const auto& [slot, child] : rec.children)
+      if (const auto* installed = record(child); installed && installed->config->category == 2)
+        place_child(publish.part, slot, false);
+  }
+  // Release the source meshes and leftover copies until the next publish.
+  renders.clear();
+}
+
+void publish_deformation(Object* part, Record& rec) {
+  publish_deformations({{part, &rec}});
 }
 
 void restore_deformation(Object* part, Record& rec) {
@@ -9510,17 +9604,25 @@ void commit_batch(SimBatch& batch) {
   cage_count.set(double(cages.size()));
   for (auto& cage : cages)
     cage.advanced = scene_instances_script_matrix(cage.part, cage.frame.data());
-  jobs_parallel_for(cages.size(), [](size_t i) {
-    auto& cage = cages[i];
-    if (cage.advanced) cage.advanced = step_deformation(cage.part, *cage.rec, cage.steps, cage.frame);
-  });
+  {
+    static auto& step_time = dbg::stat("Physics/Sync/Commit batch/Crush cages/Step", dbg::Kind::Time, {},
+                                       "Active crush cages stepped on the worker pool");
+    dbg::Timer step_timer(step_time);
+    jobs_parallel_for(cages.size(), [](size_t i) {
+      auto& cage = cages[i];
+      if (cage.advanced) cage.advanced = step_deformation(cage.part, *cage.rec, cage.steps, cage.frame);
+    });
+  }
+  // Shapes to publish, in the former order: parts' cages, then cars'.
+  static std::vector<std::pair<Object*, Record*>> publish;
+  publish.clear();
   for (auto& cage : cages) {
     if (cage.car || !cage.advanced) continue;
     auto& rec = *cage.rec;
     Object* part = cage.part;
     rec.deformation_upload_ticks += substeps;
     if (rec.deformation_upload_ticks >= 3 || !rec.deformation->active()) {
-      publish_deformation(part, rec);
+      publish.emplace_back(part, &rec);
       rec.deformation_upload_ticks = 0;
     }
     rec.state.tear = std::min(rec.state.tear, rec.deformation->condition());
@@ -9536,12 +9638,13 @@ void commit_batch(SimBatch& batch) {
       rec.deformation_upload_ticks += car.steps;
       if (rec.deformation_upload_ticks >= physics::VehicleDynamics::frequency / 20 ||
           !rec.deformation->active()) {
-        publish_deformation(car.chassis, rec);
+        publish.emplace_back(car.chassis, &rec);
         car.chassis->fields["tear"] = Value::make_float(rec.state.tear);
         rec.deformation_upload_ticks = 0;
       }
     }
   }
+  if (!publish.empty()) publish_deformations(publish);
   for (const auto& loose : batch.loose) {
     const auto found = loose_panels.find(loose.part);
     if (found == loose_panels.end()) continue;

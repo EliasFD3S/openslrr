@@ -5402,3 +5402,38 @@ Force feedback's tyre probes (found with that split):
   reverted because the device call was not the cost.
 - Frame-locked bench identical (1355 lines): the force does not feed the
   physics.
+
+## Crush cage publish spikes (#654)
+
+Cause, from the in-game report after #652 (career, 118 cars in the batch):
+`Physics/Sync/Commit batch/Crush cages` reached 2 to 8.6 ms on single frames
+after crashes, half of the logged spikes. The cage steps already ran on the
+worker pool (#634). `publish_deformation`, which moves every vertex of the
+part's collision and render meshes by the cage (three cage probes for each
+moved render vertex, for its normal) after copying each render mesh, ran
+serially on the host, every 3 substeps for a part's cage and at 20 Hz for a
+car's.
+
+Fix:
+
+- `publish_deformations` publishes a frame's cages together: it gathers the
+  meshes on the host, copies the render meshes on the worker pool (one job
+  per mesh), moves the vertices in chunks of 2048 (`jobs_parallel_for`), then
+  hands the results to the nodes and places the children on the host, in the
+  former order (parts' cages, then cars'). `publish_deformation` publishes one
+  part the same way (the saved damage restore).
+- New stats: `Physics/Sync/Commit batch/Crush cages/{Step, Publish}`.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical. It
+  has no crash, so it only shows the rest is unchanged.
+- **Crash bench** (`--bench-crash head` and `wall` on Flat): the cars do not
+  move on the current main, so it could not measure the cages.
+- **In game**: not yet validated.
+
+Not fixed:
+
+- The crash bench's launch no longer moves the cars.
+- The cage scan still visits every record each frame (0.1 ms).
+
