@@ -1582,3 +1582,52 @@ Not fixed:
   the script clock for each lamp.
 - The shadow and reflection collection, the OSD and the previews still read
   live state from the submission side (the next parts of step 1).
+
+## Frame scene reads (#676, step 1c)
+
+The third part of step 1 takes the scene graph reads out of the light and
+shadow passes.
+
+- `scenery_lights_place` (`src/resources/script_lights.cpp`) places every
+  scene-lighting street lamp by its parent's drawn matrix once, in registry
+  order. New `scenery_lights_select` and `scenery_lights_near` overloads read
+  that list; the old ones (callback form, used by the tests) place and then
+  call them. A night frame walked every lamp parent's matrix twice before
+  (light selection, then the lamp shadow candidates); now once.
+- `LibBgfxBackend::collect_frame_scene` (`src/render/bgfx_lib_backend.cpp`)
+  runs after `sync_instances`, before `update_local_light`, and fills
+  `scene_`: the placed lamps (outside garages, at night, local lights,
+  street lamps and lamp lighting on), the chassis of each vehicle instance
+  (only while a headlight is lit and headlight shadows can draw), and the
+  followed car, the controlled car and their drawn matrices. The lamp and
+  headlight focus are still set at the same point of the frame.
+- `update_scenery_lights`, `update_lamp_shadows` and
+  `update_headlight_shadows` read `scene_`. `update_local_light` (car,
+  street and garage script lights) issues no bgfx call: it is collection
+  and keeps its own reads.
+- The passes' world queries (`scene_instances_collect_casters`,
+  `scene_instances_collect_batches`, `scene_instances_collect`,
+  `scene_instances_outdoor`, `scene_instances_shadow_proxy`) read the world
+  list built once per frame under the frame cache and the ground prop maps.
+  They stay in the passes; step 2 must keep that list stable for the
+  submission thread (double-buffered in `scene_instances`) instead of
+  copying the casters of every pass.
+- Stat: `CPU/Main thread/Render flush/Frame scene`.
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical.
+- **Night captures** (22:00, against step 1b): the first shot differs in 111
+  pixels; the street lamps light the car park and cast. Later shots differ
+  where traffic does.
+- **Real-time night bench** (30 s): `Frame scene` 0.36 to 0.40 ms, of which
+  lamp placement 0.04 ms and the chassis lookup 0.35 ms. The chassis lookup
+  ran in `update_headlight_shadows` before, at the same cost.
+
+Not fixed:
+
+- The chassis lookup (`part_render_owner` and `part_chassis` for every
+  vehicle instance, 0.35 ms on a night frame) is unchanged; it could be
+  carried on `SceneInstance` by the world list instead.
+- The debug window's vehicle list still calls `part_render_owner`.
+- The OSD and the previews (the next parts of step 1).

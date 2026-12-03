@@ -1100,29 +1100,21 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       // faces queue their draws and run beside the world submission.
       resolved_textures_.clear();
       defer_submits_ = parallel_submission_ready();
+      collect_frame_scene(script_camera, video);
       update_local_light();
       update_static_shadow(world_cam ? world_eye : nullptr, video);
       {
         perf::Scope fixture_scope(perf::Zone::FixtureShadows);
         update_fixture_shadows(video);
       }
-      const auto* car = script_camera && script_camera->follow_vehicle
-          ? gameref_find_live(script_camera->follow_vehicle) : nullptr;
-      float car_matrix[16];
-      const auto* position = car && scene_instances_render_matrix(car->key, car_matrix)
-          ? car_matrix + 12 : world_cam ? world_eye : nullptr;
+      const bool car = scene_.follow;
+      const auto* position = scene_.follow_placed ? scene_.follow_matrix + 12
+                                                  : world_cam ? world_eye : nullptr;
       // Street lamp shadows are chosen around the followed car (#237), so
       // turning the camera does not move its shadows. Without a following
       // script camera (free or scripted views) the controlled car is used.
-      {
-        const auto* player = car ? car : gameref_find_live(part_controlled_vehicle());
-        float player_matrix[16];
-        if (player && scene_instances_render_matrix(player->key, player_matrix))
-          set_lamp_shadow_focus(player_matrix + 12);
-        else
-          set_lamp_shadow_focus(nullptr);
-        set_headlight_focus(player ? player->key : nullptr);
-      }
+      set_lamp_shadow_focus(scene_.player_placed ? scene_.player_matrix + 12 : nullptr);
+      set_headlight_focus(scene_.player_key);
       update_lamp_shadows(video);
       update_headlight_shadows(video);
       update_interior_sun(video);
@@ -1917,10 +1909,8 @@ void LibBgfxBackend::update_scenery_lights() {
     const float fade_seconds = std::max(overrides.lamp_fade, 0.f);
     const size_t pick_budget = fade_seconds > 0.f && budget > 4
         ? size_t(budget - budget / 4) : size_t(budget);
-    const auto picks = scenery_lights_select(eye, pick_budget, groups,
-        [](void* parent, float* matrix) {
-          return scene_instances_render_matrix(parent, matrix);
-        }, &frustum, distance);
+    const auto picks = scenery_lights_select(scene_.scenery, eye, pick_budget, groups,
+                                             &frustum, distance);
     // A new registry generation (lists attached or removed) invalidates the
     // SceneryLight addresses the fades are keyed on.
     if (lamp_fade_generation_ != scenery_lights_generation()) {
@@ -2651,6 +2641,49 @@ void LibBgfxBackend::capture_frame_env() {
   env_.sun_state = scene_instances_sun_state();
   env_.weather = weather_current();
   weather_cloud_offset(env_.cloud_offset);
+}
+
+void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
+                                         const VideoOptions& video) {
+  static auto& t_scene = dbg::stat("CPU/Main thread/Render flush/Frame scene", dbg::Kind::Time, {},
+                                   "Scene graph reads of the light and shadow passes: placed street lamps, "
+                                   "vehicle chassis, followed car (#676)");
+  dbg::Timer scene_timer(t_scene);
+  auto& s = scene_;
+  const auto* car = script_camera && script_camera->follow_vehicle
+      ? gameref_find_live(script_camera->follow_vehicle) : nullptr;
+  s.follow = car != nullptr;
+  s.follow_placed = car && scene_instances_render_matrix(car->key, s.follow_matrix);
+  const auto* player = car ? car : gameref_find_live(part_controlled_vehicle());
+  s.player_key = player ? player->key : nullptr;
+  s.player_placed = player && scene_instances_render_matrix(player->key, s.player_matrix);
+  // The chassis of each vehicle instance, so a headlight leaves its own car
+  // out of its shadow (update_headlight_shadows): only while one is lit.
+  const auto& options = host_enhanced_graphics();
+  s.chassis.clear();
+  const auto& lights = frame_car_lights();
+  if (!garage_ && video.shadows != 0 && options.headlight_shadows && options.car_lights && options.local_lights &&
+      render_debug().headlight_shadows && render_debug().car_lights &&
+      std::any_of(lights.begin(), lights.end(),
+                  [](const CarLight& light) { return light.kind == CarLightKind::Headlight; })) {
+    s.chassis.assign(instances_.size(), nullptr);
+    for (size_t i = 0; i < instances_.size(); ++i)
+      if (instances_[i].vehicle_material && instances_[i].key)
+        if (auto* part = part_render_owner(instances_[i].key)) s.chassis[i] = part_chassis(part);
+  }
+  // Street lamps light (update_scenery_lights) and cast (update_lamp_shadows)
+  // only outside garages, at night, with local lights and street lamps on.
+  if (!garage_ && options.local_lights && options.street_lamps && render_debug().lamp_lighting &&
+      env_.sun_state.night > kLampNightMin && scenery_lights_count())
+    place_scenery_lights();
+  else
+    s.scenery.clear();
+}
+
+void LibBgfxBackend::place_scenery_lights() {
+  scene_.scenery = scenery_lights_place([](void* parent, float* matrix) {
+    return scene_instances_render_matrix(parent, matrix);
+  });
 }
 
 void LibBgfxBackend::capture_frame_draws() {

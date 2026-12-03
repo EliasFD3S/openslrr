@@ -236,8 +236,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   const std::array<float, 3> focus =
       lamp_focus_valid_ ? std::array<float, 3>{lamp_focus_[0], lamp_focus_[1], -lamp_focus_[2]}
                         : std::array<float, 3>{cull_eye_[0], cull_eye_[1], -cull_eye_[2]};
-  const auto candidates = scenery_lights_near(focus, kLampShadowReach, kLightGroupCity,
-      [](void *parent, float *matrix) { return scene_instances_render_matrix(parent, matrix); });
+  const auto candidates = scenery_lights_near(scene_.scenery, focus, kLampShadowReach, kLightGroupCity);
   const auto find_candidate = [&](const void *source) {
     for (size_t i = 0; i < candidates.size(); ++i)
       if (candidates[i].source == source) return int(i);
@@ -768,11 +767,9 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
                           0, 0, caps->homogeneousDepth ? .5f : 1.f, 0,
                           .5f, .5f, caps->homogeneousDepth ? .5f : 0.f, 1};
   const bool conservative = (caps->supported & BGFX_CAPS_CONSERVATIVE_RASTER) != 0;
-  // The chassis of each vehicle instance, to leave a light's own car out.
-  std::vector<const void *> owner(instances_.size(), nullptr);
-  for (size_t i = 0; i < instances_.size(); ++i)
-    if (instances_[i].vehicle_material && instances_[i].key)
-      if (auto *part = part_render_owner(instances_[i].key)) owner[i] = part_chassis(part);
+  // The chassis of each vehicle instance (collect_frame_scene), to leave a
+  // light's own car out.
+  const auto &owner = scene_.chassis;
   for (size_t t = 0; t < picks.size(); ++t) {
     auto &lamp = scenery_lamps_[picks[t]];
     const bx::Vec3 eye{lamp.position[0], lamp.position[1], lamp.position[2]};
@@ -795,7 +792,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
       if (!instance.geometry || instance.sky || instance.light_flags || instance.emissive_overlay ||
           instance.opacity < .99f || instance.geometry->ground_polygons)
         continue;
-      if (instance.vehicle_material && lamp.car && owner[i] == lamp.car) continue;
+      if (instance.vehicle_material && lamp.car && i < owner.size() && owner[i] == lamp.car) continue;
       const auto found = instance_meshes_.find(instance.geometry.get());
       if (found == instance_meshes_.end() || !bgfx::isValid(found->second.ibh)) continue;
       if (instance.gpu_skin) {

@@ -817,7 +817,15 @@ the world. Rules:
   `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::capture_frame_draws` copies
   the particles, skid marks (when their revision moves), exhaust jets and car
   lights into `draws_`, and `capture_frame_movie` the movie frame after
-  `video_fmv_pump`.
+  `video_fmv_pump`. The light and shadow passes do not walk the scene graph
+  either (step 1c): `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::collect_frame_scene`
+  places the street lamps (`scenery_lights_place`), finds each vehicle
+  instance's chassis and the followed and controlled cars into `scene_`
+  after `sync_instances`. `update_local_light` reads live state but issues no
+  bgfx call, so it belongs to the collection side. The passes' world queries
+  (`scene_instances_collect*`, `scene_instances_outdoor`) read the per-frame
+  world list and the ground prop maps; a submission thread needs those
+  double-buffered in `scene_instances`.
 - `draw_prop_batches` allocates one instance buffer per list: bgfx takes its
   resource lock per transient allocation, and a granted count can be smaller
   than asked when another encoder allocates in between.
