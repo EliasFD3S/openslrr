@@ -230,6 +230,11 @@ struct Record {
   // The stock clutch's grip (#508): Clutch.maxF / 500 times the flywheel's
   // surface_roughness, found by dynamics_wheels; 1 without them.
   float clutch_grip = 1;
+  // The tree_revision the part walk above ran at, and the calls since: the
+  // walk is redone when the parts change, at a configure, and every 64
+  // calls for part fields a script writes directly (#636).
+  uint64_t walk_revision = 0;
+  uint32_t walk_age = 0;
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
@@ -3146,6 +3151,7 @@ void rebuild_aerodynamics(Object* chassis, Record& rec) {
 
 bool dynamics_configure(Object *chassis, Record &rec, const PartMatrix &frame,
                         bool preserve_parked_wheels = false) {
+  rec.walk_revision = 0;
   auto unavailable = [&](const char *reason) {
     if (!rec.physics_reported) {
       std::printf("[phys] unavailable type=0x%x: %s\n", rec.state.resource,
@@ -3412,11 +3418,16 @@ void dynamics_wheels(Record &rec) {
                                   "Clutch, flywheel, differential and gearbox lookups over the installed parts");
   const int64_t walk_start = dbg::now_ns();
   // The stock transmission and centre extension (#506), for their
-  // differentials; parts only change while the car is parked.
-  rec.stock_axle_diff = rec.stock_center_diff = nullptr;
-  rec.stock_box = nullptr;
-  rec.clutch_grip = 1;
-  if (runtime && rec.state.object) {
+  // differentials; parts only change while the car is parked. Every active
+  // car runs this on every frame: the walk is kept while the parts are
+  // unchanged (#636).
+  if (rec.walk_revision == tree_revision && rec.walk_age < 64) {
+    ++rec.walk_age;
+  } else if (runtime && rec.state.object) {
+    rec.walk_revision = tree_revision;
+    rec.walk_age = 0;
+    rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+    rec.stock_box = nullptr;
     // One walk of the installed parts (#636; there were two, and the class
     // names were built for every part).
     float clutch = 1, flywheel = 1;
@@ -3438,6 +3449,10 @@ void dynamics_wheels(Record &rec) {
         rec.stock_box = box;
     }
     rec.clutch_grip = std::clamp(clutch * flywheel, .2f, 5.f);
+  } else {
+    rec.stock_axle_diff = rec.stock_center_diff = nullptr;
+    rec.stock_box = nullptr;
+    rec.clutch_grip = 1;
   }
   t_walk.add(double(dbg::now_ns() - walk_start) * 1e-6);
   for (size_t i = 0; i < 4; ++i) {

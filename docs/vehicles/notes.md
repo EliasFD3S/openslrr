@@ -5225,6 +5225,13 @@ Fix:
   - A result that met a class that failed to load is not kept.
 - `dynamics_wheels` walks the parts once, with constant class names.
   `stock_diff` and `stock_gearbox` compare a view of the name.
+- Every active car runs `dynamics_wheels` on every frame. In game, with 19
+  active cars, its part walk cost 0.77 ms per frame. The walk's results
+  (clutch grip, stock differentials and gearbox) are now kept with the
+  `part_tree_revision` they were computed at. The walk runs again:
+  - when that revision changes;
+  - after a `dynamics_configure`;
+  - every 64 calls, for part fields a script writes directly.
 - Parking a car on its lane:
   - `park_chassis` keeps the chassis-local ground point it computed
     (`part_park_contact`).
@@ -5241,7 +5248,8 @@ Validation:
   - park 1.05 to 0.02 ms per frame (8260 shifts and 14 full parks per
     second);
   - traffic tick 1.93 to 0.86 ms;
-  - part tree walks 0.60 to 0.35 ms;
+  - part tree walks 0.60 to 0.35 ms with the single walk, then 0.01 ms with
+    the kept walk;
   - about 97 to 113 FPS.
 - **Frame-locked career bench:** the 1355 `[bench]` trace lines are identical
   to main.
@@ -5250,7 +5258,12 @@ Validation:
   `physics_position` pass. `swaybars` fails 8 of 9 cases at
   `tests/test_swaybars.cpp:183` both before and after the change; that
   failure is pre-existing.
-- **In game:** not yet validated.
+- **In game, first build (19 active cars, 100 streamed, 2560x1440):**
+  - traffic 2.8 to 1.04 ms;
+  - the part walk of the active cars still cost 0.77 ms, which led to
+    keeping the walk.
+  - The frame stays bound by render flush (10.3 ms) and physics sync
+    (7.4 ms).
 
 Not fixed:
 
@@ -5258,7 +5271,9 @@ Not fixed:
   `WheelRef` setter or an install) takes effect at its next full park. That
   park happens when the car leaves its lane or when anything else bumps the
   revision.
-- The race AI's `race_drive_input` (about 20 us per autonomous car per
-  frame) is unchanged.
+- The race AI's `race_drive_input` (about 16 to 20 us per autonomous car
+  per frame) is unchanged.
+- A clutch or flywheel field written directly by a script reaches the drive
+  within 64 frames.
 - `GameRef.getPos` on a car still parks in full (about 100 us per call); the
   scripts call it about twice per frame.
