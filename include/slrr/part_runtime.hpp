@@ -170,6 +170,24 @@ void part_physics_set_threaded(bool threaded);
 void part_set_wind(double speed, double heading_degrees);
 // External traffic motion owns pose/velocity; physics resumes from that pose on release.
 void part_set_external_motion(Object*,bool);
+// The cars the solver steps (#620): position, velocity and footprint radius
+// of every car with a live body (the player's, AI cars, traffic taken over
+// by physics). Host thread, between batches' commits.
+struct PartMotion {
+  Object *car = nullptr;
+  float position[3]{}, velocity[3]{};
+  float radius = 2.5f;
+};
+void part_physical_cars(std::vector<PartMotion> &out);
+// Hands a car in external motion to the solver where it stands, with its
+// parked wheel lengths and `velocity` (#620: traffic taken off its lane).
+void part_take_over(Object *car, const float *velocity);
+// A car in external motion takes part in the solver's car contacts as a
+// kinematic body: it keeps its pose and velocity and takes the damage. True
+// once after it was hit (#620).
+bool part_take_lane_hit(Object *car);
+// Whether the car took any hit over 1 m/s since it was built (#620).
+bool part_was_hit(Object *car);
 // The chassis local matrix physics published last; false before physics
 // runs, while suspended, or for a car in external motion (#358).
 bool part_published_local(Object* car, float* local16);

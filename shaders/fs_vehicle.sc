@@ -27,6 +27,9 @@ uniform vec4 u_vehicleBaseUv;
 uniform vec4 u_vehicleMixUv;
 uniform vec4 u_vehicleEnvUv;
 uniform vec4 u_vehicleDiffuse;
+// x: share of the car still hidden while traffic fades in (#620), dithered;
+// 0 (also an unset uniform) draws it whole.
+uniform vec4 u_vehicleFade;
 uniform vec4 u_vehicleSpec; // rgb, shininess
 uniform vec4 u_sunDiff; // rgb, set
 uniform vec4 u_sunAmb;
@@ -185,6 +188,9 @@ vec2 channelUv(float channel, vec2 uv0, vec2 uv1, vec2 uv2)
 }
 void main()
 {
+    if (u_vehicleFade.x > 0.001 &&
+        fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) < u_vehicleFade.x)
+        discard;
     vec3 n = normalize(v_normal);
     vec2 baseUv = channelUv(u_vehicleChannels.x, v_texcoord0, v_texcoord1, v_texcoord2)*u_vehicleBaseUv.xy+u_vehicleBaseUv.zw;
     vec4 base = texture2D(s_texColor, baseUv);

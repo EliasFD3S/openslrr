@@ -26,6 +26,7 @@
   run under <Out>\shots-<run>, to compare the backends' images.
   The first and second CSV rows (warm-up) are left out of the averages.
   -Weather picks the starting weather of builds since #612.
+  -Traffic sets the city traffic density (0 none, 1 the options' maximum).
 
 .EXAMPLE
   powershell -File scripts\perf_baseline.ps1 -SourceRoot game -Out assets\validation\perf-baseline\run1
@@ -46,6 +47,9 @@ param(
   # fog; empty keeps the build's default (and works with builds before #612).
   [string] $Weather = "",
   [string[]] $Renderers = @("auto"),
+  # City traffic density (java.util.Config.trafficDensity, --bench-traffic);
+  # negative keeps the saved options' value (0 in the stock save: no traffic).
+  [double] $Traffic = -1,
   [switch] $Shots
 )
 $ErrorActionPreference = "Stop"
@@ -103,6 +107,7 @@ function Write-Preset([string] $root, [string] $preset) {
 
 $drive = if ($ReplayPath) { @("--replay-path", (Resolve-Path $ReplayPath).Path) } else { @("--bench-drive", "$DriveSeconds") }
 if ($Weather) { $drive += @("--weather", $Weather) }
+if ($Traffic -ge 0) { $drive += @("--bench-traffic", $Traffic.ToString([Globalization.CultureInfo]::InvariantCulture)) }
 $rows = @()
 $me = [Diagnostics.Process]::GetCurrentProcess()
 $fullMask = $me.ProcessorAffinity

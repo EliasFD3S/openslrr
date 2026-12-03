@@ -41,17 +41,18 @@ RoadPoint road_normalize(RoadPoint p) {
       v /= l;
   return p;
 }
-RoadPoint road_at(const RoadRoute &r, float distance) {
-  if (r.points.empty())
+RoadPoint road_at(const RoadRoute &r, float distance) { return road_at(r.points, distance); }
+RoadPoint road_at(const std::vector<RoadPoint> &points, float distance) {
+  if (points.empty())
     return {};
-  for (size_t i = 1; i < r.points.size(); ++i) {
-    float l = road_distance(r.points[i - 1], r.points[i]);
+  for (size_t i = 1; i < points.size(); ++i) {
+    float l = road_distance(points[i - 1], points[i]);
     if (distance <= l)
-      return lerp(r.points[i - 1], r.points[i],
+      return lerp(points[i - 1], points[i],
                   l > 0 ? std::clamp(distance / l, 0.f, 1.f) : 0);
     distance -= l;
   }
-  return r.points.back();
+  return points.back();
 }
 RoadRoutes::RoadRoutes(const RoadNetwork &net,
                        const std::vector<RoadPoint> &fixtures) {

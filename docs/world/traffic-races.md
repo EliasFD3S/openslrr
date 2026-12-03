@@ -159,6 +159,185 @@ silently replacing it with a collision-filter toggle.
 | AI fields / splines | Behavior mode and trailing model values are stored without tuning. The host parses AI_spline width but does not translate width/key speed metadata/opponent ID into driving policy; AI_race's opponent ID is not used. Refreshed upstream has no AI_spline/AI_params implementation to port. Original Bot command text confirms argument order, not native semantics. |
 | Day/night/ROC | Existing route/physics fixtures do not exercise the complete challenge, meeting, countdown, result and return state machines. Native registrations or a reached ROC gate are not those flows' acceptance. Preserve the consolidated issue's unchecked gameplay items. |
 
+## Traffic on rails, kinematic contacts (#620)
+
+With city traffic at its maximum (`perf_baseline.ps1 -Traffic 1`, about 100
+cars), the recorded Valo City drive ran at 40 FPS against 181 without
+traffic. Physics waited 22 ms a frame: every traffic car ran the player's
+solver at 1000 Hz (suspension raycasts, contacts, pair contacts) with only its
+tyres simplified (`native_traffic`), on the player's physics thread.
+
+**Rails.** Every traffic car now follows its lane without the solver.
+`add_car` puts it in external motion. The kinematic path that already moved
+unsupported chassis drives it: cruise speed band, following distance, lane
+choice at junctions, `publish` onto the floor, and `part_animate_external_wheels`.
+Its stops use `lane_halted`, the stop rule taken out of
+`race_traffic_halted`, so a car on rails and the physical driver obey the same
+signals, closed crossings and missing-lamp STOP (stop, wait 5 s, go).
+
+**Lane pose.** `publish` sets the body from the lane:
+- **Heading.** It runs from the lane point half a wheelbase behind to the
+  point half a wheelbase ahead, continued onto the previous lane and the next
+  one, which the car chooses before it reaches the junction. Taking the
+  heading from a quarter metre of polyline turned the cars in a step at each
+  lane point (every 1.5 m), and a long bus swept wrongly through its turns.
+- **Tilt.** The body sits on the least-squares plane of the floor under its
+  four wheels. On a slope or camber a level body left the downhill wheels in
+  the air.
+- **Ride height.** `park_chassis` sags each spring linearly under its share of
+  the weight, and the solver settles higher (0.836 against 0.950 m over the
+  floor on the Taxi). The first car of a model settles in the solver right
+  after it spawns, out of sight, one car per model at a time. The difference
+  then lifts every car of that model on its lane (`ride_offsets`). It is the
+  median of 30 samples taken on a lane, upright and steady, kept only when
+  they agree within 3 cm and stay under 30 cm: a single sample taken on a
+  kerb set a whole model floating. On the drive the models learnt +0.006 to
+  +0.016 m, and the test Taxi +0.114 m.
+
+**Kinematic contact bodies.** A streamed car never switches to the solver.
+An earlier version handed a car to physics when a physical car came near. That
+gave a small bump as the car switched, and physics for a nearby car added
+nothing a deformable obstacle does not give.
+
+`prepare_batch` now lists every car in external motion as a kinematic
+`SimCar`:
+- **Contact body.** Its body is configured once (`dynamics_configure` keeps a
+  per-file cache of chassis bounds), posed from the lane each tick and moved
+  along its lane velocity each step.
+- **Contacts.** The pair loop resolves its contacts as if it weighed a thousand
+  times more, then restores its pose and velocity. The other car bounces off,
+  and two kinematic cars ignore each other.
+- **Damage.** The impact still damages it (`damage_chassis`) and sets
+  `lane_hit`. Traffic reads that flag (`part_take_lane_hit`) and stops the
+  car on its lane for 4 s.
+- **Commit.** `commit_batch` never writes a kinematic car back.
+
+A lane car also keeps its distance behind a physical car on its lane (within
+35 m ahead and 2.2 m across), as behind a lane peer.
+
+`part_take_over` remains only for the first car of a model, which settles in
+the solver out of sight to learn its ride height. It keeps the lane pose's
+parked wheel lengths: `part_apply_state` released the springs and threw the
+body up. That car goes back on its lane once it has stayed for 1 s:
+- upright;
+- within 1.5 m of a lane and along it;
+- under 90 km/h;
+- with no physical car within 20 m.
+
+A hidden car always waits on rails.
+
+**Three populations.** The density slider sets:
+- **Streamed cars** on rails: 0 to 100 (`kMaxStreamed`).
+- **Racers**: the script-registered cars (`addTrafficCar`, the career's
+  `cars/racers`). They keep their physics. There are 6 to 12 of them
+  whatever the density (`kMinRivals`, `kMaxRivals`), at most as many as
+  are registered.
+- **Police patrol cars**: the career's `cars/misc/Police` model
+  (City.GRI_POLICECAR). They are physical, and 2 to 4 of them appear
+  whatever the density (`kMinPolice`, `kMaxPolice`; 6 to 12 swarmed the
+  player in the spawn ring). Traffic spawns them itself on unseen spots, two
+  a tick at most, each at least 150 m from the other patrols. City tracks them by model on `car_add`, as its own
+  `addTrafficP` patrols. They appear only where City runs: declared
+  traffic models and registered racers.
+
+A brief cap of 40 streamed cars left the career's streets almost empty at the
+saved density.
+
+**Recycling.** The pool holds up to 128 cars. Unhit police patrols are
+recycled too (`part_was_hit`): with 100 streamed cars and police built and
+destroyed, the 48-car pool overflowed and the GC freezes came back
+(284-410 ms worst frames on career e-1, then 69-85 ms).
+
+**Cars ahead on open roads.** After the first fill no car may appear inside
+the camera's view. In town buildings hide spots ahead, but on the ramp and
+the highway at the end of the drive no car ever appeared ahead (with full
+physics too). While the population is short, one car every 0.5 s now
+appears 250-350 m ahead inside the view cone. `place` aims into the cone at
+that range and takes the nearest lane, because a random lane of the map
+seldom lies there. The car fades in over a second:
+- `GameRefState::fade` goes from 0 to 1, and `SceneInstance::fade` multiplies
+  the chassis's and its parents' values, so the wheels and parts fade too.
+- `fs_vehicle` dithers by `u_vehicleFade` (the share still hidden: an unset
+  uniform draws the car whole).
+- `fs_mesh` dithers when the tint alpha is negative.
+
+**Recycled cars.** Each streamed car is a whole Java part assembly. In career
+Valo City (save e-1, recorded drive, traffic from the save), destroying the
+cars that left range and building new ones gave the collector a full
+collection about every ten seconds:
+- about 11,000 objects freed per collection, 1,300 to 1,600 of them
+  finalized;
+- each collection froze a frame for 250 to 320 ms.
+
+A streamed car that leaves range untouched (never in the solver, on rails)
+now waits hidden, up to 48 of them. The next spawn of its model reuses it
+(`take_pooled`). Cars that went through the solver are still destroyed.
+
+Results on the same career run:
+- worst frames from 250-320 to 70-120 ms;
+- average GC per frame from 0.30 to 0.08 ms;
+- 80 to 89 FPS;
+- 200 to 500 objects finalized per collection.
+
+The remaining collections still free about 11,000 objects from other sources
+(career scripts, events) and pause about 100 ms. That is the collector's own
+cost (docs/scripting/vm-gc.md), not traffic.
+
+**Spawn cost.** `scene_instances_pick` collected the whole world and tested
+every triangle of the ground (about 450,000 over city and city2): about 6 ms
+a ray. The spawn search and the recycle view test cast some most frames. Two
+changes fix it:
+- Picks over meshes past 4,096 triangles walk a grid over the mesh's local
+  X/Z, built on the first pick (`pick_grid`).
+- Traffic occlusion rays use `scene_instances_pick_static`, which keeps the
+  static world list until the world or its collision changes.
+
+That list holds only meshes 6 m across or more: a lamp post, sign or tree on
+the line of sight no longer counts as hiding a spot, which let cars appear in
+plain view ahead. A car's view test is also rechecked every 0.5 s rather than
+1.5 s, within 24 rays a tick: at speed, a street hidden 1.5 s earlier can be
+in view.
+
+The spawn search also reads `road_at` over the lane points without copying
+them, and skips lanes whose nearer end lies more than half their length
+beyond 160 m.
+
+`race_traffic_set_rails(false)`, or `SLRR_TRAFFIC_FULL_PHYSICS=1` at
+start-up, keeps every capable car in the solver. The physical traffic tests
+use it.
+
+Recorded Valo City drive, day, scattered, all cores, same session:
+
+| | FPS | Frame ms | p95 ms | Physics ms | Traffic ms | Render thread ms | GPU ms | Car draws |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| No traffic | 181 | 5.61 | 6.48 | 1.38 | 0.01 | 1.44 | 4.76 | 192 |
+| Traffic, full physics | 40 | 27.96 | 31.15 | 22.10 | 0.50 | 2.66 | 8.59 | 1,206 |
+| Traffic on rails | 125 | 8.20 | 9.77 | 1.76 | 1.46 | 2.55 | 5.03 | 1,200 |
+| Rails, lane pose and ride heights | 123 | 8.38 | | 1.84 | 1.58 | | 4.67 | 1,198 |
+| Kinematic contacts, density bounds (40 + 6 cars) | 139 | 7.24 | | 1.72 | 0.93 | | 4.65 | 883 |
+
+Career Valo City (save e-1, recorded drive): 104 FPS against 89 with recycling
+alone. Worst frames 43-59 ms against 90-122, GC 0.03 ms a frame.
+
+The full-physics row already has the pick and spawn fixes. Before them, its
+traffic tick took 3.5 ms and the run 36 FPS. The bench's player car is a
+replay, outside the solver: crashes into traffic were not exercised there.
+`rails_contact_body` checks:
+- a lane car stays out of the solver beside the player's car;
+- a Taxi thrown at it from the side stops against it;
+- the lane car keeps its pose and stops on its lane.
+
+The density test checks the new bounds. traffic_runtime (11), race_brain,
+road_routes and race_vehicle pass. Not yet validated in game.
+
+Remaining:
+- About 1,000 car draws: traffic cars draw part by part, with no merging or
+  instancing.
+- The traffic tick's own 1.5 ms, mostly `part_park_chassis` in `publish`
+  (about 16 µs a car).
+- Garbage collections still pause 40-60 ms in career (other sources than
+  traffic: scripts, events).
+
 ## Verification record and remaining evidence
 
 The local regression `released_car_without_driver_hits_static_wall` releases a

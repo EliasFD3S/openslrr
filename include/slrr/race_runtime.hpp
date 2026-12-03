@@ -46,6 +46,11 @@ int race_signal_at(const RoadPoint &position);
 uint64_t race_signal_revision();
 void race_traffic_forget(void *);
 void race_traffic_reset();
+// Traffic on rails (#620): cars follow their lanes without the solver until
+// a physical car comes near. Off keeps every capable car in the solver (the
+// physical traffic tests; SLRR_TRAFFIC_FULL_PHYSICS=1 at start-up).
+void race_traffic_set_rails(bool rails);
+bool race_traffic_rails();
 int32_t race_traffic_pointer(Object *);
 // False while a race path or crossing halt closes this traffic curve.
 bool race_traffic_edge_open(void *ground, size_t traffic_edge);

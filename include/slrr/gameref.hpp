@@ -81,6 +81,9 @@ struct GameRefState {
   int32_t event_mask = 0;
   bool empty = true;
   bool streamed_hidden = false; // Inactive traffic keeps its script identity, not geometry/physics.
+  // Fade-in of traffic that appears far ahead (#620): 0 hidden, 1 drawn.
+  // Applies to the node and every render below it (dithered).
+  float fade = 1.f;
   float pos[3] = {0, 0, 0};
   float ypr[3] = {0, 0, 0};
   float vel[3] = {0, 0, 0};

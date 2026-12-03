@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2348,6 +2349,16 @@ std::vector<SceneInstance> collect_root(void *root, bool defer_skin) {
       instance.opacity = .65f;
     }
     instance.cull_backfaces = instance.geometry->ground_polygons;
+    // A traffic car fading in (#620) fades every render below its chassis.
+    {
+      void* key = n->key;
+      for (int depth = 0; key && depth < 8; ++depth) {
+        const auto* up = gameref_get(key);
+        if (!up) break;
+        instance.fade *= up->fade;
+        key = up->parent;
+      }
+    }
     instance.key = n->key;
     instance.type_id = n->type_id;
     instance.sky = n->key == g_sky;
@@ -3829,6 +3840,120 @@ bool ray_triangle(const float o[3], const float d[3], const float a[3],
   return t > 1e-4f;
 }
 
+// Ray picks over big meshes (#620). scene_instances_pick tested every
+// triangle of each mesh whose box the ray crosses: the Valo City ground
+// (about 450,000 triangles over two shells) on every ray, about 6 ms each,
+// and traffic casts some every frame to keep new cars out of sight. A mesh
+// past kPickGridTriangles gets a grid over its local X/Z, built on its first
+// pick; a ray then tests the triangles of the cells it crosses, nearest first.
+struct PickGrid {
+  float lower[2] = {}, cell = 1.f;
+  int columns = 1, rows = 1;
+  std::vector<uint32_t> start;     // per cell, into triangles; columns * rows + 1
+  std::vector<uint32_t> triangles; // first index of each triangle in the mesh
+};
+constexpr size_t kPickGridTriangles = 4096;
+std::mutex g_pick_grid_mutex;
+std::unordered_map<const ScxGeometry*,
+                   std::pair<std::weak_ptr<const ScxGeometry>, std::shared_ptr<const PickGrid>>>
+    g_pick_grids;
+
+std::shared_ptr<const PickGrid> pick_grid(const std::shared_ptr<const ScxGeometry>& mesh) {
+  if (!mesh || mesh->indices.size() / 3 < kPickGridTriangles) return nullptr;
+  std::lock_guard lock(g_pick_grid_mutex);
+  auto& entry = g_pick_grids[mesh.get()];
+  if (entry.second && entry.first.lock() == mesh) return entry.second;
+  const auto& pos = mesh->positions;
+  const auto& idx = mesh->indices;
+  const float scale = mesh->position_scale;
+  const size_t count = idx.size() / 3;
+  auto grid = std::make_shared<PickGrid>();
+  float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+  for (size_t v = 0; v + 2 < pos.size(); v += 3) {
+    lo[0] = std::min(lo[0], pos[v] * scale), hi[0] = std::max(hi[0], pos[v] * scale);
+    lo[1] = std::min(lo[1], pos[v + 2] * scale), hi[1] = std::max(hi[1], pos[v + 2] * scale);
+  }
+  if (!(hi[0] >= lo[0]) || !(hi[1] >= lo[1])) return nullptr;
+  // About eight triangles per cell, at most a million cells.
+  const float area = std::max((hi[0] - lo[0]) * (hi[1] - lo[1]), 1.f);
+  grid->cell = std::max(std::sqrt(area * 8.f / float(count)), .5f);
+  while (double(hi[0] - lo[0]) / grid->cell * double(hi[1] - lo[1]) / grid->cell > 1e6) grid->cell *= 1.5f;
+  grid->lower[0] = lo[0];
+  grid->lower[1] = lo[1];
+  grid->columns = std::max(1, int((hi[0] - lo[0]) / grid->cell) + 1);
+  grid->rows = std::max(1, int((hi[1] - lo[1]) / grid->cell) + 1);
+  const auto span = [&](size_t t, int out[4]) {
+    float a[2] = {1e30f, 1e30f}, b[2] = {-1e30f, -1e30f};
+    for (int k = 0; k < 3; ++k) {
+      const size_t vi = size_t(idx[t * 3 + k]) * 3;
+      if (vi + 2 >= pos.size()) return false;
+      a[0] = std::min(a[0], pos[vi] * scale), b[0] = std::max(b[0], pos[vi] * scale);
+      a[1] = std::min(a[1], pos[vi + 2] * scale), b[1] = std::max(b[1], pos[vi + 2] * scale);
+    }
+    out[0] = std::clamp(int((a[0] - grid->lower[0]) / grid->cell), 0, grid->columns - 1);
+    out[1] = std::clamp(int((b[0] - grid->lower[0]) / grid->cell), 0, grid->columns - 1);
+    out[2] = std::clamp(int((a[1] - grid->lower[1]) / grid->cell), 0, grid->rows - 1);
+    out[3] = std::clamp(int((b[1] - grid->lower[1]) / grid->cell), 0, grid->rows - 1);
+    return true;
+  };
+  grid->start.assign(size_t(grid->columns) * grid->rows + 1, 0);
+  int cells[4];
+  for (size_t t = 0; t < count; ++t)
+    if (span(t, cells))
+      for (int z = cells[2]; z <= cells[3]; ++z)
+        for (int x = cells[0]; x <= cells[1]; ++x) ++grid->start[size_t(z) * grid->columns + x + 1];
+  for (size_t c = 1; c < grid->start.size(); ++c) grid->start[c] += grid->start[c - 1];
+  grid->triangles.resize(grid->start.back());
+  std::vector<uint32_t> fill(grid->start.begin(), grid->start.end() - 1);
+  for (size_t t = 0; t < count; ++t)
+    if (span(t, cells))
+      for (int z = cells[2]; z <= cells[3]; ++z)
+        for (int x = cells[0]; x <= cells[1]; ++x)
+          grid->triangles[fill[size_t(z) * grid->columns + x]++] = uint32_t(t * 3);
+  entry = {mesh, grid};
+  return grid;
+}
+
+// Calls test(first index) for the triangles of the cells the local ray
+// o + d t, t in [t0, t1], crosses, cell by cell from the origin. Stops once
+// `best` (updated by test) lies within the cells already tested: nothing
+// farther can be nearer.
+template <class Test>
+void pick_grid_walk(const PickGrid& grid, const float o[3], const float d[3], float t0, float t1,
+                    const float& best, Test&& test) {
+  t0 = std::max(t0, 0.f);
+  if (t0 > t1) return;
+  const float px = o[0] + d[0] * t0, pz = o[2] + d[2] * t0;
+  int x = std::clamp(int(std::floor((px - grid.lower[0]) / grid.cell)), 0, grid.columns - 1);
+  int z = std::clamp(int(std::floor((pz - grid.lower[1]) / grid.cell)), 0, grid.rows - 1);
+  const int step_x = d[0] > 0 ? 1 : -1, step_z = d[2] > 0 ? 1 : -1;
+  const float inf = std::numeric_limits<float>::infinity();
+  const auto boundary = [&](int cell, int step, float lower, float origin, float direction) {
+    if (std::fabs(direction) < 1e-12f) return inf;
+    const float edge = lower + float(cell + (step > 0 ? 1 : 0)) * grid.cell;
+    return (edge - origin) / direction;
+  };
+  float next_x = boundary(x, step_x, grid.lower[0], o[0], d[0]);
+  float next_z = boundary(z, step_z, grid.lower[1], o[2], d[2]);
+  const float delta_x = std::fabs(d[0]) < 1e-12f ? inf : grid.cell / std::fabs(d[0]);
+  const float delta_z = std::fabs(d[2]) < 1e-12f ? inf : grid.cell / std::fabs(d[2]);
+  for (;;) {
+    const size_t c = size_t(z) * grid.columns + x;
+    for (uint32_t i = grid.start[c]; i < grid.start[c + 1]; ++i) test(grid.triangles[i]);
+    const float exit = std::min(next_x, next_z);
+    if (best <= exit || exit >= t1) return;
+    if (next_x < next_z) {
+      x += step_x;
+      next_x += delta_x;
+      if (x < 0 || x >= grid.columns) return;
+    } else {
+      z += step_z;
+      next_z += delta_z;
+      if (z < 0 || z >= grid.rows) return;
+    }
+  }
+}
+
 bool scene_instances_pointer_ray(int px, int py, int width, int height,
                                  float origin[3], float direction[3]) {
   if (width <= 0 || height <= 0) return false;
@@ -3862,8 +3987,10 @@ void *scene_instances_pick(const float origin[3], const float direction[3], floa
   return surface.key;
 }
 
-bool scene_instances_pick_surface(const float origin[3], const float direction[3],
-                                  ScenePickSurface *surface) {
+namespace {
+// The nearest surface of list along the ray (scene_instances_pick_surface).
+bool pick_surface_in(const std::vector<SceneInstance> &list, const float origin[3],
+                     const float direction[3], ScenePickSurface *surface) {
   if (!origin || !direction || !surface)
     return false;
   *surface = ScenePickSurface{};
@@ -3878,7 +4005,7 @@ bool scene_instances_pick_surface(const float origin[3], const float direction[3
   }
   float best = 1e9f;
   void *hit = nullptr;
-  for (const SceneInstance &instance : scene_instances_collect_root(g_world)) {
+  for (const SceneInstance &instance : list) {
     if (instance.sky || !instance.geometry || !instance.key)
       continue;
     float matrix[16];
@@ -3924,21 +4051,18 @@ bool scene_instances_pick_surface(const float origin[3], const float direction[3
     const auto &pos = instance.geometry->positions;
     const auto &idx = instance.geometry->indices;
     bool triangle = false;
-    for (size_t i = 0; i + 2 < idx.size(); i += 3) {
+    const auto test = [&](size_t i) {
+      if (i + 2 >= idx.size()) return;
       float v[3][3];
-      bool bad = false;
       for (int k = 0; k < 3; ++k) {
         const size_t vi = static_cast<size_t>(idx[i + k]) * 3;
-        if (vi + 2 >= pos.size()) {
-          bad = true;
-          break;
-        }
+        if (vi + 2 >= pos.size()) return;
         v[k][0] = pos[vi] * scale;
         v[k][1] = pos[vi + 1] * scale;
         v[k][2] = pos[vi + 2] * scale;
       }
       float t = 0.f;
-      if (!bad && ray_triangle(o, d, v[0], v[1], v[2], t) && t < best) {
+      if (ray_triangle(o, d, v[0], v[1], v[2], t) && t < best) {
         best = t;
         hit = instance.key;
         triangle = true;
@@ -3966,7 +4090,11 @@ bool scene_instances_pick_surface(const float origin[3], const float direction[3
                                      matrix[4 + k] * surface->normal[1] +
                                      matrix[8 + k] * surface->normal[2];
       }
-    }
+    };
+    if (const auto grid = pick_grid(instance.geometry))
+      pick_grid_walk(*grid, o, d, tmin, tmax, best, test);
+    else
+      for (size_t i = 0; i + 2 < idx.size(); i += 3) test(i);
     if (!triangle && idx.empty() && tmin >= 0.f && tmin < best) {
       best = tmin;
       hit = instance.key;
@@ -3979,6 +4107,46 @@ bool scene_instances_pick_surface(const float origin[3], const float direction[3
   surface->key = hit;
   for (int i = 0; i < 3; ++i) surface->world[i] = origin[i] + direction[i] * best;
   return true;
+}
+
+// The static occluders for traffic's view rays (#620): the world list without
+// cars, characters and meshes under 6 m across, collected again only when the world or its collision
+// changes. Collecting the world for each ray cost about 3 ms.
+struct StaticPickList {
+  void *world = nullptr;
+  uint64_t floor_revision = UINT64_MAX;
+  std::vector<SceneInstance> list;
+} g_static_pick;
+}  // namespace
+
+bool scene_instances_pick_surface(const float origin[3], const float direction[3],
+                                  ScenePickSurface *surface) {
+  return pick_surface_in(scene_instances_collect_root(g_world), origin, direction, surface);
+}
+
+void *scene_instances_pick_static(const float origin[3], const float direction[3], float *point) {
+  if (g_static_pick.world != g_world || g_static_pick.floor_revision != g_floor_revision) {
+    g_static_pick.list = scene_instances_collect_root(g_world);
+    std::erase_if(g_static_pick.list, [](const SceneInstance &instance) {
+      if (instance.vehicle_material || instance.occupant || instance.gpu_skin || instance.sky || !instance.geometry)
+        return true;
+      // Lamp posts, signs and trees do not hide a car: only meshes 6 m across
+      // or more (buildings, walls, the ground) occlude.
+      const auto &info = instance.geometry->info;
+      const float scale = instance.geometry->position_scale;
+      const float dx = (info.bbox_max[0] - info.bbox_min[0]) * scale, dy = (info.bbox_max[1] - info.bbox_min[1]) * scale,
+                  dz = (info.bbox_max[2] - info.bbox_min[2]) * scale;
+      return !(std::sqrt(dx * dx + dy * dy + dz * dz) >= 6.f);
+    });
+    g_static_pick.world = g_world;
+    g_static_pick.floor_revision = g_floor_revision;
+  }
+  ScenePickSurface surface;
+  if (!pick_surface_in(g_static_pick.list, origin, direction, &surface))
+    return nullptr;
+  if (point)
+    std::copy(surface.world, surface.world + 3, point);
+  return surface.key;
 }
 
 std::vector<ScenePaintTarget> scene_instances_paint_targets(const float world[3], float radius) {

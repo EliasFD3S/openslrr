@@ -82,4 +82,6 @@ std::array<float, 2> road_speed_band(int speed_group);
 float road_distance(const RoadPoint &, const RoadPoint &);
 RoadPoint road_normalize(RoadPoint);
 RoadPoint road_at(const RoadRoute &, float distance);
+// The same walk over a polyline, without building a RoadRoute (#620).
+RoadPoint road_at(const std::vector<RoadPoint> &points, float distance);
 } // namespace slrr
