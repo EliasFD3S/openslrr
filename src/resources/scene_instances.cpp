@@ -2571,6 +2571,8 @@ struct WorldEntry {
 };
 std::vector<WorldEntry> g_world_entries;
 std::vector<SceneInstance> g_world_list;
+// The entry that owns each g_world_list instance (#664).
+std::vector<uint32_t> g_world_owner;
 void* g_world_list_root = nullptr;
 
 void record_inputs(WorldEntry& e, const GameRefState& n, const ScxGeometry* source) {
@@ -2641,16 +2643,29 @@ void update_world_list(void* root) {
   static auto& t_built = dbg::stat("Render/World list/Entries built", K::Count, "entries",
                                      "Nodes whose render inputs changed, skinned meshes, cues");
   static auto& t_kept = dbg::stat("Render/World list/Entries kept", K::Count, "entries");
+  static auto& t_collect = dbg::stat("Render/World list/Collect posed", K::Time, {},
+                                     "Walk of the world tree with each node's matrix");
+  static auto& t_scan = dbg::stat("Render/World list/Drawn scan", K::Time, {},
+                                  "OSD and lamp tests, sequence check");
+  static auto& t_in_place = dbg::stat("Render/World list/In place", K::Time, {},
+                                      "Entries kept or rebuilt in place");
+  static auto& t_relink = dbg::stat("Render/World list/Relink", K::Time, {},
+                                    "List rebuilt from last frame's entries by node");
   if (!g_resources || !root) {
     g_world_list.clear();
     g_world_entries.clear();
+    g_world_owner.clear();
     g_world_list_root = nullptr;
     return;
   }
   const auto lighting = scene_instances_light(root);
   thread_local std::vector<PosedNode> posed;
   posed.clear();
-  collect_posed(gameref_get(root), nullptr, 1.f, posed);
+  {
+    dbg::Timer timer(t_collect);
+    collect_posed(gameref_get(root), nullptr, 1.f, posed);
+  }
+  std::optional<dbg::Timer> phase(std::in_place, t_scan);
   thread_local std::vector<uint8_t> osd, drawn;
   osd.resize(posed.size());
   drawn.resize(posed.size());
@@ -2659,22 +2674,46 @@ void update_world_list(void* root) {
     auto* n = posed[i].node;
     osd[i] = osd_rectangle(n) ? 1 : 0;
     drawn[i] = node_drawn(n, root, osd[i]) ? 1 : 0;
-    if (same && (g_world_entries[i].node != n || g_world_entries[i].drawn != (drawn[i] != 0)))
-      same = false;
+    if (same && g_world_entries[i].node != n) same = false;
   }
   t_source_keys.clear();
   t_texture_paths.clear();
   size_t built = 0, kept = 0;
+  phase.emplace(t_in_place);
   if (same) {
-    // In place. A drawn entry that gains or loses its instance needs a relink.
+    // In place, while the node sequence is unchanged. A lamp switching on or
+    // off (every brake light of the traffic, #664) adds or removes one
+    // instance instead of relinking the list: the list's order is not the
+    // node order then, and no consumer needs it to be.
     for (size_t i = 0; i < posed.size() && same; ++i) {
       auto& e = g_world_entries[i];
+      if (e.drawn != (drawn[i] != 0)) {
+        e.drawn = drawn[i] != 0;
+        if (!e.drawn && e.out >= 0) {
+          const auto last = g_world_list.size() - 1;
+          if (size_t(e.out) != last) {
+            g_world_list[size_t(e.out)] = std::move(g_world_list[last]);
+            g_world_owner[size_t(e.out)] = g_world_owner[last];
+            g_world_entries[g_world_owner[last]].out = e.out;
+          }
+          g_world_list.pop_back();
+          g_world_owner.pop_back();
+        }
+        e.out = -1;
+      }
       if (!e.drawn) continue;
       auto* n = posed[i].node;
       std::shared_ptr<const ScxGeometry> holder;
       const auto* source = current_source(&e, n, holder);
       if (e.out < 0) {
-        if (source && !(n->line_geometry && n->line_geometry->indices.empty())) same = false;
+        SceneInstance instance;
+        if (build_instance(n, posed[i], root, true, lighting, instance, e.refresh, &e.bind)) {
+          record_inputs(e, *n, source);
+          e.out = static_cast<int32_t>(g_world_list.size());
+          g_world_list.push_back(std::move(instance));
+          g_world_owner.push_back(static_cast<uint32_t>(i));
+          ++built;
+        }
         continue;
       }
       auto& instance = g_world_list[size_t(e.out)];
@@ -2697,6 +2736,7 @@ void update_world_list(void* root) {
     }
     built = kept = 0;
   }
+  phase.emplace(t_relink);
   t_relinks.add(1);
   preload_missing(posed, osd);
   // Last frame's entries by node; a node keeps its instance when its inputs
@@ -2712,6 +2752,7 @@ void update_world_list(void* root) {
       if (old_entries[i].out >= 0) old_index.emplace(old_entries[i].node, i);
   g_world_list.clear();
   g_world_list.reserve(posed.size());
+  g_world_owner.clear();
   g_world_entries.clear();
   g_world_entries.resize(posed.size());
   for (size_t i = 0; i < posed.size(); ++i) {
@@ -2734,6 +2775,7 @@ void update_world_list(void* root) {
       e.out = static_cast<int32_t>(g_world_list.size());
       e.drawn = true;
       g_world_list.push_back(std::move(old_list[from]));
+      g_world_owner.push_back(static_cast<uint32_t>(i));
       refresh_instance(g_world_list.back(), e, posed[i], lighting);
       ++kept;
       continue;
@@ -2743,6 +2785,7 @@ void update_world_list(void* root) {
     record_inputs(e, *n, source);
     e.out = static_cast<int32_t>(g_world_list.size());
     g_world_list.push_back(std::move(instance));
+    g_world_owner.push_back(static_cast<uint32_t>(i));
     ++built;
   }
   g_world_list_root = root;

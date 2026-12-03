@@ -1372,3 +1372,41 @@ Validation:
   and 13.9 ms per frame (was 63.3 FPS, 15.7 ms). The faces' GPU time is
   unchanged (views 72 to 78: 0.27, 0.35, 0.11 and 0.04 ms, against 0.29,
   0.30, 0.12 and 0.04 ms).
+
+## World list lamp toggles (#664)
+
+In career (2560x1440, about 2400 entries), `World list build` cost 1.17 ms
+per frame, with 38 relinks per second.
+
+Cause: a relink followed any change in the drawn nodes, and the lamp mesh of
+every traffic car's brake light is drawn only while its pedal is pressed
+(`part_lamp_lit`). Each brake rebuilt the whole list by node, and built the
+lamp's instance again.
+
+Fix (`src/resources/scene_instances.cpp`, `update_world_list`):
+
+- The list relinks only when the node sequence changes. In place, a node that
+  stops being drawn removes its instance by moving the last one into its slot
+  (`g_world_owner` gives the entry of each instance); a node that starts being
+  drawn appends its instance.
+- The list's order then no longer follows the node order. The consumers do
+  not depend on it: the frame's collections filter it, and the ground shells
+  never switch.
+- New stats: `Render/World list/{Collect posed, Drawn scan, In place,
+  Relink}`.
+
+Validation:
+
+- **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
+- **Real-time career bench** (about 1170 entries): relinks in the last second
+  5 to 0. The list costs 0.55 ms: the tree walk 0.26, the drawn scan 0.14 and
+  the in-place pass 0.15 ms.
+- **In game**: not yet validated.
+
+Not fixed:
+
+- The tree walk and the drawn scan visit every node each frame on the host
+  thread: a hash lookup per node for its bone link and its children, and two
+  script field lookups for the OSD rectangle test.
+- The frame's collections still copy the whole list (`World list copies`,
+  0.25 ms in game).
