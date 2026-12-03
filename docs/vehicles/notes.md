@@ -5264,6 +5264,14 @@ Validation:
     keeping the walk.
   - The frame stays bound by render flush (10.3 ms) and physics sync
     (7.4 ms).
+- **In game, with the kept walk (20 active cars, 100 streamed):**
+  - part walks 0.77 to 0.09 ms;
+  - physics sync 7.4 to 5.4 ms;
+  - about 47 to 50 FPS.
+  - The main thread is still the limit: render flush 9.0 ms, GPU 6.5 ms.
+  - Full parks still run about 480 times per second (0.2 ms per frame,
+    worst 2.5 ms). Any spawn's part installs bump the global revision, which
+    re-parks every lane car.
 
 Not fixed:
 
@@ -5273,6 +5281,8 @@ Not fixed:
   revision.
 - The race AI's `race_drive_input` (about 16 to 20 us per autonomous car
   per frame) is unchanged.
+- `part_tree_revision` is global: a streamed car's spawn re-parks every
+  lane car once. A per-car revision would remove that.
 - A clutch or flywheel field written directly by a script reaches the drive
   within 64 frames.
 - `GameRef.getPos` on a car still parks in full (about 100 us per call); the
