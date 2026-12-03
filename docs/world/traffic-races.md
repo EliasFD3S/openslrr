@@ -370,6 +370,15 @@ car leaves its lane. On the other frames, `part_park_shift` applies the
 ground point that full park kept (`part_park_contact`). Notes:
 docs/vehicles/notes.md, "Car setup and parking cost (#636)".
 
+The revision a lane car checks is its own car's (#658,
+`part_tree_revision(car)`). `tree_changed` raises the global revision and
+that of the car holding the part: a part fitted or removed, a wheel setter,
+a refresh, a take-over or a motion mode change. With the global revision,
+every car built or hidden elsewhere parked all the lane cars again: in game,
+392 full parks a second early in a session and spikes of 1.4 ms in the
+traffic tick. The real-time career bench went from 15 full parks a second
+to 1 (tick 0.71 to 0.67 ms); the frame-locked bench is identical.
+
 ## Traffic tick cost (#656)
 
 The tick is timed by phase under `Traffic/Tick/...`: setup and rejoins,

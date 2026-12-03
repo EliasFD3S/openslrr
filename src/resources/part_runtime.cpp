@@ -163,6 +163,8 @@ struct SfxItem {
   }
 };
 struct Record {
+  // This car's own tree revision (#658), on a chassis record.
+  uint64_t tree_revision = 1;
   bool external_motion = false;
   // A car on its traffic lane was hit as a kinematic contact body (#620);
   // traffic reads and clears it (part_take_lane_hit).
@@ -832,6 +834,13 @@ Object *car(Object *self) {
     self = part->state.parent;
   }
   return nullptr;
+}
+// The part tree changed at `part` (#658): the global revision and that of
+// the car holding it. Call it while `part` is still linked to its car.
+void tree_changed(Object *part) {
+  ++tree_revision;
+  if (auto *chassis = part ? car(part) : nullptr)
+    if (auto *vehicle = record(chassis)) ++vehicle->tree_revision;
 }
 // The part's own car lights (#279), from its cfg `render` light children.
 void collect_lamps(Record &rec) {
@@ -2150,7 +2159,7 @@ void refresh_chassis(Object *chassis) {
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
   record(chassis)->physics_dirty = true;
-  ++tree_revision;
+  tree_changed(chassis);
   clamp_nitro(chassis, *record(chassis));
   configure_anti_roll(*record(chassis));
   --refresh_depth;
@@ -2481,7 +2490,7 @@ bool part_install(Object *child, Object *root, int own, int target,
   c->state.parent_slot = selected.mount->id;
   c->state.own_slot = selected.mate->id;
   p->children[selected.mount->id] = child;
-  ++tree_revision;
+  tree_changed(child);
   // A wheel fitted to a corner whose mount failed starts on a sound mount; a
   // corner that is still dented keeps that dent as its new baseline.
   if (selected.mount->type >= 101 && selected.mount->type <= 104) {
@@ -2837,9 +2846,9 @@ bool part_command(Object *part, const std::string &command) {
               chassis->class_name, "rempart",
               {Value::make_obj(chassis), Value::make_obj(descendant.object)},
               false);
+    tree_changed(part);
     if (auto *parent = record(rec->state.parent))
       parent->children.erase(rec->state.parent_slot);
-      ++tree_revision;
     rec->state.parent = nullptr;
     rec->state.parent_slot = rec->state.own_slot = 0;
     gameref_set_parent(part, node->key);
@@ -2928,6 +2937,7 @@ bool part_destroy(Object *part) {
       vehicle->physics_dirty = true;
       vehicle->body_support_dirty = true;
       ++tree_revision;
+      ++vehicle->tree_revision;
     }
   loose_panels.erase(part);
   repair_relink_pending.erase(part);
@@ -2942,9 +2952,9 @@ bool part_destroy(Object *part) {
       runtime->invoke_by_name(chassis->class_name, "rempart",
                               {Value::make_obj(chassis), Value::make_obj(part)},
                               false);
+  tree_changed(part);
   if (auto *parent = record(rec->state.parent))
     parent->children.erase(rec->state.parent_slot);
-    ++tree_revision;
   for (auto *render : rec->renders)
     gameref_remove(render);
   for (const auto &needle : rec->needles)
@@ -4243,6 +4253,10 @@ void part_park_shift(Object *car, const double contact[3]) {
   rec->physics_released = false;
 }
 uint64_t part_tree_revision() { return tree_revision; }
+uint64_t part_tree_revision(Object *object) {
+  const auto *rec = record(as_part(object));
+  return rec ? rec->tree_revision : tree_revision;
+}
 bool part_launch(Object *car, const float *velocity) {
   auto *rec = record(as_part(car));
   if (!rec || !rec->physics_ready) return false;
@@ -7422,9 +7436,10 @@ void detach_panel(Object* part, Record& rec, Object* chassis, Record& vehicle) {
     for (const auto& descendant : part_installed_tree(part))
       runtime->invoke_by_name(chassis->class_name, "rempart",
           {Value::make_obj(chassis), Value::make_obj(descendant.object)}, false);
+  ++tree_revision;
+  ++vehicle.tree_revision;
   if (auto* parent = record(rec.state.parent))
     parent->children.erase(rec.state.parent_slot);
-    ++tree_revision;
   rec.state.parent = nullptr;
   rec.state.parent_slot = rec.state.own_slot = 0;
   rec.state.tear = 0;
@@ -11817,7 +11832,7 @@ void part_take_over(Object *object, const float *velocity) {
   if (!rec || !node || rec->config->native_kind != "car") return;
   rec->external_motion = false;
   rec->physics_ready = false;
-  ++tree_revision;
+  tree_changed(chassis);
   PartMatrix frame;
   // The lane pose already holds the parked, loaded wheel lengths
   // (park_chassis): keep them, or the released springs throw the body up.
@@ -11869,6 +11884,7 @@ void part_set_external_motion(Object *car, bool external) {
     rec->external_motion = external;
     rec->physics_ready = false;
     ++tree_revision;
+    ++rec->tree_revision;
   }
 }
 bool part_published_local(Object *car, float *local16) {
@@ -13245,7 +13261,8 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
   auto put = [](Object *s, auto &&write) {
     if (auto *w = wheel_of(s)) {
       write(*w);
-      ++tree_revision;
+      // wheel_of found the chassis field: the wheel's own car.
+      tree_changed(s->fields.at("chassis").v.o);
     }
     return Value::make_void();
   };

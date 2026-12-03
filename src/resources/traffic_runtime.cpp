@@ -494,12 +494,12 @@ void apply_lane_pose(Registration &r, const LanePose &pose) {
   // A car on its lane keeps its parts: after one full park (wheels, mass,
   // loaded springs, about 15 us) only the shift is applied, until anything
   // it depends on changes (#636).
-  if (r.kinematic && r.park_ready && r.park_car == r.car && r.park_revision == part_tree_revision()) {
+  if (r.kinematic && r.park_ready && r.park_car == r.car && r.park_revision == part_tree_revision(r.car)) {
     part_park_shift(r.car, r.park_contact);
   } else {
     part_park_chassis(r.car);
     r.park_car = r.car;
-    r.park_revision = part_tree_revision();
+    r.park_revision = part_tree_revision(r.car);
     r.park_ready = r.kinematic && part_park_contact(r.car, r.park_contact);
   }
   if (auto *n = gameref_get(r.car)) {
