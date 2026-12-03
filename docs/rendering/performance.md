@@ -1140,7 +1140,22 @@ Validation:
   - with the menu open, the menu 0.59 to 0.32 ms.
 - **Frame-locked career bench:** the 1355 `[bench]` lines are identical to
   main.
-- **In game:** not yet validated.
+- **In game (2560x1440, VSync on, 19 active cars, 12 racers, 100 streamed),
+  with the debug menu open:**
+  - the frame went from 19.6 ms (50 FPS) to 16.7 ms, held at 60 FPS by
+    VSync;
+  - OSD and debug submission 2.1 to 0.98 ms, the menu itself 0.30 ms;
+  - world list build 1.4 to 1.15 ms;
+  - unmeasured main-thread time 3.2 to 1.25 ms;
+  - the GPU took 7.7 ms.
+- **Remaining costs in that report:**
+  - render flush 8.6 ms, of which:
+    - scene collection 2.8 ms;
+    - sun cascades 1.5 ms (caster collection 0.56 ms);
+    - wait for render workers 1.24 ms;
+  - the `Painter, cursor, camera orbit` block, 0.6 ms;
+  - the window pump, 0.26 ms;
+  - ambience and triggers, 0.29 ms.
 
 Not fixed:
 
