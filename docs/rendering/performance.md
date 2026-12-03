@@ -1235,3 +1235,64 @@ Not fixed:
   the window. They share world state (fog, lighting) that would need an
   audit before they could overlap.
 - The longest worker job (about 0.75 ms) is not split.
+
+## World list cache (#642)
+
+Cause:
+
+- `world_instances` rebuilt every `SceneInstance` of the world on every
+  frame (about 1,050 drawn nodes in the career bench): mesh lookup, shadow
+  flags, texture keys, paint slot, texture replacements.
+- Almost none of these inputs change from one frame to the next; only the
+  matrix, the fade and the lighting do.
+
+Fix (`src/resources/scene_instances.cpp`, `update_world_list`):
+
+- The world list is kept between frames, with one `WorldEntry` per render
+  node. The entry records the inputs its instance was built from: key,
+  kind, source mesh and its revision, type id, deformed type, colour,
+  paint, light flags, vehicle material, occupant, glass, sky, alias and
+  texture replacements.
+- While the node sequence and the drawn nodes are unchanged, an entry whose
+  inputs are unchanged gets only this frame's matrix, fade and lighting, in
+  place. A changed entry is rebuilt in place.
+- Otherwise the list is relinked: each node whose inputs are unchanged moves
+  its instance into the new list, found by node pointer; only the others are
+  built. A lamp turning on or a car part appearing no longer rebuilds the
+  whole list.
+- `WorldRefresh` says how an entry follows its node:
+  - `Place` (most nodes): matrix, fade and lighting;
+  - `Pose`: a CPU-posed character (drivers) also asks `character_posed` for
+    its current pose;
+  - `Rebuild`: rebuilt every frame (a line mesh edited in place, a skin
+    palette, a flags-640 cue, which also follows a change of render owner).
+  - A deferred GPU-skinned walker keeps its bind mesh, so it is `Place`.
+- `g_mesh_generation` counts the changes that can swap the mesh of an id
+  already cached (a cache clear, `scene_instances_override_mesh`). A kept
+  entry skips the two mesh cache lookups while it is unchanged.
+- The build code is shared with `collect_root` (`build_instance`), which
+  other roots (previews, inventory) still use for a fresh list.
+- New stats: `Render/World list/{Entries built, Entries kept, Relinks}`.
+
+Validation:
+
+- **Check build (frame-locked career bench):**
+  - a temporary build compared the kept list with a full `collect_root`
+    every frame, field by field: 12.46 million instances, 0 differences;
+  - the 1355 `[bench]` lines are identical to main.
+- **Real-time career bench:**
+  - about 47 entries built per second against 100,000 kept, about 10
+    relinks per second;
+  - world list build 0.71-0.77 to 0.49-0.60 ms;
+  - scene collection and residency 1.34-1.45 to 1.02-1.24 ms.
+- **In game:** not yet validated.
+
+Not fixed:
+
+- The node walk (`collect_posed`) still costs about 0.29 ms in the bench:
+  per node, a `gameref_get` and a `character_linked_bone` lookup and the
+  interpolated render matrix.
+- The skip decisions (OSD rectangle fields, lit lamps) cost about 0.14 ms;
+  they are read again every frame.
+- `Pose` entries still pose their character each frame (about 60 drivers
+  in the bench).
