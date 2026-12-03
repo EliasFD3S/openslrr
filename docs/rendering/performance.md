@@ -884,6 +884,8 @@ lod_fa6, lod_fa12) are replaced by generated oaks and ashes:
   meshes (centimetres, Z mirrored like the stock ones; leaves cutout and
   two-sided with alpha reference 128) and the DDS textures Lomb3, Lomb4,
   tree04tru and fa_lod (DXT5, alpha mips that keep the cutout coverage).
+- The outputs Elias validated in game are shipped in `patch/objects/meshes`
+  and `patch/maps/textures` (patch/README.md, "Generated map trees").
 
 Denser crowns cost the sun cascades: the cascade GPU time rose from 0.72 to
 0.97 ms on the recorded drive, nearly all of it in the two coarse cascades
