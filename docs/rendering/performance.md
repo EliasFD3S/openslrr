@@ -1367,5 +1367,8 @@ Validation:
 
 - Real-time career bench, two runs: reflections 0.40 and 0.39 ms
   (0.60 ms before), world list copies 0.09 ms (0.13 ms).
-- In game: to be measured with a career debug report (reflection views
-  72 to 78 for the GPU side).
+- In game, career at 2560x1440 with VSync and four faces per frame:
+  reflections 0.90 ms (was 1.93), render flush 8.1 ms (was 9.2), 69.8 FPS
+  and 13.9 ms per frame (was 63.3 FPS, 15.7 ms). The faces' GPU time is
+  unchanged (views 72 to 78: 0.27, 0.35, 0.11 and 0.04 ms, against 0.29,
+  0.30, 0.12 and 0.04 ms).
