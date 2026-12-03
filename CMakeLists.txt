@@ -79,9 +79,6 @@ add_executable(slrr_host
   src/platform/job_system.cpp
   src/platform/video_cinepak.cpp
   src/platform/video_fmv.cpp
-  src/platform/intro_playlist.cpp
-  src/ui/ui_contract.cpp
-  src/ui/ui_member_warn.cpp
   src/platform/video_fmv_vlc.cpp
   src/natives/native_registry.cpp
   src/natives/natives_boot.cpp
@@ -143,7 +140,6 @@ add_executable(slrr_host
   src/jvm/tufa.cpp
   src/jvm/tree_eval.cpp
   src/jvm/jvm.cpp
-  src/jvm/script_contract.cpp
   src/jvm/gc.cpp
   src/jvm/script_threads.cpp
   src/boot/section_machine.cpp
@@ -483,15 +479,6 @@ if(BUILD_TESTING)
   target_compile_definitions(camera_config PRIVATE
     SLRR_CAMERA_CFG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/patch/system/camera.cfg")
   add_test(NAME camera_config COMMAND camera_config)
-  add_executable(intro_playlist tests/test_intro_playlist.cpp src/platform/intro_playlist.cpp)
-  target_include_directories(intro_playlist PRIVATE include tests)
-  target_compile_features(intro_playlist PRIVATE cxx_std_20)
-  target_compile_options(intro_playlist PRIVATE /W3 /utf-8)
-  add_test(NAME intro_playlist COMMAND intro_playlist)
-  add_executable(ui_member_warn tests/test_ui_member_warn.cpp src/ui/ui_member_warn.cpp)
-  target_compile_features(ui_member_warn PRIVATE cxx_std_20)
-  target_compile_options(ui_member_warn PRIVATE /W3 /utf-8)
-  add_test(NAME ui_member_warn COMMAND ui_member_warn)
   add_executable(save_json tests/test_save_json.cpp src/natives/save_json.cpp)
   target_include_directories(save_json PRIVATE src/natives)
   target_compile_features(save_json PRIVATE cxx_std_20)
@@ -525,13 +512,6 @@ if(BUILD_TESTING)
   target_compile_features(tyre_effects PRIVATE cxx_std_20)
   target_compile_options(tyre_effects PRIVATE /W3 /utf-8)
   add_test(NAME tyre_effects COMMAND tyre_effects)
-  add_executable(part_roles tests/test_part_roles.cpp src/resources/part_config.cpp
-    src/resources/rpk_index.cpp src/platform/job_system.cpp)
-  target_include_directories(part_roles PRIVATE include tests)
-  target_compile_features(part_roles PRIVATE cxx_std_20)
-  target_compile_options(part_roles PRIVATE /W3 /utf-8)
-  target_compile_definitions(part_roles PRIVATE _CRT_SECURE_NO_WARNINGS)
-  add_test(NAME part_roles COMMAND part_roles)
 endif()
 
 install(TARGETS slrr_host RUNTIME DESTINATION bin)

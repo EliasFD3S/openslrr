@@ -21,7 +21,6 @@
 #include "slrr/scene_instances.hpp"
 #include "slrr/scene_presentation.hpp"
 #include "slrr/scene_sun.hpp"
-#include "slrr/script_contract.hpp"
 #include "slrr/script_events.hpp"
 #include "slrr/section_machine.hpp"
 #include "slrr/video_fmv.hpp"
@@ -114,8 +113,7 @@ int run_tree_smokes(Jvm& jvm, SectionMachine& sections) {
   // osdCommand → MainMenu: Splash.exit TREE + MainMenu.enter TREE (mmd.show TREE).
   jvm.invoke("java.game.SplashScreen", "osdCommand", "(I)V",
              {Value::make_obj(splash), Value::make_int(35)}, false);
-  Object* actual =
-      script_contract::read_static_object(jvm, "java.game.GameLogic", "actualState");
+  Object* actual = jvm.get_static("java.game.GameLogic", "actualState").v.o;
   Object* mmd = nullptr;
   if (actual) {
     auto mit = actual->fields.find("mmd");
@@ -168,7 +166,7 @@ void start_init(Jvm& jvm) {
   else
     std::printf("[boot] Init.<init> returned\n");
   {
-    Value av = script_contract::read_static(jvm, "java.game.GameLogic", "actualState");
+    Value av = jvm.get_static("java.game.GameLogic", "actualState");
     const char* name = "(none)";
     if (av.tag == ValueTag::Obj && av.v.o) name = av.v.o->class_name.c_str();
     std::printf("[boot] Init actualState=%s\n", name);
@@ -349,10 +347,10 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     const std::string pname =
         opt.player_name.empty() ? "Player" : opt.player_name;
     sections.seed_player(pname);
-    script_contract::write_static(jvm, "java.game.GameLogic", "_autoNewPlayerName",
-                                  Value::make_obj(jvm.new_string(pname)));
+    jvm.set_static("java.game.GameLogic", "_autoNewPlayerName",
+                   Value::make_obj(jvm.new_string(pname)));
     start_init(jvm);
-    Value gv = script_contract::read_static(jvm, "java.game.GameLogic", "garage");
+    Value gv = jvm.get_static("java.game.GameLogic", "garage");
     if (gv.tag == ValueTag::Obj && gv.v.o) {
       sections.set_garage(gv.v.o);
     } else {
@@ -380,18 +378,18 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     std::string path = opt.bench_career;
     if (path.back() != '/' && path.back() != '\\')
       path += '/';
-    auto result = script_contract::call_static(
-        jvm, "java.game.GameLogic", "load", "(Ljava.lang.String;)I",
-        {Value::make_obj(jvm.new_string(path))});
+    auto result =
+        jvm.invoke("java.game.GameLogic", "load", "(Ljava.lang.String;)I",
+                   {Value::make_obj(jvm.new_string(path))}, true);
     if (result.tag != ValueTag::Int || result.v.i != 0) {
       std::fprintf(stderr, "[bench] career load failed\n");
       if (render.ready())
         render.close();
       return 12;
     }
-    script_contract::write_static(jvm, "java.game.GameLogic", "carrerInProgress",
-                                  Value::make_int(1));
-    script_contract::write_static(jvm, "java.game.GameLogic", "gameMode", Value::make_int(1));
+    jvm.set_static("java.game.GameLogic", "carrerInProgress",
+                   Value::make_int(1));
+    jvm.set_static("java.game.GameLogic", "gameMode", Value::make_int(1));
     sections.change_active_section(sections.garage());
     std::printf("[bench] career loaded\n");
   } else if (!opt.spawn_car.empty()) {
@@ -405,7 +403,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     Object* player=sections.seed_player(opt.player_name);
     Object* car=pack&&local?vehicle_spawn_stock(jvm,rpk,player,RpkIndex::make_full_id(pack->pack_id,local)):nullptr;
     if(!car){std::fprintf(stderr,"[boot] cannot spawn car %s\n",opt.spawn_car.c_str());if(render.ready())render.close();return 11;}
-    script_contract::write_field(jvm,player,"car",Value::make_obj(car));
+    player->fields["car"]=Value::make_obj(car);
     // A development session enters the garage directly; it never submits
     // the NEW CAREER dialog or writes a save as a side effect of spawning.
     sections.change_active_section(sections.garage());
@@ -609,11 +607,11 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           sections.actual()->class_name.find("Garage") != std::string::npos) {
         // --bench-traffic: the city traffic density, without the options menu.
         if (opt.bench_traffic >= 0.f)
-          script_contract::write_static(jvm, "java.util.Config", "trafficDensity",
-                                        Value::make_float(opt.bench_traffic));
+          jvm.set_static("java.util.Config", "trafficDensity",
+                         Value::make_float(opt.bench_traffic));
         // Same call TrackSelect makes for TAKE IT, without the menu.
         bench_map_started = true;
-        const Value maps = script_contract::read_static(jvm, "java.game.GameLogic", "MapBox");
+        const Value maps = jvm.get_static("java.game.GameLogic", "MapBox");
         Object* box = maps.tag == ValueTag::Obj ? maps.v.o : nullptr;
         Object* entries = nullptr;
         int count = 0;
@@ -660,8 +658,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         bench_frames = -kBenchSettle;
         if (opt.bench_hour >= 0.f) {
           const float seconds = std::fmod(opt.bench_hour, 24.f) * 3600.f;
-          script_contract::call_static(jvm, "java.game.GameLogic", "setTime", "(F)V",
-                                       {Value::make_float(seconds)});
+          jvm.invoke("java.game.GameLogic", "setTime", "(F)V",
+                     {Value::make_float(seconds)}, true);
           scene_sun_set_time(seconds);
         }
         std::printf("[demo] measuring %.1f s\n", bench_seconds);
@@ -683,8 +681,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           if (opt.bench_hour >= 0.f) {
             // The debug panel's time-of-day slider makes the same two calls.
             const float seconds = std::fmod(opt.bench_hour, 24.f) * 3600.f;
-            script_contract::call_static(jvm, "java.game.GameLogic", "setTime", "(F)V",
-                                         {Value::make_float(seconds)});
+            jvm.invoke("java.game.GameLogic", "setTime", "(F)V",
+                       {Value::make_float(seconds)}, true);
             scene_sun_set_time(seconds);
           }
           std::printf("[bench] drive start: %.1f s full throttle\n",

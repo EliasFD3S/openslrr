@@ -1,9 +1,7 @@
 #include "slrr/camera_director.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
-#include "slrr/script_contract.hpp"
 #include "host_input_devices.hpp"
-#include "../ui/ui_contract.hpp"
 #include "slrr/host_sfx.hpp"
 #include "host_options_json.hpp"
 #include <algorithm>
@@ -274,27 +272,22 @@ bool save_host_options() {
 }
 
 void write_video_mode(Jvm& jvm, const VideoMode& mode) {
-  // java.game.Config is a host-only mirror (no such script class); writes to
-  // a class that is not loaded are not checked by the contract helper.
   for (const auto* config : {"java.util.Config", "java.game.Config"}) {
-    script_contract::write_static(jvm, config, "video_x", Value::make_int(mode.width));
-    script_contract::write_static(jvm, config, "video_y", Value::make_int(mode.height));
-    script_contract::write_static(jvm, config, "video_depth", Value::make_int(mode.depth));
-    script_contract::write_static(jvm, config, "video_windowed",
-                                  Value::make_int(mode.windowed ? 1 : 0));
+    jvm.set_static(config, "video_x", Value::make_int(mode.width));
+    jvm.set_static(config, "video_y", Value::make_int(mode.height));
+    jvm.set_static(config, "video_depth", Value::make_int(mode.depth));
+    jvm.set_static(config, "video_windowed", Value::make_int(mode.windowed ? 1 : 0));
   }
 }
 
 GameOptions read_options(Jvm& jvm) {
-  // Config fields go through the career contract (#534): a replaced Config
-  // without one of them logs it once and the option keeps its default.
   const auto read = [&jvm](const char* field, float fallback) {
-    const auto value = script_contract::read_static(jvm, "java.util.Config", field);
+    const auto value = jvm.get_static("java.util.Config", field);
     if (value.tag == ValueTag::Int) return float(value.v.i);
     return value.tag == ValueTag::Float && std::isfinite(value.v.f) ? value.v.f : fallback;
   };
   const auto integer = [&jvm](const char* field, int fallback) {
-    const auto value = script_contract::read_static(jvm, "java.util.Config", field);
+    const auto value = jvm.get_static("java.util.Config", field);
     return value.tag == ValueTag::Int ? value.v.i : fallback;
   };
   GameOptions options;
@@ -407,10 +400,6 @@ void host_set_video_mode(Jvm& jvm, VideoMode mode) {
 
 bool host_commit_video_dialog(Jvm& jvm, Object* handler, int command) {
   if (!handler || handler->class_name != "java.game.OptionsDialog") return false;
-  ui_require_fields(jvm, handler->class_name,
-      {"CMD_VIDEO_OPTIONS_DONE", "aspectX", "aspectY", "color_depth", "windowed",
-       "optionsGroup", "actGroup", "videoGroup", "loading_primary", "tmp_lp"});
-  ui_require_member(jvm, handler->class_name, "changeMode", UiMemberKind::Method, "(I)V");
   const auto live_video = jvm.get_static(handler->class_name, "OPENSLRR_LIVE_VIDEO");
   if (live_video.tag == ValueTag::Int && live_video.v.i == 1) return false;
   const auto done = jvm.get_static(handler->class_name, "CMD_VIDEO_OPTIONS_DONE");
@@ -451,8 +440,8 @@ bool host_commit_video_dialog(Jvm& jvm, Object* handler, int command) {
 
 void host_game_options_set_steering_help(Jvm& jvm, float strength) {
   if (!loaded || !std::isfinite(strength)) return;
-  script_contract::write_static(jvm, "java.util.Config", "player_steeringhelp",
-                                Value::make_float(std::clamp(strength, 0.f, 1.f)));
+  jvm.set_static("java.util.Config", "player_steeringhelp",
+                 Value::make_float(std::clamp(strength, 0.f, 1.f)));
   host_game_options_apply(jvm);
 }
 

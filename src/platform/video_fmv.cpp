@@ -1,5 +1,4 @@
 #include "slrr/video_fmv.hpp"
-#include "slrr/intro_playlist.hpp"
 #include "slrr/video_cinepak.hpp"
 #include "slrr/video_frame.hpp"
 
@@ -10,8 +9,6 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -966,6 +963,11 @@ void video_fmv_letterbox(int32_t screen_w, int32_t screen_h, float *out_left,
 
 int32_t video_fmv_play_boot_intros(int32_t max_frames_each,
                                    const std::function<bool()> &pump) {
+  static const char *kPaths[] = {
+      "Data\\FMV\\Activision.avi",
+      "Data\\FMV\\Invictus.avi",
+      "Data\\FMV\\StreetLegal.avi",
+  };
   int32_t played = 0;
 #ifdef _WIN32
   auto esc = []() { return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0; };
@@ -988,33 +990,8 @@ int32_t video_fmv_play_boot_intros(int32_t max_frames_each,
   // Poll once even when ESC is not held, before opening the first decoder.
   tick();
   wait_esc_up();
-  // Optional modder playlist: <root>\Data\FMV\intros.txt. Missing file =
-  // stock intros; an existing file with no entries = no intros.
-  std::vector<std::string> paths = stock_intro_paths();
-  {
-    const std::string list_path = resolve_path("Data\\FMV\\intros.txt");
-    const DWORD attr = GetFileAttributesA(list_path.c_str());
-    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-      std::ifstream in(std::filesystem::path(to_wide(list_path.c_str())),
-                       std::ios::binary);
-      if (in) {
-        const std::string text((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
-        const IntroPlaylist pl = parse_intro_playlist(text);
-        paths.clear();
-        for (const std::string &e : pl.entries)
-          paths.push_back(intro_entry_game_path(e));
-        std::printf("[fmv] intro playlist %s: %zu entries, %d rejected\n",
-                    list_path.c_str(), paths.size(), pl.rejected_lines);
-      } else {
-        std::printf("[fmv] intro playlist %s unreadable; using stock intros\n",
-                    list_path.c_str());
-      }
-    }
-  }
   video_fmv_set_block_osd(true);
-  for (const std::string &path_str : paths) {
-    const char *path = path_str.c_str();
+  for (const char *path : kPaths) {
     if (cancelled) break;
     if (video_fmv_open(path, /*non_exclusive=*/1, /*loop=*/0) != 0)
       continue;

@@ -88,9 +88,6 @@ struct SdatPackRef {
   int32_t ordinal = 0;
   int32_t pack_id = 0;
   std::string path;
-  // Whether the pack file is absent from the game root: -1 not checked yet
-  // (checked on the first resource read from this row, #534).
-  int8_t missing = -1;
 };
 
 // Kind 7 carries embedded bytes. Other kinds are recorded with an empty
@@ -120,13 +117,6 @@ struct HostFile {
   bool convert_broken = false;
   // Unrepresentable resources are written as null, keeping the stream aligned.
   uint32_t degraded_resources = 0;
-  // A save under save/ opened for reading: its resources from packs the game
-  // root lacks are listed by save_missing_packs (#534). career marks a career
-  // main file (first word GameLogic.SAVEFILEID_MAIN); its first resource read
-  // starts a new list (career_started).
-  bool in_save_dir = false;
-  bool career = false;
-  bool career_started = false;
   std::filesystem::path path;
   std::vector<SdatPackRef> sdat_packs;
   std::vector<SdatBlobRef> sdat_blobs;

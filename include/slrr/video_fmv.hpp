@@ -38,8 +38,7 @@ uint64_t video_fmv_frame_serial();
 void video_fmv_letterbox(int32_t screen_w, int32_t screen_h, float* out_left,
                          float* out_top, float* out_w, float* out_h);
 
-// Engine_boot intros: Data\FMV\intros.txt if present (see intro_playlist.hpp),
-// else Activision, Invictus, StreetLegal.
+// Engine_boot intros: Activision → Invictus (StreetLegal optional).
 // pump returns false to cancel all intros, including ESC-release waits.
 // max_frames_each 0 = until end/ESC.
 int32_t video_fmv_play_boot_intros(int32_t max_frames_each,

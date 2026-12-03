@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -57,28 +56,9 @@ struct PartSlotLink {
   uint32_t resource = 0;
   int slot = 0;
 };
-// Running-gear roles of the parts on a chassis's own slots (#535). Native
-// physics groups them per corner for the unsprung mass, the wheel's spin
-// inertia and the damper curve's default; see docs/vehicles/part-api.md.
-enum class PartCornerRole : uint8_t {
-  Unknown,
-  Brake,       // counted whole in the unsprung mass; its rotor in the spin inertia
-  Suspension,  // the arms and upright: six tenths (a live axle's end all of it)
-  Damper,      // half; its ShockAbsorber.whats_inside picks the damper curve
-  Spring,      // half
-  Arm,         // another link on the corner (the stock lower arm): half
-  Ignore,      // `slotrole none`: never counted
-};
-// Where a role or corner came from, most explicit first.
-enum class PartRoleSource : uint8_t { None, Cfg, PartClass, SlotType, StockSlot };
 struct PartSlot {
   int id = 0;
   int type = 0;
-  // `slotrole <role> [corner]` after the slot (#535, OpenSLRR extension):
-  // brake, suspension, damper, spring, arm or none, and the corner 1-4 (the
-  // cfg's wheel order; also fl, fr, rl, rr). Unknown and -1 when absent.
-  PartCornerRole role = PartCornerRole::Unknown;
-  int role_corner = -1;
   PartPose pose;
   std::vector<PartSlotLink> attach;
   std::vector<PartSlotLink> compatible;
@@ -235,66 +215,4 @@ bool part_parked_spring_length(float rest, float minimum, float maximum,
 // write wings as type 5.
 bool part_wing_is_airfoil(const PartWing &wing);
 float part_wing_area(const PartWing &wing);
-
-// --- Corner roles (#535) ---------------------------------------------------
-const char *part_corner_role_name(PartCornerRole role);
-const char *part_role_source_name(PartRoleSource source);
-// The stock chassis's corner slot ids, the fallback when neither the cfg nor
-// the part's class identifies a part: 111-114 brake, 121-124 (hub) and
-// 131-134 (hub up) suspension, 301-304 damper, 311-314 spring, 351-354 lower
-// arm; the last digit is the corner + 1. Unknown (corner -1) for other ids.
-PartCornerRole part_stock_slot_role(int slot_id, int &corner);
-// Whether a chassis cfg declares any of those stock corner slot ids.
-bool part_config_has_stock_corner_slots(const PartConfig &chassis);
-// The corner a chassis slot names explicitly: its `slotrole` corner, else
-// its slottype's wheel code (101-104 wheel, 201-204 hub, 301-304 body; a 5xx
-// locator followed once to the slot of that id, as part_slot_matrix does).
-// -1 (source None) when neither names a corner.
-int part_slot_cfg_corner(const PartConfig &chassis, const PartSlot &slot,
-                         PartRoleSource &source);
-// One part on a chassis slot: the slot id it is installed on, the role its
-// class gives (Brake, Suspension, Damper, Spring or Unknown) and a name for
-// the log.
-struct PartCornerInput {
-  int slot = 0;
-  PartCornerRole class_role = PartCornerRole::Unknown;
-  std::string part;
-};
-struct PartCornerAssignment {
-  int slot = 0;
-  int corner = -1;
-  PartCornerRole role = PartCornerRole::Unknown;
-  PartRoleSource role_source = PartRoleSource::None;
-  PartRoleSource corner_source = PartRoleSource::None;
-  std::string part;
-};
-// The chassis's running gear by corner. Role: `slotrole`, else the part's
-// class, else the stock slot id. Corner: `slotrole`, else the slottype, else
-// the stock slot id. A part with a role but no corner, or on a corner slot
-// with no role, is left out and noted. Slot lists are in ascending slot id,
-// so the stock layout sums its masses in the order #494 did.
-struct PartCornerLayout {
-  std::vector<PartCornerAssignment> parts;  // counted parts, ascending slot id
-  std::array<std::vector<int>, 4> brakes, suspensions, halves;
-  // Damper and Spring slots: where the damper curve looks for a
-  // ShockAbsorber, ascending slot id (the stock 301 before 311).
-  std::array<std::vector<int>, 4> dampers;
-  // Parts left out or resolved against the cfg, one line each, for the
-  // once-per-car log.
-  std::vector<std::string> notes;
-};
-PartCornerLayout part_resolve_corners(const PartConfig &chassis,
-                                      std::vector<PartCornerInput> installed);
-// The corner's parts' share of its unsprung mass (#494): brakes whole, the
-// suspension six tenths (all of it on a live axle), dampers, springs and arms
-// half. `mass` gives a slot's installed subtree mass in kg.
-double part_corner_unsprung_parts(const PartCornerLayout &layout, size_t corner,
-                                  bool live_axle,
-                                  const std::function<double(int)> &mass);
-// The corner's brake mass, for the rotor's share of the spin inertia (#497).
-double part_corner_brake_mass(const PartCornerLayout &layout, size_t corner,
-                              const std::function<double(int)> &mass);
-// The log lines for a car (`[parts] <car>: <note>`), one per note.
-std::vector<std::string> part_corner_log_lines(const std::string &car,
-                                               const PartCornerLayout &layout);
 } // namespace slrr
