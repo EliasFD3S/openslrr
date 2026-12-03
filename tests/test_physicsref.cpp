@@ -55,6 +55,7 @@ void script_events_shutdown(Jvm&) {}
 bool script_thread_active(Jvm&) { return false; }
 void host_loading_present() {}
 void host_input_forget(Object*) {}
+void host_input_forget_dead(const std::function<bool(const Object*)>&) {}
 uint32_t rpk_resolve_resource(const std::string&, uint32_t local) { return local; }
 TreeEvalResult tree_eval(TreeHost*, const TufaClass&, const TufaMember&, Object*,
                          const std::vector<Value>&) {

@@ -479,6 +479,12 @@ void host_input_forget(Object* object) {
   });
 }
 
+void host_input_forget_dead(const std::function<bool(const Object*)>& dead) {
+  std::erase_if(hotkeys, [&dead](const Hotkey& hk) {
+    return dead(hk.key) || dead(hk.owner) || dead(hk.handler);
+  });
+}
+
 bool menu_repeat_command(int command) {
   const unsigned code = static_cast<unsigned>(command) & 0x7fffffffu;
   return code >= 0x00010000u && code <= 0x00070000u && (code & 0xffffu) == 0;

@@ -454,3 +454,46 @@ removal and bone links), `class_lifetime`, `vm_lookup`, `script_safety`,
 `ui_lifetime`, `traffic_runtime` and `--probe-gc` pass. Not measured on the
 #620 branch; not checked by hand in game beyond the recorded bench drive.
 Evidence: assets/validation/gc-pauses-621.txt.
+
+## GC pause and script spikes after a load (#670)
+
+Cause: on main a collection ran every finalizer through registry scans (#621,
+PR #622), so pauses grew with the number of GameRefs and finalized objects:
+15-58 ms on the bench. The 1.8 s pause of the 20-car session is most likely
+the same scans at a larger scale (not reproduced here). With #622 the
+collection costs 9-12 ms, all of it now the collector itself: marking runs
+twice (before and after the finalizers), each pass roots ~1.9 ms plus trace
+~2.5 ms, and the sweep scanned every hotkey for each freed object.
+
+Fix: this branch includes #622. On top of it the sweep forgets hotkeys in one
+pass (`src/platform/host_input.cpp:host_input_forget_dead`), root providers
+skip null handles, and the pause is split into phases in `[gc]` and in
+`Scripts/GC/Pause/...` (`src/jvm/gc.cpp:collect_garbage`). Script thread
+slices are timed in `Scripts/Threads/Run time`, with `MAX_PRIORITY loaders`
+for threads at priority 10 (`src/jvm/script_threads.cpp`).
+`SLRR_THREAD_STATS=1` logs every slice over 2 ms with the thread's name.
+
+Script frames after a load: not reproduced by the bench. No script thread
+slice took over 2 ms and no script zone over 8 ms; the bench loads the save
+and the map through direct invokes. A 16-16.5 ms `Scripts` frame is the
+signature of a MAX_PRIORITY thread using its full slice (1 + priority x 15/10
+ms; the scheduling pass allows 16 ms while such a thread is ready); `CarLot`
+and `Track` set that priority. The new stat confirms or rules it out in game.
+
+Validation: Release build; frame-locked bench 0 differences in 1355 lines, same
+collections. Real time, back to back: main 15-58 ms, #622 9.4-12.5 ms, this
+branch 8.7-10.8 ms per collection (sweep 0.65-1.03 to 0.32-0.55 ms).
+`--probe-gc`, `gc_runtime`, `gameref_alias` and `menu_debounce` pass.
+Evidence: assets/validation/gc-pause-670.txt.
+
+In game (career, Valo City to the car lot and back): no long pause any more
+(was about 1.8 s). The worst collection took 37.2-37.5 ms, mostly finalizer
+calls (19-25 ms for the objects of the section left). The 16-17 ms script
+frames after a load are confirmed as `MAX_PRIORITY` loader threads using their
+whole slice (`Scripts/Threads/Run time/MAX_PRIORITY loaders` 16.0-17.1 ms, one
+frame 37.8 ms) in the car lot.
+
+Not fixed: the second marking pass (needs write barriers to narrow), GameRef
+root enumeration (~1.3 ms per pass for ~10,000 nodes), incremental marking,
+the finalizer calls of a section change (19-25 ms), and the loader threads'
+full 16 ms slices after a load.

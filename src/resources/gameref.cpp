@@ -1415,7 +1415,12 @@ void gameref_visit_gc_roots(const GcRootVisitor& visit) {
         !n.parent && n.children.empty() && !n.flags &&
         n.class_name == "java.util.resource.RenderRef")
       continue;
-    visit(entry.first); visit(n.binding); visit(n.parent); visit(n.script); visit(n.viewport);
+    // Most handles are null: skip them before the type-erased visit (#670).
+    visit(entry.first);
+    if (n.binding) visit(n.binding);
+    if (n.parent) visit(n.parent);
+    if (n.script) visit(n.script);
+    if (n.viewport) visit(n.viewport);
     for (void* child : n.children) visit(child);
   }
 }

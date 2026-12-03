@@ -13707,7 +13707,10 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
 void part_visit_gc_roots(const GcRootVisitor& visit) {
   for (const auto& entry : records) {
     const auto& r = entry.second;
-    visit(entry.first); visit(r.state.object); visit(r.state.parent); visit(r.physics_parent);
+    visit(entry.first);
+    if (r.state.object) visit(r.state.object);
+    if (r.state.parent) visit(r.state.parent);
+    if (r.physics_parent) visit(r.physics_parent);
     for (const auto& child : r.children) visit(child.second);
     for (auto* render : r.renders) visit(render);
     for (const auto& needle : r.needles) visit(needle.node);

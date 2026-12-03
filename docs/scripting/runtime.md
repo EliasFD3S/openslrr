@@ -25,6 +25,7 @@ thread; there are no concurrent Java worker threads.
   1-16 ms according to `Thread.setPriority` (-10 to 10; nonpositive priorities
   retain a 1 ms slice). The scheduling pass has an 8 ms soft budget, raised
   to 16 ms while a MAX_PRIORITY thread is ready, and rotates eligible threads.
+  `Scripts/Threads/Run time` in the debug menu times the slices (#670).
   Ordinary native C++ work cannot be preempted mid-call.
 
 `Object.wait` yields within a script fiber and uses the existing modal pump on

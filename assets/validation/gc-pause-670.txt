@@ -1,0 +1,48 @@
+#670 GC pause and script spikes after a load, career Valo City (2026-12-03)
+
+Repro (copy of the game, branch on main 9fed1a97 + feature/621-gc-pauses):
+  slrr_host.exe --game --window --root <copy> --no-vsync --bench-career save/carrer/e-1
+    --bench-map ValoCity --bench-time 13 --seed 3 --weather scattered
+    --replay-path assets\validation\perf-baseline\drive.path
+    --bench-realtime --perf-log perf.csv --debug-report report.txt
+Same build tree, three binaries back to back on a quiet machine.
+
+GC pause per collection, real time (collections 3-16 of the run):
+  main 9fed1a97   15-58 ms (gc zone of the perf CSV x frames; finalizers
+                  still scan whole registries per call, see #621)
+  + #622          9.4-12.5 ms  roots 1.8-2.3  trace 2.8-3.4  finalize 4.1-6.0  sweep 0.65-1.03
+  this branch     8.7-10.8 ms  roots 3.3-4.1  trace 4.3-5.2  discover 0.4-0.5
+                               finalize 0.06-0.71  sweep 0.32-0.55
+  (#622 counts the second marking pass under finalize; this branch counts it
+  under roots and trace, so finalize is only the finalizer calls.)
+  Average frame 8.69 / 8.50 / 8.63 ms, worst frame 66.6 / 54.5 / 53.0 ms.
+
+Where a collection goes (this branch, typical 10 ms, ~37,000 objects before,
+~25,000 alive, ~12,000 freed, 100-400 finalized):
+  marking runs twice: once before the finalizers and once after (a finalizer
+  may resurrect an object, change native roots or allocate). Each pass is
+  roots ~1.9 ms + trace ~2.5 ms.
+  roots per pass (SLRR_GC_STATS=1): GameRef nodes 1.25-1.5 ms (~10,000 nodes),
+  part records 0.5-0.7 ms, pinned-object scan 0.2-0.5 ms, statics 0.1 ms.
+  finalizer discovery 0.4-0.6 ms, finalizer calls 0.1-1.2 ms, sweep 0.3-0.5 ms.
+
+Repeated marking on the live career heap (temporary SLRR_GC_BENCH loop, 15
+runs per collection, minimum kept; removed): roots 1.5-2.0 ms, trace
+2.0-2.8 ms for ~25,000 reachable objects. Prefetching objects ahead of the
+trace loop gave no measurable change and was dropped.
+
+Sweep: host_input_forget scanned every hotkey for each of the ~12,000 freed
+objects. One pass over the hotkeys per sweep (host_input_forget_dead) took
+the sweep from 0.65-1.03 ms to 0.32-0.55 ms.
+
+Frame-locked bench: 1355 [bench] t= lines, 0 differences against main; the
+same 10 collections with the same before/alive/freed/finalized counts.
+
+Script frames after a load: not reproduced. With SLRR_THREAD_STATS=1 no script
+thread slice took over 2 ms in the whole run, and no script zone took over
+8 ms (dispatch_due_timers peaks at 4-8 ms during the drive). The bench loads
+the save and the map with direct invokes before the measured frames. A
+16-16.5 ms Scripts frame matches a MAX_PRIORITY (10) script thread using its
+whole slice (src/jvm/script_threads.cpp: 1 + priority*15/10 ms, scheduling pass
+16 ms while such a thread is ready). CarLot and Track set Thread.MAX_PRIORITY.
+The new Scripts/Threads/Run time/MAX_PRIORITY loaders stat shows it in game.

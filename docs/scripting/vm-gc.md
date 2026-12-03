@@ -149,6 +149,36 @@ command strings. Interning string literals would remove some of it, but natives
 may write into a String's payload (text input widgets), so a shared literal
 could be corrupted.
 
+## Pause phases after #621 (#670)
+
+With the #621 indexes a career collection pauses 9-11 ms (about 37,000
+objects before, 25,000 alive, 12,000 freed, 100-400 finalized). Marking runs
+twice: once before the finalizers and once after them, because a finalizer may
+resurrect an object, change native roots or allocate. Each pass costs roots
+~1.9 ms (GameRef nodes 1.25-1.5 ms, part records 0.5-0.7 ms, pinned scan
+0.2-0.5 ms) and trace ~2.5 ms for 25,000 objects. Finalizer discovery takes
+0.4-0.6 ms, the finalizer calls 0.1-1.2 ms, the sweep 0.3-0.5 ms.
+
+- `[gc]` and `Scripts/GC/Pause/...` report roots and trace over both passes;
+  `finalize` is only the finalizer calls and `discover` the eligibility walk.
+  `SLRR_GC_STATS=1` adds `[gc-roots]` lines: each root provider per pass, and
+  the parts of the boot provider (GameRef, part records, OSD, ...).
+- The sweep drops hotkeys of swept objects in one pass over the hotkeys
+  (`host_input_forget_dead`), not one pass per freed object. This halved it.
+- Root providers skip null handles before the type-erased visit.
+
+The second pass cannot be skipped or narrowed safely. Without write barriers
+in the TREE interpreter and in natives, a finalizer can store an unmarked
+object into a field of an object already marked, and only a fresh trace from
+the roots finds it. Keeping every object marked by the first pass alive would
+also be safe, but it changes which objects a collection frees and so the next
+threshold and when later finalizers run; the frame-locked bench must stay
+identical. Prefetching objects ahead of the trace gave no measurable gain.
+
+One known gap remains from before: an object marked by the first pass that a
+finalizer makes unreachable is swept by the second pass without running its
+own finalizer. Measurements: assets/validation/gc-pause-670.txt.
+
 ## References consulted
 
 - `repos/slrr-reverse/engine/Runtime/System/System_natives.cpp` documents

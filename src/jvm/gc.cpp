@@ -124,17 +124,30 @@ int Jvm::collect_garbage() {
         o->gc_mark_epoch = 0;
       gc_epoch_ = 1;
     }
+    static const bool rstats = std::getenv("SLRR_GC_STATS") != nullptr;
+    auto r0 = Clock::now();
+    auto lapr = [&](const char *what) {
+      if (!rstats) return;
+      auto n = Clock::now();
+      std::printf("[gc-roots] %s %.3fms work=%zu\n", what, ms(r0, n), work.size());
+      r0 = n;
+    };
     for (const auto &type : statics_)
       for (const auto &field : type.second)
         if (field.second.tag == ValueTag::Obj)
           mark(field.second.v.o);
+    lapr("statics");
     for (const auto &o : heap_)
       if (o->gc_disabled)
         mark(o.get());
-    for (const auto &provider : gc_roots_)
+    lapr("pinned");
+    for (const auto &provider : gc_roots_) {
       provider(mark);
+      lapr("provider");
+    }
     for (const auto &frame : gc_frames_)
       frame.second(mark);
+    lapr("frames");
   };
   auto trace = [&] {
     for (size_t cursor = 0; cursor < work.size(); ++cursor) {
@@ -162,6 +175,7 @@ int Jvm::collect_garbage() {
     if (needs_finalizer(o->class_name))
       finalizers.push_back(o);
   }
+  const auto t_discover = Clock::now();
   // SLRR_GC_STATS: per-class finalizer time, freed classes and strings.
   static const bool stats = std::getenv("SLRR_GC_STATS") != nullptr;
   std::unordered_map<std::string, std::pair<size_t, double>> finalize_ms;
@@ -178,12 +192,15 @@ int Jvm::collect_garbage() {
   for (const auto &[name, e] : finalize_ms)
     std::printf("[gc-stats] finalize %zu %.2fms %s\n", e.first, e.second,
                 name.c_str());
+  const auto t_calls = Clock::now();
+  auto t_reroots = t_calls;
   // A finalizer may resurrect an object, change native roots or allocate.
   // Trace again and keep this cycle's new allocations alive until next time.
   if (!finalizers.empty() || heap_.size() != before) {
     mark_roots();
     for (size_t i = before; i < heap_.size(); ++i)
       mark(heap_[i].get());
+    t_reroots = Clock::now();
     trace();
   }
   const auto t_final = Clock::now();
@@ -210,6 +227,10 @@ int Jvm::collect_garbage() {
   }
   const auto t_stats = Clock::now();
   const size_t sweep_size = heap_.size();
+  // Hotkeys of the objects about to be swept, in one pass over the hotkeys.
+  host_input_forget_dead([this](const Object *o) {
+    return o && heap_members_.contains(o) && o->gc_mark_epoch != gc_epoch_;
+  });
   size_t kept = 0;
   for (size_t i = 0; i < sweep_size; ++i) {
     auto &o = heap_[i];
@@ -222,7 +243,6 @@ int Jvm::collect_garbage() {
     heap_members_.erase(o.get());
     osd_forget(o.get());
     slrr_font_forget(o.get());
-    host_input_forget(o.get());
     // Destruction (field maps, strings) is deferred to later safe points.
     gc_graveyard_.push_back(std::move(o));
   }
@@ -236,24 +256,55 @@ int Jvm::collect_garbage() {
   const auto t_sweep = Clock::now();
   gc_allocated_ = 0;
   gc_threshold_ = std::max<size_t>(8192, heap_.size() / 2);
+  // Phases of this collection (#670). The second marking pass (after the
+  // finalizers) is counted in roots/trace, not in finalizers.
+  const double pause = ms(t0, t_sweep) - ms(t_final, t_stats);
+  const double roots_ms = ms(t0, t_roots) + ms(t_calls, t_reroots);
+  const double trace_ms = ms(t_roots, t_mark) + ms(t_reroots, t_final);
+  const double discover_ms = ms(t_mark, t_discover);
+  const double calls_ms = ms(t_discover, t_calls);
+  const double sweep_ms = ms(t_stats, t_sweep);
   {
     using K = dbg::Kind;
     static auto &runs = dbg::stat("Scripts/GC/Collections", K::Count, "runs");
     static auto &freed = dbg::stat("Scripts/GC/Objects freed", K::Count, "objects");
+    static auto &finalized = dbg::stat("Scripts/GC/Objects finalized", K::Count, "objects");
     static auto &alive = dbg::stat("Scripts/GC/Heap after collection", K::Value, "objects");
     static auto &threshold = dbg::stat("Scripts/GC/Next threshold", K::Value, "allocations");
+    // Values, not per-frame times: a collection runs every few seconds and
+    // the last one stays readable in the report until the next.
+    static auto &last = dbg::stat("Scripts/GC/Pause/Last", K::Value, "ms",
+                                  "The last collection, all phases");
+    static auto &worst = dbg::stat("Scripts/GC/Pause/Worst", K::Value, "ms",
+                                   "The longest collection since the start");
+    static auto &p_roots = dbg::stat("Scripts/GC/Pause/Roots", K::Value, "ms",
+                                     "Root enumeration, both marking passes");
+    static auto &p_trace = dbg::stat("Scripts/GC/Pause/Trace", K::Value, "ms",
+                                     "Object graph tracing, both marking passes");
+    static auto &p_disc = dbg::stat("Scripts/GC/Pause/Finalizer discovery", K::Value, "ms");
+    static auto &p_calls = dbg::stat("Scripts/GC/Pause/Finalizer calls", K::Value, "ms");
+    static auto &p_sweep = dbg::stat("Scripts/GC/Pause/Sweep", K::Value, "ms");
+    static double worst_ms = 0;
+    worst_ms = std::max(worst_ms, pause);
     runs.add(1);
     freed.add(double(gc_last_freed_));
+    finalized.add(double(finalizers.size()));
     alive.set(double(heap_.size()));
     threshold.set(double(gc_threshold_));
+    last.set(pause);
+    worst.set(worst_ms);
+    p_roots.set(roots_ms);
+    p_trace.set(trace_ms);
+    p_disc.set(discover_ms);
+    p_calls.set(calls_ms);
+    p_sweep.set(sweep_ms);
   }
   std::printf("[gc] before=%zu alive=%zu freed=%zu finalized=%zu "
               "finalizer_lookups=%zu ms=%.2f roots=%.2f trace=%.2f "
-              "finalize=%.2f sweep=%.2f\n",
+              "discover=%.2f finalize=%.2f sweep=%.2f\n",
               before, heap_.size(), gc_last_freed_, finalizers.size(),
-              gc_finalizer_lookups_ - lookups_before,
-              ms(t0, t_sweep) - ms(t_final, t_stats), ms(t0, t_roots),
-              ms(t_roots, t_mark), ms(t_mark, t_final), ms(t_stats, t_sweep));
+              gc_finalizer_lookups_ - lookups_before, pause, roots_ms,
+              trace_ms, discover_ms, calls_ms, sweep_ms);
   return static_cast<int>(std::min(
       gc_last_freed_, static_cast<size_t>(std::numeric_limits<int>::max())));
 }

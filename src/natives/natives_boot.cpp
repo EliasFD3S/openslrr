@@ -585,19 +585,28 @@ void frontend_set_fonts(Jvm& jvm, int32_t video_x, int32_t video_y) {
 
 void register_boot_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
   jvm.add_gc_roots([&sections,&jvm](const GcRootVisitor& visit) {
-    script_threads_roots(jvm,visit);
-    script_events_roots(jvm,visit);
+    // SLRR_GC_STATS=1: [gc-roots] time of each part of this provider (#670).
+    static const bool rstats = std::getenv("SLRR_GC_STATS") != nullptr;
+    auto r0 = std::chrono::steady_clock::now();
+    auto lapr = [&](const char* what) {
+      if (!rstats) return;
+      auto n = std::chrono::steady_clock::now();
+      std::printf("[gc-roots]   %s %.3fms\n", what, std::chrono::duration<double, std::milli>(n - r0).count());
+      r0 = n;
+    };
+    script_threads_roots(jvm,visit); lapr("threads");
+    script_events_roots(jvm,visit); lapr("events");
     visit(sections.actual()); visit(sections.garage());
     for (const auto& entry : g_host_files) visit(entry.first);
     for (const auto& entry : g_object_wait) visit(entry.first);
-    gameref_visit_gc_roots(visit);
-    part_visit_gc_roots(visit);
-    osd_visit_gc_roots(visit);
-    font_visit_gc_roots(visit);
-    mainloop_visit_gc_roots(visit);
-    dyno_visit_gc_roots(visit);
-    scene_visit_gc_roots(visit);
-    script_lights_visit_gc_roots(visit);
+    gameref_visit_gc_roots(visit); lapr("gameref");
+    part_visit_gc_roots(visit); lapr("part");
+    osd_visit_gc_roots(visit); lapr("osd");
+    font_visit_gc_roots(visit); lapr("font");
+    mainloop_visit_gc_roots(visit); lapr("mainloop");
+    dyno_visit_gc_roots(visit); lapr("dyno");
+    scene_visit_gc_roots(visit); lapr("scene");
+    script_lights_visit_gc_roots(visit); lapr("lights");
   });
   scene_instances_set_resources(&rpk);
   register_io_natives(jvm, rpk, sections);
