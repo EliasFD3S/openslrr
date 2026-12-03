@@ -1245,7 +1245,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
     if (bgfx::isValid(u_fog_sun_)) set_uniform(u_fog_sun_, fog_sun_);
     if (bgfx::isValid(u_fog_sun_dir_)) set_uniform(u_fog_sun_dir_, fog_sun_dir_);
   }
-  void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass)
+  void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
+                                     const CarBatch* batch)
 {
     set_draw_kind(&instance);
     // The view of this draw: per-view light arrays (#246), uniform values
@@ -1262,6 +1263,17 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       return slot < part.tex.size() && bgfx::isValid(part.tex[slot]) ? part.tex[slot] : white_tex_;
     };
     if (instance.vehicle_material && bgfx::isValid(vehicle_program_)) {
+      // A batch (car draw reduction) draws every member of it here, one
+      // instanced submit per section; `instance` is its leader and gives the
+      // shared material state. Matrix, paint colour and fade come per member.
+      bgfx::InstanceDataBuffer batch_data{};
+      if (batch) {
+        if (!bgfx::isValid(vehicle_inst_program_)) return;
+        thread_local std::vector<const SceneInstance*> members;
+        members.clear();
+        for (const uint32_t member : batch->visible) members.push_back(&instances_[member]);
+        if (!car_instance_data(batch_data, members.data(), members.size(), nullptr, true)) return;
+      }
       for (const auto& group : part.geo.groups) {
         auto base = texture(group.texture_index);
         const bool painted = instance.paint_slot >= 0 && group.texture_index == instance.paint_slot;
@@ -1351,8 +1363,11 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         float diffuse[4]={1,1,1,group.diffuse[3]};
         if(!has_tex || (!tex_family && !painted))
           std::copy(group.diffuse,group.diffuse+3,diffuse);
+        // A batch applies each member's paint in fs_vehicle: 1 multiplies
+        // the diffuse, 2 replaces it (the two branches below).
+        const float paint_mode = painted ? 0.f : has_tex ? 1.f : 2.f;
         // The create string's colour index. White is "no paint".
-        if (instance.color != 0xffffffu) {
+        if (!batch && instance.color != 0xffffffu) {
           const float paint[3] = {((instance.color >> 16) & 255) / 255.f,
                                   ((instance.color >> 8) & 255) / 255.f,
                                   (instance.color & 255) / 255.f};
@@ -1389,7 +1404,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         bind_ambient_occlusion(!preview && !transparent && !instance.light_flags && ao_receiver_view(view_id));
         enc()->setUniform(u_diffuse_,diffuse);
         // Traffic fading in far ahead (#620): the share still hidden, dithered.
-        const float fade[4] = {1.f - std::clamp(instance.fade, 0.f, 1.f), 0.f, 0.f, 0.f};
+        // A batch carries each member's share in its instance data.
+        const float fade[4] = {batch ? 0.f : 1.f - std::clamp(instance.fade, 0.f, 1.f), 0.f, 0.f, 0.f};
         enc()->setUniform(u_vehicle_fade_, fade);
         const float spec[4] = {group.specular[0], group.specular[1], group.specular[2],
                                group.shininess > 0.f ? group.shininess : 1.f};
@@ -1416,7 +1432,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         const bool two_sided = part.geo.info.version != 4 ||
             (group.material_flags & 0x02000000u) != 0;
         const float reflection[4] = {live_env ? 1.f : enhanced_env ? 2.f : 0.f,
-                                     two_sided ? 1.f : 0.f, 0.f, 0.f};
+                                     two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f, 0.f};
         enc()->setUniform(u_dynamic_reflection_, reflection);
         if (live_env) {
           set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);
@@ -1428,7 +1444,9 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
           enc()->setUniform(u_reflection_box_min_, low);
           enc()->setUniform(u_reflection_box_max_, high);
         }
-        enc()->setTransform(matrix);enc()->setVertexBuffer(0,part.vbh);enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
+        if (batch) enc()->setInstanceDataBuffer(&batch_data, 0, batch_data.num);
+        else enc()->setTransform(matrix);
+        enc()->setVertexBuffer(0,part.vbh);enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
         // Lamp glass sits 0.5 mm in front of its lens since #284
         // (snap_lamp_glass): a depth tie with the lens must keep the glass.
         uint64_t state=BGFX_STATE_WRITE_RGB|BGFX_STATE_WRITE_A|BGFX_STATE_MSAA|
@@ -1449,7 +1467,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
           state |= BGFX_STATE_BLEND_ALPHA;
         else
           state |= BGFX_STATE_WRITE_Z;
-        enc()->setState(state);submit_bound(view_id,vehicle_program_,group.index_count);
+        enc()->setState(state);
+        submit_bound(view_id, batch ? vehicle_inst_program_ : vehicle_program_, group.index_count);
       }
       return;
     }

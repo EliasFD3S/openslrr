@@ -120,6 +120,10 @@ struct RenderDebugOverrides {
   bool cascade_far_lod = true;
   // Map props' colour pass from texture arrays, one indirect draw per key (#619).
   bool prop_arrays = true;
+  // Identical car parts of several cars drawn as one instanced submit
+  // (colour, car depth, AO prepass, car tiles); car parts culled to the
+  // camera (colour, AO prepass) and to the car depth map's box (#625).
+  bool car_instancing = true;
   float ao_resolution_scale = 1.f; // multiplies the half-res AO buffer (0.25-2, 2 = full)
   bool ao_reference = false;       // AO pass 1 samples the full-res depth (pre-#256)
   float lod_bias = 1.f;            // map prop LOD distance multiplier (>1: lower detail sooner)
@@ -131,6 +135,8 @@ struct RenderDebugOverrides {
 // Per-frame numbers the renderer publishes for the menu.
 struct RenderDebugStats {
   uint32_t instances = 0, batches = 0, batch_instances = 0;
+  uint32_t car_batches = 0, car_batch_parts = 0;  // instanced car parts
+  uint32_t car_culled_parts = 0;  // car parts outside the camera (colour, AO)
   uint32_t lamps_registered = 0, lamps_lit = 0, lamps_shadowed = 0, car_tiles = 0;
   uint32_t headlight_tiles = 0;  // headlight shadow tiles drawn this frame (#283)
   uint64_t lamp_tile_redraws = 0, car_tile_redraws = 0, sun_atlas_redraws = 0;
@@ -189,6 +195,7 @@ inline std::string render_debug_overrides_text(const RenderDebugOverrides &o) {
   flag("cascade caster skip", o.cascade_caster_skip, d.cascade_caster_skip);
   flag("cascade far LOD", o.cascade_far_lod, d.cascade_far_lod);
   flag("prop texture arrays", o.prop_arrays, d.prop_arrays);
+  flag("car instancing", o.car_instancing, d.car_instancing);
   flag("worker encoders", o.worker_encoders, d.worker_encoders);
   flag("character casters", o.skinned_casters, d.skinned_casters);
   flag("garage fixture shadows", o.fixture_shadows, d.fixture_shadows);

@@ -409,7 +409,49 @@ class LibBgfxBackend final : public IRenderBackend {
                         bool receive_static_shadow = false, const SceneSun* sun = nullptr, const float* sky = nullptr);
 
 
-  void draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass);
+  // Car draw reduction: the same car part (mesh, paint texture, texture
+  // replacements and light) on several cars of this frame's instances_ is
+  // drawn by one instanced submit per section in the colour, car depth, AO
+  // prepass and car tile passes. Built on the host after the collection
+  // (build_car_batches); passes only read it. A batch's leader is its first
+  // member in instances_ order: the loops draw the batch there and skip the
+  // other members.
+  struct CarBatch {
+    uint32_t leader = 0;
+    std::vector<uint32_t> members;  // indices into instances_
+    std::vector<uint32_t> visible;  // the members inside the camera frustum
+  };
+  std::vector<CarBatch> car_batches_;  // capacity kept across frames
+  size_t car_batch_count_ = 0;
+  std::vector<uint32_t> car_batch_of_;  // per instance: batch index + 1, 0 drawn alone
+  uint32_t car_batched_parts_ = 0, car_culled_parts_ = 0;
+  // Per instance: 0 for a car part outside the main camera's frustum (colour
+  // pass, AO prepass). Empty: nothing culled.
+  std::vector<uint8_t> car_visible_;
+  bool car_culled(size_t index) const {
+    return car_visible_.size() == instances_.size() && index < car_visible_.size() &&
+           !car_visible_[index];
+  }
+  void build_car_batches(const SceneFrustum* camera);
+  // The batch drawing instances_[index], or null when it is drawn alone.
+  const CarBatch* car_batch_at(size_t index) const {
+    return car_batch_of_.size() == instances_.size() && index < car_batch_of_.size() &&
+           car_batch_of_[index]
+        ? &car_batches_[car_batch_of_[index] - 1] : nullptr;
+  }
+  const CarBatch* car_batch_of(const SceneInstance& instance) const {
+    return instances_.empty() || &instance < instances_.data() ||
+                   &instance >= instances_.data() + instances_.size()
+               ? nullptr : car_batch_at(size_t(&instance - instances_.data()));
+  }
+  // Transient instance data for `count` car parts: model matrix (times
+  // `post` when set) and vec4 extra. `paint` fills extra with the paint tint
+  // (rgb, -1 for none) and the hidden share of a fading car (w), for
+  // vs_vehicle_inst; otherwise extra is (1, 1, 1, 1) for vs_mesh_inst.
+  bool car_instance_data(bgfx::InstanceDataBuffer& idb, const SceneInstance* const* parts,
+                         size_t count, const float* post, bool paint);
+  void draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
+                     const CarBatch* batch = nullptr);
   // `shadow_local` < 0 reads static_shadow_local_; 0 / 1 override it, so a
   // worker pass never toggles a member the host thread reads (#270).
   // skip_cell_opaque (#613): in a depth pass that drew the static depth
@@ -745,6 +787,8 @@ class LibBgfxBackend final : public IRenderBackend {
   float emissive_gain() const;
   bgfx::UniformHandle u_color_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle vehicle_program_ = BGFX_INVALID_HANDLE;
+  // vs_vehicle_inst: identical parts of several cars in one submit.
+  bgfx::ProgramHandle vehicle_inst_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_vehicle_fade_ = BGFX_INVALID_HANDLE;  // fs_vehicle fade-in (#620)
   // Particles and textured skid marks (#454, vs/fs_particle.sc).
   bgfx::ProgramHandle particle_program_ = BGFX_INVALID_HANDLE;

@@ -74,8 +74,10 @@
 #include "glsl/vs_skin.sc.bin.h"
 #include "glsl/fs_mesh.sc.bin.h"
 #include "dxbc/vs_vehicle.sc.bin.h"
+#include "dxbc/vs_vehicle_inst.sc.bin.h"
 #include "dxbc/fs_vehicle.sc.bin.h"
 #include "glsl/vs_vehicle.sc.bin.h"
+#include "glsl/vs_vehicle_inst.sc.bin.h"
 #include "glsl/fs_vehicle.sc.bin.h"
 #include "dxbc/vs_shadow.sc.bin.h"
 #include "dxbc/vs_depth.sc.bin.h"
@@ -123,7 +125,9 @@
 #include "dxil/fs_mesh.sc.bin.h"
 #include "spirv/fs_mesh.sc.bin.h"
 #include "dxil/vs_vehicle.sc.bin.h"
+#include "dxil/vs_vehicle_inst.sc.bin.h"
 #include "spirv/vs_vehicle.sc.bin.h"
+#include "spirv/vs_vehicle_inst.sc.bin.h"
 #include "dxil/fs_vehicle.sc.bin.h"
 #include "spirv/fs_vehicle.sc.bin.h"
 #include "dxil/vs_shadow.sc.bin.h"
@@ -176,7 +180,8 @@ static const bgfx::EmbeddedShader k_bloom[] = {
 static const bgfx::EmbeddedShader k_exposure[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_exposure), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_vehicle[] = {
-    BGFX_EMBEDDED_SHADER(vs_vehicle), BGFX_EMBEDDED_SHADER(fs_vehicle),
+    BGFX_EMBEDDED_SHADER(vs_vehicle), BGFX_EMBEDDED_SHADER(vs_vehicle_inst),
+    BGFX_EMBEDDED_SHADER(fs_vehicle),
     BGFX_EMBEDDED_SHADER_END()};
 
 // --renderer NAME (#186). Empty or "auto" leaves the choice to bgfx, which
@@ -386,6 +391,9 @@ bool bgfx_request_renderer(const std::string& name) {
     vehicle_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vehicle, rt, "vs_vehicle"),
         bgfx::createEmbeddedShader(k_vehicle, rt, "fs_vehicle"));
+    vehicle_inst_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vehicle, rt, "vs_vehicle_inst"),
+        bgfx::createEmbeddedShader(k_vehicle, rt, "fs_vehicle"));
     particle_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_particle, rt, "vs_particle"),
         bgfx::createEmbeddedShader(k_particle, rt, "fs_particle"));
@@ -471,6 +479,7 @@ bool bgfx_request_renderer(const std::string& name) {
         {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"inst_shadow", inst_shadow_program_}, {"depth", depth_program_}, {"vehicle", vehicle_program_},
+        {"vehicle_inst", vehicle_inst_program_},
         {"particle", particle_program_}};
     for (const auto& [name, handle] : programs)
       if (!bgfx::isValid(handle))
@@ -642,6 +651,7 @@ bool bgfx_request_renderer(const std::string& name) {
       u_skin_bones_ = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(vehicle_program_)) bgfx::destroy(vehicle_program_);
+    if (bgfx::isValid(vehicle_inst_program_)) bgfx::destroy(vehicle_inst_program_);
     if (bgfx::isValid(particle_program_)) bgfx::destroy(particle_program_);
     if (bgfx::isValid(smoke_shadow_fb_)) bgfx::destroy(smoke_shadow_fb_);
     smoke_shadow_fb_ = BGFX_INVALID_HANDLE;
@@ -658,6 +668,7 @@ bool bgfx_request_renderer(const std::string& name) {
       *handle = BGFX_INVALID_HANDLE;
     }
     vehicle_program_ = BGFX_INVALID_HANDLE;
+    vehicle_inst_program_ = BGFX_INVALID_HANDLE;
     destroy_reflections();
     if (bgfx::isValid(car_depth_fb_)) bgfx::destroy(car_depth_fb_);
     car_depth_fb_ = BGFX_INVALID_HANDLE;
@@ -1459,6 +1470,7 @@ void LibBgfxBackend::cache_scene_mesh(
         });
     }
     scene_instances_set_size_filter(nullptr, nullptr);
+    build_car_batches(&frustum);
     {
     perf::Scope preview_scope(perf::Zone::CollectPreviews);
     previews_.clear();
@@ -1714,6 +1726,9 @@ void LibBgfxBackend::publish_debug_stats() {
     stats.lamps_shadowed = uint32_t(std::count_if(lamp_shadow_slots_.begin(), lamp_shadow_slots_.end(),
         [](const LampShadowSlot& slot) { return slot.source != nullptr; }));
     stats.car_tiles = uint32_t(car_shadow_tiles_.size());
+    stats.car_batches = uint32_t(car_batch_count_);
+    stats.car_batch_parts = car_batched_parts_;
+    stats.car_culled_parts = car_culled_parts_;
     stats.headlight_tiles = uint32_t(headlight_shadow_count_);
     stats.lamp_tile_redraws = lamp_shadow_redraws_;
     stats.car_tile_redraws = car_shadow_redraws_;
@@ -2726,6 +2741,15 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
                               cull_view_[10] * z + cull_view_[14];
           if (ahead < -1.f) continue;
         }
+        // Identical car parts: the batch draws its visible members at its
+        // leader, in the run that holds it. Car parts outside the camera
+        // frustum are skipped (#625).
+        if (const auto* batch = car_batch_at(index)) {
+          if (batch->leader == index && !batch->visible.empty())
+            draw_instance(view_id, instance, instance.transform.data(), false, pass, batch);
+          continue;
+        }
+        if (car_culled(index)) continue;
         draw_instance(view_id, instance, instance.transform.data(), false, pass);
       }
       if (pass == 1) {
