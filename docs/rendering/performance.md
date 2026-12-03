@@ -1443,7 +1443,8 @@ Validation:
 - **Frame-locked career bench**: the 1355 `[bench]` lines are identical.
 - **Real-time career bench** (about 1170 drawn nodes): drawn scan 0.30 to
   0.02 ms, tree walk 0.26 to 0.21 ms, `World list build` 0.55 to 0.37 ms.
-- **In game**: not yet validated.
+- **In game** (career, about 2650 entries): drawn scan 0.31 to 0.08 ms,
+  `World list build` 1.08 to 0.89 ms. The tree walk stays at 0.49 ms.
 
 Not fixed:
 
