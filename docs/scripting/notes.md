@@ -483,9 +483,17 @@ and `Track` set that priority. The new stat confirms or rules it out in game.
 Validation: Release build; frame-locked bench 0 differences in 1355 lines, same
 collections. Real time, back to back: main 15-58 ms, #622 9.4-12.5 ms, this
 branch 8.7-10.8 ms per collection (sweep 0.65-1.03 to 0.32-0.55 ms).
-`--probe-gc`, `gc_runtime`, `gameref_alias` and `menu_debounce` pass. Not
-checked in game. Evidence: assets/validation/gc-pause-670.txt.
+`--probe-gc`, `gc_runtime`, `gameref_alias` and `menu_debounce` pass.
+Evidence: assets/validation/gc-pause-670.txt.
+
+In game (career, Valo City to the car lot and back): no long pause any more
+(was about 1.8 s). The worst collection took 37.2-37.5 ms, mostly finalizer
+calls (19-25 ms for the objects of the section left). The 16-17 ms script
+frames after a load are confirmed as `MAX_PRIORITY` loader threads using their
+whole slice (`Scripts/Threads/Run time/MAX_PRIORITY loaders` 16.0-17.1 ms, one
+frame 37.8 ms) in the car lot.
 
 Not fixed: the second marking pass (needs write barriers to narrow), GameRef
 root enumeration (~1.3 ms per pass for ~10,000 nodes), incremental marking,
-and the post-load script frames, which still need an in-game capture.
+the finalizer calls of a section change (19-25 ms), and the loader threads'
+full 16 ms slices after a load.
