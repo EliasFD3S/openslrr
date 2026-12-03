@@ -524,6 +524,7 @@ bool bgfx_request_renderer(const std::string& name) {
     bgfx::setViewClear(kWorldView, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
                        0x1c1814ff, 0.f, 0);
     ready_ = true;
+    capture_frame_env();
     quit_ = false;
     video_fmv_set_hwnd(hwnd_);
     // The adapter matters with two GPUs: each backend picks its own default.
@@ -857,6 +858,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       FrameCache() { scene_instances_frame_cache(true); }
       ~FrameCache() { scene_instances_frame_cache(false); }
     } frame_cache;
+    capture_frame_env();
     view_draws_.fill(0);
     for (size_t i = 0; i < kind_draws_.size(); ++i)
       kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
@@ -1879,7 +1881,7 @@ void LibBgfxBackend::update_scenery_lights() {
     // (#271): lit at full power from 18:30 on the clock, or ramped up while
     // the low sun still cast strong shadows, their shadow tiles drew a second
     // shadow beside the sun's.
-    const float night = scene_instances_sun_state().night;
+    const float night = env_.sun_state.night;
     const uint32_t groups = night > kLampNightMin ? kLightGroupCity : 0u;
     // Real time, so the fade does not depend on the frame rate.
     const double now = std::chrono::duration<double>(
@@ -2620,8 +2622,7 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
       const auto point = bx::mulH(corners[i], inverse);
       output[i] = {point.x, point.y, point.z, 0.f, 1.f, 0.f, 0.f, 0.f};
     }
-    auto sun = scene_instances_light();
-    if (!outdoor_lighting_) scene_sun_apply_day_cycle(sun);
+    auto sun = outdoor_lighting_ ? env_.light : env_.day_light;
     const float sky[4] = {camera[12], camera[13], camera[14],
                           host_enhanced_graphics().volumetric_clouds && render_debug().clouds ? 2.f : 1.f};
     // The sun's shadow cascades are bound for the sky too: its fog shafts
@@ -2634,6 +2635,17 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
     submit_counted(view_id, program_);
 }
 
+void LibBgfxBackend::capture_frame_env() {
+  env_.light = scene_instances_light();
+  env_.sun = scene_sun();
+  env_.sun_time = scene_sun_time();
+  env_.day_light = env_.light;
+  scene_sun_apply_day_cycle_at(env_.day_light, env_.sun_time);
+  env_.sun_state = scene_instances_sun_state();
+  env_.weather = weather_current();
+  weather_cloud_offset(env_.cloud_offset);
+}
+
 void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   fog_enabled_ = false;
   // Every outdoor world view has fog since #612 (the weather's ground fog
@@ -2642,7 +2654,7 @@ void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   auto* camera = fullscreen_script_camera();
   if (!outdoor_lighting_ || !render_eye) return;
   const bool camera_fog = camera && camera->follow_vehicle && camera->fog_set;
-  const auto sun = scene_instances_light();
+  const auto& sun = env_.light;
   const float elevation = sun.has_direction ? -sun.direction[1] : 0.8f;
   const auto smooth = [](float edge0, float edge1, float value) {
     const float t = std::clamp((value - edge0) / (edge1 - edge0), 0.f, 1.f);
@@ -2668,7 +2680,7 @@ void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
   }
   // Weather (#612): overcast fog is grey, and dense fog is lit by the dome:
   // a flat grey a little under the sky's brightness.
-  const auto& weather = weather_current();
+  const auto& weather = env_.weather;
   const float overcast = smooth(.55f, 1.f, weather.cloud_cover);
   const float luma = fog_color_[0] * .2126f + fog_color_[1] * .7152f + fog_color_[2] * .0722f;
   const float grey = std::clamp(overcast * .8f + weather.fog * .6f, 0.f, 1.f);
@@ -3210,7 +3222,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
         enc()->setIndexBuffer(part.ibh, start, count);
         enc()->setTexture(0, s_tex_,
                          bgfx::isValid(tex) ? tex : white_tex_, world_sampler());
-        const auto light = scene_instances_light();
+        const auto& light = env_.light;
         bind_baked_light(group, &part.tex, BGFX_INVALID_HANDLE, true,
                          host_enhanced_graphics().dynamic_lighting ? &light : nullptr);
         enc()->setState(alpha_cutout ? state_cutout : state_opaque);

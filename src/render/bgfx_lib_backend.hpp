@@ -17,6 +17,7 @@
 #include "slrr/scene_light.hpp"
 #include "render_debug.hpp"
 #include "slrr/scene_sun.hpp"
+#include "slrr/weather.hpp"
 #include <optional>
 
 #include <bgfx/bgfx.h>
@@ -853,6 +854,20 @@ class LibBgfxBackend final : public IRenderBackend {
   float fog_color_[3] = {0.57f, 0.73f, 0.86f};
   float fog_eye_[3] = {};
   bool outdoor_lighting_ = false;
+  // The frame's environment (#676), read once on the host at the start of
+  // flush(). The passes, worker encoders included, read it instead of the
+  // live sun, weather and clock, so a later submission thread sees one frame.
+  struct FrameEnv {
+    SceneSun light;            // scene_instances_light(): the world's sun
+    SceneSun sun;              // scene_sun(): the scripted sun
+    SceneSun day_light;        // light with the day cycle applied
+    SceneSunState sun_state;   // scene_instances_sun_state()
+    WeatherState weather;      // weather_current()
+    float cloud_offset[2] = {};
+    float sun_time = 0.f;      // scene_sun_time(), for day cycles
+  };
+  FrameEnv env_;
+  void capture_frame_env();
   bgfx::UniformHandle u_local_light_ = BGFX_INVALID_HANDLE;
   // Cracked glass (#577): impact (world, amount) and the part's axis (seed),
   // and the impact decal (parts/textures/glass_crack.png, with mips), made
