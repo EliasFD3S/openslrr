@@ -26,6 +26,13 @@ std::unordered_map<void*, GameRefState> g_refs;
 // unordered_map rehash preserves element addresses. Erase removes the index
 // before freeing its state; aliases retain their own dormant ID if unbound.
 std::unordered_map<int32_t, GameRefState*> g_live_refs;
+// Keys of the refs that may hold a timer, and of the refs with a queued
+// collision activation (#646): the per-frame timer poll and collision
+// promotion visit these instead of every ref (about 10000 in career, about
+// 0.6 ms each per frame). An entry may be stale (ref removed, timers
+// cleared, collision activated); its next visit drops it.
+std::unordered_set<void*> g_timer_refs;
+std::vector<void*> g_collision_requests;
 uint64_t g_scene_revision = 1, g_next_incarnation = 1;
 // Canonical keys of trigger volumes and of free PhysicsRef bodies, so their
 // per-frame and per-tick passes do not scan every GameRef.
@@ -72,6 +79,8 @@ void gameref_clear() {
   character_forget_all();
   g_live_refs.clear();
   g_refs.clear();
+  g_timer_refs.clear();
+  g_collision_requests.clear();
   g_trigger_refs.clear();
   g_simulated_refs.clear();
   g_lights.clear();
@@ -235,11 +244,19 @@ int32_t gameref_get_flags(void* key) {
 void gameref_request_active_collision(void* key) {
   GameRefState* n = gameref_get(key);
   if (!n) n = gameref_upsert(key);
-  if (n) gameref_queue_collision_state(*n);
+  if (!n || n->collision_pending) return;
+  gameref_queue_collision_state(*n);
+  if (n->collision_pending) g_collision_requests.push_back(n->key);
 }
 
 void gameref_process_collision_requests() {
-  for (auto& [key, n] : g_refs) gameref_activate_collision_state(n);
+  if (g_collision_requests.empty()) return;
+  std::vector<void*> requests;
+  requests.swap(g_collision_requests);
+  for (void* key : requests) {
+    const auto it = g_refs.find(key);
+    if (it != g_refs.end()) gameref_activate_collision_state(it->second);
+  }
 }
 
 void gameref_set_matrix(void* key, float px, float py, float pz, float yaw,
@@ -287,6 +304,7 @@ void gameref_add_timer(void* key, float deadline_abs, int32_t timer_id) {
   t.deadline = deadline_abs;
   t.timer_id = timer_id;
   n->timers.push_back(t);
+  g_timer_refs.insert(n->key);
 }
 
 void gameref_remove_all_timers(void* key) {
@@ -298,8 +316,14 @@ std::vector<DueTimer> gameref_poll_timers(float now_sec) {
   // Soft PE Engine_TickTimers: due when fire_at <= clock; oneshot erase.
   // Caller still mask-gates EVENT_TIME before handleEvent.
   std::vector<DueTimer> due;
-  for (auto& kv : g_refs) {
-    GameRefState& n = kv.second;
+  for (auto key = g_timer_refs.begin(); key != g_timer_refs.end();) {
+    const auto found = g_refs.find(*key);
+    if (found == g_refs.end() || found->second.timers.empty()) {
+      key = g_timer_refs.erase(key);
+      continue;
+    }
+    ++key;
+    GameRefState& n = found->second;
     for (size_t i = 0; i < n.timers.size();) {
       if (n.timers[i].deadline <= now_sec) {
         DueTimer d;
