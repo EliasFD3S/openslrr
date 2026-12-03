@@ -1337,3 +1337,38 @@ Validation:
 - The same report includes #645's four reflection faces per frame:
   reflections 1.9 ms on the main thread (was 0.64 with one face), so the
   render flush rose from 7.8 to 9.2 ms.
+
+## One reflection collection per frame (#650)
+
+Cause:
+
+- Since #644 the renderer captures four reflection faces per frame by
+  default. `CPU/Main thread/Render flush/Reflections` rose to about 1.9 ms
+  in career (0.64 ms with one face).
+- Each face ran its own `scene_instances_collect`. That copies the whole
+  world list (about 1100 instances on the bench) and filters the map props
+  for the face's frustum. On the bench, with three faces per frame, the
+  collections took 0.34 ms of the 0.60 ms, the prop batches 0.14 ms and
+  the texture snapshots 0.02 ms.
+
+Fix:
+
+- `update_reflections` makes one collection per frame for all its faces.
+  They share one origin, so the collection covers a box of `far_plane`
+  (150 m) around it.
+- Each face's job drops the instances outside its own frustum with
+  `reflection_face_visible` (`src/render/reflection_capture.hpp`). The test
+  uses a sphere that encloses the scaled mesh box. World list instances
+  were not culled per face before, so a face draws no more than it did.
+- The texture snapshot and the sky test also run once per frame.
+- The prop batches are still collected per face, for their own frustum.
+
+Validation:
+
+- Real-time career bench, two runs: reflections 0.40 and 0.39 ms
+  (0.60 ms before), world list copies 0.09 ms (0.13 ms).
+- In game, career at 2560x1440 with VSync and four faces per frame:
+  reflections 0.90 ms (was 1.93), render flush 8.1 ms (was 9.2), 69.8 FPS
+  and 13.9 ms per frame (was 63.3 FPS, 15.7 ms). The faces' GPU time is
+  unchanged (views 72 to 78: 0.27, 0.35, 0.11 and 0.04 ms, against 0.29,
+  0.30, 0.12 and 0.04 ms).
