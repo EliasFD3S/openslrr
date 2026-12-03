@@ -1220,7 +1220,14 @@ Validation:
   main.
 - **`--bench-shots` capture:** the interface (top bar, GPS, gauges, car
   status) draws as before.
-- **In game:** not yet validated.
+- **In game** (2560x1440, VSync on, 18 active cars, 100 streamed, debug menu
+  open):
+  - wait for render workers 1.25 to 0.37 ms, with the game OSD (0.89 ms)
+    inside the window;
+  - render flush 8.9 to 8.4 ms;
+  - the interface draws normally.
+  - The session had crashes (crush cages up to 5.5 ms), so its frame times
+    (median 17.4 ms) do not compare with the earlier report.
 
 Not fixed:
 
