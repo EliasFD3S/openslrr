@@ -904,19 +904,30 @@ bool race_traffic_halted(void *ground, const RoadPoint &position, Object *car,
   auto *p = population(ground);
   if (!p || !resources)
     return false;
+  static auto &t_street = dbg::stat(
+      "Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Drive/AI input/Halted check/Street projection",
+      dbg::Kind::Time, {}, "RoadRoutes::project for the blocked streets");
+  static auto &t_lane = dbg::stat(
+      "Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Drive/AI input/Halted check/Lane projection",
+      dbg::Kind::Time, {}, "RoadRoutes::traffic_project for the car's lane");
   auto graph = race_ground_roads(*resources, ground);
-  if (graph)
-    if (auto street = graph->project(position))
-      for (auto road : graph->edges()[street->edge].roads)
-        if (p->blocked.contains(road))
-          return true;
+  {
+    dbg::Timer timer(t_street);
+    if (graph)
+      if (auto street = graph->project(position))
+        for (auto road : graph->edges()[street->edge].roads)
+          if (p->blocked.contains(road))
+            return true;
+  }
   PartMatrix frame;
   RoadPoint heading{};
   if (car && scene_instances_script_matrix(car, frame.data()))
     heading = {-frame[8], -frame[9], -frame[10]};
+  const int64_t lane_start = dbg::now_ns();
   auto projection =
       graph ? graph->traffic_project(position, car ? &heading : nullptr, true)
             : std::nullopt;
+  t_lane.add(double(dbg::now_ns() - lane_start) * 1e-6);
   if (!projection)
     return false;
   Registration *registered = nullptr;

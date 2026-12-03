@@ -5482,3 +5482,66 @@ Not fixed:
 - Some frames still spend 1.1 to 1.25 ms in `Driver`. Their cause is not
   known; the next step is sub-timers in `pose_driver`.
 - Each solve still rebuilds the whole skeleton.
+
+## AI input spikes (#668)
+
+In career, `.../Drive/AI input` averaged 0.55 to 0.63 ms per frame, with
+isolated frames of 6.5 to 17.5 ms.
+
+Cause:
+
+- Sub-timers under `AI input` and a temporary per-call log on the career
+  bench (real time) showed every slow call was a pursuer's route: a police
+  car in `AI_follow` replans every 0.5 s with `pursuit_route`. Over the
+  bench, 91 calls above 1 ms, average 6.1 ms, worst 17.5 ms; 85 of them in
+  `direct_route` (average 5.6 ms, worst 16.0 ms), the rest in the road query
+  (0.8 to 1.9 ms).
+- `pursuit_route` built the direct route first on every replan, even when it
+  then used the road route. Each of its up to seven obstacle rays
+  (`clear_distance`) called `scene_instances_pick`, which collected the whole
+  world list again (`scene_instances_collect_root`). That collection cost
+  about 6 ms with about 2500 instances, 5 ms of it in the skin palettes of
+  about 1000 walker meshes, which a pick does not use. The ray itself was
+  unbounded and looked up every instance's matrix again: 0.5 to 1.5 ms.
+- The road query (`RoadRoutes::between`, Dijkstra) scanned every edge at each
+  node it settled.
+
+Fix:
+
+- `pursuit_route` builds the direct route only on the paths that return it.
+- `ScenePicker` (`include/slrr/scene_instances.hpp`) casts several rays
+  against one collection of the world. It collects only what a pick tests
+  (`collect_pick_root`: the same nodes and meshes as `collect_root`, a
+  walker's bind mesh when its palette would build, decided by
+  `character_skin_palette_ready` without posing it), keeps each instance's
+  matrix and inverse after its first ray, and stops a ray at a maximum
+  distance. `clear_distance` gives it the distance its caller compares, plus
+  1 m: a nearer mesh is found as before, and a farther one gave a distance
+  that compares the same as INFINITY.
+- `RoadRoutes` keeps the edges leaving each node in edge order
+  (`outgoing_`); the search visits them in the same order, so it finds the
+  same routes. Scripts' `findRoute` and `getRouteLength` use the same search.
+- New stats under `AI input`: brain lookup, halted check (street and lane
+  projections), traffic route (and calls per second), pursuit route (with
+  obstacle rays and road query, and calls), enter traffic, following speed,
+  lane change, reverse.
+
+Validation:
+
+- Frame-locked career bench: the 1355 `[bench] t=` lines match main. That
+  bench replans pursuits (about ten obstacle-ray calls), so the bounded rays
+  and the lean collection give the same AI decisions there.
+- Real-time career bench, same temporary per-call log: `direct_route` went
+  from 5.6 ms average and 16.0 ms worst (85 calls) to 0.85 ms average and
+  1.5 ms worst (18 calls); no AI input call above 1.6 ms remained (before:
+  91 above 1 ms, worst 17.5 ms). The collection went from 6.2 to 0.4 to 1.1
+  ms, the first ray from 0.9 to 0.2 to 0.4 ms.
+- In game: not yet validated.
+
+Not fixed:
+
+- A replan still collects the world once (0.4 to 2 ms on the bench) and
+  walks its pose tree; several police replanning in the same frame add up.
+- Walkers' animation time is no longer advanced by a pursuer's pick (the
+  palette is not built); it advances from the next render or pick as before.
+- `race_traffic_halted` occasionally takes 0.5 to 0.9 ms for one car.

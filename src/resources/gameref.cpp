@@ -27,6 +27,9 @@ std::unordered_map<void*, GameRefState> g_refs;
 // unordered_map rehash preserves element addresses. Erase removes the index
 // before freeing its state; aliases retain their own dormant ID if unbound.
 std::unordered_map<int32_t, GameRefState*> g_live_refs;
+// Canonical key -> reference handles bound to it (gameref_bind_alias), so
+// gameref_remove need not scan every node. May hold stale entries.
+std::unordered_map<void*, std::vector<void*>> g_aliases;
 // Keys of the refs that may hold a timer, and of the refs with a queued
 // collision activation (#646): the per-frame timer poll and collision
 // promotion visit these instead of every ref (about 10000 in career, about
@@ -34,9 +37,6 @@ std::unordered_map<int32_t, GameRefState*> g_live_refs;
 // cleared, collision activated); its next visit drops it.
 std::unordered_set<void*> g_timer_refs;
 std::vector<void*> g_collision_requests;
-// Canonical key -> reference handles bound to it (gameref_bind_alias), so
-// gameref_remove need not scan every node. May hold stale entries.
-std::unordered_map<void*, std::vector<void*>> g_aliases;
 uint64_t g_scene_revision = 1, g_next_incarnation = 1;
 // Canonical keys of trigger volumes and of free PhysicsRef bodies, so their
 // per-frame and per-tick passes do not scan every GameRef.
@@ -83,9 +83,9 @@ void gameref_clear() {
   character_forget_all();
   g_live_refs.clear();
   g_refs.clear();
+  g_aliases.clear();
   g_timer_refs.clear();
   g_collision_requests.clear();
-  g_aliases.clear();
   g_trigger_refs.clear();
   g_simulated_refs.clear();
   g_lights.clear();

@@ -1,5 +1,6 @@
 #include "slrr/scene_ambience.hpp"
 
+#include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/host_sfx.hpp"
 #include "slrr/rpk_index.hpp"
@@ -13,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <unordered_map>
 
@@ -95,7 +97,17 @@ struct ShellAmbience {
   void* shell = nullptr;
   uint32_t render_id = 0;
   std::vector<Emitter> emitters;
+  // Per emitter, the clock before which its tick does nothing (#671): the
+  // next random time of a scheduled emitter without a loop, otherwise minus
+  // infinity. Scanning this array instead of the large emitters is the
+  // tick's cost on the ~13,700 city emitters.
+  std::vector<double> due;
 };
+
+double emitter_due(const Emitter& emitter) {
+  return !emitter.loop && emitter.scheduled ? emitter.next_time
+                                            : -std::numeric_limits<double>::infinity();
+}
 
 std::vector<ShellAmbience> g_shells;
 std::unordered_map<uint32_t, Sound> g_sounds;
@@ -323,6 +335,8 @@ void scene_ambience_attach(void* shell, const RpkIndex& rpk, const GroundMapData
     entry.emitters.push_back(std::move(emitter));
   }
   if (entry.emitters.empty()) return;
+  entry.due.reserve(entry.emitters.size());
+  for (const auto& emitter : entry.emitters) entry.due.push_back(emitter_due(emitter));
   std::printf("[ambience] shell 0x%x emitters=%zu loops=%zu random=%zu\n", map.render_id,
               entry.emitters.size(), loops, randoms);
   g_shells.push_back(std::move(entry));
@@ -330,6 +344,9 @@ void scene_ambience_attach(void* shell, const RpkIndex& rpk, const GroundMapData
 
 void scene_ambience_tick(double seconds) {
   if (g_shells.empty() || g_paused) return;
+  static auto& n_emitters = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Ambience/Emitters", dbg::Kind::Value);
+  static auto& n_visited = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers/Ambience/Emitters updated", dbg::Kind::Value);
+  size_t emitters = 0, visited = 0;
   if (std::isfinite(seconds) && seconds > 0.0) g_clock += std::min(seconds, 1.0);
   float eye[3]{}, at[3]{};
   float fov = 0.f;
@@ -350,9 +367,13 @@ void scene_ambience_tick(double seconds) {
       ++it;
       continue;
     }
-    for (auto& emitter : it->emitters) {
+    emitters += it->emitters.size();
+    const size_t count = it->emitters.size();
+    for (size_t index = 0; index < count; ++index) {
       // Most of the ~13,700 city emitters are random timers that are not due.
-      if (!emitter.loop && emitter.scheduled && g_clock < emitter.next_time) continue;
+      if (g_clock < it->due[index]) continue;
+      ++visited;
+      auto& emitter = it->emitters[index];
       const auto& p = emitter.local;
       const float dx = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12] - eye[0];
       const float dy = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13] - eye[1];
@@ -361,9 +382,12 @@ void scene_ambience_tick(double seconds) {
       const float position[3] = {dx + eye[0], dy + eye[1], dz + eye[2]};
       if (emitter.loop) update_loop(*emitter.loop, now, distance_squared, position);
       update_randoms(emitter, now, distance_squared, position);
+      it->due[index] = emitter_due(emitter);
     }
     ++it;
   }
+  n_emitters.set(double(emitters));
+  n_visited.set(double(visited));
 }
 
 void scene_ambience_pause(bool paused) {

@@ -52,14 +52,28 @@ What is measured:
   and free bodies, shells), pending damage. `Physics/Cages/Active` counts
   the crush cages stepping. The active cars' setup is split into
   configure, wheels (with their part tree walks), wheel rates, anti-roll,
-  drive (AI input, engine curves) and aero (#636). `Physics/Park chassis`
+  drive (AI input, engine curves) and aero (#636). AI input is split
+  (#668) into brain lookup, halted check (street and lane projections),
+  traffic route, pursuit route (obstacle rays, road query), enter traffic,
+  following speed, lane change and reverse, with traffic and pursuit route
+  calls per second. `Physics/Park chassis`
   and `Physics/Park chassis (known contact)` time setMatrix parking and
   the lane cars' shift; `Scripts/Natives/GameRef.getPos on a car` times
   that native.
 - `CPU/Main thread/Frame blocks/...` (#638): the main loop's blocks that no
   profiler zone covers (window pump, section adopt, input, camera orbit,
   section UI, mechanic inventory, collision events, ambience and
-  triggers, camera/audio/pointers). `.../OSD + debug submission/Debug
+  triggers, camera/audio/pointers). `Ambience and triggers/Ambience` (with
+  the map's emitter count and the emitters updated this frame) and
+  `Ambience and triggers/Triggers` (with `Vehicle positions`, `Volume
+  tests` and the trigger and vehicle counts) split that block (#671).
+- `Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/...` (#671):
+  the pedestrian tick's phases (finished steps taken back, walk area,
+  prune, car block, spawn, walker placement, step submission).
+  `Render flush/Scene collection + residency/Scene instances/Walker
+  palettes/{Scan, Build, Publish, New palettes}` split the walker palettes:
+  the in-view scan, the pose builds (on the job pool past eight walkers),
+  their publication, and the palettes built per second. `.../OSD + debug submission/Debug
   menu` is this menu's own cost (draw, stats publish, and the Vehicle
   tab's vehicle list, built only while that tab is shown).
 - `CPU/Threads/Render workers/Job N` and `Render flush/Worker window/...`
@@ -67,6 +81,10 @@ What is measured:
   the delay until the first job starts. `Render flush/Game OSD`,
   `Render flush/Flares, skid marks, particles` and `Render flush/Viewport
   preview draws` time those submissions.
+- `Render/Sun casters/{Instances, Instances kept, Prop batches}` (#669):
+  the sun cascades' outer-frustum collection (inside `Sun cascades/Caster
+  collection`); `Prop batches/{Collect, Far LOD swap}` time the rebuild of
+  the cached map-prop batches (at most every 60 frames).
 - `Render/World list/{Entries built, Entries kept, Relinks}` (#642): the
   world list kept between frames. Kept entries only get their matrix, fade
   and lighting; a relink follows a change in the node sequence (a lamp

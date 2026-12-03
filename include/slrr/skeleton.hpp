@@ -88,6 +88,9 @@ int character_skin_palette(void* key, int32_t type_id, const RpkIndex& packs,
 // different characters at once.
 void* character_skin_prepare(void* key, int32_t type_id, const RpkIndex& packs);
 int character_skin_palette_prepared(void* prepared, float* out, int capacity);
+// Whether character_skin_palette_prepared would fill a palette, without
+// posing the character (#668): it depends only on the skeleton.
+bool character_skin_palette_ready(const void* prepared, int capacity);
 
 // The current pose of `bone` in the render's local frame, column-major,
 // translation in metres (the worlds are centimetres). False without a
@@ -143,6 +146,15 @@ void character_bind_animation(void* animation, void* render, int32_t clip_id,
                               const RpkIndex& packs);
 void character_release_animation(void* animation);
 void character_set_speed(void* animation, float speed);
+// The character an animation drives, remembered by a caller that sets it on
+// every frame (#671): the lookup is redone only after a binding changed
+// (bind, release, forget). Starts empty.
+struct CharacterAnimationSlot {
+  void* animation = nullptr;
+  void* character = nullptr;
+  uint64_t epoch = 0;
+};
+void character_set_speed(CharacterAnimationSlot& slot, void* animation, float speed);
 void character_set_fade(void* animation, float fade);
 void character_play(void* animation, bool loop);
 void character_pause(void* animation);

@@ -69,6 +69,9 @@ struct BoneLink {
 // must not advance animation while the simulation is paused.
 float g_character_sim_time = 0.f;
 std::unordered_map<void*, Character> g_characters;
+// Changed by every animation (re)binding and every erasure from the maps
+// below; a CharacterAnimationSlot older than it looks its character up again.
+uint64_t g_character_epoch = 1;
 // The world list asks every render node for its link each frame (#666): a
 // multiplicative hash instead of the standard library's byte-wise one.
 struct PointerHash {
@@ -539,6 +542,7 @@ void store_local(Character& character, int bone, const float* local) {
 void detach_animation(void* animation, void* except) {
   const auto bound = g_animations.find(animation);
   if (bound == g_animations.end() || bound->second == except) return;
+  ++g_character_epoch;
   const auto character = g_characters.find(bound->second);
   if (character != g_characters.end() && character->second.animation == animation) {
     character->second.clip.reset();
@@ -552,6 +556,8 @@ void detach_animation(void* animation, void* except) {
 
 void character_forget(void* key) {
   if (!key) return;
+  // Most removed refs are not characters: keep the slots then.
+  if (g_characters.contains(key) || g_animations.contains(key)) ++g_character_epoch;
   // Every finalized GameRef comes through here: use the indexes, never a
   // scan of all characters, links or animations (#621).
   void* own_animation = nullptr;
@@ -594,12 +600,13 @@ void character_set_sim_time(double seconds) {
 }
 
 void character_forget_all() {
+  ++g_character_epoch;
   g_skeletons.clear();
   g_clips.clear();
   g_characters.clear();
   g_links.clear();
-  g_link_bits.reset();
   g_link_children.clear();
+  g_link_bits.reset();
   g_animations.clear();
 }
 
@@ -639,6 +646,15 @@ int character_skin_palette_prepared(void* prepared, float* out, int capacity) {
   rebuild(character, g_character_sim_time);
   if (character.worlds.size() < character.bind->bones.size() * 16) return 0;
   return skeleton_skin_palette(*character.bind, character.worlds.data(), out, capacity);
+}
+
+bool character_skin_palette_ready(const void* prepared, int capacity) {
+  if (!prepared || capacity <= 0) return false;
+  // rebuild always sizes the worlds to the bones, so only
+  // skeleton_skin_palette's own test can fail.
+  const Skeleton& skeleton = *static_cast<const Character*>(prepared)->bind;
+  const int count = std::min(static_cast<int>(skeleton.bones.size()), capacity);
+  return count > 0 && skeleton.inverse_bind.size() >= static_cast<size_t>(count) * 16;
 }
 
 int character_skin_palette(void* key, int32_t type_id, const RpkIndex& packs,
@@ -950,6 +966,7 @@ void character_bind_animation(void* animation, void* render, int32_t clip_id,
   const int32_t type_id = state ? state->type_id : 0;
   Character* character = ensure_character(render, type_id, &packs);
   if (!character) return;
+  ++g_character_epoch;
   if (character->animation && character->animation != animation)
     g_animations.erase(character->animation);
   character->animation = animation;
@@ -968,6 +985,7 @@ void character_bind_animation(void* animation, void* render, int32_t clip_id,
 }
 
 void character_release_animation(void* animation) {
+  ++g_character_epoch;
   if (Character* character = animation_character(animation)) {
     character->clip.reset();
     character->playing = false;
@@ -979,6 +997,21 @@ void character_release_animation(void* animation) {
 
 void character_set_speed(void* animation, float speed) {
   if (Character* character = animation_character(animation)) {
+    if (!std::isfinite(speed)) return;
+    character->speed = speed;
+    character->fresh = false;
+  }
+}
+
+void character_set_speed(CharacterAnimationSlot& slot, void* animation, float speed) {
+  // std::unordered_map nodes keep their address until erased, and every
+  // erasure or binding change moves the epoch.
+  if (slot.epoch != g_character_epoch || slot.animation != animation) {
+    slot.animation = animation;
+    slot.character = animation_character(animation);
+    slot.epoch = g_character_epoch;
+  }
+  if (auto* character = static_cast<Character*>(slot.character)) {
     if (!std::isfinite(speed)) return;
     character->speed = speed;
     character->fresh = false;

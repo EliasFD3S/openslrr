@@ -132,6 +132,9 @@ struct PlacementLod {
 struct GroundPropCell {
   std::vector<GroundProp> props;
   std::vector<GroundPropBatch> batches;
+  // Indices of the props neither batched nor signal, ascending (#669):
+  // scene_instances_collect reads only these instead of every placement.
+  std::vector<uint32_t> unbatched;
   std::array<float, 3> center{};
   float radius = 0.f;
   std::array<float, 3> world_center{};  // for GroundPropMap::cached_shell (#260)
@@ -156,6 +159,9 @@ struct GroundPropMap {
   std::vector<DormantProp> dormant;
   std::unordered_map<uint64_t, std::vector<uint32_t>> dormant_grid;
   std::unordered_map<uint64_t, GroundPropCell> cells;
+  // The cells with unbatched props, in `cells` order (#669); filled once the
+  // map's cells are complete (no cell is added afterwards).
+  std::vector<const GroundPropCell*> unbatched_cells;
   std::vector<uint32_t> resources;
   std::vector<StaticMesh> collision_meshes;
   collision::StaticIndex collision_shapes;
@@ -2802,6 +2808,58 @@ void update_world_list(void* root) {
 std::vector<SceneInstance> scene_instances_collect_root(void *root) {
   return collect_root(root, false);
 }
+
+namespace {
+// The instance a pick tests (#668): build_instance's nodes and meshes (a
+// walker's bind mesh when its palette builds, else the CPU pose a character
+// gets), without the lighting, matrices and textures only drawing needs.
+bool pick_instance(GameRefState* n, SceneInstance& instance) {
+  instance = SceneInstance{};
+  if (n->line_geometry && n->line_geometry->indices.empty()) return false;
+  instance.geometry = source_geometry(n);
+  if (!instance.geometry) return false;
+  // A walker whose palette builds keeps its bind mesh; the palette itself
+  // (about 5 us a walker, a thousand walker meshes in a busy career) is
+  // not needed.
+  if (!n->line_geometry && g_resources && n->alias == "pedestrian" &&
+      !instance.geometry->skin_weights.empty())
+    instance.gpu_skin = character_skin_palette_ready(
+        character_skin_prepare(n->key, n->type_id, *g_resources), kSkinBones);
+  if (!instance.gpu_skin && !n->line_geometry && g_resources) {
+    if (auto pose = character_posed(n->key, n->type_id, instance.geometry.get(), *g_resources))
+      instance.geometry = std::move(pose);
+  }
+  instance.key = n->key;
+  instance.type_id = n->type_id;
+  instance.sky = n->key == g_sky;
+  instance.vehicle_material = n->vehicle_material;
+  instance.occupant = n->occupant || n->alias == "driver";
+  return true;
+}
+// collect_root's instances as pick_instance builds them: what a pick tests,
+// at a fraction of the cost of a full collection (about 6 ms in a busy
+// career).
+std::vector<SceneInstance> collect_pick_root(void *root) {
+  std::vector<SceneInstance> out;
+  if (!g_resources || !root)
+    return out;
+  thread_local std::vector<PosedNode> posed;
+  posed.clear();
+  collect_posed(gameref_get(root), nullptr, 1.f, posed);
+  out.reserve(posed.size());
+  thread_local std::vector<uint8_t> osd;
+  osd.resize(posed.size());
+  for (size_t i = 0; i < posed.size(); ++i) osd[i] = osd_rectangle(posed[i].node) ? 1 : 0;
+  preload_missing(posed, osd);
+  for (size_t i = 0; i < posed.size(); ++i) {
+    auto* n = posed[i].node;
+    if (!node_drawn(n, root, osd[i])) continue;
+    SceneInstance instance;
+    if (pick_instance(n, instance)) out.push_back(std::move(instance));
+  }
+  return out;
+}
+}  // namespace
 void* scene_instances_world() { return g_world; }
 
 namespace {
@@ -3103,10 +3161,16 @@ constexpr size_t kParallelSkinMin = 8;
 // Placements below which collect_batches merges on the calling thread (#359).
 constexpr size_t kParallelMergeMin = 8192;
 
-std::vector<SceneInstance> scene_instances_collect(
-    const SceneFrustum* frustum,
-    std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
-    bool complete_character_palettes, std::vector<SceneBatch>* night_batches) {
+namespace {
+bool static_caster(const SceneInstance& instance) {
+  return instance.geometry && !instance.sky && !instance.vehicle_material && !instance.occupant &&
+         !instance.gpu_skin && !instance.light_flags && !instance.emissive_overlay;
+}
+
+std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
+                                         std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
+                                         bool complete_character_palettes,
+                                         std::vector<SceneBatch>* night_batches, bool casters_only) {
   std::vector<SceneInstance> out;
   // Night layout (#264): entries keep their instance vectors' capacity.
   size_t night_total = 0;
@@ -3115,7 +3179,20 @@ std::vector<SceneInstance> scene_instances_collect(
   // Copying the frame's world list measured at ~0 in the harness (#260):
   // taking it instead would make later collections (reflections, shadows)
   // rebuild it, so it is copied.
-  if (const auto& world = world_instances(out); &world != &out) {
+  // The ground props below hang from world instances that the caster filter
+  // may drop: they are read from `bases`, the unfiltered list.
+  std::vector<SceneInstance> local;
+  const std::vector<SceneInstance>* bases = &out;
+  if (casters_only) {
+    const auto& world = world_instances(local);
+    bases = &world;
+    perf::Scope scope(perf::Zone::WorldCopy);
+    size_t kept = 0;
+    for (const auto& instance : world) kept += static_caster(instance) ? 1 : 0;
+    out.reserve(kept);
+    for (const auto& instance : world)
+      if (static_caster(instance)) out.push_back(instance);
+  } else if (const auto& world = world_instances(out); &world != &out) {
     perf::Scope scope(perf::Zone::WorldCopy);
     out = world;
   }
@@ -3132,6 +3209,17 @@ std::vector<SceneInstance> scene_instances_collect(
       bool skinned = false;
     };
     static std::vector<Fresh> fresh;  // host thread only, capacity kept
+    // The palette phases (#671).
+    static auto& skin_scan = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Scan", dbg::Kind::Time);
+    static auto& skin_build = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Build", dbg::Kind::Time);
+    static auto& skin_publish = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Publish", dbg::Kind::Time);
+    static auto& skin_count = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/New palettes", dbg::Kind::Count);
+    int64_t skin_mark = dbg::now_ns();
+    const auto skin_lap = [&skin_mark](dbg::Stat& stat) {
+      const int64_t now = dbg::now_ns();
+      stat.add(double(now - skin_mark) * 1e-6);
+      skin_mark = now;
+    };
     fresh.clear();
     std::vector<SceneInstance*> repeats;
     for (auto& instance : out) {
@@ -3152,6 +3240,8 @@ std::vector<SceneInstance> scene_instances_collect(
       fresh.push_back({&instance, character_skin_prepare(instance.key, instance.type_id,
                                                          *g_resources)});
     }
+    skin_lap(skin_scan);
+    skin_count.add(double(fresh.size()));
     const auto build = [&](size_t i) {
       fresh[i].skinned = skin_palette_prepared(*fresh[i].instance, fresh[i].prepared);
     };
@@ -3159,6 +3249,7 @@ std::vector<SceneInstance> scene_instances_collect(
       jobs_parallel_for(fresh.size(), build);
     else
       for (size_t i = 0; i < fresh.size(); ++i) build(i);
+    skin_lap(skin_build);
     for (auto& item : fresh) {
       auto& instance = *item.instance;
       if (!item.skinned)
@@ -3168,22 +3259,23 @@ std::vector<SceneInstance> scene_instances_collect(
       g_frame_characters[instance.key] = {instance.skin, instance.geometry, instance.gpu_skin};
     }
     for (auto* instance : repeats) complete_skin(*instance);
+    skin_lap(skin_publish);
   }
   if (g_ground_props.empty()) {
     if (night_batches) night_batches->clear();
     return out;
   }
-  const size_t base_count = out.size();
+  const size_t base_count = bases->size();
   for (size_t i = 0; i < base_count; ++i) {
-    const auto found = g_ground_props.find(static_cast<uint32_t>(out[i].type_id));
+    const auto found = g_ground_props.find(static_cast<uint32_t>((*bases)[i].type_id));
     if (found == g_ground_props.end()) continue;
     PartMatrix shell;
-    if (!scene_instances_script_matrix(out[i].key, shell.data())) continue;
+    if (!scene_instances_script_matrix((*bases)[i].key, shell.data())) continue;
     if (resident_props)
       for (const auto id : found->second.resources)
         if (auto mesh = geometry(id)) resident_props->push_back(std::move(mesh));
     refresh_world_cache(found->second, shell);
-    const SceneSun lighting = out[i].lighting;
+    const SceneSun lighting = (*bases)[i].lighting;
     const size_t night_offset = night_total;
     if (night_batches) {
       const auto& meshes = found->second.night_geometry;
@@ -3195,7 +3287,7 @@ std::vector<SceneInstance> scene_instances_collect(
         batch.lighting = lighting;
       }
     }
-    auto glow = signal_geometry(found->second);
+    auto glow = casters_only ? nullptr : signal_geometry(found->second);
     if (glow && !glow->indices.empty()) {
       SceneInstance instance;
       instance.geometry = std::move(glow);
@@ -3208,16 +3300,19 @@ std::vector<SceneInstance> scene_instances_collect(
             instance.transform[col * 4 + row] *= -1;
       out.push_back(std::move(instance));
     }
-    for (const auto& [key, cell] : found->second.cells) {
+    for (const auto* cell_ptr : found->second.unbatched_cells) {
+        const auto& cell = *cell_ptr;
         if (!sphere_visible(frustum, cell.world_center, cell.radius)) continue;
         if (g_size_filter &&
             !g_size_filter(cell.world_center.data(), cell.radius, g_size_filter_user)) continue;
-        for (const auto& prop : cell.props) {
-          if (prop.signal || prop.batched || prop.hidden || (prop.night_only && !night_props_visible())) continue;
+        for (const auto index : cell.unbatched) {
+          const auto& prop = cell.props[index];
+          if (prop.hidden || (prop.night_only && !night_props_visible())) continue;
           if (!prop_lod_visible(found->second, prop, shell)) continue;
           if (!sphere_visible(frustum, prop.world_center, prop.radius)) continue;
           if (g_size_filter &&
               !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) continue;
+          if (casters_only && prop.night_only) continue;  // emissive, never a caster
           if (night_batches && prop.night_only && prop.night_slot >= 0) {
             auto& batch = (*night_batches)[night_offset + static_cast<size_t>(prop.night_slot)];
             if (batch.geometry) batch.instances.push_back({prop.render_matrix, prop.color});
@@ -3240,6 +3335,18 @@ std::vector<SceneInstance> scene_instances_collect(
   }
   if (night_batches) night_batches->resize(night_total);
   return out;
+}
+}  // namespace
+
+std::vector<SceneInstance> scene_instances_collect(
+    const SceneFrustum* frustum,
+    std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
+    bool complete_character_palettes, std::vector<SceneBatch>* night_batches) {
+  return collect_scene(frustum, resident_props, complete_character_palettes, night_batches, false);
+}
+
+std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* frustum) {
+  return collect_scene(frustum, nullptr, false, nullptr, true);
 }
 
 
@@ -3854,6 +3961,9 @@ void build_prop_batches(GroundPropCell& cell, const std::unordered_set<uint32_t>
     for (const auto index : indices) cell.props[index].batched = true;
     cell.batches.push_back({id, std::move(indices)});
   }
+  cell.unbatched.clear();
+  for (uint32_t index = 0; index < cell.props.size(); ++index)
+    if (!cell.props[index].signal && !cell.props[index].batched) cell.unbatched.push_back(index);
 }
 }
 
@@ -4146,6 +4256,9 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
   for (auto& [key, cell] : cells)
     if (!cell.props.empty()) jobs.push_back(&cell);
   jobs_parallel_for(jobs.size(), [&](size_t job) { build_prop_batches(*jobs[job], batchable); });
+  props_map.unbatched_cells.clear();
+  for (const auto& [key, cell] : cells)
+    if (!cell.unbatched.empty()) props_map.unbatched_cells.push_back(&cell);
   // Persistent batch layout (#260): a slot per batchable mesh of this map.
   {
     std::unordered_map<uint32_t, uint32_t> slot_of;
@@ -4380,7 +4493,9 @@ void *scene_instances_pick(const float origin[3], const float direction[3], floa
 namespace {
 // The nearest surface of list along the ray (scene_instances_pick_surface).
 bool pick_surface_in(const std::vector<SceneInstance> &list, const float origin[3],
-                     const float direction[3], ScenePickSurface *surface) {
+                     const float direction[3], ScenePickSurface *surface,
+                     float max_distance = 1e9f,
+                     std::vector<ScenePicker::Frame> *frames = nullptr) {
   if (!origin || !direction || !surface)
     return false;
   *surface = ScenePickSurface{};
@@ -4393,16 +4508,30 @@ bool pick_surface_in(const std::vector<SceneInstance> &list, const float origin[
       for (int k = 0; k < 3; ++k) screen_up[k] -= f[k] * d;
     }
   }
-  float best = 1e9f;
+  float best = max_distance;
   void *hit = nullptr;
-  for (const SceneInstance &instance : list) {
+  for (size_t index = 0; index < list.size(); ++index) {
+    const SceneInstance &instance = list[index];
     if (instance.sky || !instance.geometry || !instance.key)
       continue;
-    float matrix[16];
-    float inv[9];
-    if (!scene_instances_script_matrix(instance.key, matrix) ||
-        !invert_columns(matrix, inv))
+    float local_matrix[16];
+    float local_inv[9];
+    const float *matrix = local_matrix, *inv = local_inv;
+    if (frames) {
+      // A picker's later rays reuse the matrices of its first (#668).
+      auto &frame = (*frames)[index];
+      if (!frame.state)
+        frame.state = scene_instances_script_matrix(instance.key, frame.matrix) &&
+                              invert_columns(frame.matrix, frame.inverse)
+                          ? 1 : 2;
+      if (frame.state != 1)
+        continue;
+      matrix = frame.matrix;
+      inv = frame.inverse;
+    } else if (!scene_instances_script_matrix(instance.key, local_matrix) ||
+               !invert_columns(local_matrix, local_inv)) {
       continue;
+    }
     const float scale = instance.geometry->position_scale;
     const ScxMeshInfo &info = instance.geometry->info;
     const float lx = origin[0] - matrix[12];
@@ -4516,6 +4645,21 @@ struct StaticPickList {
 bool scene_instances_pick_surface(const float origin[3], const float direction[3],
                                   ScenePickSurface *surface) {
   return pick_surface_in(scene_instances_collect_root(g_world), origin, direction, surface);
+}
+
+void *ScenePicker::pick(const float origin[3], const float direction[3], float max_distance,
+                        float *point) {
+  if (!collected_) {
+    list_ = collect_pick_root(g_world);
+    frames_.assign(list_.size(), {});
+    collected_ = true;
+  }
+  ScenePickSurface surface;
+  if (!pick_surface_in(list_, origin, direction, &surface, max_distance, &frames_))
+    return nullptr;
+  if (point)
+    std::copy(surface.world, surface.world + 3, point);
+  return surface.key;
 }
 
 void *scene_instances_pick_static(const float origin[3], const float direction[3], float *point) {

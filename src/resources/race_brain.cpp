@@ -1,4 +1,5 @@
 // Adapted from SLRR_rev v221 cbb99147 engine/race-driver.ts.
+#include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/race_runtime.hpp"
@@ -13,6 +14,31 @@
 #include <unordered_map>
 namespace slrr {
 namespace {
+// Phases of race_drive_input (#668), under the AI input stat.
+#define SLRR_AI_INPUT "Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Drive/AI input/"
+dbg::Stat &t_brain_lookup = dbg::stat(SLRR_AI_INPUT "Brain lookup", dbg::Kind::Time, {},
+                                      "Finding the car's brain");
+dbg::Stat &t_halted = dbg::stat(SLRR_AI_INPUT "Halted check", dbg::Kind::Time, {},
+                                "race_traffic_halted: blocked streets, signals and stop lines");
+dbg::Stat &t_traffic_route = dbg::stat(SLRR_AI_INPUT "Traffic route", dbg::Kind::Time, {},
+                                       "traffic_route: a traffic driver's lane plan and route");
+dbg::Stat &n_traffic_route = dbg::stat(SLRR_AI_INPUT "Traffic route calls", dbg::Kind::Count);
+dbg::Stat &t_pursuit = dbg::stat(SLRR_AI_INPUT "Pursuit route", dbg::Kind::Time, {},
+                                 "pursuit_route: a follower's route to its target, every 0.5 s");
+dbg::Stat &n_pursuit = dbg::stat(SLRR_AI_INPUT "Pursuit route calls", dbg::Kind::Count);
+dbg::Stat &t_pursuit_rays = dbg::stat(SLRR_AI_INPUT "Pursuit route/Obstacle rays", dbg::Kind::Time, {},
+                                      "direct_route: scene rays round the first obstacle");
+dbg::Stat &t_pursuit_query = dbg::stat(SLRR_AI_INPUT "Pursuit route/Road query", dbg::Kind::Time, {},
+                                       "Road projections and the road graph search");
+dbg::Stat &t_enter = dbg::stat(SLRR_AI_INPUT "Enter traffic", dbg::Kind::Time, {},
+                               "A Bot sent to traffic looking for its lane");
+dbg::Stat &t_following = dbg::stat(SLRR_AI_INPUT "Following speed", dbg::Kind::Time, {},
+                                   "following_speed: the gap to the cars ahead on the route");
+dbg::Stat &t_lane_change = dbg::stat(SLRR_AI_INPUT "Lane change", dbg::Kind::Time, {},
+                                     "try_change_lane: looking for a clear parallel lane");
+dbg::Stat &t_reverse = dbg::stat(SLRR_AI_INPUT "Reverse", dbg::Kind::Time, {},
+                                 "Backing off a blocked car");
+#undef SLRR_AI_INPUT
 struct Brain {
   void *key = nullptr;
   uint64_t incarnation = 0;
@@ -363,6 +389,8 @@ size_t choose_exit(const RoadRoutes &graph, void *ground,
                                 lanes.size() - 1)];
 }
 void traffic_route(Brain &b, const RoadPoint &position) {
+  dbg::Timer timer(t_traffic_route);
+  n_traffic_route.add(1);
   void *ground = car_ground(*b.resources, b.car);
   auto graph = race_ground_roads(*b.resources, ground);
   PartMatrix frame;
@@ -545,32 +573,41 @@ bool try_change_lane(Brain &b, const RoadPoint &position, float speed,
 // far longer than the gap, or the two are close.
 // Distance a scene ray at bumper-to-roof height travels from a point before
 // it enters a mesh (a building, wall or car), or INFINITY. The ray starts
-// 3 m ahead so the pursuer's own body is not in its way.
-float clear_distance(const RoadPoint &from, const RoadPoint &direction) {
+// 3 m ahead so the pursuer's own body is not in its way. The caller only
+// compares the distance with `limit`: the ray stops 1 m past it (#668), and
+// a mesh farther away gives INFINITY, which compares the same. A ray over
+// open ground no longer crosses the whole map.
+float clear_distance(ScenePicker &picker, const RoadPoint &from,
+                     const RoadPoint &direction, float limit) {
   const float origin[3] = {from[0] + direction[0] * 3, from[1] + 1,
                            from[2] + direction[2] * 3};
   const float ray[3] = {direction[0], 0, direction[2]};
   float hit[3];
-  if (!scene_instances_pick(origin, ray, hit))
+  if (!picker.pick(origin, ray, std::max(0.f, limit - 3) + 1, hit))
     return INFINITY;
   return 3 + std::hypot(hit[0] - origin[0], hit[2] - origin[2]);
 }
 // Straight at the target, or round the first obstacle in the way: the
 // nearest heading within 75 degrees whose first 25 m are clear.
 RoadRoute direct_route(const RoadPoint &position, const RoadPoint &finish) {
+  dbg::Timer timer(t_pursuit_rays);
   RoadRoute direct;
   direct.points = {position, finish};
   direct.length = road_distance(position, finish);
   const auto heading = road_normalize({finish[0] - position[0], 0, finish[2] - position[2]});
   const float gap = std::hypot(finish[0] - position[0], finish[2] - position[2]);
-  if (gap < 6 || clear_distance(position, heading) > gap - 3)
+  if (gap < 6)
+    return direct;
+  // The rays share one collection of the world.
+  ScenePicker picker;
+  if (clear_distance(picker, position, heading, gap - 3) > gap - 3)
     return direct;
   for (float degrees : {25.f, -25.f, 50.f, -50.f, 75.f, -75.f}) {
     const float a = degrees * 3.1415927f / 180, c = std::cos(a), s = std::sin(a);
     const RoadPoint turn{heading[0] * c - heading[2] * s, 0,
                          heading[0] * s + heading[2] * c};
     const float reach = std::min(25.f, gap);
-    if (clear_distance(position, turn) < reach + 2)
+    if (clear_distance(picker, position, turn, reach + 2) < reach + 2)
       continue;
     const RoadPoint detour{position[0] + turn[0] * reach, position[1],
                            position[2] + turn[2] * reach};
@@ -583,18 +620,21 @@ RoadRoute direct_route(const RoadPoint &position, const RoadPoint &finish) {
 }
 RoadRoute pursuit_route(const RpkIndex &rpk, Object *car,
                         const RoadPoint &position, const RoadPoint &finish) {
-  const RoadRoute direct = direct_route(position, finish);
+  // The direct route casts scene rays: only build it when it is used.
   auto graph = race_ground_roads(rpk, car_ground(rpk, car));
   if (!graph || road_distance(position, finish) < 40)
-    return direct;
-  const auto to = graph->project(finish), from = graph->project(position);
-  const bool off_road = !to || !from || to->distance > 12 || from->distance > 12;
-  if (off_road && road_distance(position, finish) < 250)
-    return direct;
-  auto route = graph->query(position, finish);
+    return direct_route(position, finish);
+  std::optional<RoadRoute> route;
+  {
+    dbg::Timer timer(t_pursuit_query);
+    const auto to = graph->project(finish), from = graph->project(position);
+    const bool off_road = !to || !from || to->distance > 12 || from->distance > 12;
+    if (!(off_road && road_distance(position, finish) < 250))
+      route = graph->query(position, finish);
+  }
   if (!route || route->points.size() < 2 ||
       route->length > 3 * road_distance(position, finish) + 60)
-    return direct;
+    return direct_route(position, finish);
   // A target away from the road is reached across country from the road
   // point nearest to it.
   if (road_distance(route->points.back(), finish) > 3) {
@@ -749,6 +789,7 @@ void race_set_traffic_mode(const RpkIndex &rpk, Object *car) {
 bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
                       float speed, float dt, RaceDriveInput &out) {
   Brain *b = nullptr;
+  const int64_t lookup_start = dbg::now_ns();
   auto *n = gameref_get(car);
   if (!n)
     return false;
@@ -758,6 +799,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
       b = &entry.second;
       break;
     }
+  t_brain_lookup.add(double(dbg::now_ns() - lookup_start) * 1e-6);
   if (!b)
     return false;
   out = {};
@@ -778,9 +820,12 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
   // A red light, STOP line or race halt slows the car to its stopping point;
   // it is not a failed driver.
   float stop = 0;
+  const int64_t halted_start = dbg::now_ns();
   const bool halted =
       traffic &&
       race_traffic_halted(car_ground(*b->resources, car), position, car, &stop);
+  if (traffic)
+    t_halted.add(double(dbg::now_ns() - halted_start) * 1e-6);
   if (halted)
     b->blocked_for = 0;
   // After a collision a traffic driver brakes until the car has settled for a
@@ -806,6 +851,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
     b->replan = 2;
   }
   if (driving && !halted && b->reverse_for > 0) {
+    dbg::Timer timer(t_reverse);
     b->reverse_for = std::max(0.f, b->reverse_for - dt);
     PartMatrix frame;
     RoadPoint forward{};
@@ -867,6 +913,8 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
                       offset[1] * frame[4 + k] + offset[2] * frame[8 + k];
         // The pursuer's own query must not replace the route Java last
         // queried (the navigator plots it).
+        dbg::Timer timer(t_pursuit);
+        n_pursuit.add(1);
         b->route = pursuit_route(*b->resources, car, position, finish);
         b->progress = 0;
       }
@@ -884,6 +932,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
   // registers the car and tells its listeners ai_info_entertraffic.
   if (traffic && b->key != car && !b->enter_requested &&
       !race_traffic_pointer(car)) {
+    dbg::Timer timer(t_enter);
     void *ground = car_ground(*b->resources, car);
     auto graph = race_ground_roads(*b->resources, ground);
     const RoadPoint heading{-std::sin(yaw), 0, -std::cos(yaw)};
@@ -1034,11 +1083,13 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
   if ((traffic || follow) && !behind) {
     b->ignore_peers_for = std::max(0.f, b->ignore_peers_for - dt);
     const RoadPoint forward{-std::sin(yaw), 0, -std::cos(yaw)};
+    const int64_t following_start = dbg::now_ns();
     const float limited =
         b->ignore_peers_for > 0
             ? desired
             : following_speed(car, followed, position, forward, speed, desired,
                               &b->route, b->progress);
+    t_following.add(double(dbg::now_ns() - following_start) * 1e-6);
     // Two cars nosed into each other in a junction would wait forever:
     // after a standstill behind another car, edge forwards anyway. A pursuer
     // waits less.
@@ -1058,6 +1109,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
           std::max(rural ? .25f : .1f, limited < desired - 1e-3f ? .2f : 0.f);
       if (b->lane_check >= period) {
         b->lane_check = 0;
+        dbg::Timer timer(t_lane_change);
         if (!halted && speed > .5f && random_unit() < chance)
           try_change_lane(*b, position, speed, std::max(25.f, speed * 3.5f));
       }
