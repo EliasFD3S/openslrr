@@ -169,6 +169,10 @@ class Jvm : public TreeHost {
   bool classpath_ready_ = false;
   std::vector<std::pair<std::string, std::string>> classpath_;
   std::unordered_map<std::string, TufaClass> by_name_;
+  // tree_instance_of results by class name, then type (#636). Classes are
+  // only ever added, so a resolved superclass chain never changes; a result
+  // that met a class that failed to load is not kept.
+  std::unordered_map<std::string, std::unordered_map<std::string, bool>> instance_of_cache_;
   // Class files currently inside load_class_file. A field path during static
   // init must not enrich the same file again.
   std::unordered_set<std::string> loading_paths_;

@@ -38,6 +38,14 @@ bool part_command(Object *part, const std::string &command);
 // Car setMatrix: loaded springs, contacts on the given point, body asleep.
 // shift is false for reset, which tucks the springs and does not move the body.
 void part_park_chassis(Object *car, bool shift = true);
+// Streamed traffic parks every car it moves on every frame (#636). The
+// chassis-local point the last park put on the ground (false when that park
+// stopped early), the shift alone for a car whose parts have not changed,
+// and a revision that changes with any part tree, wheel setter or physics
+// configuration change: a park result is reusable while it holds.
+bool part_park_contact(Object *car, double contact[3]);
+void part_park_shift(Object *car, const double contact[3]);
+uint64_t part_tree_revision();
 // setState supplies world-space linear/angular velocity after setting the pose.
 void part_apply_state(Object *car, const float* velocity, const float* angular_velocity);
 // A driverless car rolls instead of being held by its brakes (#570: the

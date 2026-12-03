@@ -424,6 +424,9 @@ struct Record {
   std::array<bool, 4> geometry_solved{};
   physics::VehicleDynamics dynamics;
   bool physics_ready = false, physics_dirty = true, physics_suspended = false;
+  // The chassis-local ground point of the last park (#636).
+  physics::Vec3 park_contact;
+  bool park_contact_valid = false;
   bool body_support_dirty = true;
   bool physics_reported = false, physics_fault_reported = false;
   int reported_contacts = -1, physics_status_lines = 0;
@@ -456,6 +459,8 @@ std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
 // SfxTable.setReverb / setEcho (#532), by table.
 std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
+// What a park result depends on changed somewhere (#636).
+uint64_t tree_revision = 1;
 // Pedal travel above which brake lamps light (#279).
 constexpr float kBrakeLampMin = .05f;
 // drive.handbrake at full pull: what a handbrake key has always given.
@@ -2110,6 +2115,7 @@ void refresh_chassis(Object *chassis) {
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
   record(chassis)->physics_dirty = true;
+  ++tree_revision;
   clamp_nitro(chassis, *record(chassis));
   configure_anti_roll(*record(chassis));
   --refresh_depth;
@@ -2439,6 +2445,7 @@ bool part_install(Object *child, Object *root, int own, int target,
   c->state.parent_slot = selected.mount->id;
   c->state.own_slot = selected.mate->id;
   p->children[selected.mount->id] = child;
+  ++tree_revision;
   // A wheel fitted to a corner whose mount failed starts on a sound mount; a
   // corner that is still dented keeps that dent as its new baseline.
   if (selected.mount->type >= 101 && selected.mount->type <= 104) {
@@ -2796,6 +2803,7 @@ bool part_command(Object *part, const std::string &command) {
               false);
     if (auto *parent = record(rec->state.parent))
       parent->children.erase(rec->state.parent_slot);
+      ++tree_revision;
     rec->state.parent = nullptr;
     rec->state.parent_slot = rec->state.own_slot = 0;
     gameref_set_parent(part, node->key);
@@ -2883,6 +2891,7 @@ bool part_destroy(Object *part) {
     if (auto* vehicle = record(chassis)) {
       vehicle->physics_dirty = true;
       vehicle->body_support_dirty = true;
+      ++tree_revision;
     }
   loose_panels.erase(part);
   repair_relink_pending.erase(part);
@@ -2899,6 +2908,7 @@ bool part_destroy(Object *part) {
                               false);
   if (auto *parent = record(rec->state.parent))
     parent->children.erase(rec->state.parent_slot);
+    ++tree_revision;
   for (auto *render : rec->renders)
     gameref_remove(render);
   for (const auto &needle : rec->needles)
@@ -3360,8 +3370,11 @@ const StockDiff *stock_diff(const std::string &class_name) {
       {"Shimutshibu_RC_X8550SR5_transmission_RWD_extension", open, open,
        {T::Viscous, 0, 0, 0, 30}, true},
   };
+  // A view, not a copy: this runs for every installed part (#636).
   const auto dot = class_name.rfind('.');
-  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  const std::string_view name = dot == std::string::npos
+                                    ? std::string_view(class_name)
+                                    : std::string_view(class_name).substr(dot + 1);
   for (const auto &entry : table)
     if (name == entry.transmission) return &entry;
   return nullptr;
@@ -3384,42 +3397,49 @@ const StockGearbox *stock_gearbox(const std::string &class_name) {
       {"Emer_MotorSport_GT2_transmission", {T::Sequential, 0, 0, true, true}, true},
       {"Faktun_Group_Tran6_transmission", {T::Sequential, 0, 0, true, false}, true},
   };
+  // A view, not a copy: this runs for every installed part (#636).
   const auto dot = class_name.rfind('.');
-  const std::string name = dot == std::string::npos ? class_name : class_name.substr(dot + 1);
+  const std::string_view name = dot == std::string::npos
+                                    ? std::string_view(class_name)
+                                    : std::string_view(class_name).substr(dot + 1);
   for (const auto &entry : table)
     if (name == entry.transmission) return &entry;
   return nullptr;
 }
 
 void dynamics_wheels(Record &rec) {
+  static auto& t_walk = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Wheels/Part tree walks", dbg::Kind::Time, {},
+                                  "Clutch, flywheel, differential and gearbox lookups over the installed parts");
+  const int64_t walk_start = dbg::now_ns();
   // The stock transmission and centre extension (#506), for their
   // differentials; parts only change while the car is parked.
   rec.stock_axle_diff = rec.stock_center_diff = nullptr;
   rec.stock_box = nullptr;
   rec.clutch_grip = 1;
   if (runtime && rec.state.object) {
+    // One walk of the installed parts (#636; there were two, and the class
+    // names were built for every part).
     float clutch = 1, flywheel = 1;
-    constexpr const char *kEngineParts = "java.game.parts.enginepart.slidingenginepart."
-                                         "reciprocatingenginepart.";
+    static const std::string kClutch =
+        "java.game.parts.enginepart.slidingenginepart.reciprocatingenginepart.Clutch";
+    static const std::string kFlywheel =
+        "java.game.parts.enginepart.slidingenginepart.reciprocatingenginepart.Flywheel";
     for (const auto &installed : part_installed_tree(rec.state.object)) {
-      if (runtime->tree_instance_of(installed.object, std::string(kEngineParts) + "Clutch")) {
+      if (runtime->tree_instance_of(installed.object, kClutch)) {
         const float force = comp(installed.object, "maxF");
         if (force > 0) clutch = force / 500;
-      } else if (runtime->tree_instance_of(installed.object,
-                                           std::string(kEngineParts) + "Flywheel")) {
+      } else if (runtime->tree_instance_of(installed.object, kFlywheel)) {
         const float roughness = comp(installed.object, "surface_roughness");
         if (roughness > 0) flywheel = roughness;
       }
-    }
-    rec.clutch_grip = std::clamp(clutch * flywheel, .2f, 5.f);
-  }
-  if (runtime && rec.state.object)
-    for (const auto &installed : part_installed_tree(rec.state.object)) {
       if (const auto *spec = stock_diff(installed.object->class_name))
         (spec->has_center ? rec.stock_center_diff : rec.stock_axle_diff) = spec;
       if (const auto *box = stock_gearbox(installed.object->class_name))
         rec.stock_box = box;
     }
+    rec.clutch_grip = std::clamp(clutch * flywheel, .2f, 5.f);
+  }
+  t_walk.add(double(dbg::now_ns() - walk_start) * 1e-6);
   for (size_t i = 0; i < 4; ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     const auto &live = rec.wheels[i];
@@ -3991,9 +4011,25 @@ void park_chassis(Object *chassis, bool shift) {
   auto *node = chassis ? gameref_get(chassis) : nullptr;
   if (!rec || !node || rec->config->native_kind != "car")
     return;
-  dynamics_wheels(*rec);
+  // Where parking goes (#636): streamed traffic parks every car it moves on
+  // every frame.
+  using K = dbg::Kind;
+  static auto& t_park = dbg::stat("Physics/Park chassis", K::Time, {},
+                                  "setMatrix parking: wheels, mass centre, loaded springs, wheel poses");
+  static auto& t_wheels = dbg::stat("Physics/Park chassis/Wheels", K::Time);
+  static auto& t_mass = dbg::stat("Physics/Park chassis/Mass centre", K::Time);
+  static auto& t_poses = dbg::stat("Physics/Park chassis/Wheel poses", K::Time);
+  dbg::Timer park_timer(t_park);
+  rec->park_contact_valid = false;
+  {
+    dbg::Timer timer(t_wheels);
+    dynamics_wheels(*rec);
+  }
   float mass = 0.f, com[3]{};
-  assembly_mass_center(chassis, mass, com);
+  {
+    dbg::Timer timer(t_mass);
+    assembly_mass_center(chassis, mass, com);
+  }
   int count = 0;
   for (const auto &wheel : rec->dynamics.wheels)
     if (wheel.enabled)
@@ -4040,6 +4076,8 @@ void park_chassis(Object *chassis, bool shift) {
   if (!used)
     return;
   contact = contact * (1.0 / used);
+  rec->park_contact = contact;
+  rec->park_contact_valid = true;
   if (shift) {
     PartPose pose;
     std::copy(node->ypr, node->ypr + 3, pose.rotation.begin());
@@ -4058,6 +4096,7 @@ void park_chassis(Object *chassis, bool shift) {
   rec->physics_suspended = true;
   rec->physics_pending_placement = false;
   rec->physics_released = false;
+  dbg::Timer timer(t_poses);
   pose_wheels(chassis, *rec);
 }
 bool script_pos(void *key, float *x, float *y, float *z) {
@@ -4124,6 +4163,39 @@ bool script_pos(void *key, float *x, float *y, float *z) {
 }
 } // namespace
 void part_park_chassis(Object *car, bool shift) { park_chassis(car, shift); }
+bool part_park_contact(Object *car, double contact[3]) {
+  auto *rec = record(canonical(car));
+  if (!rec || !rec->park_contact_valid) return false;
+  contact[0] = rec->park_contact.x;
+  contact[1] = rec->park_contact.y;
+  contact[2] = rec->park_contact.z;
+  return true;
+}
+// park_chassis' shift and flags with a known contact, the same arithmetic.
+// The wheels keep the poses the full park gave them.
+void part_park_shift(Object *car, const double contact[3]) {
+  Object *chassis = canonical(car);
+  auto *rec = record(chassis);
+  auto *node = chassis ? gameref_get(chassis) : nullptr;
+  if (!rec || !node) return;
+  static auto& t_shift = dbg::stat("Physics/Park chassis (known contact)", dbg::Kind::Time, {},
+                                   "Streamed traffic: the shift alone, parts unchanged (#636)");
+  dbg::Timer timer(t_shift);
+  PartPose pose;
+  std::copy(node->ypr, node->ypr + 3, pose.rotation.begin());
+  const auto turned = part_pose_matrix(pose);
+  const double cx = turned[0] * contact[0] + turned[4] * contact[1] + turned[8] * contact[2];
+  const double cy = turned[1] * contact[0] + turned[5] * contact[1] + turned[9] * contact[2];
+  const double cz = turned[2] * contact[0] + turned[6] * contact[1] + turned[10] * contact[2];
+  node->pos[0] -= static_cast<float>(cx);
+  node->pos[1] -= static_cast<float>(cy);
+  node->pos[2] -= static_cast<float>(cz);
+  node->matrix_override = false;
+  rec->physics_suspended = true;
+  rec->physics_pending_placement = false;
+  rec->physics_released = false;
+}
+uint64_t part_tree_revision() { return tree_revision; }
 bool part_launch(Object *car, const float *velocity) {
   auto *rec = record(as_part(car));
   if (!rec || !rec->physics_ready) return false;
@@ -4161,6 +4233,9 @@ void part_apply_state(Object *object, const float* velocity, const float* angula
   std::copy(angular, angular + 3, node->angular_vel);
 }
 bool part_car_script_pos(void *key, float *x, float *y, float *z) {
+  static auto& time = dbg::stat("Scripts/Natives/GameRef.getPos on a car", dbg::Kind::Time, {},
+                                "script_pos: wheels, mass centre and parked springs of the car");
+  dbg::Timer timer(time);
   return script_pos(key, x, y, z);
 }
 namespace {
@@ -4401,10 +4476,16 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   RaceDriveInput ai;
   const auto forward = rec.dynamics.body.orientation.rotate({0,0,-1});
   const auto position = rec.dynamics.body.position;
+  static auto& t_ai = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Drive/AI input", dbg::Kind::Time, {},
+                                "race_drive_input: the race AI's steering, throttle and brake");
+  static auto& t_engine = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Drive/Engine curves", dbg::Kind::Time, {},
+                                    "Torque, nitro and turbo curve copies, peak torque, boost and power scans");
+  const int64_t ai_start = dbg::now_ns();
   const bool autonomous = !controlled && race_drive_input(chassis,
       {float(position.x),float(position.y),float(position.z)},
       float(std::atan2(-forward.x,-forward.z)),
       float(rec.dynamics.body.velocity.dot(forward)),1.f/60.f,ai);
+  t_ai.add(double(dbg::now_ns() - ai_start) * 1e-6);
   if (!controlled && !autonomous) {
     if (rec.steering_correction != 0.f) {
       rec.steering_correction = 0.f;
@@ -4535,6 +4616,7 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   // about 2-3x heavier than a real one, and hid flywheel changes. The 0.10
   // floor is the lowest inertia the stability fixtures cover.
   drive.inertia = std::max(.10, .02 * std::max(0.f, comp(chassis, "engine_inertia")));
+  const int64_t engine_start = dbg::now_ns();
   if (engine) {
     // Immutable curve copies: the physics thread samples them while scripts
     // may recalculate or release the dyno session.
@@ -4596,6 +4678,7 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       if (nitro_capacity(chassis) > 0) tune += .5f;
       rec.backfire_tune = std::min(tune, 5.f);
     }
+    t_engine.add(double(dbg::now_ns() - engine_start) * 1e-6);
     // The gearbox (#526): DynoData.gearbox_type (1 synchromesh, 2 dog H,
     // 3 sequential) with its shift times, ignition cut, auto-blip and
     // straight-cut gears when a part sets it; otherwise the stock box's
@@ -7181,6 +7264,7 @@ void detach_panel(Object* part, Record& rec, Object* chassis, Record& vehicle) {
           {Value::make_obj(chassis), Value::make_obj(descendant.object)}, false);
   if (auto* parent = record(rec.state.parent))
     parent->children.erase(rec.state.parent_slot);
+    ++tree_revision;
   rec.state.parent = nullptr;
   rec.state.parent_slot = rec.state.own_slot = 0;
   rec.state.tear = 0;
@@ -8872,16 +8956,42 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
         for (size_t i = 0; i < 16; ++i)
           external = external || std::fabs(local[i] - rec.published_frame[i]) > 1e-5f;
         if (external) rec.physics_ready = false;
-        if ((!rec.physics_ready || rec.physics_dirty) && !dynamics_configure(chassis, rec, frame)) {
-          ineligible();
-          continue;
+        // Each setup step's share (#636).
+        using K = dbg::Kind;
+        static auto& t_configure = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Configure (dirty)", K::Time);
+        static auto& t_wheels = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Wheels", K::Time, {},
+                                          "dynamics_wheels: clutch, flywheel, differentials, gearbox, corners");
+        static auto& t_rates = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Wheel rates", K::Time);
+        static auto& t_roll = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Anti-roll", K::Time);
+        static auto& t_drive = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Drive", K::Time, {},
+                                         "configure_drive: engine, gearbox, controls");
+        static auto& t_aero = dbg::stat("Physics/Sync/Prepare batch/Cars/Drive and wheel setup/Aero and body (dirty)", K::Time);
+        {
+          dbg::Timer timer(t_configure);
+          if ((!rec.physics_ready || rec.physics_dirty) && !dynamics_configure(chassis, rec, frame)) {
+            ineligible();
+            continue;
+          }
         }
-        dynamics_wheels(rec);
-        apply_wheel_rates(rec, 0, nullptr, 0);
-        configure_anti_roll(rec);
-        car.drive = configure_drive(chassis, rec, chassis == controlled);
+        {
+          dbg::Timer timer(t_wheels);
+          dynamics_wheels(rec);
+        }
+        {
+          dbg::Timer timer(t_rates);
+          apply_wheel_rates(rec, 0, nullptr, 0);
+        }
+        {
+          dbg::Timer timer(t_roll);
+          configure_anti_roll(rec);
+        }
+        {
+          dbg::Timer timer(t_drive);
+          car.drive = configure_drive(chassis, rec, chassis == controlled);
+        }
         car.configured = true;
         if (rec.body_support_dirty) {
+          dbg::Timer timer(t_aero);
           rebuild_aerodynamics(chassis, rec);
           rebuild_body_support(chassis, rec);
         }
@@ -11453,6 +11563,7 @@ void part_take_over(Object *object, const float *velocity) {
   if (!rec || !node || rec->config->native_kind != "car") return;
   rec->external_motion = false;
   rec->physics_ready = false;
+  ++tree_revision;
   PartMatrix frame;
   // The lane pose already holds the parked, loaded wheel lengths
   // (park_chassis): keep them, or the released springs throw the body up.
@@ -11503,6 +11614,7 @@ void part_set_external_motion(Object *car, bool external) {
   if (rec) {
     rec->external_motion = external;
     rec->physics_ready = false;
+    ++tree_revision;
   }
 }
 bool part_published_local(Object *car, float *local16) {
@@ -12876,8 +12988,10 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     return Value::make_float(w ? w->hbrake : 0);
   });
   auto put = [](Object *s, auto &&write) {
-    if (auto *w = wheel_of(s))
+    if (auto *w = wheel_of(s)) {
       write(*w);
+      ++tree_revision;
+    }
     return Value::make_void();
   };
   wheel("setPos", "(Ljava.lang.Vector3;)V",
