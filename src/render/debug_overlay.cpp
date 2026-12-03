@@ -1125,7 +1125,7 @@ void DebugOverlay::draw_telemetry(uint16_t width, uint16_t height) {
 }
 
 void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* reflection_status,
-                        std::span<Object* const> vehicles) {
+                        const std::function<std::vector<Object*>()>& vehicles) {
   if (!open_ && !telemetry_) return;
   if(!perf::enabled())perf::enable("");
   if (!initialized_) {
@@ -1184,7 +1184,8 @@ void DebugOverlay::draw(HWND hwnd, uint16_t width, uint16_t height, const char* 
       });
       tab("World", [&] { draw_world(jvm_); });
       if (ImGui::BeginTabItem("Vehicle")) {
-        draw_vehicle_tab(vehicles);
+        const auto list = vehicles();
+        draw_vehicle_tab(list);
         ImGui::EndTabItem();
       }
       if (ImGui::BeginTabItem("Tuning")) {

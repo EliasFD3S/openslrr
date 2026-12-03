@@ -580,8 +580,14 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     while (until_quit || frames < opt.max_frames) {
       // Soft PollWindowQuit adjacency — pump before Input/sim like stock
       // neighbors (Input_tick still inside mainloop_frame).
-      render.pump(16);
-      mainloop_sync_section_render(render, sections);
+      {
+        // Outside every profiler zone (#638).
+        static auto& t_pump = dbg::stat("CPU/Main thread/Frame blocks/Window pump and section render sync",
+                                        dbg::Kind::Time);
+        dbg::Timer timer(t_pump);
+        render.pump(16);
+        mainloop_sync_section_render(render, sections);
+      }
       const double real_dt = elapsed();
       const double frame_dt = bench_running && !opt.bench_realtime ? 1.0 / kBenchRate : real_dt;
       MainLoopFrameResult fr = mainloop_frame(jvm, render, sections, frame_dt);

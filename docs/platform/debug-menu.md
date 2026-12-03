@@ -53,6 +53,12 @@ What is measured:
   and `Physics/Park chassis (known contact)` time setMatrix parking and
   the lane cars' shift; `Scripts/Natives/GameRef.getPos on a car` times
   that native.
+- `CPU/Main thread/Frame blocks/...` (#638): the main loop's blocks that no
+  profiler zone covers (window pump, section adopt, input, camera orbit,
+  section UI, mechanic inventory, collision events, ambience and
+  triggers, camera/audio/pointers). `.../OSD + debug submission/Debug
+  menu` is this menu's own cost (draw, stats publish, and the Vehicle
+  tab's vehicle list, built only while that tab is shown).
 - `Physics/Cars/...`, `Physics/Bodies/...`, `Physics/Contacts/...`,
   `Physics/Clock/...`: cars in the batch (stepped, kinematic, coarse rate),
   loose and free bodies, pair sweeps and contacts, impacts, solver rate,
