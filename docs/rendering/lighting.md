@@ -1075,13 +1075,22 @@ Validation:
 - Real-time career bench: the script timer fires every 9.99-10.00 s there,
   so the old snaps were only about 0.02 game seconds. The bench does not
   reproduce the in-game drift.
-- In game: the sky moves smoothly.
+- In game: the sky moves smoothly; with a 3 s shadow crossfade the shadows
+  no longer blink, and 4 reflection faces per frame make the reflections
+  smooth (debug menu settings, now the defaults).
 
-Not fixed:
+Shadows and reflections:
 
-- Sun shadows still move in steps by design (`shadow_sun_step`, 0.05 degree,
-  about every 3 s, with a 0.75 s crossfade; see
-  docs/rendering/shadows-ao.md, #371).
-- Reflections are captured one cube face per frame by default and published
-  when the six faces are done (10 updates per second at 60 FPS); the debug
-  menu's "Reflection faces per frame" trades smoothness for cost.
+- Sun shadows move in steps by design (`shadow_sun_step`, 0.05 degree,
+  about every 3 s at `timeFactor` 4; see docs/rendering/shadows-ao.md,
+  #371). With the old 0.75 s crossfade they jumped, then stood still, which
+  looked like blinking in game. The default crossfade is now 3 s, about the
+  time between two steps, so they glide. Receivers then read the previous
+  atlas nearly all the time (a second cascade lookup); no shadow pass is
+  added.
+- Reflections were captured one cube face per frame and published when the
+  six faces were done: 10 updates per second at 60 FPS, visibly jerky. The
+  default is now 4 faces per frame.
+- Cost in the real-time career bench: reflections 0.21 to 0.60-0.63 ms of
+  main thread, 131 to 109-116 FPS without VSync (one run before, two after;
+  the bench is noisy).
