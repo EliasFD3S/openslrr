@@ -830,7 +830,9 @@ the world. Rules:
   `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::capture_frame_osd` fills
   before submission: `osd_sync_button_pictures` runs there, then the widget
   and text copies and every per-widget answer `draw_osd` asked the registry
-  or the scripts.
+  or the scripts. `draw_previews` (step 1e) reads each slot camera's
+  `Preview::placed` and the main viewport's inset and priority, found when
+  `sync_instances` collects the previews.
 - `draw_prop_batches` allocates one instance buffer per list: bgfx takes its
   resource lock per transient allocation, and a granted count can be smaller
   than asked when another encoder allocates in between.

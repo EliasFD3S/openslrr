@@ -1209,7 +1209,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     {
       static auto& t_previews = dbg::stat("CPU/Main thread/Render flush/Viewport preview draws", dbg::Kind::Time);
       dbg::Timer previews_timer(t_previews);
-      if (!covered && !video_fmv_block_osd()) draw_previews();
+      if (!covered && !draws_.movie.block_osd) draw_previews();
     }
 
     if (debug_overlay_.active()) {
@@ -1536,9 +1536,15 @@ void LibBgfxBackend::cache_scene_mesh(
         if(auto* look=gameref_find_live(camera->look_id))
           objects=scene_instances_collect_root(look->key);
       }
-      if(!objects.empty())previews_.push_back({*camera,*vp,std::move(objects)});
+      if(!objects.empty()) {
+        float world[16];
+        const bool placed=scene_instance_transform(camera->key,camera->parent,world);
+        previews_.push_back({*camera,*vp,std::move(objects),placed});
+      }
     }
     std::sort(previews_.begin(),previews_.end(),[](const Preview&a,const Preview&b){return a.viewport.vp_pri!=b.viewport.vp_pri?a.viewport.vp_pri<b.viewport.vp_pri:a.viewport.vp_x<b.viewport.vp_x;});
+    preview_main_inset_ = inset;
+    preview_main_pri_ = main_vp ? main_vp->vp_pri : 0;
     }
     perf::Scope residency_scope(perf::Zone::Residency);
     // Residency (#262): the meshes this frame keeps, with their revisions.
@@ -3031,11 +3037,9 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
 {
     perf::Scope perf_scope(perf::Zone::World);
     apply_base_view_order();
-    const auto* main_camera = fullscreen_script_camera();
-    const auto* main_vp = main_camera ? gameref_get(main_camera->viewport) : nullptr;
-    const bool inset = main_vp && (main_vp->vp_w < .99f || main_vp->vp_h < .99f);
-    if (inset && !video_fmv_is_playing()) {
-      std::vector<std::pair<int32_t, uint16_t>> views{{main_vp->vp_pri, kWorldView}};
+    // The main viewport and the cameras as collected (#676).
+    if (preview_main_inset_ && !draws_.movie.playing) {
+      std::vector<std::pair<int32_t, uint16_t>> views{{preview_main_pri_, kWorldView}};
       for (size_t i = 0; i < previews_.size() && kPreview0 + i < 64; ++i)
         views.push_back({previews_[i].viewport.vp_pri, uint16_t(kPreview0 + i)});
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
@@ -3069,7 +3073,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       if(id>=64)break;
       int x=std::clamp(static_cast<int>(p.viewport.vp_x*width_),0,width_-1),y=std::clamp(static_cast<int>(p.viewport.vp_y*height_),0,height_-1);
       int w=std::clamp(static_cast<int>(p.viewport.vp_w*width_),1,width_-x),h=std::clamp(static_cast<int>(p.viewport.vp_h*height_),1,height_-y);
-      float world[16],view[16],proj[16];if(!scene_instance_transform(p.camera.key,p.camera.parent,world))continue;
+      float view[16],proj[16];if(!p.placed)continue;
       if(p.camera.aim_look||p.camera.aim_move){
         // Drawn vertices are S*v and the instance matrix is S*M*S, so a script
         // point lands at (x, y, -z). Conjugating the look-at basis by that same
