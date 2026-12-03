@@ -1155,6 +1155,11 @@ Validation:
   - world list build 1.4 to 1.15 ms;
   - unmeasured main-thread time 3.2 to 1.25 ms;
   - the GPU took 7.7 ms.
+- **In game, with the painter change:**
+  - `Painter, cursor, camera orbit` went from 0.6 to 0.016 ms (worst
+    0.44 ms on its 30th frame);
+  - unmeasured main-thread time went from 1.25 to 0.63 ms;
+  - 58.7 FPS, median frame 16.7 ms, with the debug menu open.
 - **Remaining costs in that report:**
   - render flush 8.6 ms, of which:
     - scene collection 2.8 ms;
