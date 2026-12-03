@@ -1296,3 +1296,44 @@ Not fixed:
   they are read again every frame.
 - `Pose` entries still pose their character each frame (about 60 drivers
   in the bench).
+
+## Per-frame scans of every ref (#646)
+
+Cause:
+
+- `CPU/Main thread/Physics sync/Collision prepare` cost about 1.3 ms per
+  frame in career. Sub-timers on the bench showed that the render node walk
+  and the matrices took about 0.15 ms. `gameref_process_collision_requests`
+  took the rest, about 0.55 ms: it visited every entry of `g_refs`, about
+  10000 refs in career, to find the few queued collision activations.
+- `gameref_poll_timers` (frame start, counted under `CPU/Main
+  thread/Scripts`) visited every ref the same way, for the few that hold a
+  timer: about 0.68 ms on the bench.
+- The cost is the visit itself: each `GameRefState` is large, so each
+  entry is a cache miss.
+
+Fix:
+
+- `gameref.cpp` keeps the keys of the refs given a timer
+  (`gameref_add_timer`) and of the refs with a queued collision activation
+  (`gameref_request_active_collision`). The poll and the promotion visit
+  only those.
+- A stale key (ref removed, timers cleared, collision already active) is
+  dropped at its next visit. `gameref_clear` empties both.
+- Timers due on the same frame fire in the order of the timer set rather
+  than of `g_refs`. Both orders follow pointer hashes and were never
+  defined.
+
+Validation:
+
+- Frame-locked career bench (seed 3, recorded drive): identical to main
+  (1355 lines).
+- Real-time bench, two runs against two runs before: collision prepare
+  0.17 ms (was 0.62 and 0.74), scripts 0.30 ms (was 0.91 and 1.03).
+- In game, career at 2560x1440 with VSync (18 active cars, 12 racers,
+  100 streamed cars): collision prepare 0.34 ms (was 1.28), scripts
+  0.36 ms (was 1.69), physics sync 4.1 ms (was 5.1); 63.3 FPS, 15.7 ms
+  per frame (was 60.7 FPS, 16.2 ms).
+- The same report includes #645's four reflection faces per frame:
+  reflections 1.9 ms on the main thread (was 0.64 with one face), so the
+  render flush rose from 7.8 to 9.2 ms.
