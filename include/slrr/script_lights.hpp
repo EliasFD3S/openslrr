@@ -114,4 +114,23 @@ scenery_lights_select(const std::array<float, 3> &eye, size_t budget,
                       const std::function<bool(void *, float *)> &matrix,
                       const SceneryLightFrustum *frustum = nullptr,
                       float max_distance = kSceneryLightMaxDistance);
+
+// Every scene-lighting scenery light at its parent's drawn matrix, render
+// space, in the registry's order (#676). The renderer places them once per
+// frame on the host and both selections read the list, so the passes do not
+// walk the scene graph (twice a night frame before).
+struct SceneryLightPlaced {
+  std::array<float, 3> position{};
+  const SceneryLight *light = nullptr;
+};
+using SceneryLightsPlaced = std::vector<SceneryLightPlaced>;
+SceneryLightsPlaced scenery_lights_place(const std::function<bool(void *, float *)> &matrix);
+std::vector<SceneryLightPick>
+scenery_lights_near(const SceneryLightsPlaced &placed, const std::array<float, 3> &focus,
+                    float reach, uint32_t groups_on);
+std::vector<SceneryLightPick>
+scenery_lights_select(const SceneryLightsPlaced &placed, const std::array<float, 3> &eye,
+                      size_t budget, uint32_t groups_on,
+                      const SceneryLightFrustum *frustum = nullptr,
+                      float max_distance = kSceneryLightMaxDistance);
 } // namespace slrr
