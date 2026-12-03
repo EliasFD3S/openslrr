@@ -217,17 +217,66 @@ static void benchmark() {
     const auto allocated = std::chrono::steady_clock::now();
     f.vm.collect_garbage();
     const auto end = std::chrono::steady_clock::now();
-    std::printf(
-        "GC BENCH 60000 mixed objects round=%d alloc=%.3f collect=%.3f ms\n",
-        round,
-        std::chrono::duration<double, std::milli>(allocated - start).count(),
-        std::chrono::duration<double, std::milli>(end - allocated).count());
+    f.vm.release_garbage(-1);
+    const auto released = std::chrono::steady_clock::now();
+    std::printf("GC BENCH 60000 mixed objects round=%d alloc=%.3f "
+                "collect=%.3f release=%.3f ms\n",
+                round,
+                std::chrono::duration<double, std::milli>(allocated - start)
+                    .count(),
+                std::chrono::duration<double, std::milli>(end - allocated)
+                    .count(),
+                std::chrono::duration<double, std::milli>(released - end)
+                    .count());
     SLRR_REQUIRE(f.vm.heap_size() == baseline);
   }
+}
+// #621: swept objects leave the heap and the membership index at once; their
+// destructors run later, within a budget, at safe points.
+static void deferred_release() {
+  GcFixture f;
+  f.vm.release_garbage(-1);
+  const auto baseline = f.vm.heap_size();
+  Object *stale = nullptr;
+  f.vm.add_gc_roots([&](const GcRootVisitor &visit) { visit(stale); });
+  for (int i = 0; i < 5000; ++i)
+    f.vm.new_string("released later");
+  stale = f.vm.new_object("java.lang.Object");
+  stale = nullptr;
+  f.vm.collect_garbage();
+  SLRR_REQUIRE(f.vm.heap_size() == baseline && f.vm.gc_unreleased() == 5001);
+  stale = f.vm.new_object("java.lang.Object"); // live again: indexed
+  f.vm.gc_safe_point();
+  SLRR_REQUIRE(f.vm.gc_unreleased() < 5001);
+  const auto left = f.vm.gc_unreleased();
+  SLRR_REQUIRE(f.vm.release_garbage(-1) == left && f.vm.gc_unreleased() == 0);
+  f.vm.collect_garbage();
+  SLRR_REQUIRE(f.vm.heap_size() == baseline + 1);
+  stale = nullptr;
+  f.vm.collect_garbage();
+  f.vm.release_garbage(-1);
+  SLRR_REQUIRE(f.vm.heap_size() == baseline && f.vm.gc_unreleased() == 0);
+}
+static void pointer_set() {
+  PointerSet set;
+  std::vector<int> cells(20000);
+  for (auto &c : cells)
+    set.insert(&c);
+  SLRR_REQUIRE(set.size() == cells.size());
+  for (size_t i = 0; i < cells.size(); i += 2)
+    set.erase(&cells[i]);
+  for (size_t i = 0; i < cells.size(); ++i)
+    SLRR_REQUIRE(set.contains(&cells[i]) == (i % 2 == 1));
+  for (size_t i = 0; i < cells.size(); i += 2)
+    set.insert(&cells[i]); // reuses tombstones
+  for (const auto &c : cells)
+    SLRR_REQUIRE(set.contains(&c));
+  SLRR_REQUIRE(!set.contains(nullptr) && !set.contains(&set));
 }
 int main() {
   const standalone::Test tests[] = {
       roots_cycles_and_foreign_pointers, finalizers_and_resurrection,
-      cache_and_late_bindings, suspended_stack_roots, benchmark};
+      cache_and_late_bindings, suspended_stack_roots, deferred_release, pointer_set,
+      benchmark};
   return standalone::run("gc_runtime", tests);
 }

@@ -24,6 +24,13 @@ object construction, nested modal pump or another collection. Explicit calls
 are deferred. Allocation pressure also requests collection (initial threshold:
 8192 new objects; it grows with the surviving heap).
 
+Sweeping removes an unreachable object from the heap, the membership index and
+the native forget hooks (OSD, fonts, input) at once, then queues it for
+destruction. Each later safe point without a collection destroys queued objects
+for up to `Jvm::kGcReleaseBudgetMs` (0.5 ms), so a single frame never pays every
+field-map and string destructor. `Jvm::release_garbage(-1)` drains the queue;
+`heap_size()` already excludes queued objects. See "Collection pauses (#621)".
+
 Roots include class statics and pinned objects, plus explicit providers for
 scene handles, installed/inventory part records, UI widgets/text/fonts, open
 files, monitors, active sections, mechanic state, hover callbacks,
@@ -44,8 +51,11 @@ New native systems retaining Java pointers must register a root provider.
 
 `--probe-gc --root ..\game` is a headless diagnostic for cycles, static/native
 roots, arrays, pin/unpin semantics, finalizer resurrection, reentrant deferral,
-explicit requests and allocation pressure. `[gc]` lines report reclamation.
-It does not start the game or open a window.
+explicit requests and allocation pressure. `[gc]` lines report reclamation
+and the pause split into `roots`, `trace`, `finalize` and `sweep` milliseconds.
+It does not start the game or open a window. Setting `SLRR_GC_STATS=1` adds
+`[gc-stats]` lines per collection: finalizer count and time per class, and the
+25 most freed classes and string payloads.
 
 ## Collection costs and finalizer lookup (#110)
 
@@ -84,6 +94,60 @@ reuse/invalidation and cooperative suspended-stack roots. The existing
 benchmark measured collection at 168-171ms before and about 11ms after, with
 allocation about 23ms before and 26-29ms after. These are fixture measurements,
 not a promised gameplay FPS gain. See assets/validation/gc-lookup-epochs.txt.
+
+Since #621 the membership index is `slrr::PointerSet`
+(`include/slrr/pointer_set.hpp`): one open-addressing array with tombstones
+instead of a node-based `unordered_set`. Its capacity still follows the
+high-water allocation count.
+
+## Collection pauses (#621)
+
+Career Valo City (save `e-1`, recorded drive) collected about every 12 s, freeing
+~11,000 of ~35,000 objects. Each pause stalled one frame for 40-350 ms. The
+per-phase split shows the collector itself was cheap: roots ~2 ms, trace ~3-4 ms,
+sweep ~2-5 ms. Finalizers took 90-97 % of the pause: ~1,000-1,700 objects per
+cycle (`RenderRef`, `Part`, `GameRef`), each ~200 us.
+
+Those finalizers are script methods (`ResourceRef.finalize` calls
+`deleteNative`, `RenderRef.finalize` calls `destroy`) that end in
+`gameref_remove`. It scanned every GameRef node to drop aliases and orphan
+children, and `character_forget` scanned every character, bone link and
+animation. Both now use indexes, so a finalizer costs ~5 us, mostly the script
+invocation itself:
+
+- `g_aliases` in `src/resources/gameref.cpp` maps a canonical key to the handles
+  bound to it by `gameref_bind_alias`, the only writer of `binding`. Code that
+  clears `binding` elsewhere leaves stale entries; removal checks each candidate,
+  and binding prunes the list when it reaches a power of two.
+- Orphaned children come from the node's own `children` list:
+  `gameref_set_parent` is the only writer of `parent` and keeps that list in step.
+- `g_link_children` in `src/resources/character.cpp` maps a bone-link parent to
+  its children with the same stale-tolerant rule. A character's animation is
+  found through `g_animations`, which `character_bind_animation` writes together
+  with `Character::animation`.
+
+Destruction of swept objects moved to later safe points (see "Safe point and
+roots"). The fixture of 60,000 objects now collects in 2.2-2.9 ms; the 7-7.6 ms
+of destructors run at 0.5 ms per frame afterwards.
+
+Measured on main without the #620 traffic changes, same build tree, back to
+back: pauses went from 38-348 ms to 11-17 ms (roots ~1.8, trace ~2.8,
+finalize 5-11, sweep ~0.9). The seconds containing a collection now have worst
+frames of 35-72 ms, the same as the seconds without one (traffic and
+streaming spikes). Evidence: assets/validation/gc-pauses-621.txt.
+
+Rule for native code: anything reached from a finalizer (`gameref_remove`,
+`*_forget`, `*_destroy`) runs about a thousand times per collection. It must
+not scan a whole registry per call; keep a reverse index instead.
+
+Incremental or time-sliced marking was not pursued: tracing the 23,000 live
+objects takes ~3 ms and incremental marking would need write barriers in the
+TREE interpreter. The garbage itself comes from scripts. Position natives return
+a fresh `Vector3`/`Ypr` per call as Java requires; `Part` field initialisers
+allocate their literal strings for each part; traffic sends `car_add`/`car_rem`
+command strings. Interning string literals would remove some of it, but natives
+may write into a String's payload (text input widgets), so a shared literal
+could be corrupted.
 
 ## References consulted
 
