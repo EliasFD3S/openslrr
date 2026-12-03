@@ -170,7 +170,13 @@ class LibBgfxBackend final : public IRenderBackend {
     size_t users;
   };
   std::unordered_map<std::string, SharedMapTexture> map_textures_;
-  struct Preview { GameRefState camera; GameRefState viewport; std::vector<SceneInstance> instances; };
+  // `placed`: the camera has a drawn transform (#676: found at collection,
+  // draw_previews skips the slot otherwise).
+  struct Preview { GameRefState camera; GameRefState viewport; std::vector<SceneInstance> instances; bool placed = false; };
+  // The full-screen camera's viewport as the previews were collected (#676):
+  // an inset main view sorts with the slot views by priority.
+  bool preview_main_inset_ = false;
+  int32_t preview_main_pri_ = 0;
   std::vector<SceneInstance> instances_;
   std::vector<SceneBatch> prop_batches_;
   std::vector<SceneBatch> night_batches_;  // night overlays per mesh (#264)

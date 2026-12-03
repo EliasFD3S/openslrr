@@ -1670,3 +1670,20 @@ Not fixed:
 - Menus, dialogs and tooltips are not in the bench; they need the in-game
   check.
 - The previews (step 1e).
+
+## Preview snapshot (#676, step 1e)
+
+- `sync_instances` (`src/render/bgfx_lib_backend.cpp`) records whether each
+  slot camera has a drawn transform (`Preview::placed`) when it collects the
+  previews, and the full-screen camera's viewport inset and priority
+  (`preview_main_inset_`, `preview_main_pri_`).
+- `draw_previews` reads those and the movie flags of `draws_` instead of
+  `scene_instance_transform`, `fullscreen_script_camera`, `gameref_get` and
+  `video_fmv_is_playing`. The transform only decided whether a slot draws;
+  the view comes from the camera state copied into `Preview`.
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical.
+- The bench has no preview slot; the garage parts bar, the catalog and the
+  inset cameras need the in-game check.
