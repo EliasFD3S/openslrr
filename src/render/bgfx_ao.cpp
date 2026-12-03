@@ -45,7 +45,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                   bgfx::isValid(ao_program_) && render_debug().ambient_occlusion;
   // Without AO the depth prepass still runs while tyre smoke or dust lives,
   // so the particles stay soft against the scene (#454).
-  const bool depth = ao || (!particles().empty() && render_debug().soft_particles);
+  const bool depth = ao || (!draws_.particles.empty() && render_debug().soft_particles);
   if (!depth || !width || !height) {
     destroy_ao_targets();
     return;

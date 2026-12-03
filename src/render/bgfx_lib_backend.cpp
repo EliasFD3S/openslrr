@@ -858,7 +858,13 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       FrameCache() { scene_instances_frame_cache(true); }
       ~FrameCache() { scene_instances_frame_cache(false); }
     } frame_cache;
-    capture_frame_env();
+    {
+      static auto& t_snapshot = dbg::stat("CPU/Main thread/Render flush/Frame snapshot", dbg::Kind::Time, {},
+                                          "Copying the frame's environment, particles, skid marks, jets and car lights (#676)");
+      dbg::Timer snapshot_timer(t_snapshot);
+      capture_frame_env();
+      capture_frame_draws();
+    }
     view_draws_.fill(0);
     for (size_t i = 0; i < kind_draws_.size(); ++i)
       kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
@@ -945,6 +951,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     }
 
     video_fmv_pump();
+    capture_frame_movie();
     // prime.avi is the backdrop. Drawing it after the world hid the car.
     const bool fmv_bg = !covered && video_fmv_is_playing() && video_fmv_is_non_exclusive() &&
                         video_fmv_frame_ready();
@@ -1806,7 +1813,7 @@ void LibBgfxBackend::publish_debug_stats() {
 void LibBgfxBackend::update_car_lights() {
     car_lamp_count_ = 0;
     if (!render_debug().car_lights || !host_enhanced_graphics().car_lights) return;
-    std::vector<CarLight> lights = car_lights_override_ ? *car_lights_override_ : part_car_lights();
+    std::vector<CarLight> lights = frame_car_lights();  // sorted below
     if (lights.empty()) return;
     // The followed car (lamp shadow focus) else the eye: its own lights,
     // about 2 m away, always come first.
@@ -2644,6 +2651,54 @@ void LibBgfxBackend::capture_frame_env() {
   env_.sun_state = scene_instances_sun_state();
   env_.weather = weather_current();
   weather_cloud_offset(env_.cloud_offset);
+}
+
+void LibBgfxBackend::capture_frame_draws() {
+  auto& d = draws_;
+  d.particles = particles();
+  // Clouds and skid styles are only appended to.
+  if (const auto& clouds = particle_clouds(); clouds.size() != d.clouds.size())
+    d.clouds.assign(clouds.begin(), clouds.end());
+  if (const auto& styles = skid_mark_styles(); styles.size() != d.skid_styles.size())
+    d.skid_styles.assign(styles.begin(), styles.end());
+  if (const uint64_t revision = skid_marks_revision(); revision != d.skid_revision) {
+    d.skid_marks = skid_mark_vertices();
+    d.skid_revision = revision;
+  }
+  d.flame_jets = part_flame_jets();
+  if (d.flame_jets.empty()) d.flame_texture.clear();
+  else d.flame_texture = part_flame_texture();
+  if (render_debug().car_lights && host_enhanced_graphics().car_lights && !car_lights_override_)
+    d.car_lights = part_car_lights();
+  else
+    d.car_lights.clear();
+}
+
+void LibBgfxBackend::capture_frame_movie() {
+  auto& m = draws_.movie;
+#ifdef _WIN32
+  m.playing = video_fmv_is_playing();
+  m.ready = video_fmv_frame_ready();
+  m.block_osd = video_fmv_block_osd();
+  if (!m.playing || !m.ready) return;
+  const uint8_t* bgra = video_fmv_bgra();
+  const int32_t w = video_fmv_width(), h = video_fmv_height();
+  if (!bgra || w <= 0 || h <= 0) {
+    m.ready = false;
+    return;
+  }
+  const uint64_t serial = video_fmv_frame_serial();
+  if (serial == 0 || serial != m.serial || w != m.width || h != m.height) {
+    m.bgra.assign(bgra, bgra + size_t(w) * size_t(h) * 4);
+  }
+  m.width = w;
+  m.height = h;
+  m.serial = serial;
+  video_fmv_letterbox(width_, height_, &m.letterbox[0], &m.letterbox[1], &m.letterbox[2],
+                      &m.letterbox[3]);
+#else
+  m.playing = m.ready = m.block_osd = false;
+#endif
 }
 
 void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {

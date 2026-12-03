@@ -12,6 +12,8 @@
 #include "slrr/host_game_options.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/part_runtime.hpp"
+#include "slrr/particle_cloud.hpp"
+#include "slrr/skid_marks.hpp"
 #include "slrr/render_backend.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/scene_light.hpp"
@@ -868,6 +870,33 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   FrameEnv env_;
   void capture_frame_env();
+  // The frame's simulation output the draws read (#676), copied on the host
+  // at the start of flush(): particles, skid marks, exhaust jets, car
+  // lights and the movie frame. The append-only configs (clouds, skid
+  // styles) are copied when they grow, the marks when their revision moves.
+  struct FrameDraws {
+    std::vector<Particle> particles;
+    std::vector<ParticleCloudConfig> clouds;
+    std::vector<SkidMarkVertex> skid_marks;
+    uint64_t skid_revision = UINT64_MAX;
+    std::vector<SkidMarkStyle> skid_styles;
+    std::vector<FlameJetView> flame_jets;
+    std::string flame_texture;
+    std::vector<CarLight> car_lights;  // empty while car lights are off
+    struct Movie {
+      bool playing = false, ready = false, block_osd = false;
+      int32_t width = 0, height = 0;
+      uint64_t serial = 0;
+      std::vector<uint8_t> bgra;
+      float letterbox[4] = {};  // left, top, width, height in pixels
+    } movie;
+  };
+  FrameDraws draws_;
+  void capture_frame_draws();
+  void capture_frame_movie();  // after video_fmv_pump()
+  const std::vector<CarLight>& frame_car_lights() const {
+    return car_lights_override_ ? *car_lights_override_ : draws_.car_lights;
+  }
   bgfx::UniformHandle u_local_light_ = BGFX_INVALID_HANDLE;
   // Cracked glass (#577): impact (world, amount) and the part's axis (seed),
   // and the impact decal (parts/textures/glass_crack.png, with mips), made

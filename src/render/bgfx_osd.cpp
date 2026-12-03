@@ -360,12 +360,13 @@ namespace slrr {
 #ifdef _WIN32
   void LibBgfxBackend::draw_fmv(uint16_t view_id)
 {
-    if (!video_fmv_is_playing()) return;
-    if (!video_fmv_frame_ready() || !bgfx::isValid(program_)) return;
-    const uint8_t* bgra = video_fmv_bgra();
-    const int32_t fw = video_fmv_width();
-    const int32_t fh = video_fmv_height();
-    if (!bgra || fw <= 0 || fh <= 0) return;
+    // The movie frame captured after video_fmv_pump() (#676).
+    const auto& movie = draws_.movie;
+    if (!movie.playing) return;
+    if (!movie.ready || !bgfx::isValid(program_)) return;
+    const int32_t fw = movie.width;
+    const int32_t fh = movie.height;
+    if (movie.bgra.size() < size_t(fw) * size_t(fh) * 4 || fw <= 0 || fh <= 0) return;
 
     if (!bgfx::isValid(fmv_tex_) || fmv_tex_w_ != fw || fmv_tex_h_ != fh) {
       if (bgfx::isValid(fmv_tex_)) bgfx::destroy(fmv_tex_);
@@ -379,10 +380,10 @@ namespace slrr {
       fmv_tex_serial_ = 0;
     }
     if (!bgfx::isValid(fmv_tex_)) return;
-    const uint64_t serial = video_fmv_frame_serial();
+    const uint64_t serial = movie.serial;
     if (serial == 0 || serial != fmv_tex_serial_) {
       const bgfx::Memory* mem =
-          bgfx::copy(bgra, static_cast<uint32_t>(fw * fh * 4));
+          bgfx::copy(movie.bgra.data(), static_cast<uint32_t>(fw * fh * 4));
       bgfx::updateTexture2D(fmv_tex_, 0, 0, 0, 0, static_cast<uint16_t>(fw),
                             static_cast<uint16_t>(fh), mem);
       fmv_tex_serial_ = serial;
@@ -391,9 +392,9 @@ namespace slrr {
     // The video-options columns are placed on the full viewport. A 4:3
     // island left those labels on the empty side bars.
     float x0 = -1.f, x1 = 1.f, y0 = -1.f, y1 = 1.f;
-    if (video_fmv_block_osd()) {
-      float left, top, w, h;
-      video_fmv_letterbox(width_, height_, &left, &top, &w, &h);
+    if (movie.block_osd) {
+      const float left = movie.letterbox[0], top = movie.letterbox[1];
+      const float w = movie.letterbox[2], h = movie.letterbox[3];
       x0 = 2.f * left / width_ - 1.f;
       x1 = 2.f * (left + w) / width_ - 1.f;
       y0 = 2.f * top / height_ - 1.f;

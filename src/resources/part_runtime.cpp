@@ -474,6 +474,10 @@ std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
 // SfxTable.setReverb / setEcho (#532), by table.
 std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
+// At least the number of live backfire jets in `records` (#676): with none,
+// part_flame_jets skips walking every part record (0.1 ms a frame). A
+// record erased with live jets leaves it high until the next walk recounts.
+size_t g_flame_jet_bound = 0;
 // The car chassis records ("car" kind), in `records`' iteration order
 // (#652). About 2000 to 4000 part records exist in career, and a dozen
 // per-frame loops visited all of them to keep the cars: each visit is a
@@ -486,6 +490,12 @@ std::unordered_map<Object *, Record> records;
 using CarList = std::vector<std::pair<Object*, Record*>>;
 std::shared_ptr<const CarList> car_list;
 bool car_list_dirty = true;
+// The records part_car_lights visits (#676): those with lamps or a
+// backfire flash, in `records`' order. Rebuilt with the car list, when a
+// part's lamps are collected and when a flash starts; walking every record
+// for them cost 0.2 to 0.3 ms a frame.
+CarList light_list;
+bool light_list_dirty = true;
 std::shared_ptr<const CarList> car_records() {
   if (car_list_dirty || !car_list) {
     auto list = std::make_shared<CarList>();
@@ -852,6 +862,7 @@ void tree_changed(Object *part) {
 // The part's own car lights (#279), from its cfg `render` light children.
 void collect_lamps(Record &rec) {
   rec.lamps.clear();
+  light_list_dirty = true;
   if (!index)
     return;
   bool head = false, brake = false;
@@ -2235,7 +2246,10 @@ std::string part_flame_texture() {
 }
 std::vector<FlameJetView> part_flame_jets() {
   std::vector<FlameJetView> out;
-  for (auto &[key, rec] : records)
+  if (!g_flame_jet_bound) return out;
+  size_t live = 0;
+  for (auto &[key, rec] : records) {
+    live += rec.flame_jets.size();
     for (const auto &jet : rec.flame_jets) {
       if (jet.age < 0 || !(jet.life > 0)) continue;
       physics::Vec3 p, d;
@@ -2255,12 +2269,22 @@ std::vector<FlameJetView> part_flame_jets() {
       view.strength = jet.strength;
       out.push_back(view);
     }
+  }
+  g_flame_jet_bound = live;
   return out;
 }
 
 std::vector<CarLight> part_car_lights(bool lit_only) {
   std::vector<CarLight> out;
-  for (auto &[part, rec] : records) {
+  if (light_list_dirty) {
+    light_list.clear();
+    for (auto &[part, rec] : records)
+      if (!rec.lamps.empty() || (rec.flame_light > 0 && rec.flame_light_duration > 0))
+        light_list.emplace_back(part, &rec);
+    light_list_dirty = false;
+  }
+  for (auto [part, rec_ptr] : light_list) {
+    auto &rec = *rec_ptr;
     // A backfire's flash (#528): one omnidirectional light per car at its
     // outlets, fading over the flame's life.
     if (rec.flame_light > 0 && rec.flame_light_duration > 0) {
@@ -2280,15 +2304,23 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
     Object *chassis = car(part);
     if (!chassis || chassis == part)
       continue;
-    float m[16];
-    if (!scene_instances_render_matrix(part, m))
-      continue;
     const float power = part_lamp_power(rec.state.wear * rec.state.tear);
     if (lit_only && power <= 0.f)
       continue;
-    for (const auto &lamp : rec.lamps) {
-      if (lit_only && !part_lamp_lit(part, lamp.flags, false))
+    // Which lamps are lit before the render matrix (#676): in daylight
+    // most parts have none, and the matrix lookup was most of the cost.
+    uint32_t lit = 0;
+    for (size_t i = 0; i < rec.lamps.size() && i < 32; ++i)
+      if (!lit_only || part_lamp_lit(part, rec.lamps[i].flags, false)) lit |= 1u << i;
+    if (!lit)
+      continue;
+    float m[16];
+    if (!scene_instances_render_matrix(part, m))
+      continue;
+    for (size_t i = 0; i < rec.lamps.size() && i < 32; ++i) {
+      if (!(lit & (1u << i)))
         continue;
+      const auto &lamp = rec.lamps[i];
       CarLight light;
       light.part = part;
       light.car = chassis;
@@ -2426,7 +2458,7 @@ Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
     }
   }
   records.emplace(part, std::move(rec));
-  car_list_dirty = true;
+  car_list_dirty = light_list_dirty = true;
   auto *node = gameref_upsert(part, GameRefKind::GameType);
   gameref_set_type(*node, resource);
   node->script = part;
@@ -2969,7 +3001,7 @@ bool part_destroy(Object *part) {
     gameref_remove(needle.node);
   release_side(*rec);
   records.erase(part);
-  car_list_dirty = true;
+  car_list_dirty = light_list_dirty = true;
   gameref_remove(part);
   return true;
 }
@@ -5339,6 +5371,7 @@ void backfire_pop(Record &rec, float strength, uint32_t mask) {
       jet.life = .07f + .09f * backfire_unit();
       jet.age = j ? -(.03f + .05f * backfire_unit()) : 0.f;
       rec.flame_jets.push_back(jet);
+      ++g_flame_jet_bound;
     }
     // Embers: a few burning bits thrown out of the pipe.
     const int count = static_cast<int>(2 + 6 * strength);
@@ -5354,6 +5387,7 @@ void backfire_pop(Record &rec, float strength, uint32_t mask) {
     }
   }
   centre = centre * (1.0 / outlets.size());
+  if (!(rec.flame_light > 0 && rec.flame_light_duration > 0)) light_list_dirty = true;
   rec.flame_light_duration = rec.flame_light = .05f + .07f * strength;
   rec.flame_light_strength = std::max(rec.flame_light_strength * (rec.flame_light > 0), strength);
   rec.flame_light_position = {float(centre.x), float(centre.y), float(centre.z)};
@@ -5413,7 +5447,8 @@ void update_backfires(Record &rec, bool active, double dt) {
     }
   }
   for (auto &jet : rec.flame_jets) jet.age += static_cast<float>(dt);
-  std::erase_if(rec.flame_jets, [](const Record::FlameJet &jet) { return jet.age >= jet.life; });
+  const size_t out = std::erase_if(rec.flame_jets, [](const Record::FlameJet &jet) { return jet.age >= jet.life; });
+  g_flame_jet_bound -= std::min(out, g_flame_jet_bound);
   rec.flame_light = std::max(0.f, rec.flame_light - static_cast<float>(dt));
   if (rec.flame_light <= 0) rec.flame_light_strength = 0;
 }
@@ -7540,7 +7575,7 @@ Object* part_add_dynamic_native(const PartConfig& config,
   auto* node = runtime->new_object("java.util.resource.RenderRef");
   if (!node) return nullptr;
   auto& rec = records[node];
-  car_list_dirty = true;
+  car_list_dirty = light_list_dirty = true;
   auto dynamic_config = std::make_shared<PartConfig>(config);
   dynamic_config->native_kind = "native_dynamic";
   rec.config = std::move(dynamic_config);
@@ -7550,7 +7585,7 @@ Object* part_add_dynamic_native(const PartConfig& config,
   const auto& physical = part_collision_mesh(rec);
   if (physical.indices.empty()) {
     records.erase(node);
-    car_list_dirty = true;
+    car_list_dirty = light_list_dirty = true;
     std::fprintf(stderr, "[part] dynamic native has no collision geometry: %s\n",
                  config.name.c_str());
     return nullptr;
@@ -7602,7 +7637,7 @@ Object* part_add_dynamic_native(const PartConfig& config,
     for (auto* render : rec.renders)
       if (render != node) gameref_remove(render);
     records.erase(node);
-    car_list_dirty = true;
+    car_list_dirty = light_list_dirty = true;
     gameref_remove(node);
     return nullptr;
   }
@@ -12254,7 +12289,8 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     release_side(rec);
   }
   records.clear();
-  car_list_dirty = true;
+  g_flame_jet_bound = 0;
+  car_list_dirty = light_list_dirty = true;
   pending_collisions.clear();
   paint_texture_clear_all();
   repair_relink_pending.clear();

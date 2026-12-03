@@ -333,7 +333,7 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
 void LibBgfxBackend::draw_nitro_flares(const float* view, const float* projection,
                                       uint16_t view_id) {
   if (!render_debug().car_lights || !host_enhanced_graphics().car_lights || !(projection[5] > 0.f)) return;
-  const auto lights = car_lights_override_ ? *car_lights_override_ : part_car_lights();
+  const auto& lights = frame_car_lights();
   float camera[16], combined[16], inverse[16], identity[16];
   bx::mtxInverse(camera, view);
   bx::mtxMul(combined, view, projection);
@@ -432,10 +432,10 @@ void LibBgfxBackend::draw_nitro_flares(const float* view, const float* projectio
 // default 0x80000000); the untextured strip keeps SLRR_rev's road
 // mark (0x17191a at 0.62), a skid_SMcolor (#452) replacing the colour.
 void LibBgfxBackend::draw_skid_marks(uint16_t view_id) {
-  const auto& marks = skid_mark_vertices();
+  const auto& marks = draws_.skid_marks;
   const uint32_t quads = static_cast<uint32_t>(marks.size() / 4);
   if (!quads || !bgfx::isValid(particle_program_)) return;
-  const auto& styles = skid_mark_styles();
+  const auto& styles = draws_.skid_styles;
   std::vector<uint32_t> count(styles.size() + 1, 0);
   for (uint32_t q = 0; q < quads; ++q) ++count[std::min<size_t>(marks[q * 4].style, styles.size())];
   float identity[16];
@@ -563,7 +563,7 @@ void LibBgfxBackend::bind_particle_uniforms(const float* view, uint16_t view_id)
 void LibBgfxBackend::draw_flame_particles(const float* view, uint16_t view_id,
                                           const std::vector<uint32_t>& flames) {
   if (flames.empty()) return;
-  const auto& list = particles();
+  const auto& list = draws_.particles;
   const float right[3] = {view[0], view[4], view[8]};
   const float up[3] = {view[1], view[5], view[9]};
   constexpr size_t kBatch = 16000;
@@ -644,10 +644,10 @@ void LibBgfxBackend::draw_flame_particles(const float* view, uint16_t view_id,
 // fs_particle.sc mode 6 from the flame atlas (particles.rpk). Seen down the
 // pipe the ribbon thins to a line, so a round core (mode 7) takes over.
 void LibBgfxBackend::draw_flame_jets(const float* view, uint16_t view_id) {
-  const auto jets = part_flame_jets();
+  const auto& jets = draws_.flame_jets;
   if (jets.empty() || !bgfx::isValid(particle_program_)) return;
   // Without the patch's particles.rpk there is no atlas, and no jet.
-  const std::string atlas = part_flame_texture();
+  const std::string& atlas = draws_.flame_texture;
   if (atlas.empty()) return;
   const float right[3] = {view[0], view[4], view[8]};
   const float up[3] = {view[1], view[5], view[9]};
@@ -743,8 +743,8 @@ void LibBgfxBackend::draw_particles(const float* view, const float* projection,
                                     uint16_t view_id) {
   (void)projection;
   draw_flame_jets(view, view_id);
-  const auto& list = particles();
-  const auto& clouds = particle_clouds();
+  const auto& list = draws_.particles;
+  const auto& clouds = draws_.clouds;
   if (list.empty() || !bgfx::isValid(particle_program_)) return;
   const float right[3] = {view[0], view[4], view[8]};
   const float up[3] = {view[1], view[5], view[9]};

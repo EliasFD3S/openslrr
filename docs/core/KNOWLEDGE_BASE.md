@@ -813,6 +813,11 @@ the world. Rules:
   `scene_instances_light`, `scene_sun`, `weather_current` or
   `weather_cloud_offset`. This is step 1 of moving bgfx submission off the
   host thread: the submission side must read only the frame snapshot.
+  The same holds for the simulation output the draws use (#676, step 1b):
+  `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::capture_frame_draws` copies
+  the particles, skid marks (when their revision moves), exhaust jets and car
+  lights into `draws_`, and `capture_frame_movie` the movie frame after
+  `video_fmv_pump`.
 - `draw_prop_batches` allocates one instance buffer per list: bgfx takes its
   resource lock per transient allocation, and a granted count can be smaller
   than asked when another encoder allocates in between.

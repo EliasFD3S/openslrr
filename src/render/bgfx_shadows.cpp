@@ -2018,8 +2018,8 @@ void LibBgfxBackend::update_car_depth(const float* position, const VideoOptions&
 // Debris casts nothing. No sorting: both blends are order-independent.
 void LibBgfxBackend::update_smoke_shadow(const VideoOptions& video) {
   smoke_shadow_active_ = false;
-  const auto& list = particles();
-  const auto& clouds = particle_clouds();
+  const auto& list = draws_.particles;
+  const auto& clouds = draws_.clouds;
   if (list.empty() || !bgfx::isValid(particle_program_) || video.shadows == 0 ||
       !debug_overlay_.render_options().shadows)
     return;

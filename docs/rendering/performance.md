@@ -1538,3 +1538,47 @@ Not fixed:
 - The other live reads of the submission phase (particles, skid marks,
   flame jets, car lights, FMV frame, OSD, previews, shadow and reflection
   collection) are the next parts of step 1.
+
+## Frame draw snapshot (#676, step 1b)
+
+The second part of step 1 snapshots the simulation output that the draws
+read.
+
+- `LibBgfxBackend::capture_frame_draws` (`src/render/bgfx_lib_backend.cpp`)
+  runs right after the environment capture. It copies the particles, the
+  particle clouds and skid styles (both only appended to, so copied when
+  they grow), the skid mark vertices (when `skid_marks_revision` moves), the
+  exhaust jets and their atlas, and the car lights, into `draws_`.
+  `capture_frame_movie` copies the movie frame, its serial, size and
+  letterbox after `video_fmv_pump`.
+- The particle, smoke shadow, AO prepass, skid mark, jet, nitro flare,
+  car lamp and movie draws read `draws_`. `frame_car_lights()` keeps the
+  harness's `car_lights_override_` first.
+- `part_car_lights` was called twice a frame (lamp lights and nitro flares)
+  and walked all 2,000 to 4,000 part records each time. It is now called
+  once, walks a cached list of the records with lamps or a backfire flash
+  (`light_list` in `src/resources/part_runtime.cpp`, rebuilt with the car
+  list, on `collect_lamps` and when a flash starts), and asks which lamps are
+  lit before looking up the render matrix.
+- `part_flame_jets` returns at once while no jet lives
+  (`g_flame_jet_bound`, recounted on each walk).
+- The snapshot has its own stat, `CPU/Main thread/Render flush/Frame
+  snapshot`.
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s, 301 lines): identical.
+- **Real-time career bench** (30 s, day): the snapshot costs 0.10 ms a
+  frame, of which 0.09 ms is `part_car_lights`. Before the list and the lit
+  check, that one call was 0.18 to 0.26 ms and it ran twice. The jets went
+  from 0.11 ms to 0.
+- **Captures**: day captures match the build without the change apart from
+  traffic and pedestrians, which the capture bench does not hold still; at
+  night the headlights and brake lamps light.
+
+Not fixed:
+
+- `part_lamp_lit` still looks up the chassis record and, for a headlight,
+  the script clock for each lamp.
+- The shadow and reflection collection, the OSD and the previews still read
+  live state from the submission side (the next parts of step 1).
