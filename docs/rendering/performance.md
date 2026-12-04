@@ -2106,3 +2106,39 @@ Not fixed:
 - The `Present wait` spike in the first second of driving on e4.
 - Not measured here: the garage and the menus (the bench drives in the
   city).
+
+## Walker palettes on the submission thread (#689)
+
+With free-running physics on four efficiency cores (`--bench-realtime`),
+about one run in three ended with heap corruption (0xC0000374). The
+frame-locked bench and runs under cdb never showed it. A minidump written
+by the new `SLRR_CRASH_DUMP` handler had the host thread freeing
+`g_frame_characters` in `scene_instances_frame_cache(false)`, the
+destructor of `flush`'s `FrameCache` scope. The submission thread, posted
+just before, ran `update_reflections`, whose `scene_instances_collect(&box)`
+kept the default `complete_character_palettes = true` and built walker
+palettes into that same map.
+
+Fix:
+
+- `scene_instances_freeze_world` copies the frame's finished palettes into
+  `SceneWorldSnapshot::characters`; it runs after the main view's
+  collection, so they are all there.
+- A collection on a thread bound to a snapshot (the submission) copies the
+  palettes from it and builds none. A walker the main view did not build
+  keeps an empty palette, and the renderer skips it.
+
+Validation (4 efficiency cores, realtime career bench, 30 s):
+
+- Before: 3 crashes in 11 runs. After: 0 in 12 runs, plus the frame-locked
+  bench identical (0 of 301 lines, 1921 frames).
+- The world snapshot still costs about 0.3 ms on e4. The walker palettes
+  stat (which also counted the reflection faces' builds) drops from about
+  0.9 to 0.35 ms, the submission thread from 6.0 to 5.25 ms, and the main
+  thread's wait for it from 0.3 to 0.1 ms.
+
+Not fixed:
+
+- Walkers the main view does not see are no longer built for the
+  reflection faces, so they are missing from the reflections. Before 2c the
+  faces built them on the host thread.

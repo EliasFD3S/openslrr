@@ -1,4 +1,5 @@
 #include "slrr/boot.hpp"
+#include "slrr/crash_dump.hpp"
 #include "slrr/game_root.hpp"
 #include "slrr/jvm.hpp"
 #include "slrr/native_registry.hpp"
@@ -56,6 +57,7 @@ int main(int argc, char** argv) {
   // Line-buffered stdout stalls a dialog on every log line. Keep a block
   // buffer; real failures still go to stderr.
   std::setvbuf(stdout, nullptr, _IOFBF, 1 << 16);
+  crash_dump_install_from_env();
 
   bool want_probe = false;
   bool want_pacejka = false;

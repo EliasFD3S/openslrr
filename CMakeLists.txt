@@ -79,6 +79,7 @@ add_executable(slrr_host
   src/platform/job_system.cpp
   src/platform/step_team.cpp
   src/platform/debug_stats.cpp
+  src/platform/crash_dump.cpp
   src/platform/video_cinepak.cpp
   src/platform/video_fmv.cpp
   src/platform/video_fmv_vlc.cpp
