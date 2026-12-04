@@ -141,10 +141,10 @@ The delivered increments of the overhaul (#201) follow as history.
   `part_vehicle_hud`, `osd_sync_button_pictures`, `part_lamp_lit`, loader
   slices, GC finalizers, occlusion and physics spikes, window pump spikes,
   occasional 1.1-1.25 ms `Driver` frames (cause unknown).
-- Entering the city: the first frame takes 0.17-0.2 s on all cores and
-  0.39 s on four efficiency cores (#699: was 0.4-0.5 s and 0.71 s). Left in
-  it: the first floor index of the city's collision meshes (about 90 ms) and
-  the first traffic tick. Two frames follow at 140-250 ms with no CPU cause,
+- Entering the city: the first frame takes 0.11-0.13 s on all cores and
+  0.16 s on four efficiency cores (#699, #701: was 0.4-0.5 s and 0.71 s).
+  Left in it: the first traffic tick and the pedestrians' first results
+  (35-45 ms). Two frames follow at 140-250 ms with no CPU cause,
   as on `main`. On four efficiency cores, a present-wait spike of 140-250 ms
   in the first second of driving, and the submission thread competes for
   cores (the frame gains 8-12 % only, against 23-29 % on all cores).
