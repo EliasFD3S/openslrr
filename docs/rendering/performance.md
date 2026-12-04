@@ -2226,7 +2226,44 @@ Not fixed:
   parallel runs, the shard merge, and about 23 ms of serial inserts into the
   mesh's single cell map. Indexing the maps' collision in local space at
   load, and reusing it when the ground's matrix matches, would remove it.
+  Done in #701 (below).
 - Two frames of 140-250 ms (420 ms on e4) follow the entry frame with no CPU
   stat, on `main` as well; probably first draws and uploads.
 - The cold case (disk cache empty) was not measured again after the road
   graph and merge changes.
+
+## Shell collision indexed at load (#701)
+
+After #699, about 90 ms of the entry frame was still `index_floor` on the
+two ground shells' collision meshes (the maps' `collision` geometry, 197k and
+252k triangles: 33 and 53 ms). `scene_instances_prepare_physics` baked them
+into world space and indexed them when the city world was first prepared,
+although both shells sit at the identity. The maps' merged prop collision was
+already indexed at load and cost 2-3 ms there.
+
+Fix: `scene_instances_override_collision` bakes and indexes the shell's
+collision once, in the shell's own space, when the ground native registers
+it (behind the loading screen). `g_floor_meshes` now holds a shared mesh: a
+node at the identity matrix shares that load-time bake, and any other matrix
+rebuilds as before. The result is the same mesh (`bake_static_mesh` with the
+identity matrix).
+
+Validation, realtime career bench (warm, first long frame, report threshold
+lowered to 100 ms in a local build):
+
+| Profile | #699 | #701 |
+|---|---|---|
+| All cores | 198 / 171 ms | 130 / 106 ms |
+| e4 (4 efficiency cores) | 387 ms | 164 ms |
+
+The load gains 85-120 ms on all cores (124 ms for the larger mesh on e4).
+The frame-locked bench is identical (0 of 301 lines, 1921 frames).
+
+Not fixed:
+
+- A shell that is moved or rotated still rebuilds and indexes its collision
+  in the frame (no stock map does).
+- Left in the entry frame: the first traffic tick (54-57 ms) and
+  `Pedestrians/Results` (37-43 ms).
+- The two frames without a CPU stat after the entry (#699) are unchanged.
+

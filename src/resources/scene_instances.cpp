@@ -75,7 +75,6 @@ std::shared_mutex g_mesh_mutex;
 // Counts the changes that can swap the mesh of an id already cached (a
 // clear, an override); adding a missing id does not count (#642).
 uint32_t g_mesh_generation = 0;
-std::unordered_map<uint32_t, std::shared_ptr<const ScxGeometry>> g_collision_overrides;
 std::unordered_map<uint32_t, std::string> g_texture_paths;
 struct StaticMesh {
   std::vector<float> positions;
@@ -262,10 +261,21 @@ int32_t cell_coordinate(double position, const StaticMesh& mesh) {
   return static_cast<int32_t>(std::floor(position / mesh.cell_size));
 }
 
+// A ground shell's collision mesh (the map's `collision`), with its floor
+// baked and indexed once at load in the shell's own space (#701).
+struct CollisionOverride {
+  std::shared_ptr<const ScxGeometry> geometry;
+  std::shared_ptr<const StaticMesh> local;
+};
+std::unordered_map<uint32_t, CollisionOverride> g_collision_overrides;
+
+constexpr std::array<float, 16> kIdentityMatrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 struct FloorMesh {
   std::shared_ptr<const ScxGeometry> source;
   std::array<float, 16> matrix{};
-  StaticMesh mesh;
+  // Baked for this node, or the shared local bake when the node's matrix is
+  // the identity.
+  std::shared_ptr<const StaticMesh> mesh;
   std::vector<void *> ancestors;
 };
 std::unordered_map<void *, FloorMesh> g_floor_meshes;
@@ -1652,6 +1662,7 @@ void scene_instances_prepare_physics() {
         }
       }
       std::shared_ptr<const ScxGeometry> geo;
+      std::shared_ptr<const StaticMesh> local;
       if (n->physics_shape == PhysicsShape::Box ||
           n->physics_shape == PhysicsShape::Sphere) {
         geo = primitive_geometry(*n);
@@ -1676,7 +1687,12 @@ void scene_instances_prepare_physics() {
         }
       } else {
         const auto collision = g_collision_overrides.find(id);
-        geo = collision != g_collision_overrides.end() ? collision->second : geometry(id);
+        if (collision != g_collision_overrides.end()) {
+          geo = collision->second.geometry;
+          local = collision->second.local;
+        } else {
+          geo = geometry(id);
+        }
       }
       if (!geo || !geo->skin_weights.empty())
         continue;
@@ -1685,7 +1701,15 @@ void scene_instances_prepare_physics() {
       if (cached.source != geo || cached.matrix != m) {
         cached.source = geo;
         cached.matrix = m;
-        rebuilds.push_back({&cached.mesh, nullptr, geo.get(), &cached.matrix});
+        // A shell at the identity uses its load-time bake: indexing a city's
+        // collision here took 86 ms of the first frame in Valo City (#701).
+        if (local && m == kIdentityMatrix) {
+          cached.mesh = local;
+        } else {
+          auto mesh = std::make_shared<StaticMesh>();
+          rebuilds.push_back({mesh.get(), nullptr, geo.get(), &cached.matrix});
+          cached.mesh = std::move(mesh);
+        }
         ++g_floor_builds;
         ++g_floor_revision;
       }
@@ -1912,7 +1936,7 @@ bool scene_instances_sweep_sphere(const float start[3], const float delta[3],
     for (const auto &mesh : g_static) sweep_mesh(mesh);
   for (const auto& [key, ground] : g_ground_collision)
     for (const auto& mesh : ground.meshes) sweep_mesh(mesh);
-  for (const auto &entry : g_floor_meshes) sweep_mesh(entry.second.mesh);
+  for (const auto &entry : g_floor_meshes) sweep_mesh(*entry.second.mesh);
   return hit.fraction < 1.f;
 }
 
@@ -2049,7 +2073,7 @@ bool scene_instances_contact_walls(const float frame[16], const float half[3],
     if (separated) continue;
     for (const auto& mesh : ground.meshes) test_mesh(mesh);
   }
-  for (const auto& entry : g_floor_meshes) test_mesh(entry.second.mesh);
+  for (const auto& entry : g_floor_meshes) test_mesh(*entry.second.mesh);
   if (!best) return false;
   for (int axis = 0; axis < 3; ++axis) {
     contact.normal[axis] = static_cast<float>(axis == 0 ? best->normal.x
@@ -2079,7 +2103,7 @@ bool scene_instances_sample_floor(float x, float z, float below, void *ignore,
     if (ignore && std::find(cached.ancestors.begin(), cached.ancestors.end(),
                             ignore) != cached.ancestors.end())
       continue;
-    floor_mesh(cached.mesh, x, z, below, best, hit, sample.normal, &surface);
+    floor_mesh(*cached.mesh, x, z, below, best, hit, sample.normal, &surface);
   }
   if (!hit)
     return false;
@@ -2146,7 +2170,7 @@ void scene_instances_floor_patch(float x0, float z0, float x1, float z1, void *i
     if (ignore && std::find(cached.ancestors.begin(), cached.ancestors.end(), ignore) !=
                       cached.ancestors.end())
       continue;
-    add_mesh(cached.mesh);
+    add_mesh(*cached.mesh);
   }
   // A grid of kPatchCell cells over the rectangle, each listing its
   // triangles in the order above (counted, then filled).
@@ -3787,7 +3811,11 @@ void scene_instances_add_static_mesh(const ScxGeometry &geo) {
 void scene_instances_override_collision(uint32_t id,
                                         std::shared_ptr<const ScxGeometry> geo) {
   part_physics_join();
-  if (id && geo) g_collision_overrides[id] = std::move(geo);
+  if (!id || !geo) return;
+  // Baked and indexed here, behind the loading screen, in the shell's own
+  // space; the floor cache shares it while the shell sits at the identity.
+  auto local = std::make_shared<const StaticMesh>(bake_static_mesh(*geo, kIdentityMatrix));
+  g_collision_overrides[id] = {std::move(geo), std::move(local)};
 }
 
 // The map SCM's surfaces for the collision faces (#452). The SCM is the
