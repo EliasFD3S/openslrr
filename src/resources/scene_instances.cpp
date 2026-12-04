@@ -183,7 +183,9 @@ struct GroundPropMap {
   // map's cells are complete (no cell is added afterwards).
   std::vector<const GroundPropCell*> unbatched_cells;
   std::vector<uint32_t> resources;
+  // Shell-local, merged and indexed at load. Bumped when they change.
   std::vector<StaticMesh> collision_meshes;
+  uint64_t collision_stamp = 0;
   collision::StaticIndex collision_shapes;
   // Type-13 `render` children of the placements, shell-local (#237). Each
   // new shell of this map attaches the same list to the light registry.
@@ -222,7 +224,11 @@ struct GroundCollisionWorld {
   PartMatrix matrix{};
   PartMatrix inverse{};
   const GroundPropMap* source = nullptr;
-  std::vector<StaticMesh> meshes;
+  uint64_t source_stamp = 0;
+  // The world-space collision: the map's own meshes for a shell at the
+  // identity, else `owned`, transformed copies.
+  std::vector<const StaticMesh*> meshes;
+  std::vector<StaticMesh> owned;
   std::array<float, 3> bounds_min{};
   std::array<float, 3> bounds_max{};
   bool has_bounds = false;
@@ -1645,15 +1651,30 @@ void scene_instances_prepare_physics() {
         if (ground != g_ground_props.end()) {
           active_ground.insert(n->key);
           auto& cached = g_ground_collision[n->key];
-          const bool source_changed = cached.source != &ground->second;
+          const bool source_changed = cached.source != &ground->second ||
+                                      cached.source_stamp != ground->second.collision_stamp;
           cached.source = &ground->second;
+          cached.source_stamp = ground->second.collision_stamp;
           if (source_changed || cached.matrix != m) {
             cached.matrix = m;
             cached.inverse = part_matrix_inverse_rigid(m);
-            cached.meshes.assign(ground->second.collision_meshes.size(), {});
-            for (size_t k = 0; k < cached.meshes.size(); ++k)
-              rebuilds.push_back({&cached.meshes[k], &ground->second.collision_meshes[k],
-                                  nullptr, &cached.matrix});
+            const auto &sources = ground->second.collision_meshes;
+            cached.meshes.clear();
+            cached.owned.clear();
+            // A shell at the identity uses the map's load-time meshes as
+            // they are: copying and indexing Valo City's two (263,000
+            // triangles) took 28 ms of the first traffic frame on four
+            // efficiency cores (#709).
+            if (m == kIdentityMatrix) {
+              for (const auto &source : sources)
+                cached.meshes.push_back(&source);
+            } else {
+              cached.owned.assign(sources.size(), {});
+              for (size_t k = 0; k < sources.size(); ++k) {
+                rebuilds.push_back({&cached.owned[k], &sources[k], nullptr, &cached.matrix});
+                cached.meshes.push_back(&cached.owned[k]);
+              }
+            }
             rebuilt_grounds.emplace_back(&cached, &ground->second);
             ++g_floor_builds;
             ++g_floor_revision;
@@ -1734,10 +1755,10 @@ void scene_instances_prepare_physics() {
     auto& cached = *rebuilt;
     const auto& m = cached.matrix;
     cached.has_bounds = false;
-    for (const auto& mesh : cached.meshes) {
-      for (size_t i = 0; i + 2 < mesh.positions.size(); i += 3) {
+    for (const auto* mesh : cached.meshes) {
+      for (size_t i = 0; i + 2 < mesh->positions.size(); i += 3) {
         for (int axis = 0; axis < 3; ++axis) {
-          const float value = mesh.positions[i + axis] * mesh.scale;
+          const float value = mesh->positions[i + axis] * mesh->scale;
           if (!cached.has_bounds) {
             cached.bounds_min[axis] = cached.bounds_max[axis] = value;
           } else {
@@ -1935,7 +1956,7 @@ bool scene_instances_sweep_sphere(const float start[3], const float delta[3],
   if (g_static_enabled)
     for (const auto &mesh : g_static) sweep_mesh(mesh);
   for (const auto& [key, ground] : g_ground_collision)
-    for (const auto& mesh : ground.meshes) sweep_mesh(mesh);
+    for (const auto* mesh : ground.meshes) sweep_mesh(*mesh);
   for (const auto &entry : g_floor_meshes) sweep_mesh(*entry.second.mesh);
   return hit.fraction < 1.f;
 }
@@ -2071,7 +2092,7 @@ bool scene_instances_contact_walls(const float frame[16], const float half[3],
         separated = separated || upper[axis] < ground.bounds_min[axis] ||
                     lower[axis] > ground.bounds_max[axis];
     if (separated) continue;
-    for (const auto& mesh : ground.meshes) test_mesh(mesh);
+    for (const auto* mesh : ground.meshes) test_mesh(*mesh);
   }
   for (const auto& entry : g_floor_meshes) test_mesh(*entry.second.mesh);
   if (!best) return false;
@@ -2096,8 +2117,8 @@ bool scene_instances_sample_floor(float x, float z, float below, void *ignore,
     for (const auto &mesh : g_static)
       floor_mesh(mesh, x, z, below, best, hit, sample.normal, &surface);
   for (const auto& [key, ground] : g_ground_collision)
-    for (const auto& mesh : ground.meshes)
-      floor_mesh(mesh, x, z, below, best, hit, sample.normal, &surface);
+    for (const auto* mesh : ground.meshes)
+      floor_mesh(*mesh, x, z, below, best, hit, sample.normal, &surface);
   for (const auto &entry : g_floor_meshes) {
     const auto &cached = entry.second;
     if (ignore && std::find(cached.ancestors.begin(), cached.ancestors.end(),
@@ -2164,7 +2185,7 @@ void scene_instances_floor_patch(float x0, float z0, float x1, float z1, void *i
   if (g_static_enabled)
     for (const auto &mesh : g_static) add_mesh(mesh);
   for (const auto &[key, ground] : g_ground_collision)
-    for (const auto &mesh : ground.meshes) add_mesh(mesh);
+    for (const auto *mesh : ground.meshes) add_mesh(*mesh);
   for (const auto &entry : g_floor_meshes) {
     const auto &cached = entry.second;
     if (ignore && std::find(cached.ancestors.begin(), cached.ancestors.end(), ignore) !=
@@ -4563,6 +4584,7 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
   }
   std::erase_if(cells, [](const auto& entry) { return entry.second.props.empty(); });
   merge_static_meshes(props_map.collision_meshes);
+  ++props_map.collision_stamp;
   if (!props_map.collision_meshes.empty() || props_map.collision_shapes.size()) {
     ++g_floor_revision;
     g_floor_prepared = false;
