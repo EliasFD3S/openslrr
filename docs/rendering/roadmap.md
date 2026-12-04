@@ -145,8 +145,9 @@ The delivered increments of the overhaul (#201) follow as history.
   efficiency cores frames of 0.10-0.18 s (#699, #701, #703, #705: was
   0.4-0.5 s then two frames of 0.15-0.25 s, and 0.71 s then 0.41 s). Left:
   the render thread creating the new meshes and textures in the next
-  `bgfx::frame` (about 60 ms), and the first traffic masses on four
-  efficiency cores (about 80 ms). On four efficiency cores, a present-wait spike of 140-250 ms
+  `bgfx::frame` (about 60 ms), and the rest of the first traffic tick on four
+  efficiency cores (80-90 ms; its part masses went from about 31 ms to 4 ms
+  in #707). On four efficiency cores, a present-wait spike of 140-250 ms
   in the first second of driving, and the submission thread competes for
   cores (the frame gains 8-12 % only, against 23-29 % on all cores).
 - Walkers the main view does not see are missing from reflections (#689).

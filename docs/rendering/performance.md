@@ -2192,10 +2192,10 @@ paid three one-time costs on the game thread:
 
 - **Part masses.** Streamed traffic parks a dozen car models. A mesh body's
   first `part_mass_properties` loads its collision SCX and integrates it
-  (1.2 s cold, about 30 ms warm). `subtree_mass_properties` now computes the
-  missing masses of a tree together on the worker pool
-  (`src/resources/part_runtime.cpp:prefetch_part_masses`); the cache stays on
-  the calling thread.
+  (1.2 s cold, about 30 ms warm). `subtree_mass_properties` then computed
+  the missing masses of a tree together on the worker pool; the cache stays
+  on the calling thread. #707 moved them to their own threads (see "Traffic
+  first masses (#707)").
 - **Road graph, 163 ms.** `race_ground_roads` built the graph lazily, and
   123 ms of it was `scene_instances_ground_map` parsing the city's two maps
   again to find the traffic lights. The ground native now notes each map's
@@ -2368,3 +2368,41 @@ Not fixed:
 - The submission thread's job batches share the pool with the game thread's,
   so their speed-up depends on what the game frame runs at the same time.
 
+## Traffic first masses (#707)
+
+After #705, the first traffic tick entering Valo City still spent 31-33 ms
+on four efficiency cores in `Physics/Park chassis/Mass centre` (17 ms on all
+cores). A temporary probe split it: about 30 mesh bodies a car, each loading
+a collision SCX of a few dozen vertices (0.1-0.5 ms of file reading, the
+integration 0.01-0.04 ms), 3-10 ms a car. The per-car batch on the job pool
+barely helped there: the pool serves older batches first, so the workers
+drained the submission thread's batches and the game thread read most files
+alone.
+
+Fix (`src/resources/part_runtime.cpp:MassThreads`): a configuration with a
+mesh body queues its mass when it is loaded, which a script does while it
+builds the car, before parking it. Two mass threads read the files
+meanwhile. Parking first takes the jobs no thread started yet, then waits
+for the running ones; the cache, the `[scx]` log lines (captured per job)
+and every result stay on the game thread. `prefetch_part_masses` is gone.
+
+Validation, realtime career bench (warm, report threshold lowered to 60 ms
+in a local build, `main` and #707 alternated), the first traffic tick's
+frame:
+
+| Profile | `main` | #707 |
+|---|---|---|
+| e4, `Mass centre` | 30.7, 32.6 ms | 4.1, 4.3 ms |
+| e4, `Traffic/Tick` | 120.1, 116.1 ms | 79.4, 88.7 ms |
+| e4, frame | 152.0, 170.6 ms | 149.3, 131.4 ms |
+| All cores, `Mass centre` / `Traffic/Tick` | 17.3 / 61.8 ms | 2.1 / 47.4 ms |
+
+The frame-locked bench is identical (0 of 301 lines, 1921 frames).
+
+Not fixed:
+
+- The first traffic tick on four efficiency cores still takes 80-90 ms:
+  its setup and rejoins (28-40 ms), parking's wheels (6-20 ms, noisy) and
+  preparing the new cars' physics batch (21-30 ms).
+- The masses of a car whose script parks a part right after creating it
+  are still waited for (the remaining ~4 ms).
