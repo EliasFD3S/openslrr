@@ -226,7 +226,10 @@ frame's game update; that thread called `bgfx::init`, so it is bgfx's API
 thread. Physics steps on its own thread (#203, `PhysicsWorker` in
 `part_runtime.cpp`); within a solver step it steps the cars on a small team
 of helper threads (#627, `StepTeam` in `src/platform/step_team.cpp`), each
-car writing only its own state and output, merged in car order. bgfx
+car writing only its own state and output, merged in car order. Thread
+teams are sized on the processors the process may run on
+(`jobs_logical_processors`, which honours the process affinity), not on the
+machine's (#691). bgfx
 presents from its own render thread, pedestrians
 step on their own worker (`PedSim` in `part_runtime.cpp`), and audio and video
 decoders keep their library threads.

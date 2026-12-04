@@ -2142,3 +2142,42 @@ Not fixed:
 - Walkers the main view does not see are no longer built for the
   reflection faces, so they are missing from the reflections. Before 2c the
   faces built them on the host thread.
+
+## Thread teams on the process affinity (#691)
+
+The step team sized its helpers on `std::thread::hardware_concurrency`, which
+counts the machine's processors and ignores the process affinity. A process
+held to four cores (`start /affinity`, the e4 and p4 bench profiles) still
+ran three spinning helpers, sized for 24 processors, beside the worker pool,
+the submission thread, bgfx's render thread and the game threads.
+
+Fix: `jobs_logical_processors()` exposes the count the worker pool already
+used (the machine's processors limited by the affinity), and
+`step_team_default_helpers` sizes on it: none below four processors, else a
+quarter minus the caller, from one to three. On the full machine (24 logical
+processors) nothing changes: three helpers.
+
+Validation, realtime career bench (`--bench-realtime`, day, 30 s, mean frame
+ms from 8 s on, two runs each):
+
+| Profile | Before (3 helpers) | After | Solver |
+|---|---|---|---|
+| e4 (4 efficiency cores) | 14.17 / 14.54 | 13.36 / 13.06 (1 helper) | 500 Hz |
+| p4 (4 performance cores, 8 logical) | 10.07 / 10.41 | 8.83 / 8.75 (1 helper) | 1000 Hz |
+
+The frame-locked bench on all cores is identical (0 of 301 lines, 1921
+frames).
+
+Tried and not adopted:
+
+- No helper on e4: 13.18 / 12.59 ms, but one run fell to 250 Hz. One helper
+  keeps the solver at 500 Hz.
+- One pool worker fewer: e4 13.27 / 13.37 ms (no gain), p4 8.35 / 8.48 ms
+  (about 4 %, within noise of two runs).
+
+Not fixed:
+
+- Not measured on a real four-core machine, where the team goes from no
+  helper (the old `24 / 4` rule gave none at four processors) to one.
+- The pool still starts one worker per processor minus one, beside the
+  dedicated threads; on four processors they compete.
