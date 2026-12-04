@@ -479,7 +479,9 @@ flare, FMV, OSD and HUD, previews, ImGui, `bgfx::frame`.
 
 ### 5.7 Pedestrians
 
-- `city_walk` loads the hard-coded `maps/city/ai/city.walk`; walkers run on a
+- `city_walk` loads the hard-coded `maps/city/ai/city.walk` once per
+  process; the ground native reads it while a map loads
+  (`src/resources/part_runtime.cpp:part_preload_city_walk`, #703). Walkers run on a
   worker thread (`src/resources/part_runtime.cpp:PedSim`,
   `src/resources/part_runtime.cpp:tick_pedestrians`).
 - The row layout is the original reader's (0x00586580,

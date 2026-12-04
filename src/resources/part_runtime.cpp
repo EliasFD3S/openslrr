@@ -13954,4 +13954,5 @@ void apply_pending_damage() {
   }
 }
 }  // namespace
+void part_preload_city_walk() { city_walk(); }
 } // namespace slrr
