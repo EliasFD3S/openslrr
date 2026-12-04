@@ -107,6 +107,9 @@ void reset();
 // A frame counts as a spike above this multiple of the window's median and
 // at least 4 ms above it.
 inline constexpr double kSpikeFactor = 1.5;
+// A frame this long is also printed to stdout with its causes ("[long
+// frame]"), since the spike log keeps only the newest 24 (#676, step 2d).
+inline constexpr double kLongFrameMs = 250.;
 
 // All stats as text, grouped by path, for the report.
 std::string report_text();
