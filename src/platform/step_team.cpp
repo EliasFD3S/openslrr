@@ -1,6 +1,7 @@
 #include "slrr/step_team.hpp"
 
 #include "slrr/frame_profiler.hpp"
+#include "slrr/job_system.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -146,8 +147,12 @@ size_t step_team_default_helpers() {
     const long threads = std::strtol(value, nullptr, 10);
     if (threads >= 1) return static_cast<size_t>(std::min(threads, 16L) - 1);
   }
-  const size_t logical = std::max(1u, std::thread::hardware_concurrency());
-  return std::min<size_t>(3, logical / 4 > 0 ? logical / 4 - 1 : 0);
+  // The processors this process may use, not the machine's (#691): a
+  // process held to four cores by its affinity ran three spinning helpers
+  // sized for 24 beside the pool, the submission and the game threads.
+  const size_t logical = jobs_logical_processors();
+  if (logical < 4) return 0;
+  return std::clamp<size_t>(logical / 4 - 1, 1, 3);
 }
 
 }  // namespace slrr

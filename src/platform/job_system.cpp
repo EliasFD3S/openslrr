@@ -235,6 +235,8 @@ Pool& pool() {
 
 size_t jobs_concurrency() { return pool().concurrency(); }
 
+size_t jobs_logical_processors() { return logical_processors(); }
+
 bool jobs_inside() { return t_in_job; }
 
 JobLogCapture::JobLogCapture(std::string& out) : previous_(t_log) { t_log = &out; }

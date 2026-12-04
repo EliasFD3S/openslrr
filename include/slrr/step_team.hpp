@@ -40,8 +40,9 @@ class StepTeam {
 };
 
 // Helpers for a team on this machine: SLRR_PHYSICS_THREADS (threads in all,
-// the caller included) when set, else a quarter of the logical processors
-// minus the caller, at most three.
+// the caller included) when set, else a quarter of the logical processors the
+// process may run on (its affinity, jobs_logical_processors) minus the
+// caller: at least one from four processors, at most three.
 size_t step_team_default_helpers();
 
 }  // namespace slrr

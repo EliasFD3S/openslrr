@@ -603,7 +603,7 @@ this section is the working guide.
 | Host thread | `src/boot/boot.cpp:boot_game` | VM and script fibers, frame pump, physics preparation and publication, scene collection, every GameRef and cache mutation |
 | Submission thread | `src/render/bgfx_lib_backend.cpp:submission_loop` | bgfx's API thread (#676, step 2c): `bgfx::init`, the submission of frame N beside the game update of frame N+1, `bgfx::shutdown` |
 | Physics thread | `src/resources/part_runtime.cpp:PhysicsWorker` | The bodies of one frame's physics batch (#203), while the host draws the frame |
-| Step team, up to three helpers | `src/platform/step_team.cpp:StepTeam`, used by `part_runtime.cpp:simulate_step` | The cars of one solver step beside the physics thread (#627) |
+| Step team, one to three helpers (none below four processors) | `src/platform/step_team.cpp:StepTeam`, used by `part_runtime.cpp:simulate_step` | The cars of one solver step beside the physics thread (#627), sized on the process affinity (#691) |
 | bgfx render thread | bgfx (`src/render/bgfx_lib_backend.cpp:open`) | Graphics API calls for the frame the submission thread submitted |
 | Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
@@ -650,7 +650,11 @@ repeats 1000 times a second and needs its helpers at once, while the pool
 wakes every worker and shares them with the batches of other threads.
 Helpers spin 100 µs between rounds, then sleep. `SLRR_PHYSICS_THREADS` sets
 the threads (caller included; 1 is serial); the default is a quarter of the
-logical processors minus the caller, at most three helpers. A function that
+logical processors the process may run on (`jobs_logical_processors`, the
+machine's limited by the process affinity) minus the caller: none below four
+processors, then one to three helpers (#691). Size any new thread team on
+`jobs_logical_processors`, never on `std::thread::hardware_concurrency`,
+which ignores the affinity. A function that
 `sim_step_car` calls must not fill a cache lazily or write shared state.
 
 What changed against the single-threaded tick: the drawn frame shows the state

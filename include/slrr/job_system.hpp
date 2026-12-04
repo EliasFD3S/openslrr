@@ -20,6 +20,11 @@ namespace slrr {
 // call starts the workers.
 size_t jobs_concurrency();
 
+// Logical processors the process may run on: the machine's, limited by the
+// process affinity (start /affinity, Task Manager), at least one. Starts
+// nothing. Size thread teams on this, not std::thread::hardware_concurrency.
+size_t jobs_logical_processors();
+
 // Calls body(i) once for every i in [0, count), spread over the workers and
 // the calling thread, and returns when every call has finished. Indices are
 // claimed one at a time, so uneven jobs balance themselves. When a body
