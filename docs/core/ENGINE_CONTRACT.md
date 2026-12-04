@@ -287,8 +287,9 @@ props and for the render objects new in a frame, a map's object types (CFG
 and collision meshes), the placement collision bakes, their merge and prop
 batching, static collision that appeared or moved
 (`scene_instances_prepare_physics`), the floor index of meshes of 32k
-triangles or more (`index_floor`), and decoding the texture files of the
-meshes new in a frame. An exterior map (Valo City's `city2`, named by `city`)
+triangles or more and the merge of its runs (`index_floor`), the missing
+part masses of a car's tree (`prefetch_part_masses`), and decoding the
+texture files of the meshes new in a frame. An exterior map (Valo City's `city2`, named by `city`)
 is parsed on a `std::async` thread as soon as its parent map is accepted,
 while the parent's props load on the pool.
 

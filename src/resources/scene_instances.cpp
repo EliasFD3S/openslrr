@@ -364,22 +364,57 @@ void index_floor(StaticMesh &mesh) {
     index_triangles(mesh, triangles * r / runs.size(), triangles * (r + 1) / runs.size(),
                     runs[r].cells, runs[r].large, runs[r].surface_cells, runs[r].large_surfaces);
   });
-  for (auto& run : runs) {
-    for (auto& [key, list] : run.surface_cells) {
-      auto& cell = mesh.surface_cells[key];
-      cell.insert(cell.end(), list.begin(), list.end());
+  // The runs are merged in parallel too: each job owns the cells whose key
+  // falls in its shard. A serial merge of a city's 67,000 cells took 47 ms of
+  // the first frame in Valo City (#699).
+  const size_t shards = runs.size();
+  std::vector<FloorCells> cell_shards(shards);
+  std::vector<SurfaceCells> surface_shards(shards);
+  const auto shard_of = [shards](uint64_t key) {
+    return static_cast<size_t>((key * 0x9E3779B97F4A7C15ull) >> 32) % shards;
+  };
+  jobs_parallel_for(shards, [&](size_t k) {
+    auto& cells = cell_shards[k];
+    auto& surfaces = surface_shards[k];
+    for (auto& run : runs) {
+      for (auto& [key, list] : run.cells) {
+        if (shard_of(key) != k) continue;
+        auto& cell = cells[key];
+        if (cell.empty())
+          cell = std::move(list);
+        else
+          cell.insert(cell.end(), list.begin(), list.end());
+      }
+      for (auto& [key, list] : run.surface_cells) {
+        if (shard_of(key) != k) continue;
+        auto& cell = surfaces[key];
+        cell.insert(cell.end(), list.begin(), list.end());
+      }
     }
+  });
+  size_t cell_count = 0, surface_count = 0;
+  for (size_t k = 0; k < shards; ++k) {
+    cell_count += cell_shards[k].size();
+    surface_count += surface_shards[k].size();
+  }
+  mesh.cells.reserve(mesh.cells.size() + cell_count);
+  mesh.surface_cells.reserve(mesh.surface_cells.size() + surface_count);
+  for (size_t k = 0; k < shards; ++k) {
+    for (auto& [key, list] : cell_shards[k]) mesh.cells.emplace(key, std::move(list));
+    for (auto& [key, list] : surface_shards[k]) mesh.surface_cells.emplace(key, std::move(list));
+  }
+  for (auto& run : runs) {
     mesh.large_surfaces.insert(mesh.large_surfaces.end(), run.large_surfaces.begin(),
                                run.large_surfaces.end());
-    for (auto& [key, list] : run.cells) {
-      auto& cell = mesh.cells[key];
-      if (cell.empty())
-        cell = std::move(list);
-      else
-        cell.insert(cell.end(), list.begin(), list.end());
-    }
     mesh.large_triangles.insert(mesh.large_triangles.end(), run.large.begin(), run.large.end());
   }
+  // Freeing the runs' small vectors cost as much as the merge: free them
+  // on the pool as well.
+  jobs_parallel_for(shards, [&](size_t k) {
+    runs[k] = {};
+    cell_shards[k] = {};
+    surface_shards[k] = {};
+  });
 }
 
 // index = false leaves the cells empty, for a caller that indexes later.

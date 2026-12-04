@@ -1,5 +1,6 @@
 #pragma once
 #include "slrr/road_routes.hpp"
+#include <cstdint>
 #include <memory>
 #include <string>
 namespace slrr {
@@ -8,8 +9,13 @@ class RpkIndex;
 class SectionMachine;
 struct Object;
 void register_race_natives(Jvm &, RpkIndex &, SectionMachine &);
+struct GroundMapData;
 std::shared_ptr<const RoadRoutes> race_ground_roads(const RpkIndex &,
                                                     void *ground);
+// The ground native parses each map while it loads. Its traffic lights and
+// exterior maps are kept for the road graph, which otherwise parses the maps
+// again on the first traffic tick (#699).
+void race_note_ground_map(const RpkIndex &, uint32_t map, const GroundMapData &);
 void race_forget(void *key);
 void race_reset();
 struct RaceDriveInput {
