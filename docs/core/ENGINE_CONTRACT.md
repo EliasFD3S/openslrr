@@ -916,7 +916,11 @@ menu, toggled by F12 in the window procedure). The reflection faces run on
 pool workers during the submission, so their filter reads
 `SceneInstance::vehicle_subtree`, which `scene_instances_freeze_world` sets
 from the live parts, and not the parts or GameRef maps the game thread is
-changing. A new pass reads the game in the collection, never in its draw.
+changing. Its collections build no walker palette either: they copy the
+palettes the collection built, frozen with the world snapshot
+(`SceneWorldSnapshot::characters`), because the host thread clears the
+frame's palette cache when `flush` returns (#689). A new pass reads the
+game in the collection, never in its draw.
 
 The detailed contracts for reflections, mesh CPU/GPU ownership, shadows, sky
 and lights, script and scenery light sources and the renderer debug overrides

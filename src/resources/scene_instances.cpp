@@ -3213,6 +3213,9 @@ struct SceneWorldSnapshot {
   WorldFrame frame;
   ScenePropLodView lod;
   void* world = nullptr;  // scene_instances_world() for the bound thread
+  // Walker palettes built this frame by the collection, read-only on the
+  // bound thread (#676): a walker missing here keeps an empty palette.
+  std::unordered_map<void*, FrameCharacter> characters;
 };
 
 namespace {
@@ -3313,6 +3316,12 @@ std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const flo
   snapshot->lod = g_lod_view;
   snapshot->lod.update = false;  // the passes reuse the main view's choices
   snapshot->world = g_world;
+  // The palettes the main view built: the submission's collections copy
+  // them and build none (the host thread clears the frame's map when the
+  // collection ends, while the submission runs).
+  snapshot->characters.reserve(g_frame_characters.size());
+  for (const auto& [key, character] : g_frame_characters)
+    if (!character.pending) snapshot->characters.emplace(key, character);
   return snapshot;
 }
 
@@ -3384,7 +3393,21 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
     out = world;
   }
   // Walkers outside this view keep an empty palette; the renderer skips them.
-  if (complete_character_palettes) {
+  if (complete_character_palettes && t_bound_world) {
+    // The submission (#676): the frame's palettes from the snapshot. It
+    // builds none, so it reads no walker pose and leaves the host thread's
+    // g_frame_characters alone.
+    for (auto& instance : out) {
+      if (!instance.gpu_skin || !instance.skin.empty() ||
+          (frustum && !character_in_view(instance, *frustum)))
+        continue;
+      const auto found = t_bound_world->characters.find(instance.key);
+      if (found == t_bound_world->characters.end()) continue;
+      instance.skin = found->second.skin;
+      instance.geometry = found->second.geometry;
+      instance.gpu_skin = found->second.gpu_skin;
+    }
+  } else if (complete_character_palettes) {
     perf::Scope skin_scope(perf::Zone::CollectSkins);
     // Palettes new this frame are built on the job pool (#268): the host
     // thread finds or loads each character first, every job then rebuilds a

@@ -169,6 +169,8 @@ You can also set the game path with `$env:SLRR_GAME_ROOT`. The `--root` option t
 
 Every Java VM collection prints a `[gc]` line with its pause split into roots and trace (both marking passes), finalizer discovery, finalizer calls and sweep milliseconds. Set `$env:SLRR_GC_STATS = "1"` to add `[gc-stats]` lines (finalizer time per class, the most freed classes and strings) and `[gc-roots]` lines (time per root provider). Set `$env:SLRR_THREAD_STATS = "1"` to log every script thread slice over 2 ms with the thread's name and priority. See [scripting/vm-gc.md](../scripting/vm-gc.md).
 
+Set `$env:SLRR_CRASH_DUMP` to a file path to write a minidump there when the game faults (#689): heap corruption and stack overruns as soon as they are raised, other exceptions only when nothing handles them. It works without a debugger, which matters for races that stop showing under cdb. Open the dump with `cdb -z <file>`; link the build with `/MAP` (`-DCMAKE_EXE_LINKER_FLAGS_RELEASE="/INCREMENTAL:NO /MAP"`) to turn its `slrr_host+0x...` offsets into function names.
+
 Cars out in the world drive through a gusty wind: by default a 4 m/s breeze, as a weather report measures it at 10 m height, blowing towards 60° from +Z towards +X. `--wind M/S[,HEADING]` changes it, and `--wind 0` gives calm air, for example to compare bench runs.
 
 ## Outline fonts
