@@ -329,3 +329,56 @@ Not fixed:
   per-call vector allocations remain a candidate.
 - `Vehicle positions` still reads each car's script matrix (0.055 ms for
   about 88 cars).
+
+## Racers and police spread at launch (#711)
+
+Entering a city in the career, every racer and police patrol appeared
+around the player; the original spreads them over the whole map (seen in
+game by Elias). In the perf bench the replayed car rammed a Duhen racer
+parked at the city entrance in the first second of driving (a temporary
+impact log: 26 m/s, then the Duhen hit two walls).
+
+Cause:
+
+- `Valocity.java` registers each racer with `addTrafficCar(dummycar, null)`.
+  A registration without a position was placed by `place(..., initial)`,
+  45-160 m from the player.
+- OpenSLRR's patrol rule (#620) spawned 2-4 physical patrols 45-160 m from
+  the player. In the original, police is a traffic model like the others
+  (weight 30 of 847 in Valo City by day).
+
+Fix (`src/resources/traffic_runtime.cpp`), from SLRR_rev's
+`distant-rivals.ts` and `traffic-residency.ts`:
+
+- `place_anywhere` takes a lane spot uniform along the lanes' length, past a
+  near radius. A racer without a position starts there (`place_rival`);
+  past 300 m it waits on rails with its lane point and heading only
+  (`place_far`), and hidden racers move every 5 s at their cruise speed.
+- Police patrols are lane positions spread over the map (`Population::Patrol`),
+  moved every 5 s and shown by a car within 180 m. Their number keeps the
+  #620 count around the player on average (`patrol_count`: 2% of Valo
+  City's 334 km of lanes lies within 180 m of a lane point, so about 200
+  patrols at a cap of four). Police chosen with Elias: map-wide patrols.
+
+Validation:
+
+- Bench, frame-locked, temporary trace: at launch the patrols lay 321 m to
+  2.6 km from the player and the 48 racers 131 m to 2.1 km; the impact log
+  stayed empty (no car hit). Over the 30 s drive 4-7 racers and 0-4 police
+  cars were shown at a time. The frame-locked run completes (1921 frames).
+- Realtime career bench, `main` and #711 alternated, first traffic frame:
+  e4 `Traffic/Tick` 68.4, 65.4 ms -> 58.2, 59.9 ms (frame 111, 94 ->
+  121, 108 ms; worst frames 162, 200 -> 150, 160 ms); all cores
+  `Traffic/Tick` 36.2 -> 27.4 ms. Publishing the 48 spread racers in full
+  had cost 21 ms before `place_far`.
+- In game: not yet validated.
+
+Not fixed:
+
+- `Traffic/Tick/Spawns` is 18-28 ms in the first traffic tick on e4
+  (12-17 ms before); not split further.
+- The bench's `[bench] t=` lines carry no motion (the replayed car is
+  kinematic: speed 0), so the frame-locked comparison of the #699-#709
+  PRs only proved the frame count; it needs a scene fingerprint (car
+  positions, impacts).
+

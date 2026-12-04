@@ -168,6 +168,12 @@ current gaps to SLRR_rev code are in
   night, CPU affinity profiles and graphics presets; the reference drive and
   numbers are in `assets/validation/perf-baseline/` and
   [rendering/performance.md](../rendering/performance.md#baseline-on-a-recorded-drive-358).
+  With `--replay-path` the `[bench] t=` trace stays at speed 0, rpm 0 and
+  gear 0: it reads the car's solver state, and the replayed car is in
+  external motion. Comparing those lines between builds therefore proves
+  only the frame count, not the drive or the traffic (found in #711; every
+  "frame-locked bench identical" result of the replay-path PRs is limited
+  to that).
 - Runtime environment variables: `SLRR_GAME_ROOT` (`src/main.cpp`),
   `SLRR_VLC_DIR` (`src/platform/video_fmv_vlc.cpp`) and `SLRR_AMBIENCE_LOG`
   (`src/resources/scene_ambience.cpp`, debug logging of random ambience
