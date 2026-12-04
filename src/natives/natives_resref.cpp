@@ -125,6 +125,7 @@ void spawn_ground_shell(Jvm& jvm, const RpkIndex& rpk, Object* ground) {
   // The road graph is built behind the loading screen, not on the first
   // traffic tick in the city (#699).
   race_ground_roads(rpk, ground);
+  part_preload_city_walk();
 }
 
 // Catalog categories. The walk is a stack: the last sibling is shown first.

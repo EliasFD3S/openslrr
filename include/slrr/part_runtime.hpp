@@ -219,6 +219,10 @@ void part_remove_pedestrian_type(void* ground, void* type);
 float part_pedestrian_distance(void* ground, float x, float y, float z, int32_t type_id);
 // Map unload. Drops the seated driver and the walking crowd.
 void part_drop_actors();
+// Reads the walkers' lines (maps/city/ai/city.walk) now, once: the ground
+// native calls it while a map loads, so the first pedestrian tick in the
+// city does not parse the file (#703).
+void part_preload_city_walk();
 void part_pause_engine_audio(bool paused);
 struct PartPhysicsState {
   bool active = false;

@@ -842,7 +842,9 @@ across meshes for depth:
   keeps each mesh's opaque, non-blended sections, compacts their vertices and
   writes every placement in world space, positions only (`depth_layout_`, 12
   bytes), into 128 m cells keyed by the placement's x/z. Valo City: 356
-  cells, 504 meshes, 53.8 MB.
+  cells, 504 meshes, 53.8 MB. Since #703 the cells are filled on the job pool
+  and handed to bgfx 8 MB per frame (`create_depth_cells`); the passes use
+  them once all exist.
 - `vs_depth.sc`/`fs_depth.sc` (`depth_program_`): position only, the model
   transform kept apart from the view-projection like vs_shadow.
 - The sun cascades and the AO prepass draw the cells that intersect their
@@ -2266,4 +2268,55 @@ Not fixed:
 - Left in the entry frame: the first traffic tick (54-57 ms) and
   `Pedestrians/Results` (37-43 ms).
 - The two frames without a CPU stat after the entry (#699) are unchanged.
+
+## City entry submission (#703)
+
+After #701, the first Valo City frame took about 105 ms on the game thread.
+Two frames of 150-250 ms followed (410 ms on four efficiency cores) with no
+CPU stat: the game thread was waiting for the first city submission
+(`submission_wait` 206 ms in the perf log). Temporary timers in
+`submit_frame` split it:
+
+- `ensure_depth_cells`: about 150 ms. It baked the static depth cells (390
+  cells, 5.85 M vertices, 16.7 M indices, 130.6 MB) serially, then copied
+  them into bgfx (`bgfx::copy`, 37 ms).
+- `ensure_prop_arrays`: 46-62 ms.
+- The next submission's `bgfx::frame()`: 134 ms, the render thread creating
+  those buffers. Without the depth cells it was 60 ms.
+
+Fixes:
+
+- `ensure_depth_cells` keys the cells in the serial order (so they keep
+  their order), then fills them on the job pool: 4 ms serial and 12 ms of
+  filling. The content is unchanged (390 cells, 501 meshes, 130.6 MB).
+- `create_depth_cells` hands the cells to bgfx 8 MB per frame, from their
+  own memory (`bgfx::makeRef`, freed by bgfx), so 130 MB is neither copied
+  nor created in one frame. `depth_cells_ready()` stays false until every
+  cell exists, and the passes draw the props' batches until then, as with
+  the cells turned off.
+- `city.walk` was parsed in the first pedestrian tick in the city
+  (`Pedestrians/Results`, 26-43 ms). The ground native now reads it while a
+  map loads (`part_preload_city_walk`), once per process.
+
+Validation, realtime career bench (warm, frames of 100 ms or more, report
+threshold lowered to 100 ms in a local build):
+
+| Profile | #701 (`main`) | #703 |
+|---|---|---|
+| All cores | 102, 223, 150 ms | 134 ms / 123 ms (one frame) |
+| e4 (4 efficiency cores) | 151, 164, 409 ms | 143, 155, 218, 135 ms |
+
+The frame-locked bench is identical (0 of 301 lines, 1921 frames).
+
+Not fixed:
+
+- The first submission still runs `ensure_prop_arrays` (60-95 ms) and the
+  new meshes' residency (40-75 ms); the render thread creates them in the
+  next `bgfx::frame` (90-120 ms).
+- On four efficiency cores, the first traffic tick still spends about 80 ms
+  in `Physics/Park chassis/Mass centre`.
+- For the first 16 frames or so the depth passes draw the props' batches
+  (more draws), not the cells. Not checked in game.
+- The cells stay 130 MB: 16-bit indices (the 18 cells over 65,535 vertices
+  split in two) would save 33 MB of upload and GPU memory.
 

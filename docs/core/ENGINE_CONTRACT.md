@@ -881,7 +881,8 @@ collection reads the game: window size, camera, the environment, particle
 and movie snapshots, `sync_instances`, the OSD copy, the scene graph reads
 of the light passes and `update_local_light`. It makes no bgfx call
 (`bgfx::getCaps` aside). The submission starts with `bgfx::reset`, the prop
-arrays, the depth cells and the mesh residency. After that it reads only
+arrays, the depth cells (created a few megabytes per frame after a world
+change, #703) and the mesh residency. After that it reads only
 `FrameCollect`, the snapshots (`env_`, `draws_`, `scene_`, `osd_frame_`,
 `previews_`, `instances_`) and renderer state. The world queries of the
 shadow and reflection passes (`scene_instances_collect*`) read only the

@@ -500,10 +500,21 @@ class LibBgfxBackend final : public IRenderBackend {
   size_t depth_cell_bytes_ = 0;
   bgfx::ProgramHandle depth_program_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout depth_layout_;
+  // Built cells not handed to bgfx yet (#703): create_depth_cells creates a
+  // few megabytes of them per frame, and the cells are used once all exist.
+  struct PendingDepthCell {
+    std::vector<float> positions;
+    std::vector<uint32_t> indices;
+    float lower[3] = {}, upper[3] = {};
+  };
+  std::vector<PendingDepthCell> depth_cells_pending_;
+  size_t depth_cells_next_ = 0;
   void ensure_depth_cells();
+  void create_depth_cells();
   void destroy_depth_cells();
   bool depth_cells_ready() const {
-    return !depth_cells_.empty() && bgfx::isValid(depth_program_) && frame_debug().depth_cells;
+    return !depth_cells_.empty() && depth_cells_pending_.empty() && bgfx::isValid(depth_program_) &&
+           frame_debug().depth_cells;
   }
   // `offset` is subtracted from the world positions (the shadow origin), or
   // null; `frustum` is in world space.
