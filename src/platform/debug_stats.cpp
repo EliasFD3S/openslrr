@@ -132,11 +132,24 @@ void end_frame(double frame_ms) {
     r.frame_ms.push_back(float(frame_ms));
     while (r.frame_ms.size() > 600) r.frame_ms.pop_front();
     r.window_frames.push_back(frame_ms);
-    if (r.window_median > 0 && frame_ms > r.window_median * kSpikeFactor &&
-        frame_ms > r.window_median + 4) {
+    const bool spike = r.window_median > 0 && frame_ms > r.window_median * kSpikeFactor &&
+                       frame_ms > r.window_median + 4;
+    if (spike || frame_ms >= kLongFrameMs) {
       std::sort(causes.begin(), causes.end(),
                 [](const auto& a, const auto& b) { return a.second > b.second; });
       if (causes.size() > 10) causes.resize(10);
+    }
+    if (frame_ms >= kLongFrameMs) {
+      std::string line;
+      for (const auto& [path, ms] : causes) {
+        char item[256];
+        std::snprintf(item, sizeof(item), "; %s %.1f", path.c_str(), ms);
+        line += item;
+      }
+      std::printf("[long frame] %.1f ms%s\n", frame_ms, line.c_str());
+      std::fflush(stdout);
+    }
+    if (spike) {
       r.spikes.push_front({frame_ms, std::move(causes)});
       while (r.spikes.size() > 24) r.spikes.pop_back();
     }

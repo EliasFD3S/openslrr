@@ -28,7 +28,9 @@ helper included. The host calls `dbg::end_frame(frame_ms)` once per frame
 (`src/boot/boot.cpp`). It rolls the one-second windows, keeps one history
 point per second (60 points), the last 600 frame times, and logs spikes: a
 frame above 1.5 times the last window's median and at least 4 ms above it,
-with the ten Time stats that cost the most in that frame.
+with the ten Time stats that cost the most in that frame. A frame of 250 ms
+or more (`kLongFrameMs`) is also printed to stdout as a `[long frame]` line
+with those causes, since the spike log keeps only the newest 24 (#676).
 
 The frame profiler zones (`perf::Zone`, `src/platform/frame_profiler.cpp`)
 are mirrored into the registry under `CPU/Main thread/...` and `CPU/Threads/...`
@@ -60,6 +62,9 @@ What is measured:
   and `Physics/Park chassis (known contact)` time setMatrix parking and
   the lane cars' shift; `Scripts/Natives/GameRef.getPos on a car` times
   that native.
+- `CPU/Main thread/Scripts/{Threads, Async messages, Callbacks, Timers}`
+  (#676): the four blocks of the script zone (script thread slices, queued
+  messages, per-frame callbacks, GameType timers).
 - `CPU/Main thread/Frame blocks/...` (#638): the main loop's blocks that no
   profiler zone covers (window pump, section adopt, input, camera orbit,
   section UI, mechanic inventory, collision events, ambience and
@@ -158,5 +163,10 @@ example at the end of a bench, without opening the menu.
   their times: it is CPU time, not wall time.
 - Spike causes list parent and child timers side by side (a child's time is
   inside its parent's).
+- A script that waits on the main thread (a modal dialog's `Object.wait`, a
+  sleep outside a script thread) runs nested frames through the script pump.
+  Each nested frame is measured on its own, so neither the spike log nor
+  `[long frame]` reports the outer frame; the perf log's `frame_max_ms`
+  does.
 - Profiler zones are off until the menu is opened or `--perf-log` is given;
   the registry's own stats always run (a few atomics per update).

@@ -527,6 +527,12 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   static auto& t_events = dbg::stat("CPU/Main thread/Frame blocks/Sim time and collision events", Kind::Time);
   static auto& t_ambience = dbg::stat("CPU/Main thread/Frame blocks/Ambience and triggers", Kind::Time);
   static auto& t_camera = dbg::stat("CPU/Main thread/Frame blocks/Camera, audio listener, pointers", Kind::Time);
+  // The script zone's four blocks (#676, step 2d), so a long frame names
+  // which one held it.
+  static auto& t_threads = dbg::stat("CPU/Main thread/Scripts/Threads", Kind::Time);
+  static auto& t_messages = dbg::stat("CPU/Main thread/Scripts/Async messages", Kind::Time);
+  static auto& t_callbacks = dbg::stat("CPU/Main thread/Scripts/Callbacks", Kind::Time);
+  static auto& t_timers = dbg::stat("CPU/Main thread/Scripts/Timers", Kind::Time);
   int64_t lap_mark = dbg::now_ns();
   const auto mark = [&lap_mark] { lap_mark = dbg::now_ns(); };
   const auto lap = [&lap_mark](dbg::Stat& stat) {
@@ -581,6 +587,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   lap(t_setup);
   {
     perf::Scope scope(perf::Zone::Scripts);
+    dbg::Timer timer(t_threads);
     script_threads_tick(jvm);
   }
   MainLoopFrameResult out;
@@ -589,6 +596,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   lap(t_adopt);
   {
     perf::Scope scope(perf::Zone::Scripts);
+    dbg::Timer timer(t_messages);
     pump_async_messages(jvm, sections.actual());
   }
 
@@ -615,6 +623,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   lap(t_input);
   {
     perf::Scope scope(perf::Zone::Scripts);
+    dbg::Timer timer(t_callbacks);
     script_callbacks_tick(jvm, frame_dt);
   }
   mark();
@@ -643,6 +652,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   // --- SimulateFrame slice: GameType timers (phys/CONTROL OOS lean host) ---
   {
     perf::Scope scope(perf::Zone::Scripts);
+    dbg::Timer timer(t_timers);
     dispatch_due_timers(jvm, gameref_now(), &out.timers_fired);
   }
   mark();

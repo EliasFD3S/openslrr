@@ -2043,3 +2043,66 @@ Not fixed (step 2d and later):
   `part_vehicle_hud`, `osd_sync_button_pictures`, `part_lamp_lit`, loader
   slices, GC finalizers, occlusion and physics spikes, GPU view 151 and
   ambient occlusion, window pump spikes.
+
+## Measurement in play (#676, step 2d)
+
+Career bench (`--bench-career save/carrer/e-1`, ValoCity, recorded drive,
+first 30 s, frame-locked, no VSync), the merge before step 2c (`ee62dfd7`)
+against step 2c (`a9b63da5`), run back to back. Mean ms per frame over the
+windows from 8 s on; a window holding the police stop (below) is left out.
+`e4` restricts the process to four efficiency cores.
+
+| Scene | Build | Frame | p95 | Render flush | Collection | Physics | Traffic | Submission thread | Wait for submission |
+|---|---|---|---|---|---|---|---|---|---|
+| Day, all cores | before 2c | 10.25 | 13.51 | 5.54 | 1.99 | 3.20 | 0.90 | — | — |
+| Day, all cores | 2c | 7.26 / 7.93 | 9.94 / 10.65 | 2.71 / 2.77 | 2.07 / 2.11 | 3.04 / 3.58 | 0.89 / 0.92 | 3.16 / 3.27 | 0.01 / 0.03 |
+| Night, all cores | before 2c | 10.25 | 13.50 | 5.77 | 2.01 | 3.05 | 0.85 | — | — |
+| Night, all cores | 2c | 7.56 / 7.47 | 10.29 / 9.96 | 3.03 / 3.04 | 2.05 / 2.06 | 3.07 / 2.93 | 0.84 / 0.90 | 2.97 / 2.99 | 0.01 |
+| Day, e4 | before 2c | 17.47 | 22.14 | 10.10 | 3.76 | 5.07 | 1.30 | — | — |
+| Day, e4 | 2c | 16.15 / 15.39 | 20.78 / 19.06 | 6.79 / 6.15 | 4.39 / 4.23 | 6.00 / 6.28 | 1.91 / 1.76 | 6.46 / 6.02 | 0.56 / 0.42 |
+| Night, e4 | before 2c | 17.33 | 21.65 | 10.45 | 3.89 | 4.61 | 1.34 | — | — |
+| Night, e4 | 2c | 15.82 / 15.17 | 20.13 / 19.11 | 7.39 / 7.09 | 4.52 / 4.38 | 5.88 / 5.56 | 1.43 / 1.43 | 6.12 / 5.85 | 0.66 |
+
+- **All cores:** the frame drops by 23 to 29 %. The main thread no longer
+  waits for the submission (0.01 to 0.03 ms).
+- **Four efficiency cores:** the frame drops by only 8 to 12 %. The
+  submission thread shares the four cores with the main thread, the physics
+  thread and the pool: the collection (+0.5 ms), physics on the host
+  (+0.5 to +1 ms) and traffic (+0.5 ms day) get slower, and the main thread
+  still waits about 0.5 ms for the submission.
+- **In play (Elias, 2560 x 1440, VSync at 144 Hz, ValoCity by day):** 144
+  FPS, frame 6.95 ms, GPU 4.7 ms. The submission thread spends 3.3 of its
+  5.3 ms in present (VSync), and the main thread waits 2.8 ms for it: the
+  frame is VSync bound with CPU headroom.
+
+Long frames:
+
+- **Police stop.** In some runs a window holds a 0.6 to 1.7 s frame, mostly
+  in `scripts_ms`. The police stop the bench car (speed 0 at about 14 s) and
+  the fine cutscene (`Police_fine.dds`) waits in `Object.wait` on the main
+  thread, which runs nested frames through the script pump. This is the
+  game's modal dialog, not a stall, and it happens before and after 2c.
+- **Entering the city.** The first frame after the loading screen takes 0.4
+  s (all cores) to 0.7 s (e4): the first traffic tick (`Setup and rejoins`,
+  `Visibility and caps`, 350 to 650 ms) and, on the submission thread, the
+  first GPU uploads (`GPU residency`, about 90 ms). The first second of
+  driving then has a 140 to 250 ms frame in `Present wait` on e4.
+
+Diagnostics added:
+
+- A frame of 250 ms or more prints a `[long frame]` line with its ten
+  costliest Time stats (`dbg::kLongFrameMs`). Nested frames run by the
+  script pump are measured on their own, so the outer frame of a modal wait
+  is not reported; the perf log's `frame_max_ms` is.
+- `CPU/Main thread/Scripts/{Threads, Async messages, Callbacks, Timers}`
+  split the script zone.
+
+Not fixed:
+
+- On four efficiency cores, the submission thread competes with the main
+  thread for the cores (frame -8 to -12 % only).
+- The first frame in the city (0.4 to 0.7 s): the first traffic tick and
+  the first GPU uploads.
+- The `Present wait` spike in the first second of driving on e4.
+- Not measured here: the garage and the menus (the bench drives in the
+  city).
