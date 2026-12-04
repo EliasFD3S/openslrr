@@ -35,6 +35,7 @@ of their subsystem, not in the knowledge base.
 | --- | --- |
 | [research/EXTERNAL_RESEARCH.md](research/EXTERNAL_RESEARCH.md) | Formats, mechanics and lessons from SLRR_rev and draft PR #3; how to migrate mechanics from SLRR_rev |
 | [planning/MILESTONES.md](planning/MILESTONES.md) | Proposed roadmap |
+| [planning/performance-roadmap.md](planning/performance-roadmap.md) | Engine performance: measured state, real limits, what large engines do, prioritized candidate work (#713) |
 
 ## Elsewhere in the repository
 
