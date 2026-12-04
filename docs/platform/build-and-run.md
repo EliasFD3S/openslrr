@@ -84,7 +84,7 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
-`--renderer auto|d3d11|d3d12|vulkan` (#479) runs on another bgfx backend; `auto` is Direct3D 11, the default and the fastest here (docs/rendering/backend.md). `SLRR_RENDERER` does the same for the GPU test executables, and `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs. `scripts/perf_baseline.ps1 -Renderers auto,d3d12,vulkan` adds them to the benchmark matrix.
+The renderer runs on Vulkan only (#714): bgfx is built without its other backends, shaders are compiled for SPIR-V alone, and the host stops at start when no Vulkan driver is found. `--renderer` and `SLRR_RENDERER` are gone. `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs (docs/rendering/backend.md). Vulkan pipelines are kept in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`, so the second launch does not compile them again; `SLRR_PIPELINE_CACHE=<directory>` moves that cache and `SLRR_PIPELINE_CACHE=0` turns it off (for a cold-start measurement). Deleting the folder is safe.
 
 `--bench-traffic 0..1` sets the city traffic density for a benchmark; `scripts/perf_baseline.ps1 -Traffic 1` passes it (the stock save has 0: no traffic). Streamed traffic follows its lanes outside the solver and meets other cars as kinematic contact bodies; the slider spans 0 to 100 streamed cars, plus 6 to 12 physical racers and 2 to 4 physical police whatever the density (#620, docs/world/traffic-races.md). `SLRR_TRAFFIC_FULL_PHYSICS=1` keeps every traffic car in the solver, as before #620.
 

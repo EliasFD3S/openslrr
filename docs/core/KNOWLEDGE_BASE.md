@@ -66,7 +66,7 @@ current gaps to SLRR_rev code are in
 ## 2. Project identity and game data
 
 - OpenSLRR is a C++20 reimplementation of the Street Legal Racing: Redline
-  engine for Windows x64, rendering through bgfx (Direct3D 11 in practice).
+  engine for Windows x64, rendering through bgfx on Vulkan (the only backend since #714).
   It runs the game's own TUFA script classes and resources.
 - The reference game is **SLRR 2.2.1 MWM** (build 606). OpenSLRR does not
   detect the installed build: `System.buildNumber` is a stock native whose

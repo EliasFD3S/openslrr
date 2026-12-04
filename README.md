@@ -26,7 +26,7 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 - **Runs the stock game** — menus, career dialogs, catalog, showrooms and track selection come straight from your SLRR scripts
 - **Drive on the Test Track** — assemble a car in the garage, then drive with keyboard or SDL3 wheels, pedals and shifters, with chase and cockpit cameras, instruments and GPS
 - **Full script VM** — TUFA classes, cooperative fibers, garbage collection and an embedded `compileAll` compiler
-- **Modern renderer** — bgfx/Direct3D 11 with shadow maps, environment reflections, skydomes and sun flares
+- **Modern renderer** — bgfx/Vulkan with shadow maps, environment reflections, skydomes and sun flares
 - **Open audio stack** — effects, music playlists and stock Cinepak FMV mixed with SDL3_mixer; no proprietary SDK needed
 - **Built-in diagnostics** — ImGui debug overlay (**Ctrl+F12**), repeatable benchmark drives and per-frame performance logs
 
@@ -52,7 +52,7 @@ Milestones describe existing functionality, not a percentage of the game complet
 | Script scheduling | ✅ Cooperative Windows fiber stacks; real run/sleep/wait, isAlive, stop, suspend/resume, and frame budgets. GameType callback lists and notification routing. See [scripting/runtime.md](docs/scripting/runtime.md) |
 | VM memory | ✅ Mark/sweep garbage collection, pin/unpin and finalizers; conservative native roots. See [scripting/vm-gc.md](docs/scripting/vm-gc.md) |
 | Resources | ✅ RPK packs, SCX models, DDS mipmaps, PTX textures and CFG configurations. Packs, meshes, map objects and textures load on every CPU core |
-| Rendering | ✅ bgfx/D3D11, skydomes, sun flares, environment reflections, car shadow maps and multilayer track materials |
+| Rendering | ✅ bgfx/Vulkan, skydomes, sun flares, environment reflections, car shadow maps and multilayer track materials |
 | Interface | ✅ Menus, career dialogs, catalog, car showroom, track selection, and paint inventory |
 | Cars | ✅ Assembly from scripts and CFG files; reference Baiern with 76 parts. Showroom camera orbit, vehicle information, powertrain layout, gear ratios and dyno calculations |
 | Workshop | ✅ Point at a part to read its name, hide the body or the engine, open panels with interpolated motion and adjust tunable parts. Remove or fit attached assemblies, and drag inventory parts onto Repair/Sell. Detached suspension parts regain their rest pose in the inventory |
@@ -141,6 +141,7 @@ Replace `main` with the branch you want and the path with your SLRR 2.2.1 MWM in
 | **Windows x64** | Non-MSVC toolchains (including MinGW), x86 and ARM64 are rejected |
 | **Visual Studio 2022** | *Desktop development with C++* workload and the Windows SDK |
 | **CMake 3.21+** and **Git** | Available in your terminal |
+| **Vulkan 1.1 GPU driver** | Current NVIDIA, AMD and Intel drivers ship it; the renderer has no other backend |
 | **SLRR 2.2.1 MWM** | An installation containing `system/Scripts/lang/System.class` |
 | **Internet connection** | While preparing and first configuring dependencies |
 | **VLC 3.x x64** *(optional)* | Only for non-Cinepak videos such as H.264/AAC MP4 |

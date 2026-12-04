@@ -1,0 +1,59 @@
+#714 Vulkan only - raw measurements
+i7-13700KF, RTX 4080 (10de:2704), 2560x1440, Windows 10. Valo City career drive:
+--game --window --no-vsync --bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13 --seed 3
+--weather scattered --replay-path assets/validation/perf-baseline/drive.path --bench-drive 30 (--bench-realtime).
+Direct3D 11 and 12: main at a847cf7a (--renderer d3d12). Vulkan: this branch. e4 = 4 E-cores (affinity 0xF0000).
+Averages of the per-second perf-log rows after the first two; long frames: host [long frame] lines (>= 250 ms).
+
+== Realtime
+run                 rows          fps    frame_avg    frame_p95    frame_max      present render_thread          gpu        draws  worst-of-run  long frames (>= 250 ms)
+rt-all-d3d11          29       167.35         6.11         8.02        15.19         0.39         2.60         5.45      2291.72      53.1   426, 273
+rt-all-d3d11-b        29       161.79         6.28         8.17        16.57         0.46         2.61         5.58      2291.10      52.8   405, 324
+rt-all-d3d12          29       133.80         7.57         8.71        14.79         2.67         4.69         6.86      2256.38      54.7   401, 304, 859
+rt-all-vk             29       149.73         6.82         8.19        14.81         1.45         6.16         6.08      2296.00      53.7   388, 322, 320
+rt-all-vk-b           29       148.34         6.89         8.26        13.34         1.53         6.23         6.12      2278.34      42.8   386, 331, 326
+rt-e4-d3d11           28       103.14         9.74        11.82        17.32         0.05         3.83         6.51      2269.32      58.3   563, 658
+rt-e4-d3d11-b         28       100.37        10.02        12.24        19.90         0.08         3.84         6.53      2246.79      61.9   534, 662
+rt-e4-vk              28       106.26         9.46        11.66        18.04         0.42         6.50         6.01      2250.04      35.0   537, 643, 427
+rt-e4-vk-b            28       106.53         9.45        11.60        18.52         0.40         6.46         6.08      2253.14      72.9   539, 649, 426
+final-rt-e4-vk-warm    28       105.26         9.55        11.83        18.68         0.36         6.41         6.05      2233.61      65.3   573, 665, 424
+(final-rt-e4-vk-warm: pipeline cache filled by the frame-locked run before it)
+
+== Frame-locked captures (--bench-shots, every 3 s); only t000 is comparable between runs
+-- lock-d3d11 vs lock-d3d11-2
+t000.tga mean 0.00/255  pixels>8: 0.00%  >32: 0.00%  max 1
+-- lock-vk vs lock-vk-2
+t000.tga mean 0.08/255  pixels>8: 0.07%  >32: 0.01%  max 224
+-- lock-d3d11 vs lock-vk
+t000.tga mean 1.49/255  pixels>8: 4.45%  >32: 0.48%  max 251
+-- lock-d3d11-norefl vs lock-vk-norefl
+t000.tga mean 1.49/255  pixels>8: 4.61%  >32: 0.49%  max 251
+-- lock-vk vs final-lock-vk
+t000.tga mean 0.00/255  pixels>8: 0.00%  >32: 0.00%  max 1
+(norefl: dynamic_reflections false; final-lock-vk: final build with the pipeline cache)
+
+== City entry render thread, 4 E-cores, probe build (bgfx profiler scopes summed per frame, ms; not committed)
+== probe-e4-d3d11
+   -- map start --
+  frame 303.6 (wait 247.1): Exec commands pre 42.4, Render submit 14.0, CreateTexture 30.4 x142, CreateVertexBuffer 8.4 x94, CreateIndexBuffer 3.4 x95
+   -- drive start --
+  frame 602.1 (wait 498.1): Exec commands pre 101.8, Render submit 2.1, CreateTexture 36.1 x234, CreateVertexBuffer 51.8 x19, CreateIndexBuffer 13.8 x21
+  frame 739.4 (wait 585.0): Exec commands pre 143.1, Render submit 11.1, CreateTexture 54.7 x440, CreateVertexBuffer 56.4 x692, CreateIndexBuffer 23.1 x695, CreateDynamicVertexBuffer 4.1 x2, UpdateDynamicVertexBuffer 3.2
+== probe-e4-vk
+   -- map start --
+  frame 549.0 (wait 222.9): Exec commands pre 48.0, Render submit 277.9, CreateTexture 28.1 x142, pipeline creation 272.1 x20, vkAllocateMemory 29.9 x331, RendererContextVK::allocateMemory 30.1 x332, TextureVK::create 28.0 x142
+  frame 1831.4 (wait 1808.6): Exec commands pre 0.9, Render submit 21.7, CreateTexture 0.9 x3, pipeline creation 21.1, TextureVK::create 0.9 x3
+   -- drive start --
+  frame 753.3 (wait 500.2): Exec commands pre 98.3, Render submit 154.6, CreateTexture 72.4 x234, pipeline creation 151.1 x8, vkAllocateMemory 53.9 x434, RendererContextVK::allocateMemory 54.3 x434, TextureVK::create 71.8 x234, RendererContextVK::createHostBuffer 27.7 x160
+== cache-fill-e4
+   -- map start --
+  frame 539.2 (wait 224.9): Exec commands pre 44.0, Render submit 270.0, CreateTexture 27.1 x142, pipeline creation 262.5 x20, vkAllocateMemory 26.5 x331, RendererContextVK::allocateMemory 26.7 x332, TextureVK::create 26.3 x142
+  frame 1794.7 (wait 1776.3): Exec commands pre 1.0, Render submit 17.2, CreateTexture 1.0 x3, pipeline creation 16.5, TextureVK::create 1.0 x3
+   -- drive start --
+  frame 736.9 (wait 488.4): Exec commands pre 94.7, Render submit 153.6, CreateTexture 67.7 x234, pipeline creation 150.1 x8, vkAllocateMemory 48.9 x434, RendererContextVK::allocateMemory 49.3 x434, TextureVK::create 67.0 x234, RendererContextVK::createHostBuffer 18.4 x160
+== cache-hit-e4
+   -- map start --
+  frame 287.6 (wait 214.9): Exec commands pre 45.2, Render submit 27.2, CreateTexture 27.4 x142, CreateVertexBuffer 9.1 x94, CreateIndexBuffer 8.5 x95, pipeline creation 22.2 x20, vkAllocateMemory 27.3 x331, RendererContextVK::allocateMemory 27.5 x332, TextureVK::create 26.6 x142
+   -- drive start --
+  frame 603.7 (wait 511.3): Exec commands pre 82.2, Render submit 10.0, CreateTexture 54.4 x234, CreateVertexBuffer 14.6 x19, CreateIndexBuffer 13.1 x21, vkAllocateMemory 41.6 x434, RendererContextVK::allocateMemory 41.9 x434, TextureVK::create 53.7 x234, RendererContextVK::createHostBuffer 18.3 x160
+  frame 1037.0 (wait 609.7): Exec commands pre 401.4, Render submit 25.6, CreateTexture 146.0 x440, CreateVertexBuffer 138.3 x692, CreateIndexBuffer 116.0 x695, vkAllocateMemory 231.9 x3488, RendererContextVK::allocateMemory 234.5 x3488, TextureVK::create 139.8 x440, RendererContextVK::createHostBuffer 140.5 x1657
