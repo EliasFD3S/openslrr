@@ -141,12 +141,12 @@ The delivered increments of the overhaul (#201) follow as history.
   `part_vehicle_hud`, `osd_sync_button_pictures`, `part_lamp_lit`, loader
   slices, GC finalizers, occlusion and physics spikes, window pump spikes,
   occasional 1.1-1.25 ms `Driver` frames (cause unknown).
-- Entering the city: one frame of 0.12-0.13 s on all cores; on four
-  efficiency cores frames of 0.14-0.22 s (#699, #701, #703: was 0.4-0.5 s
-  then two frames of 0.15-0.25 s, and 0.71 s then 0.41 s). Left: the first
-  submission's prop texture arrays (60-95 ms) and mesh uploads (40-75 ms),
-  their creation in the next `bgfx::frame` (90-120 ms), and the first
-  traffic masses on four efficiency cores (about 80 ms). On four efficiency cores, a present-wait spike of 140-250 ms
+- Entering the city: no frame of 100 ms or more on all cores; on four
+  efficiency cores frames of 0.10-0.18 s (#699, #701, #703, #705: was
+  0.4-0.5 s then two frames of 0.15-0.25 s, and 0.71 s then 0.41 s). Left:
+  the render thread creating the new meshes and textures in the next
+  `bgfx::frame` (about 60 ms), and the first traffic masses on four
+  efficiency cores (about 80 ms). On four efficiency cores, a present-wait spike of 140-250 ms
   in the first second of driving, and the submission thread competes for
   cores (the frame gains 8-12 % only, against 23-29 % on all cores).
 - Walkers the main view does not see are missing from reflections (#689).
