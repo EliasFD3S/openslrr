@@ -240,19 +240,20 @@ re-implemented here rather than merged; that fork has no bloom.
   `hdr_scene_target` (Passes, "HDR scene target"; on by default) the views
   that drew into the window before the OSD go to `scene_fb_`: the world
   (`kWorldView`, the opaque worker views `kWorldOpaqueView`..+3 through
-  `submit_world`), `kFmvLayer`, `kOsdUnder` and the previews `kPreview0`..63.
+  `submit_world`) and `kFmvLayer`. Since #697 `kOsdUnder` and the previews
+  `kPreview0`..63 draw on the window (see "Interface without post-process").
   Off restores the backbuffer for every one of them.
 - `ensure_scene_target`: RGBA16F colour (sampled, multisampled like the saved
   MSAA level when the format supports it, resolved by bgfx) + D24S8 write-only
   depth; recreated on a size or MSAA change, destroyed when the override is
   off and in `close`.
-- `present_scene`, view `kPresentView` (69, between the previews and
-  `kOsdView` in both view orders): a fullscreen triangle with `vs_ao` +
+- `present_scene`, view `kPresentView` (69; since #697 after `kFmvLayer`
+  and before `kOsdUnder` in the base order): a fullscreen triangle with `vs_ao` +
   `shaders/fs_present.sc`, exposure (`render_debug().exposure`, 1) and an
   optional ACES (`tonemap`, off). It clears the window depth to 0 (reversed
   Z), which the world view used to leave there for the OSD.
-- The window drops its MSAA while the target is on: only the copy and the 2D
-  interface draw there. 8x MSAA at 2560x1440 costs about 350 MB for the
+- The window dropped its MSAA while the target was on; since #697 it keeps
+  it for the previews. 8x MSAA at 2560x1440 costs about 350 MB for the
   target (colour + depth).
 - Image: tonemap off and exposure 1 match the direct path except at some
   silhouette edges, where the direct path had isolated black pixels (values
@@ -300,8 +301,8 @@ written here.
   rebuilt the shipped OsdxOptions and OptionsDialog byte for byte. Noon and 21:00 Tsukuba captures
   with and without bloom: no veil by day; the night view has no lit lamp, so
   night glow is not validated by capture. Not done: lens dirt. The garage
-  previews draw into the scene target (views `kPreview0`..63), so they get
-  the bloom and the tonemap too.
+  previews got the bloom and the tonemap too until #697 moved them to the
+  window.
 - Map emitters: night facades (`u_alphaTest.y` 2) and self-lit fixtures
   (now 1.25, still in the unlit class) multiply by `u_emissive.x` in
   `fs_mesh.sc`, set right before each of their draws in `draw_instance` and
@@ -326,8 +327,9 @@ shifts contrast and colour of art authored for a clamped gamma display.
   about 7 % of the pixels above the knee (sky, whites) a little darker
   (mean -1.2 levels), not visible side by side; 21:00 unchanged (no lit
   lamp in view).
-- The under-world UI (`kOsdUnder`) is in the scene target too, so its
-  whites above the knee are tonemapped the same way.
+- The under-world UI (`kOsdUnder`) was in the scene target too, so its
+  whites above the knee were tonemapped the same way; #697 moved it to the
+  window.
 - Linear lighting is not done: texture x light products survive a linear
   round trip unchanged; only sums of lights (ambient + sun + lamps) and
   blending change, and the map and garage light colours were tuned in gamma,
@@ -455,6 +457,31 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
   with `OptionsDialog.setRendererOption(44, v)`; debug menu Options (saved).
   The graphics presets (OptionsDialog) do not set it yet: OptionsDialog is
   not edited (it will be removed).
+
+## Interface without post-process (#697)
+
+Decision (Elias, 2026-12-04): the interface receives no post-process.
+Since #598 the plates drawn under the world (`kOsdUnder`: catalog, dealer
+and menu page backgrounds) and the 3D previews drawn over them went into the
+HDR scene target, so bloom, exposure, the tonemap and the grade changed them.
+
+- Base view order: the bloom and exposure views and `kPresentView` run right
+  after `kFmvLayer`, so the post-processed world is on the window before
+  `kOsdUnder`, the previews (`kPreview0`..63) and `kOsdView`.
+- `flush` binds `kOsdUnder` and the previews to the window. The previews
+  are drawn raw, as before #598: no bloom, exposure or tonemap, and
+  `emissive_gain(view)` is 1 for views 7..63, so lit glass does not exceed 1
+  there.
+- A frame whose world is an inset among the previews
+  (`preview_main_inset_`) draws everything on the window: the world inset
+  gets no post-process either.
+- The window keeps its MSAA (the reset flags no longer drop it with the
+  scene target): the previews draw there. At 8x and 2560x1440 that is the
+  window's multisampled colour and depth on top of the scene target.
+
+Not fixed: the FMV layer stays in the scene target (a movie drawn over the
+world, or as the backdrop under it, is still tonemapped); previews no longer
+match the tonemapped world exactly.
 
 ## bgfx backend selection and the Vulkan spike (#186)
 

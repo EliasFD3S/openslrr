@@ -229,7 +229,8 @@ Ambient occlusion uses a separate camera-matched reversed-Z D32F prepass in view
 then R8 horizon evaluation and separable depth-aware filtering in views
 142–144 before the main world draw. It does not replace the swapchain or require
 a colour post-process chain; the world itself draws into the HDR scene target
-(#598, `scene_fb_`, presented in view 69 before the OSD, see
+(#598, `scene_fb_`, presented in view 69 before the under-world UI, the
+previews and the OSD, which get no post-process since #697, see
 [backend.md](backend.md)). Every AO quality runs at half resolution (#248); high
 uses more directions/slices (HBAO 10×6, GTAO 5×8) instead of full resolution.
 HBAO and GTAO are independent horizon/slice implementations, not vendor SDKs.
