@@ -865,7 +865,11 @@ The tyre/drive model (revision `8ac2ba9`) and the nitrous contract are in
 
 ## 12. Enhanced rendering
 
-The current product uses bgfx. `--render-bgfx` is not required. Historical
+The current product uses bgfx on Vulkan, its only backend since #714: bgfx is
+built without the others and every shader is compiled for SPIR-V alone. A
+machine without a Vulkan driver stops at start. Compiled pipelines are cached
+outside the game folder, in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`; the game
+never depends on that folder. `--render-bgfx` is not required. Historical
 enums, files, or comments that mention D3D9/WGL are not a description of the
 production path. Read CMake and `bgfx_lib_backend`.
 

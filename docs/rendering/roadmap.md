@@ -27,8 +27,8 @@ The delivered increments of the overhaul (#201) follow as history.
 - Draw-call reduction: prop batches per mesh, texture arrays with
   multi-draw indirect, instanced car parts (#613-#631,
   [performance.md](performance.md)).
-- Direct3D 12 and Vulkan selectable with `--renderer` (#617,
-  [backend.md](backend.md)).
+- Vulkan is the only backend: Direct3D 11 and 12, their shader profiles
+  and `--renderer` are removed (#714, [backend.md](backend.md)).
 - Render thread split: collection on the game thread, submission on its own
   thread that owns bgfx (#676, #689, #691, [performance.md](performance.md),
   ENGINE_CONTRACT §12).
@@ -105,10 +105,18 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Backend
 
-- Vulkan fails the `scene_shadow_gpu` `ambient_occlusion` case (cause not
-  found; Direct3D 11 also fails that case when it runs alone).
-- No pipeline cache: Direct3D 12 and Vulkan stall 0.2-0.6 s on the first
-  frame.
+- One render thread: bgfx records every view and creates every resource on
+  its own render thread, whatever the backend. Vulkan costs that thread
+  more than Direct3D 11 did (uniform copies and descriptor sets per draw,
+  pipelines created at first use); see [backend.md](backend.md) #714.
+- Pipelines are still created at their first draw on the render thread. The
+  disk cache of #714 makes that a driver lookup from the second launch on;
+  the first launch after a driver or shader change compiles them again.
+- Every buffer and texture gets its own `vkAllocateMemory` and its own
+  staging buffer: the city entry spends about 230 ms of the render thread in
+  3,500 allocations (#714).
+- The `scene_shadow_gpu` `ambient_occlusion` case fails on Vulkan (cause not
+  found; it also failed on Direct3D 11 when run alone).
 
 ### Weather and effects
 
@@ -177,7 +185,7 @@ The delivered increments of the overhaul (#201) follow as history.
 | One frame of display latency: the submission of frame N overlaps the game update of N+1; no option to submit on the game thread | Frame rate (bench 10.5 → 7.7 ms); one code path | Elias, 2026-12-03; [performance.md](performance.md) #676 |
 | Variant B: collection N+1 waits for submission N, so backend members are not double-buffered; pool workers read the live LOD view | Same main-thread time as full double buffering with far less churn; full double buffering can come later | [performance.md](performance.md) #676 step 2b |
 | The first frame after the debug menu opens draws no menu; the first tooltip is one frame late | ImGui is built in the collection and drawn by the submission | [performance.md](performance.md) #676 step 1g |
-| Direct3D 11 by default; Direct3D 12 and Vulkan kept selectable (two more shader profiles) | Vulkan is not worth it before the uniform blocks shrink (`fs_mesh` has 102 vec4) | Elias, 2026-12-02; [backend.md](backend.md) |
+| Vulkan only; no Direct3D 11 or 12 fallback | Direct3D 11 cannot create resources or record commands on several threads; Vulkan can, and bgfx's Vulkan backend measured faster on the GPU than its Direct3D 12 one | Elias, 2026-12-04 (#714); [backend.md](backend.md) |
 | Lighting stays in gamma space | The map and garage light colours were tuned in gamma; linear lighting would need them re-tuned | [backend.md](backend.md) #600 |
 | GT7 tonemap by default; Assetto Corsa presets kept but look washed out; neutral grade | Elias's pick after comparing modes | Elias, 2026-12-02; [backend.md](backend.md) |
 | HDR values above 1 survive until the present pass | Bloom and the tonemap need them | [backend.md](backend.md) #598 |
@@ -211,7 +219,10 @@ In the order the recent work points to; none is scheduled yet.
    lights.
 4. LOD crossfade (dither, as traffic fade-in already does).
 5. Pedestrians in the lamp, fixture and reflection passes.
-6. Pipeline cache and smaller uniform blocks, before reconsidering Vulkan.
+6. Multithreaded Vulkan in a bgfx fork: create resources on worker threads
+   and record views in parallel (Elias, 2026-12-04, after #714); memory
+   sub-allocation, a staging ring and smaller uniform blocks. The plan is in
+   [backend.md](backend.md) #714.
 7. Temporal AO.
 
 ## Delivered increments of the overhaul (#201)

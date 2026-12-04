@@ -485,8 +485,10 @@ match the tonemapped world exactly.
 
 ## bgfx backend selection and the Vulkan spike (#186)
 
-A spike, not a port: Direct3D 11 stays the default and the only backend
-validated in game. Results: #478; implementation specification: #479. The
+Superseded by #714 (below): Vulkan is now the only backend, and
+`--renderer`, `SLRR_RENDERER` and the DXBC, DXIL and GLSL shader profiles
+are gone. A spike, not a port: Direct3D 11 stayed the default and the only
+backend validated in game. Results: #478; implementation specification: #479. The
 numbers below come from one laptop
 (i9-13905H, RTX 4060 Laptop GPU, Windows 11, 1600x900), not from the #358
 machine.
@@ -685,3 +687,132 @@ uniform skipping only saves work on Direct3D 11. Decision (Elias,
 2026-12-02): keep Direct3D 11 as the default, keep `--renderer` for later
 comparisons, reduce the draw count first (it helps every backend), and slim
 the uniform blocks before reconsidering Vulkan.
+
+## Vulkan only (#714)
+
+Direct3D 11 is gone: it cannot create resources or record commands on
+several threads, which is where the renderer goes next. Vulkan is the only
+backend; Direct3D 12 was measured again and lost (below).
+
+What changed:
+
+- `CMakeLists.txt` compiles every shader for `spirv` alone (was `s_5_0`,
+  `s_6_0`, `430` and `spirv`) and defines `BGFX_CONFIG_RENDERER_VULKAN=1` on
+  the bgfx target, which turns every other backend off in bgfx's `config.h`
+  (the no-op backend stays). The executable shrinks from 12.0 to 9.5 MB.
+- `src/render/bgfx_embedded_shaders.hpp` sets the embedded-shader profiles
+  (SPIR-V only) for `bgfx_lib_backend.cpp`, `bgfx_prop_arrays.cpp` and the
+  GPU tests.
+- `open_device` asks for Vulkan. Without a Vulkan driver bgfx starts its
+  no-op backend, which draws nothing, so the host shuts bgfx down, shows a
+  message box asking for a current driver and stops.
+- `--renderer`, `SLRR_RENDERER`, `bgfx_request_renderer` and
+  `perf_baseline.ps1 -Renderers` are removed. `SLRR_GPU_VENDOR` stays.
+- `render_programs_gpu` and `scene_shadow_gpu` embed the SPIR-V shaders only
+  and require Vulkan.
+- No `RendererType::Direct3D11` branch existed in the host: projection,
+  shadow and AO code follow `bgfx::getCaps()` (`homogeneousDepth` and
+  `originBottomLeft` are false on Vulkan, as on Direct3D 11) and stay as
+  they were.
+- `src/render/bgfx_callback.cpp` gives bgfx a pipeline cache on disk
+  (`cacheReadSize`, `cacheRead`, `cacheWrite`), one file per pipeline hash in
+  `%LOCALAPPDATA%\OpenSLRR\pipeline-cache` (`SLRR_PIPELINE_CACHE=<dir>` moves
+  it, `0` turns it off). A file is written beside and renamed, so a crash
+  leaves no torn blob; the driver checks the blob's header and ignores one
+  from another driver or GPU. The callback keeps bgfx's default TGA writer,
+  which `--bench-shots` uses. A Valo City drive leaves 52 files, 7.8 MB.
+  Stale files from older shaders are never deleted.
+
+Measurements: i7-13700KF, RTX 4080 (`10de:2704`), 2560x1440, Valo City career
+drive (`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13
+--seed 3 --weather scattered`, the #358 `drive.path` replay, 30 s,
+`--no-vsync`), one session, nothing else running. Averages of the per-second
+rows after the first two; long frames are host frames over 250 ms after the
+map starts. Direct3D 11 and 12 ran the build of `main` before this change.
+
+| CPUs | Backend | fps | Frame ms | p95 ms | Render thread ms | GPU ms | Long frames ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| all | Direct3D 11 | 167.4 / 161.8 | 6.11 / 6.28 | 8.02 / 8.17 | 2.60 / 2.61 | 5.45 / 5.58 | 426, 273 / 405, 324 |
+| all | Direct3D 12 | 133.8 | 7.57 | 8.71 | 4.69 | 6.86 | 401, 304, 859 |
+| all | Vulkan | 149.7 / 148.3 | 6.82 / 6.89 | 8.19 / 8.26 | 6.16 / 6.23 | 6.08 / 6.12 | 388, 322, 320 / 386, 331, 326 |
+| 4 E-cores | Direct3D 11 | 103.1 / 100.4 | 9.74 / 10.02 | 11.82 / 12.24 | 3.83 / 3.84 | 6.51 / 6.53 | 563, 658 / 534, 662 |
+| 4 E-cores | Vulkan | 106.3 / 106.5 | 9.46 / 9.45 | 11.66 / 11.60 | 6.50 / 6.46 | 6.01 / 6.08 | 537, 643, 427 / 539, 649, 426 |
+| 4 E-cores | Vulkan, warm pipeline cache | 105.3 | 9.55 | 11.83 | 6.41 | 6.05 | 573, 665, 424 |
+
+- Vulkan over Direct3D 12: 0.7 ms less per frame on all cores, 0.8 ms less
+  GPU time, and no 859 ms stall. Direct3D 12 has the lighter render thread
+  (4.7 against 6.2 ms) but the frame is not bound by it here.
+- Vulkan against Direct3D 11: 0.7 ms slower per frame on all cores, 0.3 to
+  0.6 ms faster on 4 E-cores; the render thread is 2.4 times heavier (bgfx
+  copies each draw's whole uniform block and rebuilds descriptor sets, see
+  #479). Vulkan adds one long frame at the drive start (320 to 430 ms).
+- The renderer stays single-threaded on Vulkan: bgfx records every view and
+  creates every resource on its one render thread. Vulkan is chosen because
+  it allows the next step, not because it is faster today.
+
+City entry on 4 E-cores, render-thread time from bgfx's profiler scopes in a
+probe build (not committed: `BGFX_CONFIG_PROFILER=1` and a callback summing
+scopes per frame), ms:
+
+| Frame | Direct3D 11 creation | Vulkan creation | Vulkan first-use pipelines |
+| --- | --- | --- | --- |
+| map start | 42 | 48 | 272 (20 pipelines) |
+| drive start | 102 | 98 | 151 (8) |
+| next frame | 143 | 368 | 96 (11) |
+
+- Over the three frames Direct3D 11 spends 287 ms creating resources;
+  Vulkan, cold, spends 514 ms creating them and 519 ms compiling pipelines.
+- Of Vulkan's 368 ms, `vkAllocateMemory` takes 232 ms in 3,488 calls and
+  host staging buffers 143 ms in 1,657: bgfx gives every buffer and texture
+  its own allocation and its own staging buffer.
+- With the pipeline cache warm the pipelines take 22 ms at the map start and
+  nothing at the drive start. The host's long frames do not move (table
+  above): at those frames the host thread is loading and the render thread
+  waits for it. The cache removes stalls from the render thread at the first
+  use of a state; it does not shorten the load.
+
+Captures: the frame-locked drive with `--bench-shots` every 3 s, first
+capture (later ones diverge with traffic), 1280x720. Direct3D 11 against
+itself: 0.00/255. Vulkan against itself: 0.08/255 (a few pixels).
+Direct3D 11 against Vulkan: 1.49/255 mean, 4.5 % of pixels over 8/255, along
+foliage edges, texture detail and car reflections
+([captures and difference x8](../../assets/validation/vulkan-only-714/)).
+With dynamic reflections off it stays 1.49, so the reflection cube is not
+the cause; #186 attributed about 1.4 of it to anisotropic filtering and
+0.25 to the Vulkan AO pass. The pipeline cache changes nothing in the image
+(0.00/255 against the run without it).
+
+What a multithreaded renderer needs (a bgfx fork pinned in CMake, not done
+here; bgfx `fe9bbdec6`, its `renderer_vk.cpp`):
+
+1. Memory: sub-allocate buffers and textures from large blocks instead of
+   one `vkAllocateMemory` each (`RendererContextVK::allocateMemory`), and
+   upload through a staging ring instead of a host buffer per upload
+   (`createHostBuffer`). That removes most of the 368 ms above, on one
+   thread already.
+2. Resource creation on workers: `rendererExecCommands(m_cmdPre)` runs
+   every create on the render thread and records the copies into the frame's
+   single command buffer. A fork creates the Vulkan objects on worker
+   threads, each with its own command pool on a transfer queue, and hands
+   the finished handles to the render thread behind a timeline semaphore.
+   The handle tables and the `m_cmdPre` order stay on the render thread.
+3. Pipelines on workers: `vkCreateGraphicsPipelines` is thread-safe; the
+   pipelines of known states (the 39 above) can be built at load from the
+   cache, in parallel, instead of at the first draw in `getPipeline`.
+4. Parallel recording: `RendererContextVK::submit` walks the sorted draws in
+   one loop into one command buffer. A fork splits the views into groups and
+   records each group into a secondary command buffer on a worker, each with
+   its own descriptor pool and slice of the uniform scratch buffer, then
+   executes them in view order from the primary buffer. The state cache
+   (bound pipeline, descriptor sets, vertex streams) becomes per worker.
+5. Uniforms: per-draw copies of the whole uniform block (`fs_mesh` is 102
+   vec4) dominate the render thread; smaller blocks or per-view blocks
+   help every step above.
+
+Validation: Release compile and link of `slrr_host` without warnings; the
+frame-locked and realtime drives above, the captures and the cache fill and
+hit. `render_programs_gpu` passes. `scene_shadow_gpu` fails `real_world_cache`
+and `scene_environment` (`static_shadow_active_`) and then crashes in the
+garage case, with `[jvm] load_class: classpath not ready` before each; `main`
+does the same on Direct3D 11 and on Vulkan, so this change does not cause
+it. Not validated in game by a player yet.

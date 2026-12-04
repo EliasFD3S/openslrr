@@ -1,5 +1,5 @@
 // Real GPU pixels through production vehicle/scenery shaders and bindings.
-// D3D11 by default; SLRR_RENDERER=d3d12|vulkan runs it on that backend (#186).
+// Vulkan, the only backend (#714).
 #include "../src/render/bgfx_lib_backend.hpp"
 #include "../src/render/reflection_capture.hpp"
 #include "../src/render/point_shadows.hpp"
@@ -9,10 +9,6 @@
 #include "slrr/mainloop.hpp"
 #include "slrr/script_lights.hpp"
 #include <bx/math.h>
-#include "dxbc/fs_mesh.sc.bin.h"
-#include "dxbc/fs_vehicle.sc.bin.h"
-#include "dxil/fs_mesh.sc.bin.h"
-#include "dxil/fs_vehicle.sc.bin.h"
 #include "spirv/fs_mesh.sc.bin.h"
 #include "spirv/fs_vehicle.sc.bin.h"
 #include <cstdlib>
@@ -1865,13 +1861,10 @@ struct SceneShadowRegression {
     std::printf("LIGHT UNIFORMS 2000 lit draws: submit %.3f -> %.3f ms, render thread %.3f -> %.3f ms\n",
                 uncached.first,cached.first,uncached.second,cached.second);
     // #254: fragment uniform size (vec4) of fs_mesh / fs_vehicle, from the
-    // embedded shaders' uniform tables, for the backend that is running.
+    // embedded SPIR-V shaders' uniform tables.
     struct ShaderBytes {const uint8_t* data;uint32_t size;};
-    const auto renderer=bgfx::getRendererType();
-    const ShaderBytes mesh_fs=renderer==bgfx::RendererType::Vulkan?ShaderBytes{fs_mesh_spv,sizeof(fs_mesh_spv)}
-      :renderer==bgfx::RendererType::Direct3D12?ShaderBytes{fs_mesh_dxil,sizeof(fs_mesh_dxil)}:ShaderBytes{fs_mesh_dxbc,sizeof(fs_mesh_dxbc)};
-    const ShaderBytes vehicle_fs=renderer==bgfx::RendererType::Vulkan?ShaderBytes{fs_vehicle_spv,sizeof(fs_vehicle_spv)}
-      :renderer==bgfx::RendererType::Direct3D12?ShaderBytes{fs_vehicle_dxil,sizeof(fs_vehicle_dxil)}:ShaderBytes{fs_vehicle_dxbc,sizeof(fs_vehicle_dxbc)};
+    const ShaderBytes mesh_fs{fs_mesh_spv,sizeof(fs_mesh_spv)};
+    const ShaderBytes vehicle_fs{fs_vehicle_spv,sizeof(fs_vehicle_spv)};
     const auto uniform_vec4=[](const uint8_t* data,uint32_t size) {
       const auto shader=bgfx::createShader(bgfx::makeRef(data,size));
       bgfx::UniformHandle handles[128];
@@ -4038,7 +4031,7 @@ struct SceneShadowRegression {
     sloped_self_receiver=false;b.static_shadow_matrix_=flat_matrix;
     host_enhanced_graphics()=saved_filters;
     // Distinct depth in each tile detects wrong atlas selection or clears
-    // accidentally overwriting other view rectangles on D3D11.
+    // accidentally overwriting other view rectangles.
     bgfx::destroy(b.static_shadow_fb_);
     const auto atlas = bgfx::createTexture2D(
         size * 2, size * 2, false, 1, bgfx::TextureFormat::D32F,
@@ -4210,8 +4203,7 @@ int main() {
   LibBgfxBackend backend;
   try {
     SLRR_REQUIRE(backend.open(320, 240, "Scene shadow integration"));
-    SLRR_REQUIRE(std::getenv("SLRR_RENDERER") ||
-                 bgfx::getRendererType() == bgfx::RendererType::Direct3D11);
+    SLRR_REQUIRE(bgfx::getRendererType() == bgfx::RendererType::Vulkan);
     std::printf("renderer: %s\n", bgfx::getRendererName(bgfx::getRendererType()));
     ShowWindow(static_cast<HWND>(backend.native_hwnd()), SW_HIDE);
     // Captures compare frames rendered at once: a real-time crossfade after a

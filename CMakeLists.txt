@@ -292,6 +292,9 @@ else()
   set(BGFX_BUILD_TOOLS_SHADER ON CACHE BOOL "" FORCE)
 endif()
 add_subdirectory(third_party/bgfx.cmake EXCLUDE_FROM_ALL)
+# Vulkan is the only backend (#714). Defining one BGFX_CONFIG_RENDERER_* turns
+# every other backend off in bgfx's config.h; the no-op backend remains.
+target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_VULKAN=1)
 
 if(SLRR_TOOLS_CACHE_DIR)
   # Key the cached shaderc by every input that changes it: the revisions and
@@ -392,7 +395,7 @@ bgfx_compile_shaders(
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
   AS_HEADERS
-  PROFILES s_5_0 s_6_0 430 spirv
+  PROFILES spirv
   OUT_FILES_VAR SLRR_VS_SHADER_HEADERS
 )
 bgfx_compile_shaders(
@@ -402,7 +405,7 @@ bgfx_compile_shaders(
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
   AS_HEADERS
-  PROFILES s_5_0 s_6_0 430 spirv
+  PROFILES spirv
   OUT_FILES_VAR SLRR_FS_SHADER_HEADERS
 )
 
@@ -414,25 +417,26 @@ bgfx_compile_shaders(
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
   AS_HEADERS
-  PROFILES s_5_0 s_6_0 430 spirv
+  PROFILES spirv
   OUT_FILES_VAR SLRR_CS_SHADER_HEADERS
 )
 
 # bgfx's helper tracks the input and varying definition, not local includes.
-# Append to the first output of each receiver's multi-profile compile rule.
+# Append them to each receiver's compile rule.
 foreach(_shadow_receiver IN ITEMS mesh mesh_arr vehicle)
   add_custom_command(
-    OUTPUT "${SLRR_SHADER_OUT}/dxbc/fs_${_shadow_receiver}.sc.bin.h"
+    OUTPUT "${SLRR_SHADER_OUT}/spirv/fs_${_shadow_receiver}.sc.bin.h"
     APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_shafts.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_body.sh"
   )
 endforeach()
 add_custom_command(
-  OUTPUT "${SLRR_SHADER_OUT}/dxbc/fs_particle.sc.bin.h"
+  OUTPUT "${SLRR_SHADER_OUT}/spirv/fs_particle.sc.bin.h"
   APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh"
 )
 
 target_sources(slrr_host PRIVATE
   src/render/bgfx_lib_backend.cpp
+  src/render/bgfx_callback.cpp
   src/render/bgfx_lighting.cpp
   src/render/bgfx_shadows.cpp
   src/render/bgfx_prop_arrays.cpp

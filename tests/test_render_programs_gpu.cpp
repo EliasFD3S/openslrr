@@ -1,31 +1,18 @@
 // Windows GPU integration: exercise actual bgfx shader-reference ownership.
-// D3D11 by default; SLRR_RENDERER=d3d12|vulkan runs it on that backend (#186).
+// Vulkan, the only backend (#714).
 #include "../src/render/bgfx_lib_backend.hpp"
 #include "../src/render/bgfx_program.hpp"
-#include "dxbc/fs_mesh.sc.bin.h"
-#include "dxbc/fs_osd_text.sc.bin.h"
-#include "dxbc/vs_mesh.sc.bin.h"
-#include "dxil/fs_mesh.sc.bin.h"
-#include "dxil/fs_osd_text.sc.bin.h"
-#include "dxil/vs_mesh.sc.bin.h"
 #include "spirv/fs_mesh.sc.bin.h"
 #include "spirv/fs_osd_text.sc.bin.h"
 #include "spirv/vs_mesh.sc.bin.h"
 #include "save_io_fixture.hpp"
-#include <cstdlib>
 using namespace slrr;
 
-// The embedded shader of the backend that is running.
 struct ShaderBytes {
   const uint8_t* data;
   size_t size;
 };
-#define BACKEND_SHADER(name)                                                   \
-  (bgfx::getRendererType() == bgfx::RendererType::Vulkan                       \
-       ? ShaderBytes{name##_spv, sizeof(name##_spv)}                           \
-       : bgfx::getRendererType() == bgfx::RendererType::Direct3D12             \
-             ? ShaderBytes{name##_dxil, sizeof(name##_dxil)}                   \
-             : ShaderBytes{name##_dxbc, sizeof(name##_dxbc)})
+#define BACKEND_SHADER(name) (ShaderBytes{name##_spv, sizeof(name##_spv)})
 
 // Change an unused interface hash, not executable bytecode, so bgfx cannot
 // hide leaked references by deduplicating these against the backend shaders.
@@ -42,8 +29,7 @@ int main() {
   LibBgfxBackend backend;
   try {
     SLRR_REQUIRE(backend.open(640, 480, "Shader lifetime regression"));
-    SLRR_REQUIRE(std::getenv("SLRR_RENDERER") ||
-                 bgfx::getRendererType() == bgfx::RendererType::Direct3D11);
+    SLRR_REQUIRE(bgfx::getRendererType() == bgfx::RendererType::Vulkan);
     std::printf("renderer: %s\n", bgfx::getRendererName(bgfx::getRendererType()));
     ShowWindow(static_cast<HWND>(backend.native_hwnd()), SW_HIDE);
     auto settle = [&]() {

@@ -9,26 +9,9 @@
 // one indirect submit. The host writes the frame's commands; a compute pass
 // copies them into the indirect buffer, which bgfx only lets the GPU write.
 #include <bgfx/bgfx.h>
-// The profiles the build compiles, as in bgfx_lib_backend.cpp.
-#define BGFX_PLATFORM_SUPPORTS_DXIL 1
-#define BGFX_PLATFORM_SUPPORTS_ESSL 0
-#define BGFX_PLATFORM_SUPPORTS_SPIRV 1
-#define BGFX_PLATFORM_SUPPORTS_WGSL 0
-#define BGFX_PLATFORM_SUPPORTS_METAL 0
-#define BGFX_PLATFORM_SUPPORTS_PSSL 0
-#define BGFX_PLATFORM_SUPPORTS_NVN 0
-#include <bgfx/embedded_shader.h>
-#include "dxbc/vs_mesh_arr.sc.bin.h"
-#include "dxil/vs_mesh_arr.sc.bin.h"
-#include "glsl/vs_mesh_arr.sc.bin.h"
+#include "bgfx_embedded_shaders.hpp"
 #include "spirv/vs_mesh_arr.sc.bin.h"
-#include "dxbc/fs_mesh_arr.sc.bin.h"
-#include "dxil/fs_mesh_arr.sc.bin.h"
-#include "glsl/fs_mesh_arr.sc.bin.h"
 #include "spirv/fs_mesh_arr.sc.bin.h"
-#include "dxbc/cs_prop_indirect.sc.bin.h"
-#include "dxil/cs_prop_indirect.sc.bin.h"
-#include "glsl/cs_prop_indirect.sc.bin.h"
 #include "spirv/cs_prop_indirect.sc.bin.h"
 
 #include "bgfx_lib_backend.hpp"
