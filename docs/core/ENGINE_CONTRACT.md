@@ -888,8 +888,19 @@ resources, map props) first calls the hook set with
 the Vehicle tab's car list) and the host input handled in the collection;
 the submission only renders the menu's draw lists. What the menu shows of
 the renderer is published by the submission after `bgfx::frame`
-(`render_debug_stats`, `render_frame_stats`) and read one frame later. A new
-pass reads the game in the collection, never in its draw.
+(`render_debug_stats`, `render_frame_stats`) and read one frame later.
+The backend reads the graphics options and debug overrides only through
+the collection's copies (`frame_graphics()`, `frame_debug()`); `garage_` and
+`osd_overlay_` take the game thread's requests at the start of the
+collection. Texture ids are resolved by the collection (`draws_.textures`),
+the OSD copy keeps the fonts it draws (`slrr_font_share`), the paint
+registry is read under its lock (`paint_texture_copy_shown`), screenshots
+are queued for the submission and the hidden window is shown by the next
+collection. Step 2 runs submission N beside the game update of frame N+1
+and makes collection N+1 wait for it, so the two phases never overlap and
+their members need no second copy; the game thread must therefore not
+change what the submission reads. A new pass reads the game in the
+collection, never in its draw.
 
 The detailed contracts for reflections, mesh CPU/GPU ownership, shadows, sky
 and lights, script and scenery light sources and the renderer debug overrides

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 
 namespace slrr {
@@ -25,6 +26,12 @@ std::unordered_map<uint32_t, Entry> g_textures;
 std::vector<uint32_t> g_released;
 uint32_t g_next_local = 1;
 uint32_t g_revision = 1;
+// The game thread owns the registry. Its changes and the reads the
+// renderer makes from its submission (#676) take this lock; the game
+// thread's own reads need none. Recursive: a stroke's callback may ask
+// whether another texture exists.
+std::recursive_mutex g_mutex;
+using Lock = std::lock_guard<std::recursive_mutex>;
 
 Entry* entry(uint32_t id) {
   auto it = g_textures.find(id);
@@ -277,11 +284,13 @@ void sample(const PaintImage& image, float s, float t, float* rgba) {
 }  // namespace
 
 bool paint_texture_exists(uint32_t id) {
+  Lock lock(g_mutex);
   return (id & 0xFFFF0000u) == kPaintTextureHigh && g_textures.count(id) != 0;
 }
 
 uint32_t paint_texture_create(PaintImage image) {
   if (!image.valid()) return 0;
+  Lock lock(g_mutex);
   for (uint32_t tries = 0; tries < 0xFFFEu; ++tries) {
     const uint32_t local = g_next_local;
     g_next_local = g_next_local >= 0xFFFEu ? 1 : g_next_local + 1;
@@ -308,12 +317,23 @@ const PaintImage* paint_texture_committed(uint32_t id) {
 }
 
 uint32_t paint_texture_revision(uint32_t id) {
+  Lock lock(g_mutex);
   const Entry* e = entry(id);
   return e ? e->revision : 0;
 }
 
+bool paint_texture_copy_shown(uint32_t id, PaintImage& out, uint32_t& revision) {
+  Lock lock(g_mutex);
+  const Entry* e = entry(id);
+  if (!e) return false;
+  out = e->shown;
+  revision = e->revision;
+  return true;
+}
+
 bool paint_texture_draw(uint32_t id, bool temp,
                         const std::function<void(PaintImage&)>& draw) {
+  Lock lock(g_mutex);
   Entry* e = entry(id);
   if (!e) return false;
   if (temp) {
@@ -330,6 +350,7 @@ bool paint_texture_draw(uint32_t id, bool temp,
 }
 
 bool paint_texture_clear_temp(uint32_t id) {
+  Lock lock(g_mutex);
   Entry* e = entry(id);
   if (!e || !e->temp) return false;
   e->shown = e->committed;
@@ -344,10 +365,12 @@ bool paint_texture_has_temp(uint32_t id) {
 }
 
 void paint_texture_release(uint32_t id) {
+  Lock lock(g_mutex);
   if (g_textures.erase(id)) g_released.push_back(id);
 }
 
 void paint_texture_collect(const std::function<bool(uint32_t)>& used) {
+  Lock lock(g_mutex);
   for (auto it = g_textures.begin(); it != g_textures.end();) {
     if (used(it->first)) it->second.unused_frames = 0;
     else if (++it->second.unused_frames >= 3) {
@@ -360,12 +383,14 @@ void paint_texture_collect(const std::function<bool(uint32_t)>& used) {
 }
 
 std::vector<uint32_t> paint_texture_take_released() {
+  Lock lock(g_mutex);
   std::vector<uint32_t> out;
   out.swap(g_released);
   return out;
 }
 
 void paint_texture_clear_all() {
+  Lock lock(g_mutex);
   for (const auto& [id, e] : g_textures) g_released.push_back(id);
   g_textures.clear();
 }

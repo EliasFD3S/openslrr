@@ -17,6 +17,7 @@
 #include "slrr/render_backend.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/scene_light.hpp"
+#include "slrr/slrr_font.hpp"
 #include "render_debug.hpp"
 #include "slrr/scene_sun.hpp"
 #include "slrr/weather.hpp"
@@ -29,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -118,8 +120,10 @@ class LibBgfxBackend final : public IRenderBackend {
   void set_garage_viewport(bool enabled, int32_t osd_buttons);
 
 
-  void set_osd_overlay(bool enabled) { osd_overlay_ = enabled; }
-  bool osd_draw_enabled() const { return garage_ || osd_overlay_; }
+  // The game thread's requests; the collection applies them (#676), so the
+  // submission reads garage_ and osd_overlay_ while the game runs on.
+  void set_osd_overlay(bool enabled) { osd_overlay_request_ = enabled; }
+  bool osd_draw_enabled() const { return garage_request_ || osd_overlay_request_; }
 
   void* native_hwnd() const { return hwnd_; }
 
@@ -215,7 +219,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // Diffuse * baked lightmap, the way the exe draws a map. No lightmap
   // (OSD, FMV, a mesh without the slot) keeps the existing shading.
   uint32_t world_sampler() const {
-    return host_enhanced_graphics().anisotropic_filtering && render_debug().anisotropic
+    return frame_graphics().anisotropic_filtering && frame_debug().anisotropic
         ? BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC : BGFX_SAMPLER_NONE;
   }
   void publish_debug_stats();
@@ -262,7 +266,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // dark areas black whatever the sun does, so the sun and its shadows
   // replace them.
   bool baked_vertex_light(bool ground_polygons) const {
-    return ground_polygons && outdoor_lighting_ && !host_enhanced_graphics().dynamic_lighting;
+    return ground_polygons && outdoor_lighting_ && !frame_graphics().dynamic_lighting;
   }
   // Below this night factor street lamps do not light (#271), and below the
   // second they cast no shadow tile.
@@ -493,7 +497,7 @@ class LibBgfxBackend final : public IRenderBackend {
   void ensure_depth_cells();
   void destroy_depth_cells();
   bool depth_cells_ready() const {
-    return !depth_cells_.empty() && bgfx::isValid(depth_program_) && render_debug().depth_cells;
+    return !depth_cells_.empty() && bgfx::isValid(depth_program_) && frame_debug().depth_cells;
   }
   // `offset` is subtracted from the world positions (the shadow origin), or
   // null; `frustum` is in world space.
@@ -715,12 +719,15 @@ class LibBgfxBackend final : public IRenderBackend {
 
   void draw_osd();
   void draw_vehicle_hud(const VehicleHudState& hud);
-  std::string gps_hud_path_;
+  std::string gps_hud_path_;  // the collection's cache of the GPS picture
   std::unordered_map<std::string, ScxGeometry> hud_preview_meshes_;
 
 
   HWND hwnd_ = nullptr;
   bool shown_ = false;
+  // A submitted frame asked to show the hidden window; the next collection
+  // shows it on the game thread, which owns the window (#676).
+  bool reveal_ready_ = false;
   int mouse_x_ = 0;
   int mouse_y_ = 0;
   int32_t tip_hover_ = -2;
@@ -747,6 +754,10 @@ class LibBgfxBackend final : public IRenderBackend {
   bool quit_ = false;
   bool garage_ = false;
   bool osd_overlay_ = false;
+  bool garage_request_ = false, osd_overlay_request_ = false;
+  // Screenshots the game asked for, taken by the next submission (#676).
+  std::mutex screenshot_mutex_;
+  std::vector<std::string> screenshot_requests_;
   // Openingpic stays up after the boot movie. Once the menu or its movie
   // has covered it, a later empty frame must not bring that still back.
   bool opening_retired_ = false;
@@ -884,6 +895,19 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   FrameEnv env_;
   void capture_frame_env();
+  // The options the frame renders with (#676). The collection copies the
+  // live graphics options and debug overrides on the game thread, and again
+  // after the debug menu edits them; the backend, its worker encoders
+  // included, reads only these copies, which a script, the options screen
+  // or a hotkey cannot change while the submission runs.
+  EnhancedGraphics frame_graphics_;
+  RenderDebugOverrides frame_debug_;
+  const EnhancedGraphics& frame_graphics() const { return frame_graphics_; }
+  const RenderDebugOverrides& frame_debug() const { return frame_debug_; }
+  void capture_frame_options() {
+    frame_graphics_ = host_enhanced_graphics();
+    frame_debug_ = render_debug();
+  }
   // The frame's simulation output the draws read (#676), copied on the host
   // at the start of flush(): particles, skid marks, exhaust jets, car
   // lights and the movie frame. The append-only configs (clouds, skid
@@ -897,6 +921,12 @@ class LibBgfxBackend final : public IRenderBackend {
     std::vector<FlameJetView> flame_jets;
     std::string flame_texture;
     std::vector<CarLight> car_lights;  // empty while car lights are off
+    // Paths of the texture ids the flares draw (#676): the world sun's and
+    // the nitrous lights', resolved on the game thread, since
+    // scene_instances_texture reads live script objects; and the skydome's
+    // daylight flare that interiors use.
+    std::unordered_map<uint32_t, std::string> textures;
+    std::string daylight_flare;
     struct Movie {
       bool playing = false, ready = false, block_osd = false;
       int32_t width = 0, height = 0;
@@ -919,6 +949,7 @@ class LibBgfxBackend final : public IRenderBackend {
     void* player_key = nullptr;        // followed, else controlled car
     bool player_placed = false;
     float player_matrix[16] = {};
+    size_t scenery_registered = 0;  // scenery_lights_count()
   };
   FrameScene scene_;
   // The interface the frame draws (#676), copied from the OSD registry on
@@ -942,6 +973,13 @@ class LibBgfxBackend final : public IRenderBackend {
     std::string highlight_path, disabled_highlight_path;
     bool rmb_down = false, script_camera = false;
     float now = 0.f;             // gameref_now(), for the tooltip delay
+    int mouse_x = 0, mouse_y = 0;  // the pointer, for the tooltip
+    // The loaded fonts of the texts and the tooltip, kept alive for the
+    // submission (slrr_font_share).
+    std::unordered_map<void*, std::shared_ptr<const SlrrFont>> fonts;
+    void* tip_font = nullptr;    // slrr_font_ui_small()
+    uint32_t gps_id = 0;         // the HUD's GPS picture, when have_hud
+    std::string gps_path;
   };
   FrameOsd osd_frame_;
   // flush() = collect_frame() + submit_frame() (#676). The collection reads
@@ -963,6 +1001,7 @@ class LibBgfxBackend final : public IRenderBackend {
     bool fmv_bg = false, show_debug = false;
     bool reveal = false;  // show the hidden window after this frame
     std::shared_ptr<const SceneWorldSnapshot> world;  // null: covered frame
+    std::vector<std::string> released_fonts;  // font_tex_ keys whose font is gone
   };
   bool reset_pending_ = false;
   bool collect_frame(FrameCollect& f);
@@ -985,6 +1024,16 @@ class LibBgfxBackend final : public IRenderBackend {
   void capture_frame_movie();  // after video_fmv_pump()
   const std::vector<CarLight>& frame_car_lights() const {
     return car_lights_override_ ? *car_lights_override_ : draws_.car_lights;
+  }
+  void capture_frame_textures();
+  const std::string& frame_texture_path(uint32_t id) const {
+    static const std::string none;
+    const auto found = draws_.textures.find(id);
+    return found != draws_.textures.end() ? found->second : none;
+  }
+  const SlrrFont* frame_font(void* key) const {
+    const auto found = osd_frame_.fonts.find(key);
+    return found != osd_frame_.fonts.end() ? found->second.get() : nullptr;
   }
   bgfx::UniformHandle u_local_light_ = BGFX_INVALID_HANDLE;
   // Cracked glass (#577): impact (world, amount) and the part's axis (seed),
@@ -1080,7 +1129,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // in shaders/scene_shadow.sh (3 x 64 vec4 of the fragment constants).
   static constexpr size_t kSceneryLamps=64;
   // Street lamp fade (#608): each lit lamp's displayed intensity moves to its
-  // target over render_debug().lamp_fade; lamps that left the selection keep
+  // target over frame_debug().lamp_fade; lamps that left the selection keep
   // fading out in the quarter of the budget kept for them.
   struct LampFade {
     LampLight lamp;
@@ -1281,7 +1330,7 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<ShadowCasterStamp> shadow_cached_casters_;
   std::array<float,3> shadow_cached_origin_{};
   // Light direction of the sun shadow maps (#371), held until the sun has
-  // moved render_debug().shadow_sun_step degrees.
+  // moved frame_debug().shadow_sun_step degrees.
   std::array<float,3> shadow_sun_direction_{};
   bool shadow_sun_valid_ = false;
   std::array<float,3> shadow_sun_direction(const SceneSun& sun);

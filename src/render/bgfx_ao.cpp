@@ -18,7 +18,7 @@ void LibBgfxBackend::destroy_ao_targets() {
   ao_world_view_ = UINT16_MAX;
 }
 void LibBgfxBackend::bind_ambient_occlusion(bool enabled) {
-  const auto &options = host_enhanced_graphics();
+  const auto &options = frame_graphics();
   const bool active = enabled && ao_active_ && options.ao_method > 0;
   const float sampling[4] = {
       active ? std::clamp(options.ao_strength, 0, 200) * .01f : 0.f,
@@ -40,12 +40,12 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                                               const float *projection,
                                               uint16_t width, uint16_t height,
                                               uint16_t world_view) {
-  const auto &options = host_enhanced_graphics();
+  const auto &options = frame_graphics();
   const bool ao = options.ao_method > 0 && options.ao_strength > 0 &&
-                  bgfx::isValid(ao_program_) && render_debug().ambient_occlusion;
+                  bgfx::isValid(ao_program_) && frame_debug().ambient_occlusion;
   // Without AO the depth prepass still runs while tyre smoke or dust lives,
   // so the particles stay soft against the scene (#454).
-  const bool depth = ao || (!draws_.particles.empty() && render_debug().soft_particles);
+  const bool depth = ao || (!draws_.particles.empty() && frame_debug().soft_particles);
   if (!depth || !width || !height) {
     destroy_ao_targets();
     return;
@@ -55,7 +55,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
   // more slices/steps (fs_ao.sc) and the depth-aware 2x2 upsample in
   // ambient_occlusion.sh rebuilds full-resolution edges. The debug scale
   // (#243) multiplies the half size: 2 is full resolution, for comparison.
-  const float scale = std::clamp(render_debug().ao_resolution_scale, .25f, 2.f);
+  const float scale = std::clamp(frame_debug().ao_resolution_scale, .25f, 2.f);
   const uint16_t aw = uint16_t(std::clamp(((width + 1) / 2) * scale, 16.f, float(width)));
   const uint16_t ah = uint16_t(std::clamp(((height + 1) / 2) * scale, 16.f, float(height)));
   if (ao_screen_width_ != width || ao_screen_height_ != height ||
@@ -230,7 +230,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
   const float config[4] = {float(std::clamp(options.ao_method, 1, 2)),
                            float(quality),
                            std::clamp(options.ao_radius, 25, 300) * .01f,
-                           render_debug().ao_reference ? 1.f : 0.f};
+                           frame_debug().ao_reference ? 1.f : 0.f};
   constexpr uint32_t sampler = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP |
                                BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT;
   // View 141: geometry (shader pass 3); views 142-144: AO and the two filters.

@@ -88,7 +88,7 @@ void LibBgfxBackend::build_car_batches(const SceneFrustum* camera) {
   car_culled_parts_ = 0;
   car_batch_of_.clear();
   car_visible_.clear();
-  if (!render_debug().car_instancing) return;
+  if (!frame_debug().car_instancing) return;
   perf::Scope scope(perf::Zone::CollectInstances);
   car_batch_of_.assign(instances_.size(), 0u);
   // The collection keeps every render node of the world, so every car of the
