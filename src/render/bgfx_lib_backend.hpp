@@ -61,6 +61,15 @@ struct MeshVertex {
   uint32_t rgba = 0xffffffffu;
 };
 
+// Hands a vector to bgfx without copying it: bgfx frees it once the render
+// thread has used it (#703, #705).
+template <class T>
+const bgfx::Memory* owned_bgfx_memory(std::vector<T>&& data) {
+  auto* owner = new std::vector<T>(std::move(data));
+  return bgfx::makeRef(owner->data(), uint32_t(owner->size() * sizeof(T)),
+                       [](void*, void* user) { delete static_cast<std::vector<T>*>(user); }, owner);
+}
+
 class LibBgfxBackend final : public IRenderBackend {
 
   // Map cascades use views 0/2/3/4; vehicle depth uses view 1.
@@ -673,6 +682,17 @@ class LibBgfxBackend final : public IRenderBackend {
 
 
   void upload_part(ScenePart& part);
+  // upload_part's CPU half (#705). update_residency builds it on the job pool
+  // for a frame's new meshes; upload_part then only creates the buffers.
+  struct PreparedPart {
+    bool merge_groups = false;
+    SceneMeshData geo;
+    std::vector<ScxGroup> shadow_groups, depth_groups;
+    std::vector<MeshVertex> vertices;
+    std::vector<uint32_t> indices, depth_indices;
+  };
+  static PreparedPart prepare_part(const ScxGeometry& source, bool merge_groups);
+  std::unordered_map<const ScxGeometry*, PreparedPart> prepared_parts_;
   void upload_skin(ScenePart& part);
   static bool is_logo_texture_slot(const ScxGeometry& geo, uint16_t tex_i);
 

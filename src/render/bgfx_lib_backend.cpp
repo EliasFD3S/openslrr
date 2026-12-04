@@ -1885,11 +1885,13 @@ void LibBgfxBackend::cache_scene_mesh(
     // A map or a car brings many new meshes in one frame. Decode all of their
     // texture files together on the job pool; cache() then creates them.
     std::vector<std::pair<const ScxGeometry*, bool>> fresh;
+    std::vector<std::pair<const ScxGeometry*, bool>> to_prepare;  // with cache_scene_mesh's merge_groups
     std::unordered_set<const ScxGeometry*> queued;
     auto prefetch = [&](const std::shared_ptr<const ScxGeometry>& source, void* owner,
                         bool map_prop = false, bool deformed = false) {
       const auto* key = source.get();
       if (!key || instance_meshes_.contains(key) || !queued.insert(key).second) return;
+      to_prepare.emplace_back(key, !(deformed && owner) && (map_prop || key->ground_polygons));
       // A redeformed mesh usually keeps its previous textures.
       if (owner && deformed && deformed_meshes_.contains(owner)) return;
       fresh.emplace_back(key, map_prop);
@@ -1901,6 +1903,16 @@ void LibBgfxBackend::cache_scene_mesh(
       for (const auto& instance : preview.instances)
         prefetch(instance.geometry, instance.key, false, instance.deformed);
     if (!fresh.empty()) prefetch_part_textures(fresh);
+    // Their vertices, indices and draw groups too: serially, 755 new meshes
+    // entering Valo City took 22 ms of the first submission (#705).
+    if (to_prepare.size() > 1) {
+      std::vector<PreparedPart> prepared(to_prepare.size());
+      jobs_parallel_for(to_prepare.size(), [&](size_t i) {
+        prepared[i] = prepare_part(*to_prepare[i].first, to_prepare[i].second);
+      });
+      for (size_t i = 0; i < to_prepare.size(); ++i)
+        prepared_parts_.emplace(to_prepare[i].first, std::move(prepared[i]));
+    }
     // Resident map models are shared by their placements. Camera culling only
     // affects draw submission; leaving the map releases the GPU resources.
     for (const auto& mesh : resident_props) cache(mesh, nullptr, true);
@@ -1910,6 +1922,7 @@ void LibBgfxBackend::cache_scene_mesh(
       for (const auto& instance : preview.instances)
         cache(instance.geometry, instance.key, false, instance.deformed);
     prefetched_textures_.clear();
+    prepared_parts_.clear();
     for (const auto& instance : instances_) ensure_skin(instance);
     for (const auto& preview : previews_)
       for (const auto& instance : preview.instances) ensure_skin(instance);
@@ -3503,29 +3516,43 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     bx::mtxProj(proj, 45.f, aspect, 0.1f, dist + radius * 4.f,
                 bgfx::getCaps()->homogeneousDepth);
   }
+  LibBgfxBackend::PreparedPart LibBgfxBackend::prepare_part(const ScxGeometry& source,
+                                                            bool merge_groups)
+{
+    PreparedPart out;
+    out.merge_groups = merge_groups;
+    auto upload = prepare_scene_mesh(source, merge_groups);
+    out.geo = std::move(upload.metadata);
+    out.shadow_groups = shadow_draw_groups(out.geo);
+    if (source.positions.size() < 3 || source.indices.empty()) return out;
+    out.vertices = build_mesh_vertices(source);
+    out.indices = upload.indices(source);
+    out.depth_groups = depth_draw_groups(out.geo, out.indices, out.depth_indices);
+    return out;
+  }
+
   void LibBgfxBackend::upload_part(ScenePart& part)
 {
     if (!part.source) return;
     const auto& source = *part.source;
-    auto upload = prepare_scene_mesh(source, part.merge_groups);
-    part.geo = std::move(upload.metadata);
-    part.shadow_groups = shadow_draw_groups(part.geo);
+    PreparedPart prepared;
+    if (const auto found = prepared_parts_.find(&source);
+        found != prepared_parts_.end() && found->second.merge_groups == part.merge_groups) {
+      prepared = std::move(found->second);
+      prepared_parts_.erase(found);
+    } else {
+      prepared = prepare_part(source, part.merge_groups);
+    }
+    part.geo = std::move(prepared.geo);
+    part.shadow_groups = std::move(prepared.shadow_groups);
     if (source.positions.size() < 3 || source.indices.empty()) return;
-    const auto verts = build_mesh_vertices(source);
-    const bgfx::Memory* vmem = bgfx::copy(
-        verts.data(), static_cast<uint32_t>(verts.size() * sizeof(MeshVertex)));
-    part.vbh = bgfx::createVertexBuffer(vmem, layout_);
-    const auto& indices = upload.indices(source);
-    const bgfx::Memory* imem = bgfx::copy(
-        indices.data(), static_cast<uint32_t>(indices.size() * sizeof(uint32_t)));
-    part.ibh = bgfx::createIndexBuffer(imem, BGFX_BUFFER_INDEX32);
-    std::vector<uint32_t> depth_indices;
-    auto depth_groups = depth_draw_groups(part.geo, indices, depth_indices);
-    if (!depth_groups.empty() && !depth_indices.empty()) {
-      const bgfx::Memory* dmem = bgfx::copy(
-          depth_indices.data(), static_cast<uint32_t>(depth_indices.size() * sizeof(uint32_t)));
-      part.depth_ibh = bgfx::createIndexBuffer(dmem, BGFX_BUFFER_INDEX32);
-      if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(depth_groups);
+    part.vbh = bgfx::createVertexBuffer(owned_bgfx_memory(std::move(prepared.vertices)), layout_);
+    part.ibh = bgfx::createIndexBuffer(owned_bgfx_memory(std::move(prepared.indices)),
+                                       BGFX_BUFFER_INDEX32);
+    if (!prepared.depth_groups.empty() && !prepared.depth_indices.empty()) {
+      part.depth_ibh = bgfx::createIndexBuffer(owned_bgfx_memory(std::move(prepared.depth_indices)),
+                                               BGFX_BUFFER_INDEX32);
+      if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(prepared.depth_groups);
     }
   }
   // upload_part's vertices: scaled, Z reflected (#619 builds the shared prop

@@ -270,7 +270,12 @@ void LibBgfxBackend::ensure_prop_arrays() {
     // Split a bucket past the layer limit; pad a single texture to two layers.
     for (size_t begin = 0; begin < list.size(); begin += max_layers) {
       const size_t end = std::min(list.size(), begin + max_layers);
+      // Sized once and handed to bgfx without a copy (#705).
+      size_t total = 0;
+      for (size_t k = begin; k < end; ++k)
+        total += bucket.mips ? images[list[k]].complete_mip_size : images[list[k]].mip0_size;
       std::vector<uint8_t> data;
+      data.reserve(end - begin == 1 ? total * 2 : total);
       for (size_t k = begin; k < end; ++k) {
         const auto& image = images[list[k]];
         const uint32_t size = bucket.mips ? image.complete_mip_size : image.mip0_size;
@@ -279,18 +284,19 @@ void LibBgfxBackend::ensure_prop_arrays() {
       }
       uint16_t layers = uint16_t(end - begin);
       if (layers == 1) {
-        const std::vector<uint8_t> copy = data;
-        data.insert(data.end(), copy.begin(), copy.end());
+        data.resize(total * 2);
+        std::copy_n(data.begin(), total, data.begin() + std::ptrdiff_t(total));
         layers = 2;
       }
+      const size_t bytes = data.size();
       const auto handle = bgfx::createTexture2D(uint16_t(bucket.width), uint16_t(bucket.height), bucket.mips,
                                                 layers, bucket.format, 0,
-                                                bgfx::copy(data.data(), uint32_t(data.size())));
+                                                owned_bgfx_memory(std::move(data)));
       if (!bgfx::isValid(handle)) {
         for (size_t k = begin; k < end; ++k) layer_of[list[k]] = {};
         continue;
       }
-      prop_array_bytes_ += data.size();
+      prop_array_bytes_ += bytes;
       prop_arrays_.push_back(handle);
     }
   }
@@ -317,19 +323,36 @@ void LibBgfxBackend::ensure_prop_arrays() {
     prop_array_keys_.push_back(key);
     return uint16_t(prop_array_keys_.size() - 1);
   };
-  size_t array_sections = 0, legacy_sections = 0;
-  for (size_t i = 0; i < meshes.size(); ++i) {
+  // Each mesh's sections, materials and vertex remaps are built on the job
+  // pool; the material and key ids are then given in mesh and section order
+  // and the buffers appended, as a serial pass did (25-28 ms of the first
+  // Valo City submission, #705).
+  struct SectionWork {
+    size_t group = 0;
+    PropArrayKey key;
+    PropMaterialSource material;
+    std::vector<uint32_t> vertices;  // base vertices, in first-use order
+    std::vector<uint32_t> indices;   // into `vertices`
+  };
+  struct MeshWork {
+    PropArrayMesh mesh;
+    std::vector<SectionWork> sections;
+    std::vector<MeshVertex> base_vertices;
+    size_t legacy_sections = 0;
+  };
+  std::vector<MeshWork> work(meshes.size());
+  jobs_parallel_for(meshes.size(), [&](size_t i) {
     const auto& source = *meshes[i];
+    auto& out = work[i];
+    PropArrayMesh& mesh = out.mesh;
     // The same groups and index order as cache_scene_mesh gives a map prop.
     auto upload = prepare_scene_mesh(source, true);
     const auto& geo = upload.metadata;
     const auto& mesh_indices = upload.indices(source);
-    PropArrayMesh mesh;
     mesh.legacy.assign(geo.groups.size(), 1);
     if (geo.groups.empty() || source.positions.size() < 3) {
       mesh.any_legacy = true;
-      prop_array_meshes_.emplace(meshes[i].get(), std::move(mesh));
-      continue;
+      return;
     }
     const auto& paths = mesh_paths[i];
     const auto layer_for = [&](uint16_t slot) -> Layer {
@@ -338,19 +361,13 @@ void LibBgfxBackend::ensure_prop_arrays() {
       return found == file_of.end() ? Layer{} : layer_of[found->second];
     };
     const bool v4 = geo.info.version == 4;
-    struct Section {
-      size_t group;
-      uint16_t key;
-      uint32_t material;
-    };
-    std::vector<Section> sections;
     for (size_t g = 0; g < geo.groups.size(); ++g) {
       const auto& group = geo.groups[g];
       const auto surface = scx_surface(geo.info.version, group);
       const Layer base = layer_for(group.texture_index);
       if (surface.blend || base.bucket < 0 || !group.index_count ||
           uint64_t(group.index_start) + group.index_count > mesh_indices.size()) {
-        ++legacy_sections;
+        ++out.legacy_sections;
         continue;
       }
       // draw_prop_batches' per-section values.
@@ -376,33 +393,63 @@ void LibBgfxBackend::ensure_prop_arrays() {
         for (int c = 0; c < 3; ++c) material.tint[c] = group.diffuse[c];
       material.base_layer = float(base.layer);
       material.mix_layer = mix.bucket >= 0 ? float(mix.layer) : 0.f;
-      PropArrayKey key;
-      key.base = uint16_t(base.bucket);
-      key.mix = mix.bucket >= 0 ? uint16_t(mix.bucket) : uint16_t(0xffff);
-      key.state = uint8_t(((flags & 0x02000000u) ? kPropTwoSided : 0) | (material.foliage ? kPropFoliage : 0));
-      sections.push_back({g, key_id(key), material_id(material)});
+      SectionWork section;
+      section.group = g;
+      section.key.base = uint16_t(base.bucket);
+      section.key.mix = mix.bucket >= 0 ? uint16_t(mix.bucket) : uint16_t(0xffff);
+      section.key.state =
+          uint8_t(((flags & 0x02000000u) ? kPropTwoSided : 0) | (material.foliage ? kPropFoliage : 0));
+      section.material = material;
+      const size_t vertex_count = source.positions.size() / 3;
+      std::unordered_map<uint32_t, uint32_t> remap;
+      for (uint32_t k = 0; k < group.index_count; ++k) {
+        const uint32_t index = mesh_indices[group.index_start + k];
+        if (index >= vertex_count) continue;
+        const auto [found, added] = remap.try_emplace(index, uint32_t(section.vertices.size()));
+        if (added) section.vertices.push_back(index);
+        section.indices.push_back(found->second);
+      }
+      out.sections.push_back(std::move(section));
       mesh.legacy[g] = 0;
-      ++array_sections;
     }
     for (const auto flag : mesh.legacy) mesh.any_legacy = mesh.any_legacy || flag;
+    if (!out.sections.empty()) out.base_vertices = build_mesh_vertices(source);
+  });
+  size_t vertex_total = 0, index_total = 0;
+  for (const auto& out : work)
+    for (const auto& section : out.sections) {
+      vertex_total += section.vertices.size();
+      index_total += section.indices.size();
+    }
+  vertices.reserve(vertex_total);
+  indices.reserve(index_total);
+  size_t array_sections = 0, legacy_sections = 0;
+  for (size_t i = 0; i < meshes.size(); ++i) {
+    auto& out = work[i];
+    PropArrayMesh& mesh = out.mesh;
+    legacy_sections += out.legacy_sections;
+    array_sections += out.sections.size();
+    struct Section {
+      size_t work;
+      uint16_t key;
+      uint32_t material;
+    };
+    std::vector<Section> sections;
+    for (size_t k = 0; k < out.sections.size(); ++k) {
+      const uint16_t key = key_id(out.sections[k].key);
+      sections.push_back({k, key, material_id(out.sections[k].material)});
+    }
     std::stable_sort(sections.begin(), sections.end(),
                      [](const Section& a, const Section& b) { return a.key < b.key; });
-    if (!sections.empty()) {
-      const auto base_vertices = build_mesh_vertices(source);
-      for (const auto& section : sections) {
-        if (mesh.runs.empty() || mesh.runs.back().key != section.key)
-          mesh.runs.push_back({section.key, uint32_t(indices.size()), 0});
-        const auto& group = geo.groups[section.group];
-        std::unordered_map<uint32_t, uint32_t> remap;
-        for (uint32_t k = 0; k < group.index_count; ++k) {
-          const uint32_t index = mesh_indices[group.index_start + k];
-          if (index >= base_vertices.size()) continue;
-          const auto [found, added] = remap.try_emplace(index, uint32_t(vertices.size()));
-          if (added) vertices.push_back({base_vertices[index], float(section.material), 0.f});
-          indices.push_back(found->second);
-        }
-        mesh.runs.back().index_count = uint32_t(indices.size()) - mesh.runs.back().first_index;
-      }
+    for (const auto& section : sections) {
+      if (mesh.runs.empty() || mesh.runs.back().key != section.key)
+        mesh.runs.push_back({section.key, uint32_t(indices.size()), 0});
+      const auto& part = out.sections[section.work];
+      const uint32_t base = uint32_t(vertices.size());
+      for (const uint32_t v : part.vertices)
+        vertices.push_back({out.base_vertices[v], float(section.material), 0.f});
+      for (const uint32_t index : part.indices) indices.push_back(base + index);
+      mesh.runs.back().index_count = uint32_t(indices.size()) - mesh.runs.back().first_index;
     }
     prop_indirect_capacity_ += uint32_t(mesh.runs.size());
     prop_array_meshes_.emplace(meshes[i].get(), std::move(mesh));
@@ -411,10 +458,9 @@ void LibBgfxBackend::ensure_prop_arrays() {
     std::printf("[render] prop texture arrays: nothing to draw\n");
     return;
   }
-  prop_array_vbh_ = bgfx::createVertexBuffer(
-      bgfx::copy(vertices.data(), uint32_t(vertices.size() * sizeof(PropArrayVertex))), prop_array_layout_);
-  prop_array_ibh_ = bgfx::createIndexBuffer(bgfx::copy(indices.data(), uint32_t(indices.size() * sizeof(uint32_t))),
-                                            BGFX_BUFFER_INDEX32);
+  const size_t buffer_bytes = vertices.size() * sizeof(PropArrayVertex) + indices.size() * sizeof(uint32_t);
+  prop_array_vbh_ = bgfx::createVertexBuffer(owned_bgfx_memory(std::move(vertices)), prop_array_layout_);
+  prop_array_ibh_ = bgfx::createIndexBuffer(owned_bgfx_memory(std::move(indices)), BGFX_BUFFER_INDEX32);
   prop_material_tex_ = bgfx::createTexture2D(kPropMaterialRows, uint16_t(prop_materials_.size()), false, 1,
                                              bgfx::TextureFormat::RGBA32F,
                                              BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
@@ -433,8 +479,7 @@ void LibBgfxBackend::ensure_prop_arrays() {
   }
   prop_material_msaa_ = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
   upload_prop_materials();
-  prop_array_bytes_ += vertices.size() * sizeof(PropArrayVertex) + indices.size() * sizeof(uint32_t) +
-                       prop_materials_.size() * kPropMaterialRows * 16;
+  prop_array_bytes_ += buffer_bytes + prop_materials_.size() * kPropMaterialRows * 16;
   const double ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   std::printf("[render] prop texture arrays: %zu meshes, %zu sections (%zu per mesh), %zu arrays, %zu keys, "

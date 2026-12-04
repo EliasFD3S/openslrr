@@ -2320,3 +2320,51 @@ Not fixed:
 - The cells stay 130 MB: 16-bit indices (the 18 cells over 65,535 vertices
   split in two) would save 33 MB of upload and GPU memory.
 
+## City entry uploads (#705)
+
+After #703, the first Valo City submission still took about 120 ms and the
+game thread waited for it (one frame of 105-135 ms on all cores). Temporary
+timers split it:
+
+- `ensure_prop_arrays`, 54-60 ms: the per-mesh loop (`prepare_scene_mesh`,
+  vertices, each section's remap) took 25-28 ms serially. Assembling the
+  texture arrays took 15-24 ms: 33 MB grown one image at a time into a
+  buffer, then copied again by `bgfx::copy`.
+- `update_residency`, 32 ms for 755 new meshes: their textures were decoded
+  on the pool (10 ms), then `upload_part` prepared and copied each mesh
+  serially (22 ms).
+
+Fixes:
+
+- `upload_part` is split. `prepare_part` builds its CPU half (draw groups,
+  vertices, indices, depth indices), which `update_residency` runs on the
+  job pool for a frame's new meshes (`prepared_parts_`). `upload_part` then
+  only creates the buffers, from the prepared vectors without a copy
+  (`owned_bgfx_memory`, a `bgfx::makeRef` that frees the vector).
+- `ensure_prop_arrays` builds each mesh's sections, materials and vertex
+  remaps on the job pool. The material and key ids are then given in mesh
+  and section order and the buffers appended, as the serial pass did. The
+  texture arrays and the shared buffers are sized once and handed to bgfx
+  without a copy. 54 ms became 20 ms.
+- A hash of the shared vertices, indices, materials, keys and runs is the
+  same as on `main` (checked in a local build, not committed).
+
+Validation, realtime career bench (warm, report threshold lowered to 100 ms
+in a local build, `main` and #705 alternated):
+
+| Profile | #703 (`main`) | #705 |
+|---|---|---|
+| All cores, frames of 100 ms or more | 111.6, 107.8, 109.0 ms (one per run) | none in three runs |
+| e4 (4 efficiency cores) | 142, 128, 251, 117 ms | 141, 150, 178, 105 ms |
+
+The frame-locked bench is identical (0 of 301 lines, 1921 frames).
+
+Not fixed:
+
+- The render thread still creates the city's new meshes and textures in the
+  next `bgfx::frame` (about 60 ms, with or without the prop arrays).
+- On four efficiency cores, the first traffic tick still spends about 80 ms
+  on part masses.
+- The submission thread's job batches share the pool with the game thread's,
+  so their speed-up depends on what the game frame runs at the same time.
+
