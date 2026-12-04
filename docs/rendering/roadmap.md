@@ -32,6 +32,9 @@ The delivered increments of the overhaul (#201) follow as history.
 - Render thread split: collection on the game thread, submission on its own
   thread that owns bgfx (#676, #689, #691, [performance.md](performance.md),
   ENGINE_CONTRACT §12).
+- The interface gets no post-process: the under-world UI and the previews
+  over it draw on the window after the present pass (#697,
+  [backend.md](backend.md)).
 
 ## Real limitations
 
@@ -57,6 +60,8 @@ The delivered increments of the overhaul (#201) follow as history.
 - `GroundRef.setFog` near and far are not read; the weather fog density
   replaces them (the colour is used since #612).
 - No HDR display output (HDR10, Jzazbz) and no lens dirt.
+- The FMV layer stays in the HDR target, so a movie is tonemapped; the raw
+  previews (#697) no longer match the tonemapped world exactly.
 
 ### Materials and reflections
 
@@ -171,8 +176,8 @@ The delivered increments of the overhaul (#201) follow as history.
 | Lighting stays in gamma space | The map and garage light colours were tuned in gamma; linear lighting would need them re-tuned | [backend.md](backend.md) #600 |
 | GT7 tonemap by default; Assetto Corsa presets kept but look washed out; neutral grade | Elias's pick after comparing modes | Elias, 2026-12-02; [backend.md](backend.md) |
 | HDR values above 1 survive until the present pass | Bloom and the tonemap need them | [backend.md](backend.md) #598 |
-| UI drawn under the world (`kOsdUnder`) goes through the tonemap | Accepted in #598; the reason is not written down | [backend.md](backend.md) |
-| Auto exposure off by default | Chosen in #605 (at night it sits on its 1.8 limit); the reason is not written down | [backend.md](backend.md) |
+| The interface gets no post-process: the under-world UI, and the 3D previews and world inset drawn over it, go to the window raw | The interface must look as authored | Elias, 2026-12-04 (#697); [backend.md](backend.md) |
+| Auto exposure off by default | Elias wants it off (at night it sits on its 1.8 limit) | Elias, 2026-12-04; [backend.md](backend.md) #605 |
 | No post-process volumes or per-camera settings; no HDR display output | Volumes judged overkill; no HDR monitor to test (#605, #606 parked) | Elias, 2026-12-02 |
 | Light budgets: 16 car lights (the street-lamp share shrinks so the array keeps 64), 12 garage fixtures, at most 6 shadowed lamps with 2 per object by default | The light array holds 64 entries and the lamp shadow atlas 8 slots; two shadows per object picked in game | Elias (#608); [lighting.md](lighting.md) |
 | City buildings cast no lamp shadow | It would cost the building's whole mesh per lamp | `bgfx_shadows.cpp` |
@@ -180,7 +185,7 @@ The delivered increments of the overhaul (#201) follow as history.
 | Far cascades redraw on alternate frames while moving | Frame cost (#361); a far tile may hold casters one frame old | [shadows-ao.md](shadows-ao.md) |
 | 3 s sky crossfade that reads two shadow atlases | A sun step moves the shadows smoothly (#371) | [shadows-ao.md](shadows-ao.md) |
 | Facade lights switch on at 18:30 | User request | [lighting.md](lighting.md) |
-| `Camera.setFog` colour replaced by the day and twilight sky colour | The fog follows the dynamic sky; the reason is not written down | [natives.md](../scripting/natives.md) |
+| `Camera.setFog` colour replaced by the day and twilight sky colour | The fog follows the dynamic sky | Elias, 2026-12-04; [natives.md](../scripting/natives.md) |
 | No fog on the GPS map, previews and reflection faces; particles get plain fog without shafts | Those views "look from elsewhere" than the driving view | [lighting.md](lighting.md) #612 |
 | OptionsDialog High/Ultra still ask for six lamp shadows | OptionsDialog is not edited (it will be removed); the host options decide | [backend.md](backend.md) #609 |
 | No per-car static merging; damaged, cracked, lamp and occupant parts stay single draws | A merge would be rebuilt on tuning, damage and flaps for a few hundred draws; those parts have per-part uniforms | [performance.md](performance.md) #625 |

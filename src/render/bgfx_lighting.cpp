@@ -1416,7 +1416,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         // A switched-on lamp is the glow texture, not a surface in shade. In
         // the HDR scene target (#599) it is brighter than any lit surface,
         // so bloom picks out the lamps and not the bright scenery.
-        if (instance.light_flags) bake_u[0] = emissive_gain();
+        if (instance.light_flags) bake_u[0] = emissive_gain(view_id);
         set_uniform(u_lightmap_, bake_u);
         set_uniform(u_lightmap_uv_, bake_xf);
         set_texture(0,s_tex_,base,world_sampler());set_texture(1,s_mix_,mix,world_sampler());
@@ -1539,7 +1539,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       set_uniform(u_mesh_mix_uv_, mix_xf);
       enc()->setUniform(u_alpha_test_,settings);enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
       {
-        const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain() : 1.f;
+        const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain(view_id) : 1.f;
         const float emissive[4] = {gain, 0.f, 0.f, 0.f};
         enc()->setUniform(u_emissive_, emissive);
       }
@@ -1746,7 +1746,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       set_uniform(u_mesh_mix_uv_, mix_xf);
       enc()->setUniform(u_alpha_test_, settings);
       {
-        const float gain = emissive || fixture_emitter ? emissive_gain() : 1.f;
+        const float gain = emissive || fixture_emitter ? emissive_gain(view_id) : 1.f;
         const float emissive_u[4] = {gain, 0.f, 0.f, 0.f};
         enc()->setUniform(u_emissive_, emissive_u);
       }

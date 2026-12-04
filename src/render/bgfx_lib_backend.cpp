@@ -1086,9 +1086,10 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                              BGFX_RESET_MSAA_X4, BGFX_RESET_MSAA_X8};
     // Debug overrides (#243) switch MSAA / anisotropy off without saving.
     const auto& overrides = frame_debug();
-    // With the HDR scene target (#598) the world is multisampled there; the
-    // window only receives the present copy and the 2D interface.
-    const bool window_msaa = overrides.msaa && !overrides.hdr_scene_target;
+    // With the HDR scene target (#598) the world is multisampled there. The
+    // window is multisampled too: the previews over the under-world UI draw
+    // on it without post-process (#697).
+    const bool window_msaa = overrides.msaa;
     const uint32_t flags = (debug_render.vsync && frame_graphics().vsync ? BGFX_RESET_VSYNC : BGFX_RESET_NONE)
                            | (window_msaa ? msaa[std::clamp(frame_graphics().msaa, 0, 3)] : BGFX_RESET_NONE)
                            | (frame_graphics().anisotropic_filtering && overrides.anisotropic
@@ -1342,9 +1343,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     const uint16_t world_view = fmv_bg ? kFmvLayer : kWorldView;
     const auto ww = static_cast<uint16_t>(width_);
     const auto hh = static_cast<uint16_t>(height_);
-    // HDR scene target (#598). Decided once per frame: every view that drew
-    // into the window before the OSD (world, FMV backdrop, under-world UI,
-    // previews) goes to scene_fb_, and kPresentView copies it back.
+    // HDR scene target (#598). Decided once per frame: the fullscreen world
+    // and the FMV layer go to scene_fb_, and kPresentView copies it to the
+    // window with bloom, exposure and the tonemap. The interface gets no
+    // post-process (#697): the under-world UI and the previews drawn over it
+    // go to the window after kPresentView, and a frame whose world is an
+    // inset among the previews draws it all on the window.
     {
       static constexpr uint64_t kSceneMsaa[] = {0, BGFX_TEXTURE_RT_MSAA_X2,
                                                 BGFX_TEXTURE_RT_MSAA_X4, BGFX_TEXTURE_RT_MSAA_X8};
@@ -1352,14 +1356,15 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                                    BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA) != 0;
       const uint64_t scene_msaa = overrides.msaa && msaa_supported
           ? kSceneMsaa[std::clamp(frame_graphics().msaa, 0, 3)] : 0;
-      scene_rt_frame_ = overrides.hdr_scene_target && bgfx::isValid(present_program_) &&
-                        ensure_scene_target(ww, hh, scene_msaa);
+      const bool world_inset = preview_main_inset_ && !draws_.movie.playing;
+      scene_rt_frame_ = overrides.hdr_scene_target && !world_inset &&
+                        bgfx::isValid(present_program_) && ensure_scene_target(ww, hh, scene_msaa);
       if (!overrides.hdr_scene_target) destroy_scene_target();
       const auto target = scene_rt_frame_ ? scene_fb_ : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE);
       bgfx::setViewFrameBuffer(kWorldView, target);
       bgfx::setViewFrameBuffer(kFmvLayer, target);
-      bgfx::setViewFrameBuffer(kOsdUnder, target);
-      for (uint16_t id = kPreview0; id < 64; ++id) bgfx::setViewFrameBuffer(id, target);
+      bgfx::setViewFrameBuffer(kOsdUnder, BGFX_INVALID_HANDLE);
+      for (uint16_t id = kPreview0; id < 64; ++id) bgfx::setViewFrameBuffer(id, BGFX_INVALID_HANDLE);
       present_scene();
     }
     if (fmv_bg) {
@@ -2365,8 +2370,10 @@ void LibBgfxBackend::present_scene() {
   submit_counted(kPresentView, present_program_);
 }
 
-float LibBgfxBackend::emissive_gain() const {
-  return scene_rt_frame_ ? std::clamp(frame_debug().emissive_gain, 1.f, 16.f) : 1.f;
+float LibBgfxBackend::emissive_gain(uint16_t view) const {
+  // The under-world UI and the previews draw on the window (#697).
+  const bool window = view >= kOsdUnder && view < 64;
+  return scene_rt_frame_ && !window ? std::clamp(frame_debug().emissive_gain, 1.f, 16.f) : 1.f;
 }
 
 void LibBgfxBackend::destroy_auto_exposure() {
@@ -3343,12 +3350,19 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
           base_order[base_slot++] = uint16_t(kWorldOpaqueView + k);
       }
       base_order[base_slot++] = i;
+      // Bloom (#599) and exposure read the finished scene target, then
+      // kPresentView copies it to the window, before the under-world UI and
+      // the previews, which get no post-process (#697).
+      if (i == kFmvLayer) {
+        for (uint16_t b = 0; b < kBloomViews + kExposureViews; ++b)
+          base_order[base_slot++] = uint16_t(kBloomFirst + b);
+        base_order[base_slot++] = kPresentView;
+      }
     }
     if (!point_shadow_active_)
       base_order[base_slot++] = 64;
-    // Bloom (#599) reads the finished scene target, before kPresentView (69).
-    for (uint16_t b = 0; b < kBloomViews + kExposureViews; ++b) base_order[base_slot++] = uint16_t(kBloomFirst + b);
-    for(uint16_t f=67;f<128;++f) base_order[base_slot++]=f;
+    for (uint16_t f = 67; f < 128; ++f)
+      if (f != kPresentView) base_order[base_slot++] = f;
     bgfx::setViewOrder(0, uint16_t(base_order.size()), base_order.data());
   }
   void LibBgfxBackend::draw_previews()

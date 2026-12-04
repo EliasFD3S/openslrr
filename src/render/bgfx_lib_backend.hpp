@@ -75,7 +75,7 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr uint16_t kOsdUnder = 7;
   static constexpr uint16_t kPreview0 = 8;
   // Copies the HDR scene target to the window (#598), after the world and
-  // the previews (views up to 63) and before kOsdView.
+  // before kOsdUnder, the previews (views up to 63) and kOsdView (#697).
   static constexpr uint16_t kPresentView = 69;
   // Bloom passes (#599): downsamples then upsamples, ordered after every
   // view that draws into the scene target and before kPresentView.
@@ -816,9 +816,10 @@ class LibBgfxBackend final : public IRenderBackend {
   std::unordered_map<std::string, bgfx::TextureHandle> font_tex_;
   bgfx::UniformHandle u_alpha_test_ = BGFX_INVALID_HANDLE;
   // x: emitter gain (#599): lit glass and map emitters exceed 1 in the HDR
-  // target so bloom finds them; 1 elsewhere and on the direct path.
+  // target so bloom finds them; 1 elsewhere, on the direct path and in the
+  // views drawn on the window (#697).
   bgfx::UniformHandle u_emissive_ = BGFX_INVALID_HANDLE;
-  float emissive_gain() const;
+  float emissive_gain(uint16_t view) const;
   bgfx::UniformHandle u_color_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle vehicle_program_ = BGFX_INVALID_HANDLE;
   // vs_vehicle_inst: identical parts of several cars in one submit.
@@ -1088,8 +1089,9 @@ class LibBgfxBackend final : public IRenderBackend {
   void bind_ambient_occlusion(bool enabled);
   void destroy_ao_targets();
   // HDR scene target (#598): RGBA16F colour + D24S8, multisampled like the
-  // window. The world, its insets and kOsdUnder draw into it; kPresentView
-  // copies it to the backbuffer before kOsdView.
+  // window. The fullscreen world and the FMV layer draw into it; kPresentView
+  // copies it to the backbuffer before kOsdUnder, the previews and kOsdView,
+  // which get no post-process (#697).
   bool ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa);
   void destroy_scene_target();
   void present_scene();
