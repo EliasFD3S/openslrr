@@ -150,10 +150,18 @@ std::vector<SceneInstance> scene_instances_collect_root(void *root);
 // Nothing in a flush changes the scene graph. Pedestrian bone palettes are
 // built only for walkers inside the frustum passed to scene_instances_collect.
 void scene_instances_frame_cache(bool enabled);
-// Collection side (#676, step 2a): builds this frame's world list and its
-// ground prop shells (script matrix, signal glow, night flag) now, so the
-// world queries the passes run in the submission read no game state.
-void scene_instances_freeze_world();
+// A frame's world frozen for the submission (#676): its world list, its
+// ground prop shells (script matrix, signal glow, night flag) and the prop LOD
+// view. scene_instances_freeze_world (collection side, inside the frame cache)
+// builds and copies them; null outside a frame cache.
+struct SceneWorldSnapshot;
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world();
+// The world queries of the calling thread read `world` (null: the live
+// world). The submission binds its frame's snapshot (#676, step 2b).
+void scene_instances_bind_world(const SceneWorldSnapshot* world);
+// Called before a change that frees what a snapshot points into (map props,
+// the mesh cache): it waits for the submission that may read it.
+void scene_instances_set_submission_join(void (*join)());
 SceneSun scene_instances_light(void* root=nullptr);
 // The world's sun as the renderer lights with it (#271): elevation of the
 // light (radians, negative below the horizon), diffuse luminance, the same

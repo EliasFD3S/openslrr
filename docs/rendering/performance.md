@@ -1828,3 +1828,64 @@ Not fixed (step 2b and 2c):
   - the LOD level and epoch, which are atomic;
   - the mesh cache (`geometry`), which loads on a miss;
   - the static scratch vectors in `collect_batches` and `collect_scene`.
+
+## World snapshot and shared scene caches (#676, step 2b, part 1)
+
+With the submission one frame behind, collection N+1 and the game rebuild
+the world list while submission N queries it. Here `scene_instances` stops
+sharing mutable state with the submission's world queries.
+
+- `scene_instances_freeze_world` (`src/resources/scene_instances.cpp`) now
+  returns a `SceneWorldSnapshot`. It holds copies of the world list, the
+  frame's `WorldFrame` (ground prop shells, night flag) and the prop LOD view
+  (`update` off), plus the world root. `FrameCollect::world` carries it.
+- `submit_frame` binds it with `scene_instances_bind_world` for its thread
+  (`thread_local t_bound_world`):
+  - `world_instances`, `world_frame` and `prop_lod_visible` read the bound
+    copy;
+  - `scene_instances_world()` returns its root;
+  - the collection's own queries still read the live world.
+- `g_size_filter` and the scratch vectors of `scene_instances_collect_batches`
+  (`cells`, `hit_runs`, `slot_fill`) are per thread. The scratch vectors are
+  aliased by a local reference before the job loop, so the job threads use
+  the caller's copy.
+- `g_mesh_mutex` (a `shared_mutex`) guards `g_meshes`, `g_overrides` and
+  `g_shadow_proxies`. `geometry` loads a missing mesh outside the lock.
+- `show_dormant` writes `GroundProp::hidden` through `std::atomic_ref`, and
+  the queries read it the same way (`prop_hidden`).
+- `scene_instances_set_resources` and `scene_instances_add_ground_props` call
+  the hook from `scene_instances_set_submission_join` first. A snapshot's
+  shells point into the ground prop maps. The hook is unset until the
+  submission thread exists.
+- New stat: `CPU/Main thread/Render flush/World snapshot` (about 0.11-0.13 ms
+  per frame in the career bench).
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical.
+- **Real-time bench:** not measured. The machine was loaded during the runs:
+  input handling was 10 times slower and the physics solver 3.5 times slower
+  than in the step 1f run, unrelated to rendering.
+
+Not fixed (step 2b, part 2):
+
+- `refresh_world_cache` still moves a map's placements in place when its
+  shell moves (ground shells do not move in practice).
+- The backend members the two phases share still need the per-frame packet
+  or a submission-owned copy:
+  - per-frame outputs: `instances_`, `prop_batches_`, `night_batches_`,
+    `previews_`, `resident_props_`, the car batches, `env_`, `draws_`,
+    `scene_`, `osd_frame_`, `local_light_`, `fixture_lights_`, `point_light_`,
+    the fog terms, `cull_eye_`, `width_`/`height_`, `outdoor_lighting_` and
+    ImGui's draw data;
+  - written by both phases: `scenery_lamps_`, `light_uniform_revision_`,
+    `reset_pending_`, `frames_`, and the font and paint texture release in
+    the `flush` prelude;
+  - feedback from the submission: `shown_`, `opening_retired_`,
+    `lamp_focus_`, `reset_flags_` and the published debug stats;
+  - set on the game thread: `garage_`, `osd_overlay_`, `clear_scene`,
+    `request_screenshot`, the debug render options and `render_debug()`.
+- `draws_` doubles as a cache: the collection skips copies by comparing
+  revisions with its last copy, so it cannot be swapped as is.
+- The submission still calls `scene_instances_texture` (flare textures),
+  which reads `gameref_find_live`, and the font and paint texture registries.

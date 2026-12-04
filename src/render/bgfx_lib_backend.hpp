@@ -962,6 +962,7 @@ class LibBgfxBackend final : public IRenderBackend {
     float view[16] = {}, proj[16] = {};
     bool fmv_bg = false, show_debug = false;
     bool reveal = false;  // show the hidden window after this frame
+    std::shared_ptr<const SceneWorldSnapshot> world;  // null: covered frame
   };
   bool reset_pending_ = false;
   bool collect_frame(FrameCollect& f);

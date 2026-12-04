@@ -1048,9 +1048,9 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       collect_frame_scene(script_camera, video);
       // Car, street and garage lights: live reads, no bgfx call.
       update_local_light();
-      // The world queries of the passes read only this frame's world list
-      // and prop shells (#676, step 2a).
-      scene_instances_freeze_world();
+      // The world queries of the passes read only this frame's frozen world
+      // list, prop shells and LOD view (#676, steps 2a and 2b).
+      f.world = scene_instances_freeze_world();
     }
     // The debug menu (#676): its widgets read and edit the game, so it is
     // built here; the submission only renders it.
@@ -1101,6 +1101,11 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
 
   void LibBgfxBackend::submit_frame(FrameCollect& f)
 {
+    // The world queries of this submission read the collection's snapshot.
+    struct WorldBinding {
+      explicit WorldBinding(const SceneWorldSnapshot* world) { scene_instances_bind_world(world); }
+      ~WorldBinding() { scene_instances_bind_world(nullptr); }
+    } world_binding(f.world.get());
     auto& video = f.video;
     const auto& debug_render = debug_overlay_.render_options();
     const auto& overrides = render_debug();
