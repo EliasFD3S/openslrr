@@ -229,16 +229,44 @@ A hidden car always waits on rails.
 **Three populations.** The density slider sets:
 - **Streamed cars** on rails: 0 to 100 (`kMaxStreamed`).
 - **Racers**: the script-registered cars (`addTrafficCar`, the career's
-  `cars/racers`). They keep their physics. There are 6 to 12 of them
-  whatever the density (`kMinRivals`, `kMaxRivals`), at most as many as
-  are registered.
-- **Police patrol cars**: the career's `cars/misc/Police` model
-  (City.GRI_POLICECAR). They are physical, and 2 to 4 of them appear
-  whatever the density (`kMinPolice`, `kMaxPolice`; 6 to 12 swarmed the
-  player in the spawn ring). Traffic spawns them itself on unseen spots, two
-  a tick at most, each at least 150 m from the other patrols. City tracks them by model on `car_add`, as its own
-  `addTrafficP` patrols. They appear only where City runs: declared
-  traffic models and registered racers.
+  `cars/racers`). They keep their physics. At most 6 to 12 of them are shown
+  at once whatever the density (`kMinRivals`, `kMaxRivals`), at most as many
+  as are registered. `Valocity.java` registers them without a position: such
+  a racer starts anywhere on the map's lanes, uniform along their length and
+  at least 45 m away (`place_anywhere`, #711), as the original spreads its
+  racers when a city starts. Hidden racers move every 5 s at their cruise
+  speed, near the player too (in view or past the cap), and are shown within
+  300 m. Past 300 m a racer waits on rails with
+  only its lane point and heading (`place_far`): no floor patch and no park
+  until it is shown. Placing them 45-160 m away made all of
+  them start around the player (the bench car rammed one at the city
+  entrance).
+- **Random seed**: each new population (a city entered) reseeds the traffic
+  RNG from the clock (`seed_traffic_random`), or from `--seed` for a
+  repeatable benchmark. The fixed start state placed every racer and patrol
+  on the same lane spots at every launch (six racers within 300 m of the
+  first garage each time).
+- **Police patrols**: the career's `cars/misc/Police` model
+  (City.GRI_POLICECAR), spread over the whole map (#711). Each patrol is a
+  lane position moved every 5 s while far; a car (pooled or new, two a tick
+  at most) shows it within 180 m (`kPatrolShow`), out of view after the first
+  3 s. Every patrol starts past 220 m, so none waits around the player at
+  launch. At most 2 to 4 police cars are shown at once whatever the density
+  (`kMinPolice`, `kMaxPolice`; 6 to 12 swarmed the player). In the original
+  the police is a traffic model drawn by its catalog weight (`Valocity.java`:
+  30 of 847 by day, 3 of 233 at night). Where patrols run, the streamed
+  traffic leaves that model to them (`pick_street_model`): streamed police
+  appeared 45-160 m around the player and gathered there. The map holds as
+  many patrols as keep the catalog's police share of 28 cars within 180 m of
+  the player on average (`kPatrolTraffic`, `patrol_count`): one by day in
+  Valo City (2% of its 334 km of lanes, about 50 patrols), a third of one at
+  night. With the #620 density (four within 180 m) the GPS always showed
+  several police badges around the player. A
+  patrol whose car is hidden or pooled keeps its lane position; one whose
+  car is hit or taken by a chase is replaced past the show radius. City
+  tracks the cars by model on `car_add`, as its own `addTrafficP` patrols.
+  They appear only where City runs: declared traffic models and registered
+  racers.
 
 A brief cap of 40 streamed cars left the career's streets almost empty at the
 saved density.

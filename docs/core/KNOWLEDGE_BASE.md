@@ -161,13 +161,20 @@ current gaps to SLRR_rev code are in
   `--replay-path FILE` makes the benchmark car follow it in external motion
   (`src/boot/drive_path.cpp`, `src/resources/part_runtime.cpp:part_set_external_pose`);
   the drive then lasts the recording. `--seed N` fixes the script RNG
-  (`Math.randomize`, `src/natives/natives_lang.cpp:natives_fix_random_seed`).
+  (`Math.randomize`, `src/natives/natives_lang.cpp:natives_fix_random_seed`)
+  and the traffic RNG (`src/resources/traffic_runtime.cpp:seed_traffic_random`).
   `--auto-cmd demo` runs the main menu's DEMO race (measured like the
   benchmark with `--bench-drive`), but two runs diverge within 10 s, so it is
   not an A/B scene. `scripts/perf_baseline.ps1` runs the replay over day and
   night, CPU affinity profiles and graphics presets; the reference drive and
   numbers are in `assets/validation/perf-baseline/` and
   [rendering/performance.md](../rendering/performance.md#baseline-on-a-recorded-drive-358).
+  With `--replay-path` the `[bench] t=` trace stays at speed 0, rpm 0 and
+  gear 0: it reads the car's solver state, and the replayed car is in
+  external motion. Comparing those lines between builds therefore proves
+  only the frame count, not the drive or the traffic (found in #711; every
+  "frame-locked bench identical" result of the replay-path PRs is limited
+  to that).
 - Runtime environment variables: `SLRR_GAME_ROOT` (`src/main.cpp`),
   `SLRR_VLC_DIR` (`src/platform/video_fmv_vlc.cpp`) and `SLRR_AMBIENCE_LOG`
   (`src/resources/scene_ambience.cpp`, debug logging of random ambience

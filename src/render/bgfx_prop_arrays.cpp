@@ -201,7 +201,7 @@ void LibBgfxBackend::upload_prop_materials() {
     const auto& source = prop_materials_[m];
     float* row = rows.data() + m * kPropMaterialRows * 4;
     // The world views draw cutout foliage with alpha to coverage under MSAA
-    // (draw_prop_batches' foliage_coverage), and discard it otherwise.
+    // (foliage_coverage_view, as draw_prop_batches), and discard it otherwise.
     const float coverage = source.foliage && prop_material_msaa_ ? 2.f : 0.f;
     const float values[kPropMaterialRows][4] = {
         {source.alpha_test, source.vertex_mix, source.two_sided + coverage, source.material_mix},
@@ -601,7 +601,11 @@ void LibBgfxBackend::draw_prop_arrays(uint16_t view_id) {
     bind_ambient_occlusion(ao_receiver_view(view_id));
     uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA | BGFX_STATE_WRITE_Z |
                      BGFX_STATE_DEPTH_TEST_GREATER;
-    if ((key.state & kPropFoliage) && msaa && view_id < 72) state |= BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
+    // The material rows skip the discard for foliage under MSAA, so every view
+    // these props are drawn on must turn alpha to coverage on (the worker
+    // opaque views of #359 did not, and leaf cards drew opaque).
+    if ((key.state & kPropFoliage) && msaa && foliage_coverage_view(view_id))
+      state |= BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
     if (!(key.state & kPropTwoSided)) state |= BGFX_STATE_CULL_CW;
     enc()->setState(state);
     submit_bound_indirect(view_id, prop_array_program_, prop_indirect_, draw.first, draw.count);

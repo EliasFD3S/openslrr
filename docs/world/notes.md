@@ -329,3 +329,91 @@ Not fixed:
   per-call vector allocations remain a candidate.
 - `Vehicle positions` still reads each car's script matrix (0.055 ms for
   about 88 cars).
+
+## Racers and police spread at launch (#711)
+
+Entering a city in the career, every racer and police patrol appeared
+around the player; the original spreads them over the whole map (seen in
+game by Elias). In the perf bench the replayed car rammed a Duhen racer
+parked at the city entrance in the first second of driving (a temporary
+impact log: 26 m/s, then the Duhen hit two walls).
+
+Cause:
+
+- `Valocity.java` registers each racer with `addTrafficCar(dummycar, null)`.
+  A registration without a position was placed by `place(..., initial)`,
+  45-160 m from the player.
+- OpenSLRR's patrol rule (#620) spawned 2-4 physical patrols 45-160 m from
+  the player. In the original, police is a traffic model like the others
+  (weight 30 of 847 in Valo City by day).
+
+Fix (`src/resources/traffic_runtime.cpp`), from SLRR_rev's
+`distant-rivals.ts` and `traffic-residency.ts`:
+
+- `place_anywhere` takes a lane spot uniform along the lanes' length, past a
+  near radius. A racer without a position starts there (`place_rival`);
+  past 300 m it waits on rails with its lane point and heading only
+  (`place_far`), and hidden racers move every 5 s at their cruise speed.
+- Police patrols are lane positions spread over the map (`Population::Patrol`),
+  moved every 5 s and shown by a car within 180 m. Police chosen with
+  Elias: map-wide patrols.
+- After Elias's first in-game check (police still fairly close): every
+  patrol starts past 220 m, and the map keeps one patrol within 180 m of the
+  player on average by day instead of the #620 four (2% of Valo City's
+  334 km of lanes lies within 180 m of a lane point, so about 50 patrols).
+- After the second check (police and racers still gathered around the
+  player, as if respawned around it; the original has them loaded at random over
+  the map from the start), a realtime bench trace every 2 s found three
+  causes:
+  - The streamed traffic drew the police model at its catalog weight (30 of
+    847) and spawned it 45-160 m around the player, outside the police cap:
+    3-4 streamed police around the player against at most one patrol. The
+    streamed traffic now leaves that model to the patrols
+    (`pick_street_model`), and the patrols keep the catalog's police share
+    of 28 cars within 180 m (`kPatrolTraffic`: one by day, a third at
+    night).
+  - The traffic RNG started from a fixed state and was never reseeded, so
+    racers and patrols took the same lane spots at every launch: six
+    racers within 300 m of the first garage each time. `place_anywhere` is
+    uniform (2,000 draws at launch: 4.2% within 300 m for 5.0% of the lane
+    length, the 45 m exclusion making the difference). Each new population
+    now reseeds from the clock, or from `--seed` (`seed_traffic_random`).
+  - A racer hidden within 300 m (in view, or past the cap) stopped moving
+    until the player left. Hidden racers now drive on wherever they are.
+
+Validation:
+
+- Bench, frame-locked, temporary trace: at launch the patrols lay 321 m to
+  2.6 km from the player and the 48 racers 131 m to 2.1 km; the impact log
+  stayed empty (no car hit). Over the 30 s drive 4-7 racers and 0-4 police
+  cars were shown at a time. The frame-locked run completes (1921 frames).
+- Realtime career bench, `main` and #711 alternated, first traffic frame:
+  e4 `Traffic/Tick` 68.4, 65.4 ms -> 58.2, 59.9 ms (frame 111, 94 ->
+  121, 108 ms; worst frames 162, 200 -> 150, 160 ms); all cores
+  `Traffic/Tick` 36.2 -> 27.4 ms. Publishing the 48 spread racers in full
+  had cost 21 ms before `place_far`.
+- After the density change, bench GPS every 3 s of the drive: at launch one
+  police badge (a streamed catalog car) instead of two, and fewer along
+  the drive.
+- After the second round, realtime bench trace: no streamed police (0-1
+  police shown, a patrol, against 1-4 before); two launches without
+  `--seed` put 1 and 5 racers within 300 m at the start (always 6 before).
+  Over the drive 3-6 racers stay within 300 m against about 2.4 expected
+  from the lane share: visible racers keep their physics and drive the
+  same roads as the player, so they stay near longer than parked spots
+  would.
+- In game: first check by Elias showed police still close (fixed above)
+  and broken trees (a render regression, see
+  [materials.md](../rendering/materials.md) "Foliage coverage on the worker
+  world views"). Second check: trees fine; police and racers still gathered
+  (fixed above). Third check pending.
+
+Not fixed:
+
+- `Traffic/Tick/Spawns` is 18-28 ms in the first traffic tick on e4
+  (12-17 ms before); not split further.
+- The bench's `[bench] t=` lines carry no motion (the replayed car is
+  kinematic: speed 0), so the frame-locked comparison of the #699-#709
+  PRs only proved the frame count; it needs a scene fingerprint (car
+  positions, impacts).
+

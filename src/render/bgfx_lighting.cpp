@@ -1506,7 +1506,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const float alpha_test = !cut ? 0.f : authored_alpha && group
           ? -(1.f + group->alpha_reference) / 255.f : 1.f;
       // Authored two-sided cutouts, independent of asset directory names.
-      const bool foliage_coverage = cut && authored_alpha && view_id < 72 &&
+      const bool foliage_coverage = cut && authored_alpha && foliage_coverage_view(view_id) &&
           (reset_flags_ & BGFX_RESET_MSAA_MASK) &&
           (flags & 0x02000000u) != 0;
       const bool vertex_mix = group && group->mix_vertex_color;
@@ -1660,7 +1660,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
         (authored_alpha ? surface.cutout : version != 3 || (flags & 1));
     const float alpha_test = !cut ? 0.f : authored_alpha && group
         ? -(1.f + group->alpha_reference) / 255.f : 1.f;
-    const bool foliage_coverage = cut && authored_alpha && view_id < 72 &&
+    const bool foliage_coverage = cut && authored_alpha && foliage_coverage_view(view_id) &&
         (reset_flags_ & BGFX_RESET_MSAA_MASK) && (flags & 0x02000000u) != 0;
     const bool vertex_mix = group && group->mix_vertex_color;
     const bool fixture_emitter = group && group->self_illuminated;
@@ -1933,7 +1933,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
         } else {
           const float alpha_test = !cut ? 0.f : v4 && group
               ? -(1.f + group->alpha_reference) / 255.f : 1.f;
-          const bool foliage_coverage = cut && v4 && view_id < 72 &&
+          const bool foliage_coverage = cut && v4 && foliage_coverage_view(view_id) &&
               (reset_flags_ & BGFX_RESET_MSAA_MASK) &&
               (flags & 0x02000000u) != 0;
           const bool vertex_mix = group && group->mix_vertex_color;

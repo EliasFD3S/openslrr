@@ -97,7 +97,8 @@ drive lasts the recording). `scripts/perf_baseline.ps1 -SourceRoot game -Out
 DIR -ReplayPath assets\validation\perf-baseline\drive.path` replays the
 reference drive by day and night, on all cores, four P-cores and four
 E-cores, with the saved settings and a low preset, and writes a summary.
-`--seed N` fixes the script random numbers.
+`--seed N` fixes the script random numbers and the traffic placement
+(racers and police patrols).
 
 For career-only performance issues, use `--bench-career save/carrer/NAME`
 instead of `--spawn-car`, with `--bench-map ValoCity`. This invokes the original

@@ -6,6 +6,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
+#include "slrr/natives_boot.hpp"
 #include "slrr/object.hpp"
 #include "slrr/part_config.hpp"
 #include "slrr/part_runtime.hpp"
@@ -99,6 +100,17 @@ struct Population {
   double started = -1;
   // Clock time of the next far-ahead spawn (#620).
   double next_far_spawn = 0;
+  // Police patrols spread over the whole map (#711): a lane position each,
+  // moved coarsely while no car shows it; `id` is the registration of the
+  // car that shows it near the player.
+  struct Patrol {
+    size_t edge = 0, prev_edge = SIZE_MAX;
+    float along = 0, speed = 0;
+    double next_move = 0;
+    int32_t id = 0;
+  };
+  std::vector<Patrol> patrols;
+  bool patrols_seeded = false;
 };
 struct Event {
   Object *target;
@@ -135,6 +147,21 @@ float random() {
   random_state ^= random_state >> 17;
   random_state ^= random_state << 5;
   return float(random_state & 0xffffff) / 16777216.f;
+}
+// A new population draws from a fresh seed (#711): the fixed start state
+// placed every racer and patrol on the same lane spots at every launch, six
+// racers within 300 m of the first garage each time. The benchmark seed
+// (--seed) keeps runs repeatable.
+void seed_traffic_random() {
+  const int64_t fixed = natives_random_seed();
+  uint64_t x = fixed >= 0
+                   ? uint64_t(fixed) * 0x9E3779B97F4A7C15ull
+                   : uint64_t(std::chrono::system_clock::now().time_since_epoch().count()) ^
+                         (uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) << 17);
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdull;
+  x ^= x >> 33;
+  random_state = uint32_t(x) ? uint32_t(x) : 0x8f12345;
 }
 float number(const std::vector<Value> &args, size_t i, float fallback = 0) {
   if (i >= args.size())
@@ -187,6 +214,7 @@ Population *population(void *key) {
     p = {};
     p.incarnation = n->incarnation;
     ++signal_revision;
+    seed_traffic_random();
   }
   return &p;
 }
@@ -597,6 +625,169 @@ bool place(Registration &r, const RoadRoutes &graph, const Population &p,
   }
   return false;
 }
+// A spot anywhere on the map's lanes, uniform along their length (#711): the
+// original spreads its racers and police over the whole map when a city
+// starts (SLRR_rev:src/engine/distant-rivals.ts and traffic-residency.ts take
+// any lane sample past a near radius). At least `nearest` from the focus,
+// clear of the visible cars, and out of view when `hidden`.
+bool place_anywhere(const RoadRoutes &graph, const Population &p, const RoadPoint &focus,
+                    float nearest, bool hidden, size_t &edge, float &along) {
+  const auto &edges = graph.traffic_edges();
+  if (edges.empty())
+    return false;
+  // Cumulative lane lengths, rebuilt for another graph.
+  static const RoadRoutes::Edge *cached_edges = nullptr;
+  static size_t cached_count = 0;
+  static std::vector<float> cumulative;
+  if (cached_edges != edges.data() || cached_count != edges.size()) {
+    cached_edges = edges.data();
+    cached_count = edges.size();
+    cumulative.resize(edges.size());
+    float total = 0;
+    for (size_t i = 0; i < edges.size(); ++i)
+      cumulative[i] = total += std::max(0.f, edges[i].length);
+  }
+  if (!(cumulative.back() > 0))
+    return false;
+  std::vector<RoadPoint> taken;
+  for (const auto &entry : registrations)
+    if (entry.second.visible)
+      taken.push_back(position(entry.second.car));
+  for (int attempt = 0; attempt < 96; ++attempt) {
+    const float pick = random() * cumulative.back();
+    const size_t i = std::min<size_t>(
+        size_t(std::upper_bound(cumulative.begin(), cumulative.end(), pick) - cumulative.begin()),
+        edges.size() - 1);
+    const auto &e = edges[i];
+    if (blocked(p, e) || e.crossing || e.next.empty() || e.length < 15)
+      continue;
+    const float at = std::clamp(random() * e.length, 5.f, e.length - 5);
+    const auto candidate = road_at(e.points, at);
+    if (road_distance(candidate, focus) < nearest)
+      continue;
+    if (hidden && in_view(candidate, true))
+      continue;
+    if (std::any_of(taken.begin(), taken.end(),
+                    [&](const RoadPoint &spot) { return road_distance(candidate, spot) < 12; }))
+      continue;
+    edge = i;
+    along = at;
+    return true;
+  }
+  return false;
+}
+// A hidden racer far from the player only needs its place for the distance
+// tests: its lane point and heading, without the floor patch, the floor
+// sample and the park that publish adds (#711: publishing 48 racers spread
+// over the map cost 21 ms of the first traffic tick on four efficiency
+// cores). It waits on rails, as a hidden car does, and is published in full
+// when it is shown.
+bool traffic_on_rails();
+void place_far(Registration &r, const RoadRoutes &graph, float at) {
+  if (!r.car)
+    return;
+  if (!r.kinematic) {
+    if (r.rails_only || !traffic_on_rails()) {
+      publish(r, graph, at);
+      return;
+    }
+    part_set_external_motion(r.car, true);
+    r.kinematic = true;
+  }
+  const auto &e = graph.traffic_edges()[r.edge];
+  const auto p = road_at(e.points, at);
+  const auto q = road_at(e.points, std::min(e.length, at + .25f));
+  const auto previous = road_at(e.points, std::max(0.f, at - .25f));
+  const auto direction =
+      road_normalize({q[0] - previous[0], q[1] - previous[1], q[2] - previous[2]});
+  gameref_set_matrix(r.car, p[0], p[1], p[2], std::atan2(-direction[0], -direction[2]), 0, 0);
+}
+// A registered racer without a position (Valocity.java passes null) starts
+// anywhere on the map, then drives in coarsely until it is near (#711).
+bool place_rival(Registration &r, const RoadRoutes &graph, const Population &p,
+                 const RoadPoint &focus, bool unseen) {
+  size_t edge = 0;
+  float at = 0;
+  if (!place_anywhere(graph, p, focus, 45, unseen, edge, at))
+    return false;
+  r.edge = edge;
+  r.along = at;
+  r.prev_edge = r.next_edge = SIZE_MAX;
+  r.unplaced = false;
+  if (road_distance(road_at(graph.traffic_edges()[edge].points, at), focus) > 300)
+    place_far(r, graph, at);
+  else if (r.car)
+    publish(r, graph, at);
+  return true;
+}
+// Moves a hidden car's lane position `distance` along the lanes, choosing a
+// branch at each junction: hidden racers and patrols every five seconds.
+void advance_coarse(const RoadRoutes &graph, const Population &p, size_t &edge, float &along,
+                    size_t &prev_edge, float distance) {
+  along += distance;
+  for (int hop = 0; hop < 32 && along > graph.traffic_edges()[edge].length; ++hop) {
+    const auto &e = graph.traffic_edges()[edge];
+    std::vector<size_t> choices;
+    for (size_t i : e.next)
+      if (!blocked(p, graph.traffic_edges()[i]))
+        choices.push_back(i);
+    if (choices.empty()) {
+      along = e.length;
+      break;
+    }
+    along -= e.length;
+    prev_edge = edge;
+    edge = choose_transition(choices, graph);
+  }
+  along = std::min(along, graph.traffic_edges()[edge].length);
+}
+// A patrol is shown within this road distance of the player; owned cars are
+// hidden again past 220 m.
+constexpr float kPatrolShow = 180;
+// The original's police is a traffic model like the others, drawn by its
+// catalog weight (Valocity.java: 30 of 847 by day, 3 of 233 at night), and
+// its cars are spread over the map. Here the streamed traffic leaves that
+// model to the patrols, and the patrols keep the catalog's police share of
+// this many cars within kPatrolShow of the player on average: one patrol by
+// day in Valo City, a third of one at night. Four (the #620 cap), or the
+// streamed police spawned 45-160 m around the player, gathered several
+// police cars around the player at all times.
+constexpr float kPatrolTraffic = 28;
+// How many patrols the map holds: as many as keep, spread uniformly, `near`
+// patrols within kPatrolShow of the player. The share of lane length within
+// that radius is sampled at lane midpoints once per graph: 2% of Valo City's
+// 334 km of lanes, so about 50 patrols by day. A patrol without a car is only
+// a lane position.
+size_t patrol_count(const RoadRoutes &graph, float near) {
+  static const RoadRoutes::Edge *cached_edges = nullptr;
+  static size_t cached_count = 0;
+  static float share = 0;
+  const auto &edges = graph.traffic_edges();
+  if (!(near > 0) || edges.empty())
+    return 0;
+  if (cached_edges != edges.data() || cached_count != edges.size()) {
+    cached_edges = edges.data();
+    cached_count = edges.size();
+    std::vector<RoadPoint> middles(edges.size());
+    float total = 0;
+    for (size_t i = 0; i < edges.size(); ++i) {
+      middles[i] = road_at(edges[i].points, edges[i].length * .5f);
+      total += edges[i].length;
+    }
+    constexpr size_t kSamples = 48;
+    const size_t step = std::max<size_t>(1, edges.size() / kSamples);
+    double near = 0;
+    size_t samples = 0;
+    for (size_t s = 0; s < edges.size(); s += step, ++samples)
+      for (size_t i = 0; i < edges.size(); ++i)
+        if (road_distance(middles[s], middles[i]) <= kPatrolShow)
+          near += edges[i].length;
+    share = total > 0 && samples ? float(near / samples / total) : 0;
+  }
+  if (!(share > 0))
+    return 1;
+  return std::clamp<size_t>(size_t(std::lround(near / share)), 1, 256);
+}
 // Traffic on rails (#620). Every traffic car ran the player's solver at
 // 1000 Hz: about 100 cars took the physics thread to 23 ms a frame on the
 // Valo City drive. A streamed car now follows its lane (the kinematic path
@@ -686,6 +877,28 @@ uint32_t police_model() {
 // model takes it back: lane cars, and police patrols. Cars that were hit, or
 // went through the solver to learn a ride height, are destroyed.
 constexpr size_t kTrafficPoolSize = 128;
+// A streamed model drawn by catalog weight, or null. Where patrols run the
+// police model is theirs (#711): streamed police appeared 45-160 m around
+// the player and gathered there.
+const Model *pick_street_model(const Population &p, bool patrols) {
+  const uint32_t police = patrols ? police_model() : 0;
+  float total = 0;
+  for (const auto &m : p.models)
+    if (!police || m.type != police)
+      total += m.weight;
+  if (!std::isfinite(total) || total <= 0)
+    return nullptr;
+  float choice = random() * total;
+  const Model *selected = nullptr;
+  for (const auto &m : p.models) {
+    if (police && m.type == police)
+      continue;
+    selected = &m;
+    if ((choice -= m.weight) < 0)
+      break;
+  }
+  return selected;
+}
 size_t pooled_cars() {
   size_t count = 0;
   for (const auto &entry : registrations)
@@ -1320,16 +1533,18 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       if (e.second.ground == key)
         ids.push_back(e.first);
     std::sort(ids.begin(), ids.end());
-    float model_weight = 0;
-    for (const auto &model : p->models)
+    float model_weight = 0, police_weight = 0;
+    for (const auto &model : p->models) {
       model_weight += model.weight;
+      if (model.type && model.type == police_model())
+        police_weight += model.weight;
+    }
     int registered = 0;
     for (auto id : ids)
       if (!registrations.at(id).owned)
         ++registered;
     // Each original addTrafficCar entry has weight one, just like upstream's
     // catalog. It does not reserve half the population ahead of road traffic.
-    (void)model_weight;
     const int extra = int(std::round(share * (kMaxRivals - kMinRivals)));
     const int rival_cap = std::min(registered, kMinRivals + extra);
     // Patrols where the career's City runs: it declares traffic models and
@@ -1432,40 +1647,27 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         r.distant_next = clock_seconds + 5;
         if (r.unplaced) {
           flush();
-          if (place(r, *graph, *p, focus, true, unseen))
-            r.unplaced = false;
-        } else if (road_distance(position(r.car), focus) > 300) {
+          place_rival(r, *graph, *p, focus, unseen);
+        } else {
           auto near = graph->traffic_project(position(r.car));
           if (near) {
             r.edge = near->edge;
-            r.along = near->along + r.speed * 5;
+            r.along = near->along;
             r.prev_edge = r.next_edge = SIZE_MAX;
             // Coarse updates own hidden rivals only; visible chassis keep
-            // physical motion.
-            for (int hop = 0;
-                 hop < 32 && r.along > graph->traffic_edges()[r.edge].length;
-                 ++hop) {
-              const auto &e = graph->traffic_edges()[r.edge];
-              std::vector<size_t> choices;
-              for (size_t i : e.next)
-                if (!blocked(*p, graph->traffic_edges()[i]))
-                  choices.push_back(i);
-              if (choices.empty()) {
-                r.along = e.length;
-                break;
-              }
-              r.along -= e.length;
-              r.prev_edge = r.edge;
-              r.edge = choose_transition(choices, *graph);
-            }
-            publish(r, *graph,
-                    std::min(r.along, graph->traffic_edges()[r.edge].length));
+            // physical motion. A racer placed far away has not moved yet: it
+            // drives at its cruise speed. A racer hidden near the player (in
+            // view, or past the cap) drives on too, rather than waiting where
+            // the player left it (#711).
+            advance_coarse(*graph, *p, r.edge, r.along, r.prev_edge,
+                           (r.speed > 0 ? r.speed : r.cruise) * 5);
+            place_far(r, *graph, r.along);
           }
         }
       }
       if (!r.visible && !r.owned && rivals < rival_cap) {
         flush();
-        if (r.unplaced && !place(r, *graph, *p, focus, true, unseen))
+        if (r.unplaced && !place_rival(r, *graph, *p, focus, unseen))
           continue;
         if (road_distance(position(r.car), focus) > 300 ||
             (unseen && seen(r, position(r.car))))
@@ -1660,20 +1862,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     for (int attempt = 0, misses = 0; visible - rivals - police < traffic_cap && !p->models.empty() &&
                                       attempt < traffic_cap * 3 && misses < 8;
          ++attempt) {
-      float total = 0;
-      for (const auto &m : p->models)
-        total += m.weight;
-      if (!std::isfinite(total) || total <= 0)
+      const Model *selected = pick_street_model(*p, police_cap > 0);
+      if (!selected)
         break;
-      float choice = random() * total;
-      const Model *selected = &p->models.back();
-      for (const auto &m : p->models) {
-        choice -= m.weight;
-        if (choice < 0) {
-          selected = &m;
-          break;
-        }
-      }
       // Placement rejection must not construct and destroy a complete CFG
       // assembly every frame. Upstream also selects a safe spawn before it
       // creates the traffic vehicle. Keep the same search/safety budget.
@@ -1721,27 +1912,73 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       queue(r, true);
       ++visible;
     }
-    // One car every half second far ahead in view, fading in over a second
-    // (#620), while the population is short: the unseen search above finds
-    // nothing on open roads.
-    // Police patrol cars (#620), up to two a tick, on unseen spots like the
-    // rest of traffic. City tracks them by their model (car_add).
-    // A patrol keeps 150 m from the others: they spread over the town instead
-    // of gathering in the spawn ring around the player.
     lap(stats.spawns);
-    std::vector<RoadPoint> patrols;
-    for (auto id : ids)
-      if (auto it = registrations.find(id); it != registrations.end() && it->second.police && it->second.visible)
-        patrols.push_back(position(it->second.car));
-    for (int made = 0, attempt = 0; police < police_cap && made < 2 && attempt < 6; ++attempt) {
-      Registration candidate;
-      if (!place(candidate, *graph, *p, focus, true, unseen))
+    // Police patrols (#620, #711): spread over the whole map like the
+    // racers, so a city does not start with every patrol around the player.
+    // Each moves coarsely along the lanes while far and is shown by a car
+    // (pooled or new, up to two a tick and police_cap at once) when it comes
+    // within kPatrolShow out of view. City tracks those cars by their model
+    // (car_add).
+    auto &patrols = p->patrols;
+    // A car hidden or pooled leaves its lane position to its patrol; a car
+    // removed (hit, or taken by a chase) takes its patrol with it.
+    for (auto it = patrols.begin(); it != patrols.end();) {
+      if (it->id) {
+        auto found = registrations.find(it->id);
+        if (found == registrations.end() || !found->second.police) {
+          it = patrols.erase(it);
+          continue;
+        }
+        auto &r = found->second;
+        if (!r.visible || r.pooled) {
+          it->edge = std::min(r.edge, graph->traffic_edges().size() - 1);
+          it->along = r.along;
+          it->prev_edge = SIZE_MAX;
+          it->next_move = clock_seconds + 5;
+          it->id = 0;
+        }
+      }
+      ++it;
+    }
+    const size_t patrol_target =
+        police_cap > 0 && model_weight > 0 ? patrol_count(*graph, kPatrolTraffic * police_weight / model_weight) : 0;
+    if (patrols.size() > patrol_target)
+      for (auto it = patrols.begin(); it != patrols.end() && patrols.size() > patrol_target;)
+        it = it->id ? std::next(it) : patrols.erase(it);
+    // Every patrol starts past the show radius, so none waits around the
+    // player at launch; later ones (a patrol lost to a hit or a chase) also
+    // out of view.
+    for (size_t attempt = 0; patrols.size() < patrol_target && attempt < 2 * patrol_target; ++attempt) {
+      Population::Patrol patrol;
+      if (!place_anywhere(*graph, *p, focus, kPatrolShow + 40, p->patrols_seeded, patrol.edge, patrol.along))
         continue;
-      const auto spot = road_at(graph->traffic_edges()[candidate.edge].points, candidate.along);
-      if (std::any_of(patrols.begin(), patrols.end(),
-                      [&](const RoadPoint &at) { return road_distance(spot, at) < 150; }))
+      patrol.speed = (15 + random() * 20) / 3.6f;
+      patrol.next_move = clock_seconds + 5;
+      patrols.push_back(patrol);
+    }
+    if (patrols.size() >= patrol_target)
+      p->patrols_seeded = true;
+    int made = 0;
+    for (auto &patrol : patrols) {
+      if (patrol.id)
         continue;
-      patrols.push_back(spot);
+      if (clock_seconds >= patrol.next_move) {
+        patrol.next_move = clock_seconds + 5;
+        advance_coarse(*graph, *p, patrol.edge, patrol.along, patrol.prev_edge, patrol.speed * 5);
+      }
+      if (police >= police_cap || made >= 2)
+        continue;
+      const auto &lane = graph->traffic_edges()[patrol.edge];
+      if (blocked(*p, lane) || lane.crossing)
+        continue;
+      const float at = std::clamp(patrol.along, 0.f, lane.length);
+      const auto spot = road_at(lane.points, at);
+      if (road_distance(spot, focus) > kPatrolShow || (unseen && in_view(spot, true)))
+        continue;
+      if (std::any_of(registrations.begin(), registrations.end(), [&](const auto &entry) {
+            return entry.second.visible && road_distance(position(entry.second.car), spot) < 12;
+          }))
+        continue;
       auto id = take_pooled(key, police_model());
       Object *car = id ? registrations.at(id).car
                        : part_create(vm, *resources, static_cast<Object *>(key), police_model(), "streamed traffic");
@@ -1758,8 +1995,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         break;
       }
       auto &r = it->second;
-      r.edge = candidate.edge;
-      r.along = candidate.along;
+      r.edge = patrol.edge;
+      r.along = at;
+      r.prev_edge = r.next_edge = SIZE_MAX;
       r.unplaced = false;
       publish(r, *graph, r.along);
       r.visible = true;
@@ -1768,24 +2006,19 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       if (!r.kinematic)
         race_set_traffic_mode(*resources, car);
       queue(r, true);
+      patrol.id = id;
       ++visible;
       ++police;
       ++made;
     }
+    // One car every half second far ahead in view, fading in over a second
+    // (#620), while the population is short: the unseen search above finds
+    // nothing on open roads.
     if (unseen && visible - rivals - police < traffic_cap && !p->models.empty() && clock_seconds >= p->next_far_spawn) {
       p->next_far_spawn = clock_seconds + .5;
-      float total = 0;
-      for (const auto &m : p->models)
-        total += m.weight;
       Registration candidate;
-      if (std::isfinite(total) && total > 0 && place(candidate, *graph, *p, focus, true, false, true)) {
-        float choice = random() * total;
-        const Model *selected = &p->models.back();
-        for (const auto &m : p->models)
-          if ((choice -= m.weight) < 0) {
-            selected = &m;
-            break;
-          }
+      const Model *selected = pick_street_model(*p, police_cap > 0);
+      if (selected && place(candidate, *graph, *p, focus, true, false, true)) {
         auto id = take_pooled(key, selected->type);
         Object *car = id ? registrations.at(id).car
                          : part_create(vm, *resources, static_cast<Object *>(key), selected->type, "streamed traffic");
