@@ -60,6 +60,7 @@
 #include <string_view>
 #include <tuple>
 #include <thread>
+#include <deque>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -658,12 +659,14 @@ float scalar(const std::vector<Value> &args, size_t i, float fallback = 1) {
          : args[i].tag == ValueTag::Int   ? static_cast<float>(args[i].v.i)
                                           : fallback;
 }
+void queue_part_mass(const std::shared_ptr<const PartConfig> &config);
 std::shared_ptr<const PartConfig> configuration(uint32_t resource) {
   auto found = configurations.find(resource);
   if (found != configurations.end())
     return found->second;
   auto cfg = std::make_shared<PartConfig>(load_part_config(*index, resource));
   configurations.emplace(resource, cfg);
+  queue_part_mass(cfg);
   return cfg;
 }
 std::unordered_map<uint64_t, std::unordered_set<uint64_t>> slot_aliases;
@@ -1801,16 +1804,18 @@ bool corner_gear(int type) {
 // when it is a closed surface, else that hull's bounds as a box, else a point.
 // The stock game only sums the masses at the body poses (EXTERNAL_RESEARCH
 // §4); the inertia this yields is the host model of ENGINE_CONTRACT §11.
-physics::MassProperties body_mass_properties(const PartBody &body) {
+physics::MassProperties body_mass_properties(const PartBody &body,
+                                            const std::string &game_root) {
   physics::MassProperties shape;
   if (body.shape == PartBodyShape::Box) {
     shape = physics::box_mass(body.mass, {},
                               {body.box_half[0], body.box_half[1], body.box_half[2]});
   } else if (body.shape == PartBodyShape::Sphere) {
     shape = physics::sphere_mass(body.mass, {}, body.sphere_radius);
-  } else if (body.shape == PartBodyShape::Mesh && !body.collision_mesh.empty() && index) {
+  } else if (body.shape == PartBodyShape::Mesh && !body.collision_mesh.empty() &&
+             !game_root.empty()) {
     const auto mesh = load_scx_geometry(
-        (std::filesystem::path(index->game_root()) / body.collision_mesh).string());
+        (std::filesystem::path(game_root) / body.collision_mesh).string());
     if (mesh.info.ok &&
         !physics::mesh_mass(body.mass, mesh.positions.data(), mesh.positions.size(),
                             mesh.position_scale, mesh.indices.data(), mesh.indices.size(),
@@ -1827,6 +1832,9 @@ physics::MassProperties body_mass_properties(const PartBody &body) {
   if (shape.empty())
     shape = physics::point_mass(body.mass, {});
   return physics::transformed(shape, part_pose_matrix(body.pose));
+}
+physics::MassProperties body_mass_properties(const PartBody &body) {
+  return body_mass_properties(body, index ? index->game_root() : std::string{});
 }
 // A slot as a parent mounts a child on it (#555). After loading a part the
 // executable re-expresses its slots against its main body (0x0046E400) and
@@ -1873,6 +1881,107 @@ struct CachedMass {
   physics::MassProperties local;
 };
 std::unordered_map<const PartConfig *, CachedMass> part_masses;
+physics::MassProperties config_mass(const PartConfig &config,
+                                    const std::string &game_root) {
+  physics::MassProperties sum;
+  for (const auto &body : config.bodies)
+    if (body.mass > 0.f)
+      physics::accumulate(sum, body_mass_properties(body, game_root));
+  return sum;
+}
+// A mesh body's first mass loads its collision SCX from disk and integrates
+// it: about 0.2 ms of file reading per body. Streamed traffic parks a dozen
+// car models of about 30 parts each in the first tick entering a city (#699,
+// #707). A batch per car on the shared pool barely helped on four E-cores,
+// where the workers drain the submission thread's older batches first and the
+// game thread read most files alone (~80 ms). So a configuration with a mesh
+// body queues its mass when it is loaded, which a script does while it builds
+// the car, before parking it; two mass threads read the files meanwhile, and
+// the game thread takes queued ones itself when it needs them before they
+// start. The result and its log lines are published on the game thread.
+struct MassJob {
+  std::shared_ptr<const PartConfig> config;
+  std::string game_root;
+  std::atomic<int> state{0};  // 0 queued, 1 running, 2 done
+  physics::MassProperties local;
+  std::string log;
+  // True when this thread took the job and computed it.
+  bool run() {
+    int queued = 0;
+    if (!state.compare_exchange_strong(queued, 1))
+      return false;
+    {
+      JobLogCapture capture(log);
+      local = config_mass(*config, game_root);
+    }
+    state.store(2);
+    state.notify_all();
+    return true;
+  }
+};
+class MassThreads {
+public:
+  void push(std::shared_ptr<MassJob> job) {
+    std::call_once(started_, [this] {
+      for (int i = 0; i < 2; ++i)
+        threads_.emplace_back([this](std::stop_token stop) { work(stop); });
+    });
+    {
+      std::lock_guard lock(mu_);
+      queue_.push_back(std::move(job));
+    }
+    wake_.notify_one();
+  }
+  ~MassThreads() {
+    for (auto &thread : threads_)
+      thread.request_stop();
+    wake_.notify_all();
+  }
+
+private:
+  void work(std::stop_token stop) {
+    while (true) {
+      std::shared_ptr<MassJob> job;
+      {
+        std::unique_lock lock(mu_);
+        if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); }))
+          return;
+        job = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      job->run();
+    }
+  }
+  std::once_flag started_;
+  std::mutex mu_;
+  std::condition_variable_any wake_;
+  std::deque<std::shared_ptr<MassJob>> queue_;
+  std::vector<std::jthread> threads_;
+};
+MassThreads &mass_threads() {
+  static MassThreads instance;
+  return instance;
+}
+std::unordered_map<const PartConfig *, std::shared_ptr<MassJob>> mass_jobs;
+void queue_part_mass(const std::shared_ptr<const PartConfig> &config) {
+  if (!config || !index || index->game_root().empty() ||
+      std::none_of(config->bodies.begin(), config->bodies.end(),
+                   [](const PartBody &body) {
+                     return body.shape == PartBodyShape::Mesh && body.mass > 0.f &&
+                            !body.collision_mesh.empty();
+                   }))
+    return;
+  auto job = std::make_shared<MassJob>();
+  job->config = config;
+  job->game_root = index->game_root();
+  mass_jobs.emplace(config.get(), job);
+  mass_threads().push(std::move(job));
+}
+// Takes `config`'s queued job if no thread started it yet.
+void help_part_mass(const PartConfig *config) {
+  if (auto found = mass_jobs.find(config); found != mass_jobs.end())
+    found->second->run();
+}
 const physics::MassProperties &
 part_mass_properties(const std::shared_ptr<const PartConfig> &config) {
   static const physics::MassProperties none;
@@ -1881,43 +1990,20 @@ part_mass_properties(const std::shared_ptr<const PartConfig> &config) {
   const auto found = part_masses.find(config.get());
   if (found != part_masses.end())
     return found->second.local;
-  physics::MassProperties sum;
-  for (const auto &body : config->bodies)
-    if (body.mass > 0.f)
-      physics::accumulate(sum, body_mass_properties(body));
-  return part_masses.emplace(config.get(), CachedMass{config, sum}).first->second.local;
-}
-// A mesh body's first mass loads its collision SCX from disk and integrates
-// it. Streamed traffic parks a dozen car models in the first tick entering a
-// city, so those first masses took 1.2 s in one frame (#699). Compute the
-// missing ones of a tree together on the worker pool: body_mass_properties
-// reads only the configuration and its files. The cache stays on the calling
-// thread.
-void prefetch_part_masses(const std::vector<InstalledPart> &tree) {
-  std::vector<std::shared_ptr<const PartConfig>> missing;
-  for (const auto &part : tree) {
-    const auto *rec = record(part.object);
-    if (!rec || !rec->config || part_masses.count(rec->config.get()))
-      continue;
-    const auto &bodies = rec->config->bodies;
-    if (std::none_of(bodies.begin(), bodies.end(), [](const PartBody &body) {
-          return body.shape == PartBodyShape::Mesh && body.mass > 0.f;
-        }))
-      continue;
-    if (std::none_of(missing.begin(), missing.end(),
-                     [&](const auto &seen) { return seen.get() == rec->config.get(); }))
-      missing.push_back(rec->config);
+  physics::MassProperties local;
+  if (auto job = mass_jobs.find(config.get()); job != mass_jobs.end()) {
+    auto &queued = *job->second;
+    queued.run();
+    for (int state = queued.state.load(); state != 2; state = queued.state.load())
+      queued.state.wait(state);
+    if (!queued.log.empty())
+      std::fputs(queued.log.c_str(), stdout);
+    local = queued.local;
+    mass_jobs.erase(job);
+  } else {
+    local = config_mass(*config, index ? index->game_root() : std::string{});
   }
-  if (missing.size() < 2 || jobs_inside())
-    return;
-  std::vector<physics::MassProperties> sums(missing.size());
-  jobs_parallel_for(missing.size(), [&](size_t i) {
-    for (const auto &body : missing[i]->bodies)
-      if (body.mass > 0.f)
-        physics::accumulate(sums[i], body_mass_properties(body));
-  });
-  for (size_t i = 0; i < missing.size(); ++i)
-    part_masses.emplace(missing[i].get(), CachedMass{missing[i], sums[i]});
+  return part_masses.emplace(config.get(), CachedMass{config, local}).first->second.local;
 }
 // Mass distribution of `root`'s installed subtree in root's frame. When no
 // installed part has a positive body mass, each body-less part with a CFG
@@ -1928,7 +2014,11 @@ physics::MassProperties subtree_mass_properties(Object *root) {
   physics::MassProperties sum;
   const PartMatrix inverse = part_matrix_inverse_rigid(world_matrix(root));
   const auto tree = part_installed_tree(root);
-  prefetch_part_masses(tree);
+  // Take every queued mass of the tree first, then wait for the running ones.
+  for (const auto &part : tree)
+    if (const auto *rec = record(part.object); rec && rec->config &&
+                                                !part_masses.count(rec->config.get()))
+      help_part_mass(rec->config.get());
   for (const auto &part : tree) {
     auto *rec = record(part.object);
     if (!rec)
@@ -12342,6 +12432,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
   sfx_items.clear();
   configurations.clear();
   part_masses.clear();
+  mass_jobs.clear();
   slot_aliases.clear();
   index = &resources;
   jvm.natives().register_method("java.game.Vehicle", "getSpeedSquare", "()F",

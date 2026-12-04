@@ -609,6 +609,7 @@ this section is the working guide.
 | bgfx render thread | bgfx (`src/render/bgfx_lib_backend.cpp:open`) | Graphics API calls for the frame the submission thread submitted |
 | Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
+| Mass threads, two | `src/resources/part_runtime.cpp:MassThreads` | The mesh-body masses of configurations as they load (#707); the host takes the jobs not started yet and publishes every result |
 | Pedestrian stepper | `src/resources/part_runtime.cpp:PedSim` | Walker steering on copies of the walker records |
 | Audio and video | SDL3_mixer (effects/music/Cinepak PCM), optional VLC/Windows codecs | Their own decode and output threads |
 

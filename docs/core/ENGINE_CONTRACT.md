@@ -287,13 +287,16 @@ props and for the render objects new in a frame, a map's object types (CFG
 and collision meshes), the placement collision bakes, their merge and prop
 batching, static collision that appeared or moved
 (`scene_instances_prepare_physics`), the floor index of meshes of 32k
-triangles or more and the merge of its runs (`index_floor`), the missing
-part masses of a car's tree (`prefetch_part_masses`), decoding the texture
+triangles or more and the merge of its runs (`index_floor`), decoding the texture
 files of the meshes new in a frame and preparing their buffers
 (`prepare_part`), the static depth cells, and the prop texture arrays'
 per-mesh sections (`ensure_prop_arrays`). An exterior map (Valo City's `city2`, named by `city`)
 is parsed on a `std::async` thread as soon as its parent map is accepted,
-while the parent's props load on the pool.
+while the parent's props load on the pool. Part masses have two threads of
+their own (`src/resources/part_runtime.cpp:MassThreads`, #707): a
+configuration with a mesh body queues its mass when it is loaded, the host
+takes the jobs not started yet when it parks the car and waits for the
+others, and publishes the results and their log lines itself.
 
 A job writes only its own slot of a result that the caller prepared, such
 as a cache entry the caller reserved before the batch. It may read the
