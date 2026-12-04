@@ -161,7 +161,8 @@ current gaps to SLRR_rev code are in
   `--replay-path FILE` makes the benchmark car follow it in external motion
   (`src/boot/drive_path.cpp`, `src/resources/part_runtime.cpp:part_set_external_pose`);
   the drive then lasts the recording. `--seed N` fixes the script RNG
-  (`Math.randomize`, `src/natives/natives_lang.cpp:natives_fix_random_seed`).
+  (`Math.randomize`, `src/natives/natives_lang.cpp:natives_fix_random_seed`)
+  and the traffic RNG (`src/resources/traffic_runtime.cpp:seed_traffic_random`).
   `--auto-cmd demo` runs the main menu's DEMO race (measured like the
   benchmark with `--bench-drive`), but two runs diverge within 10 s, so it is
   not an A/B scene. `scripts/perf_baseline.ps1` runs the replay over day and

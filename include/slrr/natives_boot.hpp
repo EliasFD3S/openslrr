@@ -14,6 +14,8 @@ void register_gc_natives(Jvm& jvm);
 // Math.randomize seeds the script RNG from the clock; a seed >= 0 makes it
 // use that seed instead, for repeatable benchmark runs (#358).
 void natives_fix_random_seed(int64_t seed);
+// The fixed seed, or -1 when the RNGs follow the clock (traffic placement).
+int64_t natives_random_seed();
 // java.game.Painter (natives_painter.cpp). painter_tick, once a frame,
 // expires a decal preview the script stopped refreshing.
 void register_painter_natives(Jvm& jvm);

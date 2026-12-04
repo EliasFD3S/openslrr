@@ -359,11 +359,27 @@ Fix (`src/resources/traffic_runtime.cpp`), from SLRR_rev's
   Elias: map-wide patrols.
 - After Elias's first in-game check (police still fairly close): every
   patrol starts past 220 m, and the map keeps one patrol within 180 m of the
-  player on average instead of the #620 four (`kPatrolsNear`,
-  `patrol_count`: 2% of Valo City's 334 km of lanes lies within 180 m of a
-  lane point, so about 50 patrols). The streamed traffic also draws the
-  police model at its catalog weight (30 of 847), as the original does; the
-  police badge left near the bench start is one of those.
+  player on average by day instead of the #620 four (2% of Valo City's
+  334 km of lanes lies within 180 m of a lane point, so about 50 patrols).
+- After the second check (police and racers still gathered around the
+  player, as if respawned around it; the original has them loaded at random over
+  the map from the start), a realtime bench trace every 2 s found three
+  causes:
+  - The streamed traffic drew the police model at its catalog weight (30 of
+    847) and spawned it 45-160 m around the player, outside the police cap:
+    3-4 streamed police around the player against at most one patrol. The
+    streamed traffic now leaves that model to the patrols
+    (`pick_street_model`), and the patrols keep the catalog's police share
+    of 28 cars within 180 m (`kPatrolTraffic`: one by day, a third at
+    night).
+  - The traffic RNG started from a fixed state and was never reseeded, so
+    racers and patrols took the same lane spots at every launch: six
+    racers within 300 m of the first garage each time. `place_anywhere` is
+    uniform (2,000 draws at launch: 4.2% within 300 m for 5.0% of the lane
+    length, the 45 m exclusion making the difference). Each new population
+    now reseeds from the clock, or from `--seed` (`seed_traffic_random`).
+  - A racer hidden within 300 m (in view, or past the cap) stopped moving
+    until the player left. Hidden racers now drive on wherever they are.
 
 Validation:
 
@@ -378,11 +394,19 @@ Validation:
   had cost 21 ms before `place_far`.
 - After the density change, bench GPS every 3 s of the drive: at launch one
   police badge (a streamed catalog car) instead of two, and fewer along
-  the drive; the badges left are at the same places in both runs.
+  the drive.
+- After the second round, realtime bench trace: no streamed police (0-1
+  police shown, a patrol, against 1-4 before); two launches without
+  `--seed` put 1 and 5 racers within 300 m at the start (always 6 before).
+  Over the drive 3-6 racers stay within 300 m against about 2.4 expected
+  from the lane share: visible racers keep their physics and drive the
+  same roads as the player, so they stay near longer than parked spots
+  would.
 - In game: first check by Elias showed police still close (fixed above)
   and broken trees (a render regression, see
   [materials.md](../rendering/materials.md) "Foliage coverage on the worker
-  world views"); the second check is pending.
+  world views"). Second check: trees fine; police and racers still gathered
+  (fixed above). Third check pending.
 
 Not fixed:
 

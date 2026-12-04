@@ -241,6 +241,8 @@ void natives_fix_random_seed(int64_t seed) {
   if (seed >= 0) std::srand(static_cast<unsigned>(seed));
 }
 
+int64_t natives_random_seed() { return g_fixed_random_seed; }
+
 void register_lang_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
   register_gc_natives(jvm);
   jvm.natives().register_method("java.lang.Vector3", "rotate", "(Ljava.lang.Ypr;)Ljava.lang.Vector3;",

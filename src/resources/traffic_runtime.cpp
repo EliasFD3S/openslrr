@@ -6,6 +6,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
+#include "slrr/natives_boot.hpp"
 #include "slrr/object.hpp"
 #include "slrr/part_config.hpp"
 #include "slrr/part_runtime.hpp"
@@ -147,6 +148,21 @@ float random() {
   random_state ^= random_state << 5;
   return float(random_state & 0xffffff) / 16777216.f;
 }
+// A new population draws from a fresh seed (#711): the fixed start state
+// placed every racer and patrol on the same lane spots at every launch, six
+// racers within 300 m of the first garage each time. The benchmark seed
+// (--seed) keeps runs repeatable.
+void seed_traffic_random() {
+  const int64_t fixed = natives_random_seed();
+  uint64_t x = fixed >= 0
+                   ? uint64_t(fixed) * 0x9E3779B97F4A7C15ull
+                   : uint64_t(std::chrono::system_clock::now().time_since_epoch().count()) ^
+                         (uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) << 17);
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdull;
+  x ^= x >> 33;
+  random_state = uint32_t(x) ? uint32_t(x) : 0x8f12345;
+}
 float number(const std::vector<Value> &args, size_t i, float fallback = 0) {
   if (i >= args.size())
     return fallback;
@@ -198,6 +214,7 @@ Population *population(void *key) {
     p = {};
     p.incarnation = n->incarnation;
     ++signal_revision;
+    seed_traffic_random();
   }
   return &p;
 }
@@ -727,22 +744,26 @@ void advance_coarse(const RoadRoutes &graph, const Population &p, size_t &edge, 
 // A patrol is shown within this road distance of the player; owned cars are
 // hidden again past 220 m.
 constexpr float kPatrolShow = 180;
-// Patrols within kPatrolShow of the player on average. The original's police
-// is a traffic model (weight 30 of 847 in Valo City by day, 3.5%), about one
-// car among the streamed traffic around the player; four (the #620 cap) put
-// several police badges on the GPS at all times.
-constexpr float kPatrolsNear = 1;
-// How many patrols the map holds: as many as keep, spread uniformly,
-// kPatrolsNear within kPatrolShow of the player. The share of lane length
-// within that radius is sampled at lane midpoints once per graph: 2% of Valo
-// City's 334 km of lanes, so about 50 patrols. Never fewer than the cap. A
-// patrol without a car is only a lane position.
-size_t patrol_count(const RoadRoutes &graph, int cap) {
+// The original's police is a traffic model like the others, drawn by its
+// catalog weight (Valocity.java: 30 of 847 by day, 3 of 233 at night), and
+// its cars are spread over the map. Here the streamed traffic leaves that
+// model to the patrols, and the patrols keep the catalog's police share of
+// this many cars within kPatrolShow of the player on average: one patrol by
+// day in Valo City, a third of one at night. Four (the #620 cap), or the
+// streamed police spawned 45-160 m around the player, gathered several
+// police cars around the player at all times.
+constexpr float kPatrolTraffic = 28;
+// How many patrols the map holds: as many as keep, spread uniformly, `near`
+// patrols within kPatrolShow of the player. The share of lane length within
+// that radius is sampled at lane midpoints once per graph: 2% of Valo City's
+// 334 km of lanes, so about 50 patrols by day. A patrol without a car is only
+// a lane position.
+size_t patrol_count(const RoadRoutes &graph, float near) {
   static const RoadRoutes::Edge *cached_edges = nullptr;
   static size_t cached_count = 0;
   static float share = 0;
   const auto &edges = graph.traffic_edges();
-  if (cap <= 0 || edges.empty())
+  if (!(near > 0) || edges.empty())
     return 0;
   if (cached_edges != edges.data() || cached_count != edges.size()) {
     cached_edges = edges.data();
@@ -764,8 +785,8 @@ size_t patrol_count(const RoadRoutes &graph, int cap) {
     share = total > 0 && samples ? float(near / samples / total) : 0;
   }
   if (!(share > 0))
-    return size_t(cap);
-  return std::clamp<size_t>(size_t(std::lround(kPatrolsNear / share)), size_t(cap), 256);
+    return 1;
+  return std::clamp<size_t>(size_t(std::lround(near / share)), 1, 256);
 }
 // Traffic on rails (#620). Every traffic car ran the player's solver at
 // 1000 Hz: about 100 cars took the physics thread to 23 ms a frame on the
@@ -856,6 +877,28 @@ uint32_t police_model() {
 // model takes it back: lane cars, and police patrols. Cars that were hit, or
 // went through the solver to learn a ride height, are destroyed.
 constexpr size_t kTrafficPoolSize = 128;
+// A streamed model drawn by catalog weight, or null. Where patrols run the
+// police model is theirs (#711): streamed police appeared 45-160 m around
+// the player and gathered there.
+const Model *pick_street_model(const Population &p, bool patrols) {
+  const uint32_t police = patrols ? police_model() : 0;
+  float total = 0;
+  for (const auto &m : p.models)
+    if (!police || m.type != police)
+      total += m.weight;
+  if (!std::isfinite(total) || total <= 0)
+    return nullptr;
+  float choice = random() * total;
+  const Model *selected = nullptr;
+  for (const auto &m : p.models) {
+    if (police && m.type == police)
+      continue;
+    selected = &m;
+    if ((choice -= m.weight) < 0)
+      break;
+  }
+  return selected;
+}
 size_t pooled_cars() {
   size_t count = 0;
   for (const auto &entry : registrations)
@@ -1490,16 +1533,18 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       if (e.second.ground == key)
         ids.push_back(e.first);
     std::sort(ids.begin(), ids.end());
-    float model_weight = 0;
-    for (const auto &model : p->models)
+    float model_weight = 0, police_weight = 0;
+    for (const auto &model : p->models) {
       model_weight += model.weight;
+      if (model.type && model.type == police_model())
+        police_weight += model.weight;
+    }
     int registered = 0;
     for (auto id : ids)
       if (!registrations.at(id).owned)
         ++registered;
     // Each original addTrafficCar entry has weight one, just like upstream's
     // catalog. It does not reserve half the population ahead of road traffic.
-    (void)model_weight;
     const int extra = int(std::round(share * (kMaxRivals - kMinRivals)));
     const int rival_cap = std::min(registered, kMinRivals + extra);
     // Patrols where the career's City runs: it declares traffic models and
@@ -1603,7 +1648,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         if (r.unplaced) {
           flush();
           place_rival(r, *graph, *p, focus, unseen);
-        } else if (road_distance(position(r.car), focus) > 300) {
+        } else {
           auto near = graph->traffic_project(position(r.car));
           if (near) {
             r.edge = near->edge;
@@ -1611,7 +1656,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
             r.prev_edge = r.next_edge = SIZE_MAX;
             // Coarse updates own hidden rivals only; visible chassis keep
             // physical motion. A racer placed far away has not moved yet: it
-            // drives at its cruise speed.
+            // drives at its cruise speed. A racer hidden near the player (in
+            // view, or past the cap) drives on too, rather than waiting where
+            // the player left it (#711).
             advance_coarse(*graph, *p, r.edge, r.along, r.prev_edge,
                            (r.speed > 0 ? r.speed : r.cruise) * 5);
             place_far(r, *graph, r.along);
@@ -1815,20 +1862,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     for (int attempt = 0, misses = 0; visible - rivals - police < traffic_cap && !p->models.empty() &&
                                       attempt < traffic_cap * 3 && misses < 8;
          ++attempt) {
-      float total = 0;
-      for (const auto &m : p->models)
-        total += m.weight;
-      if (!std::isfinite(total) || total <= 0)
+      const Model *selected = pick_street_model(*p, police_cap > 0);
+      if (!selected)
         break;
-      float choice = random() * total;
-      const Model *selected = &p->models.back();
-      for (const auto &m : p->models) {
-        choice -= m.weight;
-        if (choice < 0) {
-          selected = &m;
-          break;
-        }
-      }
       // Placement rejection must not construct and destroy a complete CFG
       // assembly every frame. Upstream also selects a safe spawn before it
       // creates the traffic vehicle. Keep the same search/safety budget.
@@ -1904,7 +1940,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       }
       ++it;
     }
-    const size_t patrol_target = police_cap > 0 ? patrol_count(*graph, police_cap) : 0;
+    const size_t patrol_target =
+        police_cap > 0 && model_weight > 0 ? patrol_count(*graph, kPatrolTraffic * police_weight / model_weight) : 0;
     if (patrols.size() > patrol_target)
       for (auto it = patrols.begin(); it != patrols.end() && patrols.size() > patrol_target;)
         it = it->id ? std::next(it) : patrols.erase(it);
@@ -1979,18 +2016,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // nothing on open roads.
     if (unseen && visible - rivals - police < traffic_cap && !p->models.empty() && clock_seconds >= p->next_far_spawn) {
       p->next_far_spawn = clock_seconds + .5;
-      float total = 0;
-      for (const auto &m : p->models)
-        total += m.weight;
       Registration candidate;
-      if (std::isfinite(total) && total > 0 && place(candidate, *graph, *p, focus, true, false, true)) {
-        float choice = random() * total;
-        const Model *selected = &p->models.back();
-        for (const auto &m : p->models)
-          if ((choice -= m.weight) < 0) {
-            selected = &m;
-            break;
-          }
+      const Model *selected = pick_street_model(*p, police_cap > 0);
+      if (selected && place(candidate, *graph, *p, focus, true, false, true)) {
         auto id = take_pooled(key, selected->type);
         Object *car = id ? registrations.at(id).car
                          : part_create(vm, *resources, static_cast<Object *>(key), selected->type, "streamed traffic");
