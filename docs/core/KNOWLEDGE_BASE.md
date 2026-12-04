@@ -1073,9 +1073,9 @@ its Java body (#226): without it the boot player had no `parts`, `carlot` or
 `osd`, so `--spawn-car` sessions left the game from Car Lot.
 
 Partial bodies that matter for upcoming work: `GameRef.setState` applies to
-cars only, `GroundRef.getNearestCross` returns null,
-`RenderRef.plotRoute` returns 0, `GroundRef.setFog` stores values nobody
-reads, and `Part.setSfxLoopParams` stores values without applying them.
+cars only, `GroundRef.setFog` tints the fog with its colour but its near and
+far are not read (#612), and `Part.setSfxLoopParams` stores values without
+applying them.
 
 ## 9. Where the documentation disagrees with the code
 

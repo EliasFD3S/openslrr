@@ -1,10 +1,215 @@
-# Rendering overhaul (#201)
+# Renderer roadmap
 
-The active tracker is https://github.com/EliasFD3S/openslrr/issues/201.
-This document records delivered increments separately from planned systems.
-HDR/exposure/tonemapping and image effects are tracked in #193.
+State on `main` at `7ef5b1b5` (4 Dec 2026). Every item below was rechecked
+against the code (#695), not copied from PR text. The trackers #201
+(overhaul), #193 (HDR), #375 (performance) and #186 (Vulkan) are closed; open
+rendering limitations are also listed in #44 (sections 3 and 9).
 
-## First increment: coherent shadow reception
+The state comes first, in two lists:
+
+- **Real limitations**: something is missing, wrong, less faithful than the
+  original, or not validated. Each is work still to do.
+- **Assumed choices**: a deliberate decision, with its reason. They are not
+  bugs; reopen one only with a new reason.
+
+The delivered increments of the overhaul (#201) follow as history.
+
+## Delivered since the overhaul increments
+
+- HDR scene target, bloom, GT7 tonemap by default, compact RG11B10F target,
+  optional GPU auto exposure, image options in the menu (#598-#609,
+  [backend.md](backend.md)).
+- Sun acne fix, the driver's shadow on the car, 2K/4K cascades (#595,
+  [shadows-ao.md](shadows-ao.md)); street lamps fade in and out (#608,
+  [lighting.md](lighting.md)).
+- Weather presets, height fog, cloud cover and cloud shadows, fog shafts,
+  sun flare (#612, [lighting.md](lighting.md)).
+- Draw-call reduction: prop batches per mesh, texture arrays with
+  multi-draw indirect, instanced car parts (#613-#631,
+  [performance.md](performance.md)).
+- Direct3D 12 and Vulkan selectable with `--renderer` (#617,
+  [backend.md](backend.md)).
+- Render thread split: collection on the game thread, submission on its own
+  thread that owns bgfx (#676, #689, #691, [performance.md](performance.md),
+  ENGINE_CONTRACT §12).
+
+## Real limitations
+
+### Lights
+
+- Headlights are round cones: the `attH`/`attV` beam patterns are not
+  sampled and the low-beam cutoff is an analytic fit. No reverse or
+  indicator lights; native traffic cars without part records have no lights.
+- Lamp glass does not follow body dents (a side effect of the #284 lens
+  snap).
+- Scenery lights: no `lf_*` flares or glow, scenery spots are drawn as omni
+  lights, lights do not follow a knocked-over lamp, traffic lamp 0x1D7 is not
+  handled.
+- Garage script lights: one point light, `rect` drawn as a spot, fixture
+  shadows all or nothing, outer angle clamped to 65.5-89° because the
+  shader's inner cone is fixed at 65°. Garages other than g1/g3 need emitter
+  adapters.
+- Lamps, local lights and garage fixtures lack the sun's two-sided card
+  treatment: an upright cutout (a fence) is lit like a road, and a canopy
+  above a headlight gets no light.
+- ROC garage: no lamp at night (at 20:00 the lower body looks lit from below,
+  not investigated); the canvas ignores ColorMixTex mixing.
+- `GroundRef.setFog` near and far are not read; the weather fog density
+  replaces them (the colour is used since #612).
+- No HDR display output (HDR10, Jzazbz) and no lens dirt.
+
+### Materials and reflections
+
+- No PBR material model: legacy SCX materials, no clearcoat, roughness
+  filtering or optional material-format extension; baked detail stays in the
+  diffuse textures; no area lights.
+- No generic emitter authoring (SCX has no light format); outdoor punctual
+  sources come from adapters only.
+- Reflection faces stop at 150 m; the cube faces are not checked for every
+  probe, material and interior.
+
+### Shadows and AO
+
+- Skinned casters (pedestrians) only reach the sun cascades and the car and
+  headlight tiles, within 100 m. Garage fixtures, point lights, interior
+  daylight and scenery lamp tiles ignore them.
+- Headlight shadows: casters outside the camera view cast nothing, brake
+  lights cast no shadow, tiles switch on and off without a fade.
+- The sun normal offset (one texel) reaches about 1 m in the farthest 2K
+  cascade, so thin far shadows may detach (cost of the #595 acne fix).
+- `occupant` is set on a seated render and never cleared: a render reused
+  outside the car keeps it.
+- AO: one depth layer, no temporal accumulation or deinterleaving, half
+  resolution targets of about 18 MB at 2560×1440; its GPU cost was never
+  optimised (Nsight and compute versions untried).
+- Pole-shadow scintillation and the glitches on deformed bodies still need
+  an in-game check.
+
+### LOD, draws and residency
+
+- LOD levels switch with 10 % hysteresis and no crossfade; the radius and
+  distance reading is inferred, not confirmed against the original. The
+  collection keeps both chain meshes (about +0.3 ms).
+- Not instanced: reflection faces, pedestrians, lamps. Lamp shadow slots,
+  fixture lights, point shadows and the interior sun draw car parts one by
+  one. Prop sections with a missing or stub texture draw per mesh.
+- GPU residency never skips in career (no incremental update).
+- Depth cells take about 54 MB on Valo City.
+- Car instancing (fade-in, damage, lights, culling at the screen edge) is not
+  validated in game.
+
+### Backend
+
+- Vulkan fails the `scene_shadow_gpu` `ambient_occlusion` case (cause not
+  found; Direct3D 11 also fails that case when it runs alone).
+- No pipeline cache: Direct3D 12 and Vulkan stall 0.2-0.6 s on the first
+  frame.
+
+### Weather and effects
+
+- Rain, snow and thunder are stored but have no effect; weather is not saved
+  with the career; no game script calls `Weather`.
+- Close clouds keep soft edges; fog shafts are subtle; no god rays outside
+  fog.
+- The sun flare keeps its last visibility when the sun leaves the screen.
+- Tyre marks and smoke: the σ longitudinal scale and the mark nominal load
+  are assumed, the original's mark width driver is untraced; the smoke colour
+  lift, lamp gain and 0.8 m width cap are host constants with no original
+  counterpart; no rolling noise; TYRE SMOKE sliders not checked in game.
+
+### Camera and drawn poses
+
+- `Config.camera_FOV`, `camera_distance` and the attach vector are not
+  applied; traffic, fake-racer and police cfgs keep the stock line; the wheel
+  view uses a bounding-box estimate; the free camera has fixed keys, leaves
+  the car coasting and does not pause the game.
+- One speed-camera FOV curve for every view; the interior view does not set
+  `dynamic 0`.
+- Only the chassis is blended between physics ticks: wheels, the steering
+  wheel, loose bodies and pedestrians are drawn at the ticked pose.
+
+### Main-thread frame cost
+
+- The world list walk, skip decisions and driver posing run on the game
+  thread every frame; the world snapshot copy adds 0.1-0.3 ms.
+- Left on the game thread: chassis lookup at night (about 0.35 ms),
+  `part_vehicle_hud`, `osd_sync_button_pictures`, `part_lamp_lit`, loader
+  slices, GC finalizers, occlusion and physics spikes, window pump spikes,
+  occasional 1.1-1.25 ms `Driver` frames (cause unknown).
+- Entering the city: the first frame takes 0.4-0.7 s (first traffic tick and
+  GPU uploads). On four efficiency cores, a present-wait spike of 140-250 ms
+  in the first second of driving, and the submission thread competes for
+  cores (the frame gains 8-12 % only, against 23-29 % on all cores).
+- Walkers the main view does not see are missing from reflections (#689).
+- `refresh_world_cache` still moves placements in place when a shell moves.
+- `clear_scene` and SCX garage parts upload or destroy on the game thread
+  after waiting for the submission (only before the main loop).
+- `draw_fmv` pumps video on the submission thread (not checked in game);
+  garage and menus not measured.
+- The worker pool keeps one worker per processor minus one beside the
+  dedicated threads; #691 is untested on a real four-core machine.
+
+### Validation gaps
+
+- `scene_shadow_gpu` has not run since #676; `scenery_lights` test 3 failed
+  on the patched game folder when last recorded (#608).
+- No automated test of the OSD under/over-preview choice; the garage parts
+  bar, catalog and inset cameras need an in-game check after #676.
+- Not reported in game: free camera, F1 views and blends, shake at speed;
+  night glow validated in game only, not by capture.
+- No matched baseline scenes for dealer, garage and addon maps; cascade
+  motion not validated on alpha foliage, moving casters and low sun.
+
+## Assumed choices
+
+| Choice | Reason | Source |
+|---|---|---|
+| One frame of display latency: the submission of frame N overlaps the game update of N+1; no option to submit on the game thread | Frame rate (bench 10.5 → 7.7 ms); one code path | Elias, 2026-12-03; [performance.md](performance.md) #676 |
+| Variant B: collection N+1 waits for submission N, so backend members are not double-buffered; pool workers read the live LOD view | Same main-thread time as full double buffering with far less churn; full double buffering can come later | [performance.md](performance.md) #676 step 2b |
+| The first frame after the debug menu opens draws no menu; the first tooltip is one frame late | ImGui is built in the collection and drawn by the submission | [performance.md](performance.md) #676 step 1g |
+| Direct3D 11 by default; Direct3D 12 and Vulkan kept selectable (two more shader profiles) | Vulkan is not worth it before the uniform blocks shrink (`fs_mesh` has 102 vec4) | Elias, 2026-12-02; [backend.md](backend.md) |
+| Lighting stays in gamma space | The map and garage light colours were tuned in gamma; linear lighting would need them re-tuned | [backend.md](backend.md) #600 |
+| GT7 tonemap by default; Assetto Corsa presets kept but look washed out; neutral grade | Elias's pick after comparing modes | Elias, 2026-12-02; [backend.md](backend.md) |
+| HDR values above 1 survive until the present pass | Bloom and the tonemap need them | [backend.md](backend.md) #598 |
+| UI drawn under the world (`kOsdUnder`) goes through the tonemap | Accepted in #598; the reason is not written down | [backend.md](backend.md) |
+| Auto exposure off by default | Chosen in #605 (at night it sits on its 1.8 limit); the reason is not written down | [backend.md](backend.md) |
+| No post-process volumes or per-camera settings; no HDR display output | Volumes judged overkill; no HDR monitor to test (#605, #606 parked) | Elias, 2026-12-02 |
+| Light budgets: 16 car lights (the street-lamp share shrinks so the array keeps 64), 12 garage fixtures, at most 6 shadowed lamps with 2 per object by default | The light array holds 64 entries and the lamp shadow atlas 8 slots; two shadows per object picked in game | Elias (#608); [lighting.md](lighting.md) |
+| City buildings cast no lamp shadow | It would cost the building's whole mesh per lamp | `bgfx_shadows.cpp` |
+| Pedestrians cast sun shadows from the main view's palettes only | Building palettes for off-screen walkers costs CPU | `bgfx_shadows.cpp` (#230) |
+| Far cascades redraw on alternate frames while moving | Frame cost (#361); a far tile may hold casters one frame old | [shadows-ao.md](shadows-ao.md) |
+| 3 s sky crossfade that reads two shadow atlases | A sun step moves the shadows smoothly (#371) | [shadows-ao.md](shadows-ao.md) |
+| Facade lights switch on at 18:30 | User request | [lighting.md](lighting.md) |
+| `Camera.setFog` colour replaced by the day and twilight sky colour | The fog follows the dynamic sky; the reason is not written down | [natives.md](../scripting/natives.md) |
+| No fog on the GPS map, previews and reflection faces; particles get plain fog without shafts | Those views "look from elsewhere" than the driving view | [lighting.md](lighting.md) #612 |
+| OptionsDialog High/Ultra still ask for six lamp shadows | OptionsDialog is not edited (it will be removed); the host options decide | [backend.md](backend.md) #609 |
+| No per-car static merging; damaged, cracked, lamp and occupant parts stay single draws | A merge would be rebuilt on tuning, damage and flaps for a few hundred draws; those parts have per-part uniforms | [performance.md](performance.md) #625 |
+| Skid marks lifted 1 cm (the original uses 4 cm) | 4 cm floats above this renderer's flat quads | [vehicles/notes.md](../vehicles/notes.md) |
+| Scripts, the GPS and physics read the ticked pose; only drawing blends | Simulation and scripts stay on the fixed tick; only drawing depends on the display rate | `part_runtime.cpp` |
+| A script camera that is not on the driven car (the stock TV view) leaves F1-F9 to the script | The stock script handles those keys for its own camera (F3 returns to the follow camera) | [ui/notes.md](../ui/notes.md) |
+| Generated trees ship as assets in `patch`; regenerating them needs Node (`tools/tree_gen`) | Regeneration is rare, so the build needs no Node | [performance.md](performance.md) #613 |
+
+## Next candidates
+
+In the order the recent work points to; none is scheduled yet.
+
+1. Game-thread cost left by #676: the city-entry frame, the e4 present-wait
+   spike, the night chassis lookup, HUD and OSD sync, GC finalizers.
+2. Weather, second step: rain, snow and thunder, weather in the career save,
+   a script that uses `Weather`.
+3. Headlight beam patterns from `attH`/`attV`, then reverse and indicator
+   lights.
+4. LOD crossfade (dither, as traffic fade-in already does).
+5. Pedestrians in the lamp, fixture and reflection passes.
+6. Pipeline cache and smaller uniform blocks, before reconsidering Vulkan.
+7. Temporal AO.
+
+## Delivered increments of the overhaul (#201)
+
+These sections are history: they describe each increment when it landed. The
+state above supersedes their "still open" remarks.
+
+### First increment: coherent shadow reception
 
 Previously vehicles received sunlight without sampling the map shadow, while
 world reflection-capture views explicitly skipped shadow reception. Scenery and
@@ -20,7 +225,7 @@ It verifies actual production shader output, including view 72 used for
 reflection captures, not only program linkage. The city smoke exercises the
 normal game path but is not a complete before/after visual or FPS comparison.
 
-## Second increment: radial cascades and continuous sun updates
+### Second increment: radial cascades and continuous sun updates
 
 Outdoor shadows now use four camera-centred radii: 32, 100, 320 and 1,000 m.
 A 4096-square D32F atlas contains four 2048-square tiles (64 MiB depth payload,
@@ -50,7 +255,7 @@ A city smoke and captures exercise production submission. Four refreshed passes
 increase CPU submission/collection work; see the validation evidence for measured
 cost. They must not be described as a free quality/performance improvement.
 
-## Third increment: CPU work and texture filtering
+### Third increment: CPU work and texture filtering
 
 The cascade implementation now collects outer candidates once, skips unused
 character palette completion and filters render-space bounds for each level.
@@ -69,7 +274,7 @@ scripting/natives.md for index 6 and assets/validation/shadow-performance-filter
 for tests and measurements. Previous timing numbers remain historical evidence,
 not the current performance claim.
 
-## Stationary moving-sun edge follow-up
+### Stationary moving-sun edge follow-up
 
 The user confirmed that stopping the clock stops the remaining shimmer. A
 stationary far-origin numeric sequence reproduced almost a one-texel grid jump
@@ -87,7 +292,7 @@ The user confirmed the fix on the reported stationary view. This is not a
 complete moving-camera/asset acceptance. See
 assets/validation/shadow-origin-stability.txt for evidence.
 
-## Scene intent instead of stock terrain detection
+### Scene intent instead of stock terrain detection
 
 The host forwards the existing Scene.java `internalScene` field to the scene
 layer. Exterior sunlight, procedural sky and cascades no longer require a
@@ -103,7 +308,7 @@ No Java patch or resource-format change is required. This increment does not
 replace the garage's approximate neon emitter or add real interior/headlight
 emitters. Actual dealer/addon assets still need visual acceptance.
 
-## Dealer and garage follow-up after the scene-intent retest
+### Dealer and garage follow-up after the scene-intent retest
 
 Real CarMarket inherits an unassigned `internalScene` int, absent from the sparse
 host field map. It does create `sun` through Scene.addSceneElements. The host now
@@ -128,7 +333,7 @@ packs. The older junction-based benchmark root skipped nested packs during
 open_all; its city runs were useful smoke checks but did not validate garage or
 dealer light creation. Record this limitation when interpreting old evidence.
 
-## Addon cascade coverage: decoded ground bounds
+### Addon cascade coverage: decoded ground bounds
 
 Drag Track's assembled POLY mesh had 71,008 vertices but an all-zero bounding
 box. The cascade culler treated the entire map as a point at its origin, so
@@ -144,7 +349,7 @@ In-game acceptance at the user's reported views remains separate from those
 asset/GPU checks. Large monolithic addon meshes can now correctly participate
 in more passes; this is a correctness fix, not a measured performance gain.
 
-## Real garage caster/receiver follow-up
+### Real garage caster/receiver follow-up
 
 A subsequent user retest still appeared to show only baked shadows. The previous
 pixel tests proved visibility reception but not the complete real room. The bay
@@ -165,7 +370,7 @@ moves the furniture mesh, proving dynamic coverage. A wider real-script on/off
 capture confirms floor shadows beneath furniture. Temporary camera/capture
 instrumentation is removed from the production executable.
 
-## First real positional source: interior point light
+### First real positional source: interior point light
 
 The user validated floor shadows but reported missing wall shadows, then requested
 starting real light sources. A production vehicle-depth test under a deliberately
@@ -199,7 +404,7 @@ continue to move furniture over actual floor materials. Game captures with a
 source moved 3 m show the lighting/shadow/highlight response; the first source
 leaves distant parts of the room darker. More lamps and visual tuning remain.
 
-## Interior directional daylight and alpha windows
+### Interior directional daylight and alpha windows
 
 A separate directional sun now coexists with the first interior point source.
 It follows the continuous clock, adds direct diffuse/specular light and keeps
@@ -217,7 +422,7 @@ cover visible glass versus blocked roof/frame. See
 [interior-directional-sun.txt](../../assets/validation/interior-directional-sun.txt).
 Stock g1 fixture placement and explicit white tube emission are implemented below.
 
-## Stock garage ceiling fixtures
+### Stock garage ceiling fixtures
 
 The g1 garage's nine paired fittings now drive nine neutral-white broad downward
 sources. Positions are recovered from connected tube geometry, transformed with
@@ -240,7 +445,7 @@ reference for a hardware PCF footprint. A vehicle-panel regression goes from
 Other garage models still need explicit emitter metadata/adapters; this does not
 claim a generic SCX authoring format, calibrated photometry or area-light softness.
 
-## Interior seams, wall reception and probe occupants
+### Interior seams, wall reception and probe occupants
 
 Interior sunlight now requires projected alpha-window coverage as well as depth
 visibility. The aperture field stores window depth/transmission, rejecting
@@ -258,7 +463,7 @@ a car farther from a wall may physically cast only onto the floor; no global
 wall decal is substituted. See
 [interior-seams-occupants.txt](../../assets/validation/interior-seams-occupants.txt).
 
-## Ambient occlusion and quality controls (#193 / #201)
+### Ambient occlusion and quality controls (#193 / #201)
 
 Main-view HBAO and GTAO are selectable in Video Options and debug Renderer,
 with low/medium/high sampling tiers, strength and radius. A camera-matched
@@ -276,36 +481,21 @@ Isolated garage captures and the Options layout were inspected; a representative
 hardware/FPS comparison and the reported deformed-body artifacts still need broader
 in-game validation. See [ao-shadow-options.txt](../../assets/validation/ao-shadow-options.txt).
 
-## Still outstanding
+### Still outstanding (23 Nov 2026)
 
-- Matched baseline scenes and diagnostic views for lighting, normals, shadow
-  coverage and cubemap faces; dealer, garage and addon scene validation.
-- Broader cascade motion/quality validation: alpha foliage, moving casters,
-  sunset/low angles, split transitions and bias on actual assets; reduce CPU
-  collection/submission cost without reintroducing visible temporal jumps.
-- Generic point/spot authoring and real headlight/street lights, including
-  controls, damage and budgets; the stock g1 fixture adapter and bounded
-  multi-emitter submission are implemented above. Other garage assets need adapters.
-- Linear-light PBR material representation, legacy SCX adaptation, clearcoat,
-  roughness filtering and a specified optional material-format extension.
-- Sky geometry independence, continuous Scene.java inputs and cloud quality.
-- Complete cubemap/scene-light consistency and capture update performance;
-  the first increment fixes receiver shading but does not certify every face,
-  probe, material or interior. Reflection resolution and far clip are unchanged.
-- Retire legacy simulated beams/shadows only as their replacements work.
+Superseded by the state at the top of this document.
 
 Scene.java was inspected: it selects discrete sky/light/fog/environment presets
 and skips exterior sunlight setup for internalScene. No Java workaround is
 needed for the receiver defects fixed here; the OptionsDialog patch ships the new graphics controls.
 
-## Validation contract
+### Validation contract
 
 Use copies of game data/saves for diagnostic runs. Report build, pixel tests,
 manual visuals and timing separately. Do not close #201 on the strength of one
 increment or turn an unvalidated screenshot into a compatibility claim.
 
-
-## Continuous shadow edges
+### Continuous shadow edges
 
 Fixture/interior sunlight Sharp retains anti-aliasing instead of exposing one
 nearest depth texel. Very Soft now follows the fractional texel position with
@@ -316,8 +506,7 @@ paths have 11/14/7 values and maximum jumps 6/3/3 respectively. Contact shadows,
 vertical receivers, AO isolation and cached depths remain covered. This changes
 comparison filtering, not emitter positions or simulated volumetric beams.
 
-
-## Outdoor banding and distant AO receivers
+### Outdoor banding and distant AO receivers
 
 The reported large road stripes reproduce with AO disabled and disappear with
 map shadows disabled. Outdoor PCF had one depth reference across a wide
@@ -337,8 +526,7 @@ Contact occlusion and instanced props remain covered. These are numerical
 regressions, not a claim of full GI or temporally accumulated AO. See
 [ao-road-banding/README.md](../../assets/validation/ao-road-banding/README.md).
 
-
-## Pedestrian sun shadows (#230)
+### Pedestrian sun shadows (#230)
 
 Skinned characters were excluded from every shadow pass, so pedestrians had no
 ground contact apart from AO. The outdoor cascades now draw visible characters
