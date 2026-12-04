@@ -2406,3 +2406,39 @@ Not fixed:
   preparing the new cars' physics batch (21-30 ms).
 - The masses of a car whose script parks a part right after creating it
   are still waited for (the remaining ~4 ms).
+
+## City ground collision at load (#709)
+
+After #707, the first traffic tick's largest phase on four efficiency cores
+was `Traffic/Tick/Setup and rejoins`, 27-30 ms. Temporary timers put it in
+`update_view`: the world camera's wall sweep found the static collision
+unprepared and ran `scene_instances_prepare_physics`, whose only rebuilds
+were the city maps' merged prop collision (102,368 and 161,328 triangles),
+copied and indexed again by `transform_static_mesh`.
+
+`scene_instances_add_ground_props` already merges and indexes that
+collision at load, in shell space, once per map behind the physics and
+submission joins. As for the shell itself in #701, a ground shell at the
+identity now uses those meshes as they are
+(`src/resources/scene_instances.cpp:GroundCollisionWorld` holds pointers;
+transformed copies only for another matrix, and a stamp rebuilds them if
+the map's collision ever changes).
+
+Validation, realtime career bench (warm, report threshold lowered to 60 ms
+in a local build, `main` and #709 alternated), the first traffic tick's
+frame:
+
+| Profile | `main` | #709 |
+|---|---|---|
+| e4, `Setup and rejoins` | 26.7, 29.6 ms | 2.7, 2.7 ms |
+| e4, `Traffic/Tick` | 78.9, 79.8 ms | 53.2, 54.1 ms |
+| e4, frame | 120.9, 121.0 ms | 110.9, 101.0 ms |
+| All cores, `Setup and rejoins` / `Traffic/Tick` / frame | 11.5 / 46.2 / 75.4 ms | 1.8 / 34.9 / 69.5 ms |
+
+The frame-locked bench is identical (0 of 301 lines, 1921 frames).
+
+Not fixed:
+
+- The first traffic tick on four efficiency cores still takes about 53 ms
+  (lane cars and parking, spawns, police, script events), and the physics
+  batch preparing the new cars about 20-30 ms more in the same frame.
