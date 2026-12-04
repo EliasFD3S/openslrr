@@ -73,12 +73,19 @@ namespace slrr {
 #ifdef _WIN32
   bgfx::TextureHandle LibBgfxBackend::paint_texture_handle(uint32_t id)
 {
-    const PaintImage* image = paint_texture_image(id);
-    if (!image || !image->valid() || image->width > 4096 || image->height > 4096)
+    // The registry is the game thread's: read the revision, and copy the
+    // shown pixels, under its lock (#676).
+    const uint32_t current = paint_texture_revision(id);
+    if (const auto known = paint_tex_.find(id); known != paint_tex_.end() &&
+        bgfx::isValid(known->second.handle) && known->second.revision == current)
+      return known->second.handle;
+    PaintImage shown;
+    uint32_t revision = 0;
+    if (!paint_texture_copy_shown(id, shown, revision) || !shown.valid() ||
+        shown.width > 4096 || shown.height > 4096)
       return white_tex_;
+    const PaintImage* image = &shown;
     auto& gpu = paint_tex_[id];
-    const uint32_t revision = paint_texture_revision(id);
-    if (bgfx::isValid(gpu.handle) && gpu.revision == revision) return gpu.handle;
     const auto pow2 = [](uint32_t v) { return v && !(v & (v - 1)); };
     const bool mips = pow2(image->width) && pow2(image->height);
     if (bgfx::isValid(gpu.handle) &&
@@ -101,7 +108,7 @@ namespace slrr {
     }
     // Box-filtered mip chain; a painted panel is mostly seen smaller than
     // its texture, and a texture without mips shimmers.
-    std::vector<uint8_t> level = image->rgba;
+    std::vector<uint8_t> level = std::move(shown.rgba);
     // Match PNG/PTX uploads: OSD uses premultiplied blending. Painted body
     // textures are opaque; restored decal resources may have transparent RGB.
     for (size_t i = 0; i < level.size(); i += 4)
@@ -219,7 +226,7 @@ namespace slrr {
   bgfx::TextureHandle LibBgfxBackend::tex_for_font(void* font_key)
 {
     if (!font_key) return white_tex_;
-    const SlrrFont* font = slrr_font_get(font_key);
+    const SlrrFont* font = frame_font(font_key);
     if (!font || font->rgba.empty() || font->atlas_w <= 0 || font->atlas_h <= 0)
       return white_tex_;
     auto it = font_tex_.find(font->cache_key);
@@ -252,7 +259,7 @@ namespace slrr {
       if (!t.visible || !t.font_key || t.text.empty()) continue;
       if (t.behind_ui != behind_ui) continue;
       if (filter_layer && t.layer != only_layer) continue;
-      const SlrrFont* font = slrr_font_get(t.font_key);
+      const SlrrFont* font = frame_font(t.font_key);
       if (!font || !font->ready) continue;
       uint32_t argb = t.color;
       const bool glow = hover && hover->label_src == t.text_key;
@@ -297,21 +304,21 @@ namespace slrr {
     }
     if (now - tip_since_ < 1.f) return;
 
-    void* font_key = slrr_font_ui_small();
+    void* font_key = osd_frame_.tip_font;
     if (!font_key) return;
     // The collection loads the font (#676): ask once, draw from the next
     // frame.
-    if (!slrr_font_ready(font_key) && !tip_font_tried_) {
+    if (!frame_font(font_key) && !tip_font_tried_) {
       tip_font_tried_ = true;
       tip_font_wanted_ = true;
     }
-    const SlrrFont* font = slrr_font_get(font_key);
+    const SlrrFont* font = frame_font(font_key);
     if (!font || !font->ready || font->px_height <= 0) return;
 
     const float sw = static_cast<float>(width_);
     const float sh = static_cast<float>(height_);
     const float text_w =
-        2.f * slrr_font_measure_px(font_key, h->tip.c_str()) / sw;
+        2.f * slrr_font_measure_px(*font, h->tip.c_str()) / sw;
     const float text_h = 2.f * static_cast<float>(font->px_height) / sh;
     // Osd.animate: border = line height * 0.6, then grow the plate.
     const float border = text_h * 0.6f;
@@ -320,7 +327,7 @@ namespace slrr {
     if (box_w < 0.02f || box_h < 0.02f) return;
 
     float cx = 0.f, cy = 0.f;
-    osd_pixel_to_text(mouse_x_, mouse_y_, width_, height_, &cx, &cy);
+    osd_pixel_to_text(osd_frame_.mouse_x, osd_frame_.mouse_y, width_, height_, &cx, &cy);
     float bx = cx + box_w * 0.5f + 0.05f;
     float by = cy + box_h * 0.5f + 0.1f;
     const float hw = box_w * 0.5f;
@@ -456,7 +463,7 @@ namespace slrr {
 #endif
 #ifdef _WIN32
 void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
-  const uint32_t gps_id = rpk_resolve_resource("frontend.rpk", 0x83);
+  const uint32_t gps_id = osd_frame_.gps_id;  // resolved by the collection (#676)
   const auto &widgets = osd_frame_.widgets;
   if (std::none_of(widgets.begin(), widgets.end(), [&](const OsdWidget& w) {
         return hud.owner && w.owner == hud.owner &&
@@ -464,8 +471,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
                !w.hidden && !w.dead && !w.icon_path.empty();
       })) {
     OsdWidget gps;
-    if (gps_hud_path_.empty()) gps_hud_path_ = scene_instances_texture(gps_id);
-    gps.icon_path = gps_hud_path_;
+    gps.icon_path = osd_frame_.gps_path;
     gps.x = -.75f;
     gps.y = .715f;
     gps.half_w = .275f;
@@ -1134,13 +1140,13 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
 {
     if (!font_key || text.empty() || width_ <= 0 || height_ <= 0 ||
         !bgfx::isValid(text_program_)) return;
-    const SlrrFont* font = slrr_font_get(font_key);
+    const SlrrFont* font = frame_font(font_key);
     if (!font || !font->ready) return;
     const auto tex = tex_for_font(font_key);
     if (!bgfx::isValid(tex)) return;
     OsdTextRun run(*font, text, x, y, static_cast<float>(width_),
                    static_cast<float>(height_), align,
-                   slrr_font_measure_px(font_key, text.c_str()));
+                   slrr_font_measure_px(*font, text.c_str()));
     const float col[4] = {((argb >> 16) & 255) / 255.f,
                          ((argb >> 8) & 255) / 255.f,
                          (argb & 255) / 255.f, ((argb >> 24) & 255) / 255.f};

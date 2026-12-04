@@ -1151,7 +1151,7 @@ void DebugOverlay::render() {
   if (!built_) return;
   built_ = false;
   bgfx::setViewName(kDebugView, "OpenSLRR debug overlay");
-  // ImGui::Render, then the draw lists to bgfx.
+  // The draw lists build() rendered, to bgfx.
   imguiEndFrame();
 }
 
@@ -1167,6 +1167,12 @@ void DebugOverlay::build(HWND hwnd, uint16_t width, uint16_t height,
   // NewFrame only: bgfx::getCaps is its one bgfx call.
   imguiBeginFrame(point.x, point.y, mouse_buttons_, 0, width, height, -1, kDebugView);
   built_ = true;
+  // ImGui::Render here, on the game thread that also feeds ImGui its input
+  // (#676): render() then only hands the draw lists to bgfx, and
+  // imguiEndFrame's own ImGui::Render returns at once.
+  struct RenderAtEnd {
+    ~RenderAtEnd() { ImGui::Render(); }
+  } render_at_end;
   if (telemetry_) draw_telemetry(width, height);
   if (!open_) return;
   const char* reflection_status = render_debug_stats().reflection_status;

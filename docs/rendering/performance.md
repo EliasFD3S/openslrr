@@ -1871,21 +1871,81 @@ Not fixed (step 2b, part 2):
 
 - `refresh_world_cache` still moves a map's placements in place when its
   shell moves (ground shells do not move in practice).
-- The backend members the two phases share still need the per-frame packet
-  or a submission-owned copy:
-  - per-frame outputs: `instances_`, `prop_batches_`, `night_batches_`,
-    `previews_`, `resident_props_`, the car batches, `env_`, `draws_`,
-    `scene_`, `osd_frame_`, `local_light_`, `fixture_lights_`, `point_light_`,
-    the fog terms, `cull_eye_`, `width_`/`height_`, `outdoor_lighting_` and
-    ImGui's draw data;
-  - written by both phases: `scenery_lamps_`, `light_uniform_revision_`,
-    `reset_pending_`, `frames_`, and the font and paint texture release in
-    the `flush` prelude;
-  - feedback from the submission: `shown_`, `opening_retired_`,
-    `lamp_focus_`, `reset_flags_` and the published debug stats;
-  - set on the game thread: `garage_`, `osd_overlay_`, `clear_scene`,
-    `request_screenshot`, the debug render options and `render_debug()`.
-- `draws_` doubles as a cache: the collection skips copies by comparing
-  revisions with its last copy, so it cannot be swapped as is.
-- The submission still calls `scene_instances_texture` (flare textures),
-  which reads `gameref_find_live`, and the font and paint texture registries.
+- The rest of this list became part 2 below, after the step 2 design changed
+  to variant B.
+
+## Submission reads nothing the game thread writes (#676, step 2b, part 2)
+
+Step 2 runs submission N beside the game update of frame N+1 (variant B,
+chosen on 2026-12-04), not beside collection N+1. Collection N+1 waits for
+submission N, so the two phases never overlap. The members they share
+(`instances_`, the batches, `env_`, `draws_`, `scene_`, `osd_frame_`, the
+lights, the fog terms, `scenery_lamps_`, `frames_`, the feedback members)
+need no second copy. The display latency is still one frame. The estimate
+from the in-game report (ValoCity, 2560x1440) is the same main-thread time as
+full double buffering: the game update (about 4.9 ms) is longer than the
+submission (about 3.9 ms). Full double buffering can be added later if the
+submission becomes the longer one.
+
+What remained was everything the game thread changes while the submission
+runs:
+
+- **Options.** `frame_graphics()` and `frame_debug()` return the
+  collection's copies of `host_enhanced_graphics()` and `render_debug()`. The
+  collection copies them at its start and again after the debug menu build,
+  and in `open`. Every backend read (worker jobs included) uses them, and so
+  do the shadow resolution helpers, which take them as parameters.
+- **Garage and overlay flags.** `set_garage_viewport` and `set_osd_overlay`
+  record requests (`garage_request_`, `osd_overlay_request_`), which
+  `osd_draw_enabled` reads. The collection copies them into `garage_` and
+  `osd_overlay_` at its start.
+- **Texture ids.** `capture_frame_textures` resolves, after the world
+  snapshot, the texture paths the flares draw: the world sun's flare, the
+  nitrous lights' flares and the skydome's daylight flare.
+  `scene_instances_texture` reads live script objects, so the submission
+  only looks up `draws_.textures`. The GPS picture of the vehicle HUD is
+  resolved in `capture_frame_osd`.
+- **Fonts.** `capture_frame_osd` keeps the loaded fonts of its texts and of
+  the tooltip (`slrr_font_share`, a `shared_ptr`) together with the tooltip
+  font key and the pointer position. The text draws read `frame_font` and
+  measure with `slrr_font_measure_px(const SlrrFont&, ...)`. The collection
+  lists the GPU font textures whose font is gone; the submission destroys
+  them.
+- **Paint textures.** A recursive mutex in `paint_texture.cpp` guards the
+  registry's changes and the renderer's reads. `paint_texture_handle` reads
+  the revision and copies the shown pixels with `paint_texture_copy_shown`.
+  The released-texture check moved from the `flush` prelude to the start of
+  the submission, and so did `++frames_`.
+- **Street lamp count.** `scene_.scenery_registered` replaces
+  `scenery_lights_count()` in `update_lamp_shadows`.
+- **Screenshots.** `request_screenshot` queues the path, and the submission
+  requests it before its `bgfx::frame`.
+- **Window.** The submission only sets `reveal_ready_`. The next collection
+  shows the window on the game thread, which owns it, so the submission
+  thread never waits on the window's messages.
+- **Debug menu.** `DebugOverlay::build` ends with `ImGui::Render`. The
+  submission's `imguiEndFrame` finds the frame rendered and only hands the
+  draw lists to bgfx. Only the game thread touches ImGui's frame state (input
+  events come from the window procedure).
+
+Validation:
+
+- **Frame-locked career bench** (first 30 s): identical (0 of 301 lines).
+- **Night bench with `--bench-shots`:** the queued screenshots are written.
+  The HUD, GPS map and texts draw.
+
+Not fixed (step 2c):
+
+- The submission thread itself (owning bgfx, `open`/`close`, encoder 0)
+  and the join hook `scene_instances_set_submission_join`. Its wait must
+  pump window messages: `bgfx::reset` can wait on the window thread.
+- Pool workers do not inherit `scene_instances_bind_world`. Their
+  `prop_lod_visible` reads the live LOD view, which only the collection
+  writes, so this is safe under variant B only. The world list is read on
+  the calling thread.
+- `clear_scene` (boot) and the legacy SCX garage parts (`add_scx_geometry`)
+  still make bgfx calls from the game thread; they run only before the main
+  loop.
+- `rpk_resolve_resource` (the HUD's car pictures) and `load_texture_file`
+  read the resource index and the disk; the index changes only through
+  `scene_instances_set_resources`, which joins the submission.

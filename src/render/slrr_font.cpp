@@ -447,19 +447,29 @@ const SlrrFont* slrr_font_get(void* key) {
   return it->second.get();
 }
 
-float slrr_font_measure_px(void* key, const char* text) {
-  const SlrrFont* font = slrr_font_get(key);
-  if (!font || !text) return 0.f;
+std::shared_ptr<const SlrrFont> slrr_font_share(void* key) {
+  auto it = g_fonts.find(key);
+  if (it == g_fonts.end() || !it->second->ready) return nullptr;
+  return it->second;
+}
+
+float slrr_font_measure_px(const SlrrFont& font, const char* text) {
+  if (!text) return 0.f;
   float w = 0.f;
   for (const char* p = text; *p; ++p) {
     const unsigned char ch = static_cast<unsigned char>(*p);
     const size_t gi = static_cast<size_t>(ch);
-    if (gi < font->glyphs.size() && font->glyphs[gi].adv_px > 0.f)
-      w += font->glyphs[gi].adv_px;
+    if (gi < font.glyphs.size() && font.glyphs[gi].adv_px > 0.f)
+      w += font.glyphs[gi].adv_px;
     else if (ch == ' ')
-      w += static_cast<float>(font->px_height) * 0.35f;
+      w += static_cast<float>(font.px_height) * 0.35f;
   }
   return w;
+}
+
+float slrr_font_measure_px(void* key, const char* text) {
+  const SlrrFont* font = slrr_font_get(key);
+  return font ? slrr_font_measure_px(*font, text) : 0.f;
 }
 
 void slrr_text_set_default_color(uint32_t color) { g_text_default_color = color; }

@@ -39,12 +39,12 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
   bool was_active = fixture_shadow_active_;
   fixture_shadow_active_ = false;
   if (fixture_lights_.empty() || !garage_ || video.shadows == 0 ||
-      !render_debug().fixture_shadows ||
+      !frame_debug().fixture_shadows ||
       !debug_overlay_.render_options().map_shadows) {
     fixture_shadow_casters_.clear();
     return;
   }
-  const uint16_t tile=local_shadow_resolution(),width=tile*4,height=tile*3;
+  const uint16_t tile=local_shadow_resolution(frame_debug(), frame_graphics()),width=tile*4,height=tile*3;
   if(bgfx::isValid(fixture_shadow_fb_) && fixture_shadow_tile_!=tile) {
     bgfx::destroy(fixture_shadow_fb_);fixture_shadow_fb_=BGFX_INVALID_HANDLE;
     fixture_shadow_tex_=BGFX_INVALID_HANDLE;was_active=false;
@@ -110,7 +110,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
                       part.vbh.idx, part.ibh.idx, instance.transform});
   }
   fixture_shadow_active_ = true;
-  if (was_active && render_debug().shadow_caching &&
+  if (was_active && frame_debug().shadow_caching &&
       fixture_cached_matrices_ == fixture_shadow_matrices_ &&
       stamps == fixture_shadow_casters_)
     return;
@@ -178,12 +178,12 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   // (#271): a lamp shadow beside a sun shadow reads as a doubled shadow.
   const auto& sun = env_.sun_state;
   const float night = sun.night;
-  if (garage_ || night < kLampShadowNightMin || sun.shadowing || !scenery_lights_count() ||
+  if (garage_ || night < kLampShadowNightMin || sun.shadowing || !scene_.scenery_registered ||
       video.shadows == 0 ||
-      !render_debug().lamp_shadows || !render_debug().lamp_lighting ||
-      !host_enhanced_graphics().street_lamps ||
+      !frame_debug().lamp_shadows || !frame_debug().lamp_lighting ||
+      !frame_graphics().street_lamps ||
       !debug_overlay_.render_options().map_shadows ||
-      !host_enhanced_graphics().local_lights ||
+      !frame_graphics().local_lights ||
       !bgfx::isValid(static_shadow_program_)) {
     free_slots();
     lamp_shadow_clock_ = -1.0;
@@ -192,7 +192,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   perf::Scope perf_scope(perf::Zone::Shadows);
   perf::Scope detail_scope(perf::Zone::LampShadows);
   // Lamps added here at full power fade with the darkness too (#271).
-  const uint16_t tile = local_shadow_resolution();
+  const uint16_t tile = local_shadow_resolution(frame_debug(), frame_graphics());
   if (bgfx::isValid(fixture_shadow_fb_) && fixture_shadow_tile_ != tile) {
     bgfx::destroy(fixture_shadow_fb_);
     fixture_shadow_fb_ = BGFX_INVALID_HANDLE;
@@ -244,9 +244,9 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   };
   // Debug budget (#243): fewer shadowed lamps; extra held slots fade out.
   // The saved option (#377) sets the default; the debug budget can lower it.
-  const int saved_lamps = std::clamp(host_enhanced_graphics().shadowed_lamps, 0, int(kLampShadows));
+  const int saved_lamps = std::clamp(frame_graphics().shadowed_lamps, 0, int(kLampShadows));
   const size_t shadow_budget = size_t(std::min(saved_lamps,
-      render_debug_budget(render_debug().shadowed_lamps, int(kLampShadows), int(kLampShadows))));
+      render_debug_budget(frame_debug().shadowed_lamps, int(kLampShadows), int(kLampShadows))));
   // 1. Held lamps keep their slot while their light still reaches the focus.
   for (auto &slot : lamp_shadow_slots_) {
     if (!slot.source) continue;
@@ -414,10 +414,10 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   // kCarShadowFade metres before the reach (or the first lamp past the
   // budget), so a lamp gains or loses its car shadow where its light on the
   // car is near zero.
-  const size_t car_budget = size_t(render_debug_budget(render_debug().car_tiles,
+  const size_t car_budget = size_t(render_debug_budget(frame_debug().car_tiles,
       int(kCarShadowTiles), int(kCarShadowTiles)));
   const bool car_shadows = lamp_focus_valid_ && debug_overlay_.render_options().shadows &&
-                           render_debug().car_lamp_tiles && car_budget > 0;
+                           frame_debug().car_lamp_tiles && car_budget > 0;
   const std::array<float, 3> car_center{focus[0], focus[1] + 1.f, focus[2]};
   const auto covered_by_car_tiles = [&](const SceneInstance &instance) {
     if (!car_shadows) return false;
@@ -502,7 +502,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
     for (const auto &tile : car_shadow_tiles_)
       stamps.push_back({nullptr, 0, 0, 0, tile.sample});
     if (!car_shadow_tiles_.empty() && (!car_shadow_valid_ || stamps != car_shadow_stamps_ ||
-                                       !render_debug().shadow_caching)) {
+                                       !frame_debug().shadow_caching)) {
       const uint16_t half = uint16_t(tile / 2);
       bgfx::setViewFrameBuffer(kCarShadowView, fixture_shadow_fb_);
       bgfx::setViewRect(kCarShadowView, 0, uint16_t(2 * tile), uint16_t(4 * tile), tile);
@@ -604,7 +604,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       if (found == instance_meshes_.end() || !bgfx::isValid(found->second.ibh)) continue;
       if (instance.gpu_skin) {
         if (instance.skin.size() < 48u * 16u || !bgfx::isValid(found->second.skin_vbh) ||
-            !bgfx::isValid(ao_skin_depth_program_) || !render_debug().skinned_casters)
+            !bgfx::isValid(ao_skin_depth_program_) || !frame_debug().skinned_casters)
           continue;
         // Skinned bounds are the rest pose: cull by distance instead.
         const float dx = instance.transform[12] - slot.position[0];
@@ -627,7 +627,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       dynamic.push_back(&instance);
     }
     shadowed.push_back(s);
-    if (slot.valid && stamps == slot.stamps && render_debug().shadow_caching) continue;
+    if (slot.valid && stamps == slot.stamps && frame_debug().shadow_caching) continue;
     const uint16_t view_id = uint16_t(128 + s);
     bgfx::setViewFrameBuffer(view_id, fixture_shadow_fb_);
     bgfx::setViewRect(view_id, uint16_t(s % 4 * tile), uint16_t(s / 4 * tile), tile, tile);
@@ -728,11 +728,11 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
   const size_t was = headlight_shadow_count_;
   headlight_shadow_count_ = 0;
   if (was) ++light_uniform_revision_;
-  const size_t budget = size_t(render_debug_budget(render_debug().headlight_tiles,
+  const size_t budget = size_t(render_debug_budget(frame_debug().headlight_tiles,
       int(kHeadlightShadows), int(kHeadlightShadows)));
-  if (garage_ || video.shadows == 0 || !render_debug().headlight_shadows || !budget ||
-      !host_enhanced_graphics().headlight_shadows || !host_enhanced_graphics().car_lights ||
-      !render_debug().car_lights || !host_enhanced_graphics().local_lights ||
+  if (garage_ || video.shadows == 0 || !frame_debug().headlight_shadows || !budget ||
+      !frame_graphics().headlight_shadows || !frame_graphics().car_lights ||
+      !frame_debug().car_lights || !frame_graphics().local_lights ||
       !bgfx::isValid(static_shadow_program_))
     return;
   std::vector<size_t> picks;
@@ -746,7 +746,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
     }
   if (picks.empty()) return;
   perf::Scope perf_scope(perf::Zone::Shadows);
-  const uint16_t tile = uint16_t(std::max<int>(64, local_shadow_resolution() / 2));
+  const uint16_t tile = uint16_t(std::max<int>(64, local_shadow_resolution(frame_debug(), frame_graphics()) / 2));
   if (bgfx::isValid(headlight_shadow_fb_) && headlight_shadow_tile_ != tile) {
     bgfx::destroy(headlight_shadow_fb_);
     headlight_shadow_fb_ = BGFX_INVALID_HANDLE;
@@ -797,7 +797,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
       if (found == instance_meshes_.end() || !bgfx::isValid(found->second.ibh)) continue;
       if (instance.gpu_skin) {
         if (instance.skin.size() < 48u * 16u || !bgfx::isValid(found->second.skin_vbh) ||
-            !bgfx::isValid(ao_skin_depth_program_) || !render_debug().skinned_casters)
+            !bgfx::isValid(ao_skin_depth_program_) || !frame_debug().skinned_casters)
           continue;
         const float dx = instance.transform[12] - lamp.position[0];
         const float dy = instance.transform[13] - lamp.position[1];
@@ -877,7 +877,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
   bool was_active = interior_sun_active_;
   interior_sun_active_ = false;
   if (!garage_ || video.shadows == 0 ||
-      !host_enhanced_graphics().dynamic_lighting ||
+      !frame_graphics().dynamic_lighting ||
       !debug_overlay_.render_options().map_shadows) {
     interior_sun_casters_.clear();
     return;
@@ -959,7 +959,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
   scene_sun_apply_day_cycle_at(interior_sun_, env_.sun_time);
   if (interior_sun_.direction[1] >= 0)
     return;
-  const uint16_t size=sun_shadow_resolution();
+  const uint16_t size=sun_shadow_resolution(frame_graphics());
   if(interior_sun_size_!=size) {
     if(bgfx::isValid(interior_sun_fb_)) bgfx::destroy(interior_sun_fb_);
     if(bgfx::isValid(interior_aperture_fb_)) bgfx::destroy(interior_aperture_fb_);
@@ -1146,13 +1146,13 @@ void LibBgfxBackend::update_static_shadow(const float *eye, const VideoOptions &
 
 // #371: after a sun step, the atlas of the previous direction stays as it
 // was (with the matrices its tiles were drawn with) and the receivers fade
-// from it to the new atlas over render_debug().shadow_crossfade seconds, so
+// from it to the new atlas over frame_debug().shadow_crossfade seconds, so
 // a step moves the shadows smoothly. The two atlases swap; the new one is
 // drawn in full. A crossfade starts only from a complete atlas of the
 // previous frame, and stops if the shadow origin rebases (the previous
 // matrices are relative to the old origin).
 void LibBgfxBackend::update_shadow_crossfade(const std::array<float, 3>& sun_direction, uint16_t size) {
-  const float duration = std::clamp(render_debug().shadow_crossfade, 0.f, 5.f);
+  const float duration = std::clamp(frame_debug().shadow_crossfade, 0.f, 5.f);
   const double now =
       std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const bool stepped = atlas_sun_valid_ && sun_direction != atlas_sun_direction_;
@@ -1209,7 +1209,7 @@ std::shared_ptr<const std::vector<SceneBatch>> LibBgfxBackend::sun_prop_batches(
   const std::array<float, 3> light{direction[0], direction[1], direction[2]};
   const float moved = std::hypot(focus[0] - sun_batch_focus_[0], focus[1] - sun_batch_focus_[1],
                                  focus[2] - sun_batch_focus_[2]);
-  if (sun_batch_cache_ && render_debug().sun_batch_cache && moved <= kSunBatchMargin * .5f &&
+  if (sun_batch_cache_ && frame_debug().sun_batch_cache && moved <= kSunBatchMargin * .5f &&
       light == sun_batch_direction_ && sun_batch_world_ == scene_instances_world() &&
       sun_batch_origin_ == shadow_origin_ && frames_ - sun_batch_frame_ >= 0 &&
       frames_ - sun_batch_frame_ < kSunBatchFrames)
@@ -1297,7 +1297,7 @@ std::array<float, 3> LibBgfxBackend::shadow_sun_direction(const SceneSun& sun) {
                                  current[2] * current[2]);
   if (length > 1e-6f)
     for (auto& axis : current) axis /= length;
-  const float step = std::clamp(render_debug().shadow_sun_step, 0.f, 5.f);
+  const float step = std::clamp(frame_debug().shadow_sun_step, 0.f, 5.f);
   if (shadow_sun_valid_ && step > 0.f) {
     const float cosine = current[0] * shadow_sun_direction_[0] + current[1] * shadow_sun_direction_[1] +
                          current[2] * shadow_sun_direction_[2];
@@ -1458,9 +1458,9 @@ void LibBgfxBackend::draw_depth_cells(uint16_t view_id, const SceneFrustum& frus
 
 void LibBgfxBackend::update_static_shadow_inner(const float *eye,
                                           const VideoOptions &video) {
-  const uint16_t point_shadow_tile=local_shadow_resolution();
+  const uint16_t point_shadow_tile=local_shadow_resolution(frame_debug(), frame_graphics());
   const uint16_t point_shadow_width=point_shadow_tile*3,point_shadow_height=point_shadow_tile*2;
-  const uint16_t resolution=scenery_shadow_resolution();
+  const uint16_t resolution=scenery_shadow_resolution(frame_debug(), frame_graphics());
   perf::Scope perf_scope(perf::Zone::Shadows);
   perf::Scope detail_scope(perf::Zone::SunShadows);
   const float no_apertures[4]{};
@@ -1526,7 +1526,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
                             cached_point_light_->position == light.position &&
                             cached_point_light_->range == light.range;
     if (shadow_cache_valid_ && same_light && stamps == shadow_cached_casters_ &&
-        render_debug().shadow_caching)
+        frame_debug().shadow_caching)
       return;
     const auto *caps = bgfx::getCaps();
     for (unsigned face = 0; face < 6; ++face) {
@@ -1678,7 +1678,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     t_count.add(double(sun_casters->casters.size()));
     dbg::Timer timer(t_batches);
     sun_casters->batches=sun_prop_batches(relative_focus,direction,resolution);
-    sun_casters->far_batches=render_debug().cascade_far_lod && sun_far_batch_cache_ ? sun_far_batch_cache_
+    sun_casters->far_batches=frame_debug().cascade_far_lod && sun_far_batch_cache_ ? sun_far_batch_cache_
                                                                                      : sun_casters->batches;
   }
   const auto& casters=sun_casters->casters;
@@ -1747,7 +1747,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     cascade_tile_valid_.fill(false);
   sun_cascade_frame_=frames_;
   const bool unchanged=shadow_cache_valid_ && same_projection && stamps==shadow_cached_casters_ &&
-                       render_debug().shadow_caching;
+                       frame_debug().shadow_caching;
   if(unchanged) {
     static_shadow_active_=true;shadow_cascades_active_=true;return;
   }
@@ -1756,7 +1756,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   // the matrix it was drawn with; receivers sample it with that matrix, and
   // its 10 % extent margin covers the camera's motion in one frame. A still
   // camera (same_projection) draws them all, as the caster cache expects.
-  const bool alternate=render_debug().cascade_alternation && !same_projection;
+  const bool alternate=frame_debug().cascade_alternation && !same_projection;
   for (size_t cascade = 0; cascade < size_t(4); ++cascade) {
     if(alternate && cascade>=2 && cascade_tile_valid_[cascade] && ((size_t(frames_)+cascade)&1u))
       continue;
@@ -1775,7 +1775,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     bgfx::setViewTransform(view_id, projection.view.data(),
                            projection.projection.data());
     // Debug toggle (#243): an off cascade stays cleared (fully lit).
-    if (!render_debug().sun_cascades[cascade]) {
+    if (!frame_debug().sun_cascades[cascade]) {
       enc()->touch(view_id);
       cascade_tile_valid_[cascade]=false;
       continue;
@@ -1789,7 +1789,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     const float cascade_radius=cascade_radii()[cascade];
     // Receivers nearer than 85 % of the finer cascade's radius never read
     // this one (#613): casters whose shadow stays there are skipped.
-    const float finer_radius=cascade>0 && render_debug().cascade_caster_skip ? cascade_radii()[cascade-1] : 0.f;
+    const float finer_radius=cascade>0 && frame_debug().cascade_caster_skip ? cascade_radii()[cascade-1] : 0.f;
     const std::array<float,3> eye_at{focus[0],focus[1],focus[2]},sun_at{direction[0],direction[1],direction[2]};
     queue_or_run([this,sun_casters,frustum,view_id,origin,cascade_radius,conservative,finer_radius,eye_at,sun_at,cascade] {
     const auto covered=[&](const ScxGeometry& geometry,const std::array<float,16>& transform) {
@@ -1868,7 +1868,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     // Not a lamp-local field: pass that explicitly rather than reading
     // static_shadow_local_ from a worker (#270 rule).
     draw_prop_batches(view_id, shadow_batches, true, conservative, false, 0, cells);
-    if(bgfx::isValid(ao_skin_depth_program_) && render_debug().skinned_casters)
+    if(bgfx::isValid(ao_skin_depth_program_) && frame_debug().skinned_casters)
       for(size_t i=0;i<skinned_casters.size();++i) {
         // Skinned bounds describe the rest pose, not the animated limbs. Cull
         // by the camera-centred cascade radius instead (plus a body margin).
@@ -1915,7 +1915,7 @@ void LibBgfxBackend::update_car_depth(const float* position, const VideoOptions&
   if (!position || video.shadows == 0 || !debug_overlay_.render_options().shadows ||
       !bgfx::isValid(static_shadow_program_)) return;
 
-  const uint16_t size=scenery_shadow_resolution();
+  const uint16_t size=scenery_shadow_resolution(frame_debug(), frame_graphics());
   if(bgfx::isValid(car_depth_fb_) && car_depth_size_!=size) {
     bgfx::destroy(car_depth_fb_);car_depth_fb_=BGFX_INVALID_HANDLE;car_depth_tex_=BGFX_INVALID_HANDLE;
   }
@@ -1964,7 +1964,7 @@ void LibBgfxBackend::update_car_depth(const float* position, const VideoOptions&
   // (all the visible traffic) used to be drawn into it as well. With car
   // instancing on, parts outside its box are culled and a batch's visible
   // members go in one submit per section.
-  const bool reduce = render_debug().car_instancing;
+  const bool reduce = frame_debug().car_instancing;
   const auto frustum = view_frustum(view, proj);
   const bool batched = reduce && bgfx::isValid(inst_shadow_program_);
   std::vector<const SceneInstance*> members;

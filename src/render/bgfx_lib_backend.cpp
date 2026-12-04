@@ -12,6 +12,7 @@
 
 #include "slrr/dds_image.hpp"
 #include "slrr/paint_texture.hpp"
+#include "slrr/rpk_index.hpp"
 #include "slrr/host_cursor.hpp"
 #include "slrr/host_input.hpp"
 #include "slrr/host_sfx.hpp"
@@ -240,6 +241,7 @@ bool bgfx_request_renderer(const std::string& name) {
 
   bool LibBgfxBackend::open(int32_t width, int32_t height, const char* title)
 {
+    capture_frame_options();  // the resources below read them
     applied_video_mode_ = {};
     reset_flags_ = BGFX_RESET_VSYNC;
     width_ = width > 0 ? width : 800;
@@ -820,7 +822,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                                 radius * std::fabs(cull_proj_[5]) / ahead * static_cast<float>(height_));
     // Specks go. A building of a few metres still covers the screen at range.
     // Default 4 px (#252, was 2); the debug menu overrides it.
-    return box >= std::clamp(render_debug().far_cull_px, 0.f, 64.f);
+    return box >= std::clamp(frame_debug().far_cull_px, 0.f, 64.f);
   }
 
   namespace {
@@ -845,14 +847,6 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
 
   void LibBgfxBackend::flush()
 {
-    ++frames_;
-    if (!paint_texture_take_released().empty()) release_paint_textures(false);
-    for (auto it=font_tex_.begin();it!=font_tex_.end();) {
-      if (!slrr_font_asset_live(it->first)) {
-        if (bgfx::isValid(it->second)) bgfx::destroy(it->second);
-        it=font_tex_.erase(it);
-      } else ++it;
-    }
     if (!ready_) return;
     struct FrameCache {
       FrameCache() { scene_instances_frame_cache(true); }
@@ -867,6 +861,22 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
 
   bool LibBgfxBackend::collect_frame(FrameCollect& f)
 {
+    // The game thread's requests and the frame's options (#676): the
+    // submission reads only what this applies and copies.
+    garage_ = garage_request_;
+    osd_overlay_ = osd_overlay_request_;
+    capture_frame_options();
+#ifdef _WIN32
+    // A submitted frame filled the swap chain: show the window here, on the
+    // thread that owns it.
+    if (reveal_ready_ && !shown_ && hwnd_) {
+      ShowWindow(hwnd_, SW_SHOW);
+      shown_ = true;
+    }
+#endif
+    // GPU fonts whose font is gone; the submission destroys them.
+    for (const auto& [key, texture] : font_tex_)
+      if (!slrr_font_asset_live(key)) f.released_fonts.push_back(key);
     {
       static auto& t_snapshot = dbg::stat("CPU/Main thread/Render flush/Frame snapshot", dbg::Kind::Time, {},
                                           "Copying the frame's environment, particles, skid marks, jets and car lights (#676)");
@@ -878,7 +888,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     video = host_game_options().video;
     const auto& debug_render = debug_overlay_.render_options();
     // Advanced video options (#377): 3 km by default.
-    video.view_distance = float(std::clamp(host_enhanced_graphics().view_distance, 500, 3000));
+    video.view_distance = float(std::clamp(frame_graphics().view_distance, 500, 3000));
     apply_video_mode(video.mode);
     const bool loading = osd_loading_dialog() || !osd_loading_overlay().empty();
     const bool covered = !osd_loading_overlay().empty() && !video_fmv_block_osd();
@@ -902,13 +912,13 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     const uint32_t msaa[] = {BGFX_RESET_NONE, BGFX_RESET_MSAA_X2,
                              BGFX_RESET_MSAA_X4, BGFX_RESET_MSAA_X8};
     // Debug overrides (#243) switch MSAA / anisotropy off without saving.
-    const auto& overrides = render_debug();
+    const auto& overrides = frame_debug();
     // With the HDR scene target (#598) the world is multisampled there; the
     // window only receives the present copy and the 2D interface.
     const bool window_msaa = overrides.msaa && !overrides.hdr_scene_target;
-    const uint32_t flags = (debug_render.vsync && host_enhanced_graphics().vsync ? BGFX_RESET_VSYNC : BGFX_RESET_NONE)
-                           | (window_msaa ? msaa[std::clamp(host_enhanced_graphics().msaa, 0, 3)] : BGFX_RESET_NONE)
-                           | (host_enhanced_graphics().anisotropic_filtering && overrides.anisotropic
+    const uint32_t flags = (debug_render.vsync && frame_graphics().vsync ? BGFX_RESET_VSYNC : BGFX_RESET_NONE)
+                           | (window_msaa ? msaa[std::clamp(frame_graphics().msaa, 0, 3)] : BGFX_RESET_NONE)
+                           | (frame_graphics().anisotropic_filtering && overrides.anisotropic
                                   ? BGFX_RESET_MAXANISOTROPY : 0);
     // The swap chain is reset at the start of the submission; a size change
     // stays pending across frames that stop after the collection.
@@ -1051,6 +1061,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       // The world queries of the passes read only this frame's frozen world
       // list, prop shells and LOD view (#676, steps 2a and 2b).
       f.world = scene_instances_freeze_world();
+      capture_frame_textures();
     }
     // The debug menu (#676): its widgets read and edit the game, so it is
     // built here; the submission only renders it.
@@ -1083,6 +1094,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
         return list;
       };
       debug_overlay_.build(hwnd_, static_cast<uint16_t>(width_), static_cast<uint16_t>(height_), vehicles);
+      // The menu edits the options in place: the submission draws its edits.
+      capture_frame_options();
     }
     debug_was_visible_ = show_debug;
     // Host input: a pointer the menu takes leaves the game's hover.
@@ -1108,13 +1121,22 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     } world_binding(f.world.get());
     auto& video = f.video;
     const auto& debug_render = debug_overlay_.render_options();
-    const auto& overrides = render_debug();
+    const auto& overrides = frame_debug();
     const bool loading = f.loading, covered = f.covered, world_cam = f.world_cam,
                world_inset = f.world_inset, fmv_bg = f.fmv_bg, show_debug = f.show_debug;
     const float* const world_eye = f.world_eye;
     const float* const world_at = f.world_at;
     float* const view = f.view;
     float* const proj = f.proj;
+    ++frames_;
+    // Textures of game objects that are gone (#676): the collection listed
+    // the fonts; the paint registry is read under its lock.
+    if (!paint_texture_take_released().empty()) release_paint_textures(false);
+    for (const auto& key : f.released_fonts)
+      if (const auto it = font_tex_.find(key); it != font_tex_.end()) {
+        if (bgfx::isValid(it->second)) bgfx::destroy(it->second);
+        font_tex_.erase(it);
+      }
     view_draws_.fill(0);
     for (size_t i = 0; i < kind_draws_.size(); ++i)
       kind_draws_last_[i] = kind_draws_[i].exchange(0, std::memory_order_relaxed);
@@ -1149,7 +1171,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       const bool msaa_supported = (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA16F] &
                                    BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA) != 0;
       const uint64_t scene_msaa = overrides.msaa && msaa_supported
-          ? kSceneMsaa[std::clamp(host_enhanced_graphics().msaa, 0, 3)] : 0;
+          ? kSceneMsaa[std::clamp(frame_graphics().msaa, 0, 3)] : 0;
       scene_rt_frame_ = overrides.hdr_scene_target && bgfx::isValid(present_program_) &&
                         ensure_scene_target(ww, hh, scene_msaa);
       if (!overrides.hdr_scene_target) destroy_scene_target();
@@ -1336,6 +1358,13 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       }
     }
     {
+      // The screenshots the game asked for since the last frame.
+      std::lock_guard lock(screenshot_mutex_);
+      for (const auto& base : screenshot_requests_)
+        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, base.c_str());
+      screenshot_requests_.clear();
+    }
+    {
       perf::Scope scope(perf::Zone::Present);
       bgfx::frame();
     }
@@ -1376,10 +1405,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       }
       perf::set_render_sample(sample);
     }
-    if (!shown_ && f.reveal && hwnd_) {
-      ShowWindow(hwnd_, SW_SHOW);
-      shown_ = true;
-    }
+    if (f.reveal) reveal_ready_ = true;
   }
   void LibBgfxBackend::set_scx_smoke(const std::string& path)
 {
@@ -1389,8 +1415,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
   void LibBgfxBackend::set_garage_viewport(bool enabled, int32_t osd_buttons)
 {
     const bool changed =
-        garage_ != enabled || osd_buttons_ != osd_buttons;
-    garage_ = enabled;
+        garage_request_ != enabled || osd_buttons_ != osd_buttons;
+    garage_request_ = enabled;
     osd_buttons_ = osd_buttons;
     if (changed) {
       std::printf("[bgfx] garage viewport=%d osd_buttons=%d gpu=libbgfx\n",
@@ -1552,16 +1578,16 @@ void LibBgfxBackend::cache_scene_mesh(
     lod_view.eye = {cull_eye_[0], cull_eye_[1], cull_eye_[2]};
     // Prop detail option (#377): low, medium, high (the #252 default), ultra.
     constexpr float kPropDetailBias[4] = {2.f, 1.4f, 1.f, .7f};
-    lod_view.bias = render_debug().lod_bias *
-        kPropDetailBias[std::clamp(host_enhanced_graphics().prop_detail, 0, 3)];
-    lod_view.force_highest = render_debug().force_highest_lod;
+    lod_view.bias = frame_debug().lod_bias *
+        kPropDetailBias[std::clamp(frame_graphics().prop_detail, 0, 3)];
+    lod_view.force_highest = frame_debug().force_highest_lod;
     lod_view.update = lod_view.valid = true;
     scene_instances_set_lod_view(lod_view);
     // prop_batches_ keeps its layout and vector capacity from frame to frame
     // (#260).
     {
       perf::Scope batch_scope(perf::Zone::CollectBatches);
-      if (render_debug().map_props)
+      if (frame_debug().map_props)
         scene_instances_collect_batches(&frustum, prop_batches_);
       else
         prop_batches_.clear();
@@ -1570,12 +1596,12 @@ void LibBgfxBackend::cache_scene_mesh(
       perf::Scope instance_scope(perf::Zone::CollectInstances);
       instances_ = scene_instances_collect(&frustum, &resident_props, true, &night_batches_);
     }
-    if (!render_debug().map_props) night_batches_.clear();
+    if (!frame_debug().map_props) night_batches_.clear();
     lod_view.update = false;
     scene_instances_set_lod_view(lod_view);
     // Debug toggles (#243): removing the records removes every pass they feed.
     {
-      const auto& overrides = render_debug();
+      const auto& overrides = frame_debug();
       if (!overrides.map_props || !overrides.vehicles || !overrides.characters || !overrides.sky)
         std::erase_if(instances_, [&](const SceneInstance& instance) {
           return (!overrides.map_props && instance.ground_prop) ||
@@ -1715,7 +1741,7 @@ void LibBgfxBackend::update_local_light() {
     car_lamp_count_ = 0;
     // Local lights are their own option (4). Map sunlight (option 3) only
     // controls scenery sunlight; it must not switch the garage lamps off.
-    if (!host_enhanced_graphics().local_lights)
+    if (!frame_graphics().local_lights)
       return;
     if (!garage_) {
       update_car_lights();
@@ -1870,7 +1896,7 @@ void LibBgfxBackend::publish_debug_stats() {
     stats.sun_atlas_size = static_shadow_size_;
     stats.ao_width = ao_width_;
     stats.ao_height = ao_height_;
-    stats.reflection_status = !host_enhanced_graphics().dynamic_reflections ? "disabled"
+    stats.reflection_status = !frame_graphics().dynamic_reflections ? "disabled"
         : !reflection_scene_ ? "no world camera"
         : reflection_ready_ ? "live cubemap"
         : bgfx::isValid(reflection_cubes_[0]) ? "capturing" : "waiting for render target";
@@ -1884,7 +1910,7 @@ void LibBgfxBackend::publish_debug_stats() {
 // below. Unshadowed.
 void LibBgfxBackend::update_car_lights() {
     car_lamp_count_ = 0;
-    if (!render_debug().car_lights || !host_enhanced_graphics().car_lights) return;
+    if (!frame_debug().car_lights || !frame_graphics().car_lights) return;
     std::vector<CarLight> lights = frame_car_lights();  // sorted below
     if (lights.empty()) return;
     // The followed car (lamp shadow focus) else the eye: its own lights,
@@ -1969,8 +1995,8 @@ void LibBgfxBackend::update_scenery_lights() {
     const float dt = lamp_shadow_dt_override_ >= 0.f ? lamp_shadow_dt_override_
         : lamp_fade_clock_ < 0.0 ? 0.f : float(std::clamp(now - lamp_fade_clock_, 0.0, .1));
     lamp_fade_clock_ = now;
-    if (!groups || !scenery_lights_count() || !render_debug().lamp_lighting ||
-        !host_enhanced_graphics().street_lamps) {
+    if (!groups || !scenery_lights_count() || !frame_debug().lamp_lighting ||
+        !frame_graphics().street_lamps) {
       lamp_fades_.clear();
       return;
     }
@@ -1979,7 +2005,7 @@ void LibBgfxBackend::update_scenery_lights() {
     const std::array<float, 3> eye{cull_eye_[0], cull_eye_[1], -cull_eye_[2]};
     const auto frustum = view_frustum(cull_view_, cull_proj_);
     // Leave room for shadowed lamps outside this set (update_lamp_shadows).
-    const auto& overrides = render_debug();
+    const auto& overrides = frame_debug();
     const int budget = std::max(0, render_debug_budget(overrides.lamp_budget,
         int(kSceneryLamps - kLampSpecial), int(kSceneryLamps - kLampSpecial)) -
         int(car_lamp_count_));
@@ -2048,7 +2074,7 @@ void LibBgfxBackend::update_scenery_lights() {
 
 bgfx::TextureFormat::Enum LibBgfxBackend::hdr_format(uint64_t msaa) const {
   const uint16_t caps = bgfx::getCaps()->formats[bgfx::TextureFormat::RG11B10F];
-  const bool compact = render_debug().hdr_compact_format &&
+  const bool compact = frame_debug().hdr_compact_format &&
       (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) &&
       (!msaa || (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA));
   return compact ? bgfx::TextureFormat::RG11B10F : bgfx::TextureFormat::RGBA16F;
@@ -2118,12 +2144,12 @@ void LibBgfxBackend::present_scene() {
   vertices[0] = {-1, -1, 0, 0, 0, 1, 0, v0};
   vertices[1] = {3, -1, 0, 0, 0, 1, 2, v0};
   vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
-  const auto& overrides = render_debug();
+  const auto& overrides = frame_debug();
   const bool bloom = update_bloom();
   const bool auto_exposure = update_auto_exposure();
   const float intensity = bloom ? std::max(overrides.bloom_strength, 0.f) *
-      std::clamp(host_enhanced_graphics().bloom_intensity, 0, 200) * .01f : 0.f;
-  const auto& image = host_enhanced_graphics();
+      std::clamp(frame_graphics().bloom_intensity, 0, 200) * .01f : 0.f;
+  const auto& image = frame_graphics();
   const float params[4] = {std::clamp(image.exposure, 25, 400) * .01f,
                            float(std::clamp(image.tonemap, 0, 3)), intensity,
                            std::clamp(overrides.tonemap_knee, .5f, .99f)};
@@ -2157,7 +2183,7 @@ void LibBgfxBackend::present_scene() {
 }
 
 float LibBgfxBackend::emissive_gain() const {
-  return scene_rt_frame_ ? std::clamp(render_debug().emissive_gain, 1.f, 16.f) : 1.f;
+  return scene_rt_frame_ ? std::clamp(frame_debug().emissive_gain, 1.f, 16.f) : 1.f;
 }
 
 void LibBgfxBackend::destroy_auto_exposure() {
@@ -2170,8 +2196,8 @@ void LibBgfxBackend::destroy_auto_exposure() {
 }
 
 bool LibBgfxBackend::update_auto_exposure() {
-  const auto& overrides = render_debug();
-  if (!host_enhanced_graphics().auto_exposure || !bgfx::isValid(exposure_program_) ||
+  const auto& overrides = frame_debug();
+  if (!frame_graphics().auto_exposure || !bgfx::isValid(exposure_program_) ||
       !bgfx::isValid(scene_color_)) {
     destroy_auto_exposure();
     return false;
@@ -2253,8 +2279,8 @@ void LibBgfxBackend::destroy_bloom() {
 }
 
 bool LibBgfxBackend::update_bloom() {
-  const auto& overrides = render_debug();
-  const auto& options = host_enhanced_graphics();
+  const auto& overrides = frame_debug();
+  const auto& options = frame_graphics();
   if (!overrides.bloom || !options.bloom || options.bloom_intensity <= 0 ||
       !(overrides.bloom_strength > 0.f) || !bgfx::isValid(bloom_program_) ||
       !bgfx::isValid(scene_color_)) {
@@ -2351,8 +2377,8 @@ void LibBgfxBackend::destroy_reflections() {
 
 void LibBgfxBackend::update_reflections(const float* eye) {
     perf::Scope perf_scope(perf::Zone::Reflections);
-    if (!eye || !reflection_scene_ || !host_enhanced_graphics().dynamic_reflections ||
-        !render_debug().reflections) {
+    if (!eye || !reflection_scene_ || !frame_graphics().dynamic_reflections ||
+        !frame_debug().reflections) {
       reflection_world_ = nullptr;
       reflection_face_ = 0;
       reflection_ready_ = false;
@@ -2598,7 +2624,7 @@ void LibBgfxBackend::snapshot_textures(const std::vector<SceneInstance>& list) {
 bool LibBgfxBackend::parallel_submission_ready() const {
   // The host thread, a worker per pass and the bgfx render thread: below
   // three pool threads the passes stay on the host thread.
-  return parallel_submission_ && render_debug().worker_encoders && jobs_concurrency() >= 3;
+  return parallel_submission_ && frame_debug().worker_encoders && jobs_concurrency() >= 3;
 }
 
 void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) {
@@ -2701,7 +2727,7 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
     }
     auto sun = outdoor_lighting_ ? env_.light : env_.day_light;
     const float sky[4] = {camera[12], camera[13], camera[14],
-                          host_enhanced_graphics().volumetric_clouds && render_debug().clouds ? 2.f : 1.f};
+                          frame_graphics().volumetric_clouds && frame_debug().clouds ? 2.f : 1.f};
     // The sun's shadow cascades are bound for the sky too: its fog shafts
     // (fog_shafts.sh) read them toward the sun.
     bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, true, &sun, sky);
@@ -2754,6 +2780,11 @@ void LibBgfxBackend::capture_frame_osd(bool draw) {
   o.loading_dialog = osd_loading_dialog();
   o.hud = {};
   o.have_hud = part_vehicle_hud(o.hud);
+  if (o.have_hud) {
+    o.gps_id = rpk_resolve_resource("frontend.rpk", 0x83);
+    if (gps_hud_path_.empty()) gps_hud_path_ = scene_instances_texture(o.gps_id);
+    o.gps_path = gps_hud_path_;
+  }
   o.hover_index = osd_hover_index();
   const OsdWidget* hover = osd_hover_widget();
   o.hover = hover != nullptr;
@@ -2764,6 +2795,18 @@ void LibBgfxBackend::capture_frame_osd(bool draw) {
   o.rmb_down = host_input().rmb_down;
   o.script_camera = fullscreen_script_camera() != nullptr;
   o.now = gameref_now();
+  o.mouse_x = mouse_x_;
+  o.mouse_y = mouse_y_;
+  // The fonts the texts and the tooltip draw with, from the font registry.
+  o.fonts.clear();
+  o.tip_font = slrr_font_ui_small();
+  const auto share = [&](void* key) {
+    if (key && !o.fonts.contains(key))
+      if (auto font = slrr_font_share(key)) o.fonts.emplace(key, std::move(font));
+  };
+  for (const auto& text : o.texts)
+    if (text.visible && !text.text.empty()) share(text.font_key);
+  share(o.tip_font);
 #endif
 }
 
@@ -2783,11 +2826,11 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
   s.player_placed = player && scene_instances_render_matrix(player->key, s.player_matrix);
   // The chassis of each vehicle instance, so a headlight leaves its own car
   // out of its shadow (update_headlight_shadows): only while one is lit.
-  const auto& options = host_enhanced_graphics();
+  const auto& options = frame_graphics();
   s.chassis.clear();
   const auto& lights = frame_car_lights();
   if (!garage_ && video.shadows != 0 && options.headlight_shadows && options.car_lights && options.local_lights &&
-      render_debug().headlight_shadows && render_debug().car_lights &&
+      frame_debug().headlight_shadows && frame_debug().car_lights &&
       std::any_of(lights.begin(), lights.end(),
                   [](const CarLight& light) { return light.kind == CarLightKind::Headlight; })) {
     s.chassis.assign(instances_.size(), nullptr);
@@ -2797,11 +2840,26 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
   }
   // Street lamps light (update_scenery_lights) and cast (update_lamp_shadows)
   // only outside garages, at night, with local lights and street lamps on.
-  if (!garage_ && options.local_lights && options.street_lamps && render_debug().lamp_lighting &&
-      env_.sun_state.night > kLampNightMin && scenery_lights_count())
+  s.scenery_registered = scenery_lights_count();
+  if (!garage_ && options.local_lights && options.street_lamps && frame_debug().lamp_lighting &&
+      env_.sun_state.night > kLampNightMin && s.scenery_registered)
     place_scenery_lights();
   else
     s.scenery.clear();
+}
+
+// The texture paths the flares draw (#676): scene_instances_texture reads
+// live script objects, so the collection resolves them.
+void LibBgfxBackend::capture_frame_textures() {
+  auto& d = draws_;
+  d.textures.clear();
+  const auto add = [&](uint32_t id) {
+    if (id && !d.textures.contains(id)) d.textures.emplace(id, scene_instances_texture(id));
+  };
+  if (!instances_.empty()) add(instances_.front().lighting.flare.texture);
+  for (const auto& light : frame_car_lights())
+    if (light.kind == CarLightKind::Nitro && light.light.has_flare) add(light.light.flare.texture);
+  d.daylight_flare = scene_instances_daylight_flare_texture();
 }
 
 void LibBgfxBackend::place_scenery_lights() {
@@ -2825,7 +2883,7 @@ void LibBgfxBackend::capture_frame_draws() {
   d.flame_jets = part_flame_jets();
   if (d.flame_jets.empty()) d.flame_texture.clear();
   else d.flame_texture = part_flame_texture();
-  if (render_debug().car_lights && host_enhanced_graphics().car_lights && !car_lights_override_)
+  if (frame_debug().car_lights && frame_graphics().car_lights && !car_lights_override_)
     d.car_lights = part_car_lights();
   else
     d.car_lights.clear();
@@ -2918,7 +2976,7 @@ void LibBgfxBackend::refresh_distance_fog(const float render_eye[3]) {
                                  sun.direction[1] * sun.direction[1] +
                                  sun.direction[2] * sun.direction[2]);
   // w: light shafts on (high sky quality, fog_shafts.sh).
-  fog_sun_dir_[3] = host_enhanced_graphics().sky_quality > 0 ? 1.f : 0.f;
+  fog_sun_dir_[3] = frame_graphics().sky_quality > 0 ? 1.f : 0.f;
   if (sun.has_direction && length > 1e-5f) {
     fog_sun_dir_[0] = -sun.direction[0] / length;
     fog_sun_dir_[1] = -sun.direction[1] / length;
@@ -3434,7 +3492,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
                          bgfx::isValid(tex) ? tex : white_tex_, world_sampler());
         const auto& light = env_.light;
         bind_baked_light(group, &part.tex, BGFX_INVALID_HANDLE, true,
-                         host_enhanced_graphics().dynamic_lighting ? &light : nullptr);
+                         frame_graphics().dynamic_lighting ? &light : nullptr);
         enc()->setState(alpha_cutout ? state_cutout : state_opaque);
         submit_counted(view_id, program_);
       };
@@ -3955,7 +4013,9 @@ bool LibBgfxBackend::request_screenshot(const std::string& path) {
   // bgfx's built-in callback writes TGA and appends the extension itself.
   std::string base = path;
   if (base.size() >= 4 && base.substr(base.size()-4) == ".tga") base.resize(base.size()-4);
-  bgfx::requestScreenShot(BGFX_INVALID_HANDLE, base.c_str());
+  // The submission requests it before its bgfx::frame (#676).
+  std::lock_guard lock(screenshot_mutex_);
+  screenshot_requests_.push_back(std::move(base));
   return true;
 }
 std::unique_ptr<IRenderBackend> create_lib_bgfx_backend() {

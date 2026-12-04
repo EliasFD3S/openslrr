@@ -36,6 +36,9 @@ uint32_t paint_texture_create(PaintImage image);
 const PaintImage* paint_texture_image(uint32_t id);  // shown pixels
 const PaintImage* paint_texture_committed(uint32_t id);
 uint32_t paint_texture_revision(uint32_t id);
+// The shown pixels and their revision, copied under the registry's lock: the
+// renderer's submission reads textures this way (#676), never by pointer.
+bool paint_texture_copy_shown(uint32_t id, PaintImage& out, uint32_t& revision);
 // Draw one stroke. temp draws over a copy of the committed pixels.
 bool paint_texture_draw(uint32_t id, bool temp,
                         const std::function<void(PaintImage&)>& draw);

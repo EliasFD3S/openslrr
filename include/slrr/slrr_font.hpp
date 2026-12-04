@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -74,7 +75,11 @@ void slrr_font_forget(void* key);
 bool slrr_font_asset_live(const std::string& cache_key);
 void slrr_text_destroy_owner(void* owner);
 const SlrrFont* slrr_font_get(void* key);
+// The loaded font kept alive by the caller: the renderer's collection keeps
+// the fonts a frame draws (#676), so the submission never reads the registry.
+std::shared_ptr<const SlrrFont> slrr_font_share(void* key);
 float slrr_font_measure_px(void* key, const char* text);
+float slrr_font_measure_px(const SlrrFont& font, const char* text);
 const char* slrr_font_name_for_rid(int32_t rid);
 
 // Frontend.setFonts pointers — menu tip labels when createText TREE is lean.

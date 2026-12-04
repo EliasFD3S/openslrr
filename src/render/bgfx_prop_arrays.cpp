@@ -448,7 +448,7 @@ void LibBgfxBackend::prepare_prop_arrays() {
   prop_array_frame_ = -1;
   prop_array_draws_.clear();
   prop_array_instances_ = prop_array_commands_ = 0;
-  if (!render_debug().prop_arrays || !bgfx::isValid(prop_array_vbh_) || !bgfx::isValid(prop_indirect_program_) ||
+  if (!frame_debug().prop_arrays || !bgfx::isValid(prop_array_vbh_) || !bgfx::isValid(prop_indirect_program_) ||
       prop_batches_.empty())
     return;
   const bool msaa = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
@@ -539,7 +539,7 @@ void LibBgfxBackend::draw_prop_arrays(uint16_t view_id) {
   BindingScope binding(*this, view_id);
   float identity[16];
   bx::mtxIdentity(identity);
-  const auto& graphics = host_enhanced_graphics();
+  const auto& graphics = frame_graphics();
   const bool msaa = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
   for (const auto& draw : prop_array_draws_) {
     const auto& key = prop_array_keys_[draw.key];

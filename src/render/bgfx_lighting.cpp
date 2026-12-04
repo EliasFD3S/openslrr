@@ -189,7 +189,7 @@ float LibBgfxBackend::probe_sun_visibility(const float* inverse, float aspect, f
   if (bgfx::getAvailTransientVertexBuffer(8, layout_) < 8 ||
       bgfx::getAvailTransientIndexBuffer(12) < 12)
     return sun_visibility_;
-  const bool clouds = host_enhanced_graphics().volumetric_clouds && render_debug().clouds;
+  const bool clouds = frame_graphics().volumetric_clouds && frame_debug().clouds;
   float identity[16];
   bx::mtxIdentity(identity);
   // About 1.5 % of the screen height: a few hundred samples.
@@ -246,7 +246,7 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
   if (edge >= 1.1f) return;
   const float on_screen = std::clamp((1.1f - edge) * 5.f, 0.f, 1.f);
   const auto texture = tex_for_osd_icon(host_flare_atlas(interior_sun_active_
-      ? scene_instances_daylight_flare_texture() : scene_instances_texture(flare.texture)));
+      ? draws_.daylight_flare : frame_texture_path(flare.texture)));
   if (texture.idx == white_tex_.idx) return;
   float combined[16], inverse[16], identity[16];
   bx::mtxMul(combined, view, projection);
@@ -332,7 +332,7 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
 // src/render/vehicle-flare.ts documents mode-2's glow tile and cm camera offset.
 void LibBgfxBackend::draw_nitro_flares(const float* view, const float* projection,
                                       uint16_t view_id) {
-  if (!render_debug().car_lights || !host_enhanced_graphics().car_lights || !(projection[5] > 0.f)) return;
+  if (!frame_debug().car_lights || !frame_graphics().car_lights || !(projection[5] > 0.f)) return;
   const auto& lights = frame_car_lights();
   float camera[16], combined[16], inverse[16], identity[16];
   bx::mtxInverse(camera, view);
@@ -387,7 +387,7 @@ void LibBgfxBackend::draw_nitro_flares(const float* view, const float* projectio
                                        flare.max_size, visibility) * projection[5] / depth;
     if (!std::isfinite(size) || !(size > 0.f) ||
         std::abs(screen.x) > 1.f + size || std::abs(screen.y) > 1.f + size) continue;
-    auto texture_path = scene_instances_texture(flare.texture);
+    auto texture_path = frame_texture_path(flare.texture);
     // Stock particles:1F's lf_texture id is an empty type-14 entry, but the
     // same line explicitly names the actual flare artwork. Do not invent a
     // replacement when both authored sources are absent.
@@ -543,8 +543,8 @@ void LibBgfxBackend::bind_particle_uniforms(const float* view, uint16_t view_id)
   set_texture(1, s_particle_depth_, soft ? ao_depth_tex_ : white_tex_,
               BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
   const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                              fog_enabled_ && fog_view(view_id) && render_debug().fog &&
-                              host_enhanced_graphics().fog ? 1.f : 0.f};
+                              fog_enabled_ && fog_view(view_id) && frame_debug().fog &&
+                              frame_graphics().fog ? 1.f : 0.f};
   const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
   const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
   set_uniform(u_fog_color_, fog_color);
@@ -1047,7 +1047,7 @@ void LibBgfxBackend::bind_fixture_lights(bool enabled, bool upload_arrays) {
   set_uniform(u_headlight_shadow_,headlight_texel);
   const float lamp_shadow_params[4]={float(lamp_shadows),1.f/(fixture_shadow_tile_*4),
                                      1.f/(fixture_shadow_tile_*3),
-                                     render_debug().lamp_shadow_reference?1.f:0.f};
+                                     frame_debug().lamp_shadow_reference?1.f:0.f};
   set_uniform(u_lamp_shadow_params_,lamp_shadow_params);
   // Scenery lamps (#237) follow the same enable as the fixtures: previews and
   // emissive lamp glass receive none.
@@ -1073,7 +1073,7 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
 
   void LibBgfxBackend::bind_scene_shadow(bool enabled, uint8_t stage)
 {
-    const float filter[4]={float(std::clamp(host_enhanced_graphics().shadow_smoothing,0,2)),0,0,0};
+    const float filter[4]={float(std::clamp(frame_graphics().shadow_smoothing,0,2)),0,0,0};
     set_uniform(u_shadow_filter_,filter);
     // View-invariant arrays once per Sequential view and frame (#246).
     const bool upload = !light_arrays_current();
@@ -1098,8 +1098,8 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
                              receive ? 1.f / static_shadow_size_ : 0.f, 0.00012f, static_shadow_local_ ? 1.f : 0.f};
     set_uniform(u_static_shadow_params_, params);
     const bool point = receive && point_shadow_active_;
-    const float point_params[4] = {point ? 1.f : 0.f, 1.f / (local_shadow_resolution()*3),
-                                   1.f / (local_shadow_resolution()*2), .015f};
+    const float point_params[4] = {point ? 1.f : 0.f, 1.f / (local_shadow_resolution(frame_debug(), frame_graphics())*3),
+                                   1.f / (local_shadow_resolution(frame_debug(), frame_graphics())*2), .015f};
     set_uniform(u_point_shadow_params_, point_params);
     const bool cascaded = receive && shadow_cascades_active_;
     const float origin[4]={shadow_origin_[0],shadow_origin_[1],shadow_origin_[2],0.f};
@@ -1140,8 +1140,8 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
     // volumetric clouds on. They fade out as the sky closes, where the
     // weather dims the sun evenly instead.
     const auto& weather = env_.weather;
-    const bool clouds = enabled && outdoor_lighting_ && host_enhanced_graphics().volumetric_clouds &&
-                        render_debug().clouds && weather.cloud_cover >= .02f;
+    const bool clouds = enabled && outdoor_lighting_ && frame_graphics().volumetric_clouds &&
+                        frame_debug().clouds && weather.cloud_cover >= .02f;
     const float* offset = env_.cloud_offset;
     const float closing = std::clamp((weather.cloud_cover - .55f) / .45f, 0.f, 1.f);
     const float cloud_shadow[4] = {offset[0], offset[1], weather.cloud_cover,
@@ -1190,7 +1190,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const float wind[4] = {offset[0], offset[1], weather.cloud_cover, weather.haze};
       set_uniform(u_cloud_wind_, wind);
       const float params[4] = {weather.cirrus,
-                               float(std::clamp(host_enhanced_graphics().sky_quality, 0, 1)), 0.f, 0.f};
+                               float(std::clamp(frame_graphics().sky_quality, 0, 1)), 0.f, 0.f};
       set_uniform(u_cloud_params_, params);
     }
     float direction[4]{};
@@ -1233,8 +1233,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       set_uniform(u_sun_amb_, amb);
     }
     const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                                fog_enabled_ && fog_view(bind().binding_view) && render_debug().fog &&
-                                host_enhanced_graphics().fog ? 1.f : 0.f};
+                                fog_enabled_ && fog_view(bind().binding_view) && frame_debug().fog &&
+                                frame_graphics().fog ? 1.f : 0.f};
     const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
     const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
     if (bgfx::isValid(u_fog_color_)) set_uniform(u_fog_color_, fog_color);
@@ -1313,7 +1313,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         // Paint, chrome and glass take the live cubemap, or the sun gradient
         // until that cubemap is ready. The fixed chassis spheremap stays off.
         const bool enhanced_env = !preview && reflection_scene_ &&
-            host_enhanced_graphics().dynamic_reflections && !lens &&
+            frame_graphics().dynamic_reflections && !lens &&
             (generated || painted || chrome || bare_cap || glass || color_mix_env ||
              group.reflection_index != 0xffff);
         const bool live_env = enhanced_env && reflection_ready_;
@@ -1557,10 +1557,10 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       const bool world_mesh = !preview && !instance.sky && !blend && !fixture_emitter;
       // Reflection faces are 256² copies of the city. They keep the sun
       // and receive the same scene shadow taps as the main view.
-      const auto& graphics = host_enhanced_graphics();
+      const auto& graphics = frame_graphics();
       const bool procedural_sky = instance.sky && outdoor_lighting_;
       const float sky[4] = {matrix[12], matrix[13], matrix[14],
-                            graphics.volumetric_clouds && render_debug().clouds ? 2.f : 1.f};
+                            graphics.volumetric_clouds && frame_debug().clouds ? 2.f : 1.f};
       const bool scene_light = procedural_sky ||
           (world_mesh && graphics.dynamic_lighting &&
            (outdoor_lighting_ || (garage_ && instance.lighting.set &&
@@ -1701,7 +1701,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       if (candidate.idx != white_tex_.idx) mix = candidate;
     }
     const bool world_mesh = !blend && !fixture_emitter;
-    const auto& graphics = host_enhanced_graphics();
+    const auto& graphics = frame_graphics();
     const bool scene_light = world_mesh && graphics.dynamic_lighting &&
         (outdoor_lighting_ || (garage_ && lighting.set && lighting.has_direction));
     bgfx::TextureHandle mask = BGFX_INVALID_HANDLE;
@@ -1830,7 +1830,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   BindingScope binding(*this, view_id);
   float identity[16];
   bx::mtxIdentity(identity);
-  const auto& graphics = host_enhanced_graphics();
+  const auto& graphics = frame_graphics();
   struct PropInstance {
     float matrix[16];
     float color[4];
