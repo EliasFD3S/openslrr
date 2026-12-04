@@ -27,11 +27,14 @@
 
 #include <array>
 #include <bitset>
+#include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -89,9 +92,12 @@ class LibBgfxBackend final : public IRenderBackend {
   // drawn just before kWorldView into the same target, in submission order.
   static constexpr uint16_t kWorldOpaqueView = 151;
   static constexpr uint16_t kWorldOpaqueViews = 4;
+  // Reflection faces collect within this many metres of their origin.
+  static constexpr float kReflectionFar = 150.f;
 
  public:
   const char* name() const override { return "bgfx"; }
+  ~LibBgfxBackend() override;
 
   bool open(int32_t width, int32_t height, const char* title) override;
 
@@ -984,9 +990,10 @@ class LibBgfxBackend final : public IRenderBackend {
   FrameOsd osd_frame_;
   // flush() = collect_frame() + submit_frame() (#676). The collection reads
   // the game (camera, window, instances, lights, the snapshots above) and
-  // makes no bgfx call; the submission reads only this, the snapshots and
-  // the renderer's own state. The debug menu and the host input at the end
-  // of the submission are the exceptions.
+  // makes no bgfx call but getCaps; the submission reads only this, the
+  // snapshots and the renderer's own state. The submission of frame N runs
+  // on the submission thread beside the game update of frame N+1; the
+  // collection of N+1 waits for it (step 2c).
   struct FrameCollect {
     VideoOptions video;
     bool loading = false, covered = false;
@@ -999,6 +1006,7 @@ class LibBgfxBackend final : public IRenderBackend {
     std::array<float, 4> world_vp{};  // its viewport x, y, w, h
     float view[16] = {}, proj[16] = {};
     bool fmv_bg = false, show_debug = false;
+    bool debug_active = false;  // the debug overlay was built this frame
     bool reveal = false;  // show the hidden window after this frame
     std::shared_ptr<const SceneWorldSnapshot> world;  // null: covered frame
     std::vector<std::string> released_fonts;  // font_tex_ keys whose font is gone
@@ -1006,6 +1014,35 @@ class LibBgfxBackend final : public IRenderBackend {
   bool reset_pending_ = false;
   bool collect_frame(FrameCollect& f);
   void submit_frame(FrameCollect& f);
+  // The submission thread (#676, step 2c). It calls bgfx::init, so it is
+  // bgfx's API thread: every frame, reset, view, encoder 0 and shutdown call
+  // runs there. The host thread posts one task at a time and waits for it
+  // while handling the messages sent to its window: the bgfx render thread
+  // can wait for one of them (swap chain changes) while the submission
+  // waits in bgfx::frame.
+  bool open_device();
+  void close_device();
+  bool start_submission();
+  void stop_submission();
+  void submission_loop();
+  void post_submission(std::function<void()> task);
+  // Returns once no task runs; a no-op on the submission thread itself.
+  // Rethrows an exception a task threw.
+  void wait_submission();
+  void run_submission(std::function<void()> task) {
+    post_submission(std::move(task));
+    wait_submission();
+  }
+  static void join_open_submission();
+  static LibBgfxBackend* s_open_backend_;
+  std::thread submit_thread_;
+  std::mutex submit_mutex_;
+  std::condition_variable submit_wake_, submit_idle_;
+  std::function<void()> submit_task_;
+  bool submit_busy_ = false, submit_stop_ = false;
+  std::exception_ptr submit_error_;
+  void* submit_idle_event_ = nullptr;  // Windows: set while no task runs
+  FrameCollect submit_pending_;        // the frame the submission draws
   void capture_frame_osd(bool draw);
   const OsdWidget* frame_osd_widget(int32_t index) const {
     return index >= 0 && size_t(index) < osd_frame_.widgets.size()

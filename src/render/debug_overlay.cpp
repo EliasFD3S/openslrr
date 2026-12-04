@@ -201,7 +201,7 @@ void sample_render_timings() {
 }
 
 constexpr std::pair<perf::Zone, const char*> kRenderZones[] = {
-    {perf::Zone::Collect, "Scene collection + residency"},
+    {perf::Zone::Collect, "Scene collection"},
     {perf::Zone::CollectBatches, "  instanced prop batches"},
     // #264: the world list is built by the first collection of the frame
     // (the batches above, in the main view); every collection copies it.
@@ -210,7 +210,7 @@ constexpr std::pair<perf::Zone, const char*> kRenderZones[] = {
     {perf::Zone::WorldCopy, "    world list copies (all collections)"},
     {perf::Zone::CollectSkins, "    walker palettes (all collections)"},
     {perf::Zone::CollectPreviews, "  viewport previews"},
-    {perf::Zone::Residency, "  GPU residency"},
+    {perf::Zone::Residency, "GPU residency"},
     // #270: AO prepass, car lamp tiles and reflection faces on worker
     // encoders, beside the world submission.
     {perf::Zone::WorkerSubmit, "Worker submission (sum over workers)"},
@@ -227,6 +227,11 @@ constexpr std::pair<perf::Zone, const char*> kRenderZones[] = {
     {perf::Zone::World, "World submission"},
     {perf::Zone::Osd, "OSD + debug submission"},
     {perf::Zone::Present, "Present wait"},
+    // #676: GPU residency and the zones from worker submission on, street
+    // lamp selection aside, run on the submission thread beside the next
+    // frame's game update.
+    {perf::Zone::Submission, "Submission thread (all of it)"},
+    {perf::Zone::SubmissionWait, "Main thread wait for the submission"},
     // Main-thread host work outside the renderer (#260).
     {perf::Zone::Scripts, "Scripts"},
     {perf::Zone::Traffic, "Traffic"},
@@ -235,7 +240,7 @@ constexpr std::pair<perf::Zone, const char*> kRenderZones[] = {
     {perf::Zone::Collision, "  collision"},
     {perf::Zone::Vehicles, "Physics thread (beside the host)"},
     {perf::Zone::Gc, "GC"},
-    {perf::Zone::Flush, "Render flush (all renderer zones)"},
+    {perf::Zone::Flush, "Render flush (main thread: collection, wait)"},
 };
 // Frame time not covered by scripts, traffic, physics, flush and GC.
 double other_main_thread(const perf::Snapshot& timing) {
@@ -629,6 +634,7 @@ void draw_render_options(DebugOverlay::RenderOptions& options, const char* refle
 void draw_render_flush_tree() {
   ImGui::BeginChild("flush-tree", ImVec2(0, 260));
   debug_menu::draw_stats_tree("render-flush", "CPU/Main thread/Render flush");
+  debug_menu::draw_stats_tree("submission", "CPU/Submission thread");
   ImGui::EndChild();
 }
 
@@ -671,7 +677,7 @@ void draw_render(uint16_t width, uint16_t height, DebugOverlay::RenderOptions& o
   section("Budgets and quality (debug overrides)", 0, [&] { draw_render_budgets(options); });
   section("Buffers", 0, [&] { draw_render_views(); });
   section("Session and host", 0, [&] { draw_render_session(vm); });
-  section("Stats tree (CPU/Main thread/Render flush)", 0,
+  section("Stats tree (render flush, submission thread)", 0,
           [&] { draw_render_flush_tree(); });
   section("Options (saved)", 0, [&] { draw_render_options(options, reflection_status); });
 }
@@ -1125,10 +1131,8 @@ void DebugOverlay::draw_telemetry(uint16_t width, uint16_t height) {
 }
 
 void DebugOverlay::render() {
-  if (!open_ && !telemetry_) {
-    built_ = false;
-    return;
-  }
+  // F12 can close the window while the submission runs (#676): this reads
+  // only what the collection's build left.
   if (!initialized_) {
     // bgfx programs, uniforms and the font atlas: submission side (#676).
     // The next collection builds the first frame.
@@ -1145,7 +1149,7 @@ void DebugOverlay::render() {
       text = host_clipboard_get_text();
       return text.c_str();
     };
-    initialized_ = true;
+    initialized_.store(true);  // after the context the window procedure uses
     return;
   }
   if (!built_) return;

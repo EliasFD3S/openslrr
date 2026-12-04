@@ -1949,3 +1949,97 @@ Not fixed (step 2c):
 - `rpk_resolve_resource` (the HUD's car pictures) and `load_texture_file`
   read the resource index and the disk; the index changes only through
   `scene_instances_set_resources`, which joins the submission.
+
+## Submission thread (#676, step 2c)
+
+The renderer's submission runs on its own thread, `slrr submission`
+(`LibBgfxBackend::submission_loop`), which owns bgfx. Frame N's submission
+runs beside the game update of frame N+1 (variant B): `flush` waits for
+submission N, collects frame N+1 and posts its submission. The display is
+one frame later; there is no option to submit on the game thread.
+
+- **bgfx's API thread.** `open` creates the window on the game thread, then
+  starts the submission thread and runs `open_device` there (`bgfx::init`,
+  the GPU resources). `close` runs `close_device` (releases,
+  `bgfx::shutdown`) there, stops the thread and destroys the window.
+  `begin()` returns encoder 0 only on that thread.
+- **Waits.** `wait_submission` and `post_submission` run the task inline
+  without a thread or on the submission thread itself. Otherwise the game
+  thread waits with `MsgWaitForMultipleObjects(QS_SENDMESSAGE)` and handles
+  sent messages: the bgfx render thread can wait on a message sent to the
+  window (DXGI) while the submission waits in `bgfx::frame`. A submission
+  exception is rethrown by the next wait.
+- **Calls outside `flush`.** `set_scx_mesh`, `clear_scene` and
+  `add_scx_geometry` wait for the submission before changing what it reads.
+  The `scene_instances_set_submission_join` hook joins it before resources or
+  map props are freed.
+- **Job pool.** `JobSystem::run` no longer serializes callers: each call
+  pushes its batch, drains it, waits for it and removes it. Workers take the
+  oldest batch with jobs left, so the physics steps and the submission's
+  jobs share the workers. Only a call from inside a job, or with one job or
+  no workers, runs serially.
+- **Profiler.** The frame zones are atomic (`fetch_add`, `exchange`) and a
+  mutex guards the render sample. New zones: `Submission`
+  (`CPU/Submission thread`) and `SubmissionWait`
+  (`CPU/Main thread/Render flush/Wait for submission`). The submission's
+  stats moved under `CPU/Submission thread/` (shadows, reflections, world
+  submission, OSD and debug submission, present wait, garage fixture
+  shadows, ambient occlusion, GPU residency, worker window, game OSD,
+  flares, viewport preview draws). The collection is
+  `Render flush/Scene collection`. The Performance tab reports the frame as
+  submission bound when the main thread waits more than 1 ms for it.
+- **Debug menu.** `FrameCollect::debug_active` freezes the menu's state for
+  the submission (F12 toggles it in the window procedure). The overlay's
+  `initialized_` is atomic.
+
+### Reflection filter crash
+
+With `--debug-overlay`, about one run in five crashed. The `/MAP` build and
+`cdb` with `_NO_DEBUG_HEAP=1` (the debug heap hid the use after free) showed
+a pool worker in an `update_reflections` face job:
+`reflection_capture_visible` called `part_render_owner`, which reads
+`gameref_get`, while the game thread's `tick_pedestrians` called
+`gameref_upsert` and rehashed the map. The filter now reads
+`SceneInstance::vehicle_subtree`, set by `scene_instances_freeze_world`
+for the instances within reach of the reflection focus (150 m far plane +
+50 m) when dynamic reflections are on: the part owner, then the ancestors
+for a vehicle material, with a memo per node. Its cost is
+`Render flush/World snapshot/Vehicle subtrees` (about 0.07 ms).
+`scene_instances_vehicle_subtree` does the same walk live for the tests.
+
+Validation (compilation and benches only; in-game check pending):
+
+- **Frame-locked career bench** (first 30 s): identical (0 of 301 lines,
+  1921 frames).
+- **Focus stress** (`alttab.ps1`, minimize, Alt+Tab and focus, 11 cycles):
+  the window keeps responding.
+- **Night bench with `--bench-shots`:** the images are correct.
+- **`--debug-overlay`:** 10 runs of 10 without a crash after the fix.
+- **Career bench, ValoCity, mean over windows from 8 s on (two runs
+  each):**
+
+  | | main | step 2c |
+  |---|---|---|
+  | Frame | 10.59 / 10.48 ms | 7.71 / 7.68 ms |
+  | Frame p95 | 13.6 / 13.2 ms | 10.66 / 10.47 ms |
+  | Render flush (main thread) | 5.77 / 5.66 ms | 2.74 / 2.78 ms |
+  | Scene collection | 2.08 ms | 2.1 ms |
+  | Physics on the host | 3.27 ms | 3.44 ms |
+  | GPU | 6.3 ms | 5.5 ms |
+  | Submission thread | — | 3.16 / 3.21 ms |
+  | Wait for submission | — | 0.02 ms |
+
+  The frame time drops by about 27%.
+
+Not fixed (step 2d and later):
+
+- Step 2d: measure in real play (driving, garage, menus, night).
+- Pool workers do not inherit `scene_instances_bind_world`; safe under
+  variant B only.
+- `draw_fmv` calls `video_fmv_pump` on the submission thread (movie path);
+  not checked in game.
+- The `Osd` zone now times only the submission side.
+- Main-thread costs left: the chassis lookup at night (about 0.35 ms),
+  `part_vehicle_hud`, `osd_sync_button_pictures`, `part_lamp_lit`, loader
+  slices, GC finalizers, occlusion and physics spikes, GPU view 151 and
+  ambient occlusion, window pump spikes.

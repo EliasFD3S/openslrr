@@ -2,6 +2,7 @@
 
 #include "slrr/part_runtime.hpp"
 
+#include <atomic>
 #include <functional>
 #include <span>
 #include <vector>
@@ -42,9 +43,9 @@ class DebugOverlay {
   // A frame is split like the renderer's (#676). `build` runs in the
   // collection: it makes the ImGui widgets, which read and edit the game,
   // and reads only published render stats (render_debug_stats,
-  // render_frame_stats). `render` runs in the submission: it creates
-  // ImGui's bgfx resources the first time and hands ImGui's draw data to
-  // bgfx. `vehicles` lists the cars the Vehicle tab can pick; it walks
+  // render_frame_stats). `render` runs in the submission, on frames whose
+  // collection found the overlay active: it creates ImGui's bgfx resources
+  // the first time and hands ImGui's draw data to bgfx. `vehicles` lists the cars the Vehicle tab can pick; it walks
   // every scene instance, so it is called only while that tab is shown
   // (#638).
   void build(HWND hwnd, uint16_t width, uint16_t height,
@@ -60,7 +61,8 @@ class DebugOverlay {
   void draw_telemetry(uint16_t width, uint16_t height);
   bool open_ = false;
   bool telemetry_ = false;
-  bool initialized_ = false;
+  // Set by the submission thread, read by the window procedure (#676).
+  std::atomic<bool> initialized_{false};
   bool built_ = false;  // build began an ImGui frame that render ends
   bool shortcut_down_ = false;
   bool freeze_vehicle_ = false;

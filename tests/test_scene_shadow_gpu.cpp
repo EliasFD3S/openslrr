@@ -2533,10 +2533,14 @@ struct SceneShadowRegression {
     gameref_upsert(&seat);gameref_upsert(&person);gameref_upsert(&pedestrian);gameref_upsert(&world);
     gameref_set_parent(&person,&seat);gameref_set_parent(&seat,&car);
     gameref_set_parent(&pedestrian,&world);
+    // The frozen world stores the walk (#676); the faces read the flag.
     SceneInstance occupant;occupant.key=&person;
+    occupant.vehicle_subtree=scene_instances_vehicle_subtree(&person);
     SLRR_REQUIRE(!reflection_capture_visible(occupant));
-    occupant.key=&pedestrian;SLRR_REQUIRE(reflection_capture_visible(occupant));
+    occupant.key=&pedestrian;occupant.vehicle_subtree=scene_instances_vehicle_subtree(&pedestrian);
+    SLRR_REQUIRE(reflection_capture_visible(occupant));
     gameref_set_parent(&person,&world);occupant.key=&person;
+    occupant.vehicle_subtree=scene_instances_vehicle_subtree(&person);
     SLRR_REQUIRE(reflection_capture_visible(occupant));
     for(auto* key:{&person,&pedestrian,&seat,&car,&world}) gameref_remove(key);
     std::puts("PASS reflection excludes seated subtree but preserves independent pedestrians");

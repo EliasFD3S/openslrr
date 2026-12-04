@@ -45,6 +45,9 @@ enum class Zone : uint8_t {
   SubmitWait,       // host thread waiting for those workers after the world
   Interpolation,    // render-pose publication, nested inside Physics
   SunCollect,       // sun cascade outer-frustum collection, inside SunShadows (#359)
+  // The submission thread (#676, step 2c).
+  Submission,       // one frame's submission on its thread; not nested
+  SubmissionWait,   // host thread waiting for the previous submission, inside Flush
   Count
 };
 
@@ -101,9 +104,9 @@ void set_render_sample(const RenderSample &sample);
 void end_frame();
 int64_t now_ticks();
 
-// True on a thread that submits a view on a worker encoder (#270). Zones
-// are host-thread data: scopes on such a thread record nothing, and the
-// caller reports the worker time as WorkerSubmit.
+// True on a thread that submits a view on a worker encoder (#270). Scopes
+// on such a thread record nothing, and the caller reports the worker time
+// as WorkerSubmit. The host and submission threads record zones (#676).
 bool &worker_thread();
 
 class Scope {
