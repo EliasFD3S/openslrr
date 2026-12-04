@@ -64,7 +64,8 @@ the #129 coverage back.
 Validation: Valo City bench drive (MSAA 4x, the same frame captured with
 the texture arrays on, off, and with coverage forced off): the leaf cards
 are opaque only with the arrays and coverage; with the fix the arrays draw
-cut leaves. In game: not yet validated.
+cut leaves (`assets/validation/tree-foliage/worker-views-before.jpg`,
+`worker-views-after.jpg`). In game: not yet validated.
 
 ## Two-sided cards under the sun (Track Wizard foliage)
 
