@@ -101,6 +101,12 @@ class LibBgfxBackend final : public IRenderBackend {
   // drawn just before kWorldView into the same target, in submission order.
   static constexpr uint16_t kWorldOpaqueView = 151;
   static constexpr uint16_t kWorldOpaqueViews = 4;
+  // Colour views that draw cutout foliage with alpha to coverage under MSAA:
+  // the world and previews (below 72) and the worker opaque world views.
+  // Shadow, AO and reflection views discard instead.
+  static constexpr bool foliage_coverage_view(uint16_t view) {
+    return view < 72 || (view >= kWorldOpaqueView && view < kWorldOpaqueView + kWorldOpaqueViews);
+  }
   // Reflection faces collect within this many metres of their origin.
   static constexpr float kReflectionFar = 150.f;
 

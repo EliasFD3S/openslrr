@@ -39,6 +39,33 @@ Issue #129 in-game follow-up: the user confirmed the foliage fix works on
 This confirms the reported Valo foliage appearance; separate validation of
 every AA mode and other two-sided cutout assets has not been claimed.
 
+## Foliage coverage on the worker world views (#711 follow-up)
+
+Elias saw the map trees' leaves drawn as large opaque square cards in game
+(4 December 2026). The trees are the #613 meshes; their assets were
+unchanged.
+
+Cause: the #129 coverage path is enabled only on views below 72 (the world
+view and the previews). Since #359 (23 November) the opaque world is drawn
+on the worker views 151-154 (`kWorldOpaqueView`) whenever parallel
+submission runs, so every draw there lost alpha to coverage and fell back
+to the hard discard. The #619 texture arrays then broke it outright: their
+material rows ask for coverage whenever MSAA is on, which skips the
+discard in `fs_mesh_body.sh`, while `draw_prop_arrays` set
+`BGFX_STATE_BLEND_ALPHA_TO_COVERAGE` only below view 72. Leaf cards drawn
+from the arrays had neither the discard nor coverage.
+
+Fix: `foliage_coverage_view` (`bgfx_lib_backend.hpp`) names the views that
+draw foliage with coverage: below 72 and the worker opaque views. The three
+`draw_prop_batches`/`draw_instance` checks and `draw_prop_arrays` use it,
+so the array materials and the draw state agree, and the worker views get
+the #129 coverage back.
+
+Validation: Valo City bench drive (MSAA 4x, the same frame captured with
+the texture arrays on, off, and with coverage forced off): the leaf cards
+are opaque only with the arrays and coverage; with the fix the arrays draw
+cut leaves. In game: not yet validated.
+
 ## Two-sided cards under the sun (Track Wizard foliage)
 
 Track Wizard addons (Côte d'Arbroz) build grass, bushes and trees from

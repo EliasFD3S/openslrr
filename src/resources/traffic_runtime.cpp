@@ -727,11 +727,16 @@ void advance_coarse(const RoadRoutes &graph, const Population &p, size_t &edge, 
 // A patrol is shown within this road distance of the player; owned cars are
 // hidden again past 220 m.
 constexpr float kPatrolShow = 180;
-// How many patrols the map holds: as many as keep, spread uniformly, the
-// #620 count of patrols within kPatrolShow of the player on average. The
-// share of lane length within that radius is sampled at lane midpoints once
-// per graph: 2% of Valo City's 334 km of lanes, so about 200 patrols at the
-// full cap of four. A patrol without a car is only a lane position.
+// Patrols within kPatrolShow of the player on average. The original's police
+// is a traffic model (weight 30 of 847 in Valo City by day, 3.5%), about one
+// car among the streamed traffic around the player; four (the #620 cap) put
+// several police badges on the GPS at all times.
+constexpr float kPatrolsNear = 1;
+// How many patrols the map holds: as many as keep, spread uniformly,
+// kPatrolsNear within kPatrolShow of the player. The share of lane length
+// within that radius is sampled at lane midpoints once per graph: 2% of Valo
+// City's 334 km of lanes, so about 50 patrols. Never fewer than the cap. A
+// patrol without a car is only a lane position.
 size_t patrol_count(const RoadRoutes &graph, int cap) {
   static const RoadRoutes::Edge *cached_edges = nullptr;
   static size_t cached_count = 0;
@@ -760,7 +765,7 @@ size_t patrol_count(const RoadRoutes &graph, int cap) {
   }
   if (!(share > 0))
     return size_t(cap);
-  return std::clamp<size_t>(size_t(std::lround(cap / share)), size_t(cap), 256);
+  return std::clamp<size_t>(size_t(std::lround(kPatrolsNear / share)), size_t(cap), 256);
 }
 // Traffic on rails (#620). Every traffic car ran the player's solver at
 // 1000 Hz: about 100 cars took the physics thread to 23 ms a frame on the
@@ -1903,12 +1908,12 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     if (patrols.size() > patrol_target)
       for (auto it = patrols.begin(); it != patrols.end() && patrols.size() > patrol_target;)
         it = it->id ? std::next(it) : patrols.erase(it);
-    // The first fill is anywhere past 45 m, behind the loading screen; later
-    // ones (a patrol lost to a hit or a chase) appear past the show radius.
+    // Every patrol starts past the show radius, so none waits around the
+    // player at launch; later ones (a patrol lost to a hit or a chase) also
+    // out of view.
     for (size_t attempt = 0; patrols.size() < patrol_target && attempt < 2 * patrol_target; ++attempt) {
       Population::Patrol patrol;
-      if (!place_anywhere(*graph, *p, focus, p->patrols_seeded ? kPatrolShow + 40 : 45,
-                          p->patrols_seeded, patrol.edge, patrol.along))
+      if (!place_anywhere(*graph, *p, focus, kPatrolShow + 40, p->patrols_seeded, patrol.edge, patrol.along))
         continue;
       patrol.speed = (15 + random() * 20) / 3.6f;
       patrol.next_move = clock_seconds + 5;

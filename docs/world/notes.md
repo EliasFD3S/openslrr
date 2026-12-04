@@ -355,10 +355,15 @@ Fix (`src/resources/traffic_runtime.cpp`), from SLRR_rev's
   past 300 m it waits on rails with its lane point and heading only
   (`place_far`), and hidden racers move every 5 s at their cruise speed.
 - Police patrols are lane positions spread over the map (`Population::Patrol`),
-  moved every 5 s and shown by a car within 180 m. Their number keeps the
-  #620 count around the player on average (`patrol_count`: 2% of Valo
-  City's 334 km of lanes lies within 180 m of a lane point, so about 200
-  patrols at a cap of four). Police chosen with Elias: map-wide patrols.
+  moved every 5 s and shown by a car within 180 m. Police chosen with
+  Elias: map-wide patrols.
+- After Elias's first in-game check (police still fairly close): every
+  patrol starts past 220 m, and the map keeps one patrol within 180 m of the
+  player on average instead of the #620 four (`kPatrolsNear`,
+  `patrol_count`: 2% of Valo City's 334 km of lanes lies within 180 m of a
+  lane point, so about 50 patrols). The streamed traffic also draws the
+  police model at its catalog weight (30 of 847), as the original does; the
+  police badge left near the bench start is one of those.
 
 Validation:
 
@@ -371,7 +376,13 @@ Validation:
   121, 108 ms; worst frames 162, 200 -> 150, 160 ms); all cores
   `Traffic/Tick` 36.2 -> 27.4 ms. Publishing the 48 spread racers in full
   had cost 21 ms before `place_far`.
-- In game: not yet validated.
+- After the density change, bench GPS every 3 s of the drive: at launch one
+  police badge (a streamed catalog car) instead of two, and fewer along
+  the drive; the badges left are at the same places in both runs.
+- In game: first check by Elias showed police still close (fixed above)
+  and broken trees (a render regression, see
+  [materials.md](../rendering/materials.md) "Foliage coverage on the worker
+  world views"); the second check is pending.
 
 Not fixed:
 
