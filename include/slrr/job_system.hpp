@@ -24,8 +24,9 @@ size_t jobs_concurrency();
 // the calling thread, and returns when every call has finished. Indices are
 // claimed one at a time, so uneven jobs balance themselves. When a body
 // throws, the remaining indices still run and the first exception is
-// rethrown here. A call made from inside a body, or while another thread's
-// call is running, runs serially on its own thread.
+// rethrown here. A call made from inside a body runs serially on its own
+// thread. Calls from different threads run at the same time and share the
+// workers, oldest batch first (#676).
 void jobs_parallel_for(size_t count, const std::function<void(size_t)>& body);
 
 // True on a worker, and on the calling thread while it runs a job body. A

@@ -600,10 +600,11 @@ this section is the working guide.
 
 | Thread | Owner | Runs |
 | --- | --- | --- |
-| Host thread | `src/boot/boot.cpp:boot_game` | VM and script fibers, frame pump, physics preparation and publication, scene collection, bgfx submission, every GameRef and cache mutation |
+| Host thread | `src/boot/boot.cpp:boot_game` | VM and script fibers, frame pump, physics preparation and publication, scene collection, every GameRef and cache mutation |
+| Submission thread | `src/render/bgfx_lib_backend.cpp:submission_loop` | bgfx's API thread (#676, step 2c): `bgfx::init`, the submission of frame N beside the game update of frame N+1, `bgfx::shutdown` |
 | Physics thread | `src/resources/part_runtime.cpp:PhysicsWorker` | The bodies of one frame's physics batch (#203), while the host draws the frame |
 | Step team, up to three helpers | `src/platform/step_team.cpp:StepTeam`, used by `part_runtime.cpp:simulate_step` | The cars of one solver step beside the physics thread (#627) |
-| bgfx render thread | bgfx (`src/render/bgfx_lib_backend.cpp:open`) | Graphics API calls for the frame the host submitted |
+| bgfx render thread | bgfx (`src/render/bgfx_lib_backend.cpp:open`) | Graphics API calls for the frame the submission thread submitted |
 | Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
 | Pedestrian stepper | `src/resources/part_runtime.cpp:PedSim` | Walker steering on copies of the walker records |
@@ -646,7 +647,7 @@ runs them on a `StepTeam` and merges the outputs in car order, so the batch
 ends as a serial run leaves it. Car pairs, loose and free bodies and the
 publication stay serial. The team is not the worker pool: a solver step
 repeats 1000 times a second and needs its helpers at once, while the pool
-wakes every worker and runs serially when the render thread's batch holds it.
+wakes every worker and shares them with the batches of other threads.
 Helpers spin 100 µs between rounds, then sleep. `SLRR_PHYSICS_THREADS` sets
 the threads (caller included; 1 is serial); the default is a quarter of the
 logical processors minus the caller, at most three helpers. A function that
@@ -666,9 +667,11 @@ tick per frame (60 FPS) only the display latency and the cage timing differ.
   returns when all have finished. The calling thread takes part. The first
   exception is rethrown after every index has run.
 - It runs serially, on the calling thread, when `count` is 1, inside a job,
-  when the pool has no workers (one CPU, or after `jobs_shutdown`), or when
-  another thread's batch holds the pool. Never wait for a batch from inside a
-  job.
+  or when the pool has no workers (one CPU, or after `jobs_shutdown`). Never
+  wait for a batch from inside a job.
+- Batches started by different threads (the host and the submission thread,
+  #676) run at the same time: each caller drains its own batch, and the
+  workers take the oldest batch with indices left.
 - `jobs_concurrency()` gives the thread count, caller included. It follows
   the process affinity mask.
 - `jobs_inside()` is true inside a job. `index_floor` uses it to pick its

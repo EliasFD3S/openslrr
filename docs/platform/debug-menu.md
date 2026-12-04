@@ -70,20 +70,27 @@ What is measured:
 - `Physics/Sync/Feedback, flaps, poses, particles/Pedestrians/...` (#671):
   the pedestrian tick's phases (finished steps taken back, walk area,
   prune, car block, spawn, walker placement, step submission).
-  `Render flush/Scene collection + residency/Scene instances/Walker
+  `Render flush/Scene collection/Scene instances/Walker
   palettes/{Scan, Build, Publish, New palettes}` split the walker palettes:
   the in-view scan, the pose builds (on the job pool past eight walkers),
   their publication, and the palettes built per second. `Render flush/Debug menu build`
   is this menu's own cost in the collection (the ImGui widgets, `ImGui::Render`
   and the Vehicle tab's vehicle list, built only while that tab is shown);
-  `.../OSD + debug submission/Debug menu render` and `.../Debug menu stats`
-  are its submission side (the draw lists to bgfx, then the renderer
+  `CPU/Submission thread/OSD + debug submission/Debug menu render` and
+  `.../Debug menu stats` are its submission side (the draw lists to bgfx, then the renderer
   counters and bgfx stats copied after the frame for the next build, #676).
-- `CPU/Threads/Render workers/Job N` and `Render flush/Worker window/...`
-  (#640): each render worker job, the host's work inside the window and
-  the delay until the first job starts. `Render flush/Game OSD`,
-  `Render flush/Flares, skid marks, particles` and `Render flush/Viewport
-  preview draws` time those submissions.
+- `CPU/Threads/Render workers/Job N` and `CPU/Submission thread/Worker
+  window/...` (#640): each render worker job, the submission thread's work
+  inside the window and the delay until the first job starts.
+  `CPU/Submission thread/Game OSD`, `.../Flares, skid marks, particles` and
+  `.../Viewport preview draws` time those submissions.
+- `CPU/Submission thread` (#676) is the submission thread's whole frame:
+  shadows, reflections, world submission, OSD and debug submission,
+  present wait, ambient occlusion and GPU residency.
+  `CPU/Main thread/Render flush/Wait for submission` is the main thread's
+  wait for the previous frame's submission before it collects; the
+  Performance tab reports the frame as submission bound when that wait
+  passes 1 ms.
 - `Render/Sun casters/{Instances, Instances kept, Prop batches}` (#669):
   the sun cascades' outer-frustum collection (inside `Sun cascades/Caster
   collection`); `Prop batches/{Collect, Far LOD swap}` time the rebuild of

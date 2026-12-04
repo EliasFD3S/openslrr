@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <vector>
 
 namespace slrr::perf {
@@ -17,7 +19,8 @@ constexpr const char *kZoneNames[] = {
     "collect_batches", "sun_shadows", "car_depth", "fixture_shadows",
     "lamp_select", "lamp_shadows", "ao", "world_list", "world_copy",
     "collect_instances", "collect_skins", "collect_previews", "residency",
-    "worker_submit", "submit_wait", "interpolation", "sun_collect"};
+    "worker_submit", "submit_wait", "interpolation", "sun_collect",
+    "submission", "submission_wait"};
 static_assert(std::size(kZoneNames) == static_cast<size_t>(Zone::Count));
 
 constexpr const char *kGpuPassNames[] = {
@@ -31,9 +34,12 @@ struct State {
   std::FILE *csv = nullptr;
   int64_t window_start = 0;
   int64_t last_frame = 0;
-  std::array<int64_t, static_cast<size_t>(Zone::Count)> frame_zones{};
+  // Added by the host and submission threads (#676).
+  std::array<std::atomic<int64_t>, static_cast<size_t>(Zone::Count)> frame_zones{};
   std::array<double, static_cast<size_t>(Zone::Count)> window_zones{};
   std::vector<double> frame_ms;
+  // The render samples, set by the submission thread (#676).
+  std::mutex render_mu;
   double render_thread = 0., gpu = 0., wait_render = 0.;
   double draws = 0., instances = 0., batch_instances = 0.;
   std::array<double, 5> kind_draws{};
@@ -56,34 +62,36 @@ constexpr const char *kZonePaths[] = {
     "CPU/Main thread/Scripts",
     "CPU/Main thread/Physics sync",
     "CPU/Main thread/Render flush",
-    "CPU/Main thread/Render flush/Scene collection + residency",
-    "CPU/Main thread/Render flush/Shadows",
-    "CPU/Main thread/Render flush/Reflections",
-    "CPU/Main thread/Render flush/World submission",
-    "CPU/Main thread/Render flush/OSD + debug submission",
-    "CPU/Main thread/Render flush/Present wait",
+    "CPU/Main thread/Render flush/Scene collection",
+    "CPU/Submission thread/Shadows",
+    "CPU/Submission thread/Reflections",
+    "CPU/Submission thread/World submission",
+    "CPU/Submission thread/OSD + debug submission",
+    "CPU/Submission thread/Present wait",
     "CPU/Main thread/Traffic",
     "CPU/Threads/Physics thread (beside the host)",
     "CPU/Main thread/Physics sync/Pedestrians",
     "CPU/Main thread/Physics sync/Collision prepare",
     "CPU/Main thread/GC",
-    "CPU/Main thread/Render flush/Scene collection + residency/Instanced prop batches",
-    "CPU/Main thread/Render flush/Shadows/Sun cascades",
-    "CPU/Main thread/Render flush/Shadows/Vehicle depth",
-    "CPU/Main thread/Render flush/Garage fixture shadows",
+    "CPU/Main thread/Render flush/Scene collection/Instanced prop batches",
+    "CPU/Submission thread/Shadows/Sun cascades",
+    "CPU/Submission thread/Shadows/Vehicle depth",
+    "CPU/Submission thread/Garage fixture shadows",
     "CPU/Main thread/Render flush/Street lamp selection",
-    "CPU/Main thread/Render flush/Shadows/Lamp tiles",
-    "CPU/Main thread/Render flush/Ambient occlusion",
-    "CPU/Main thread/Render flush/Scene collection + residency/Instanced prop batches/World list build",
-    "CPU/Main thread/Render flush/Scene collection + residency/World list copies",
-    "CPU/Main thread/Render flush/Scene collection + residency/Scene instances",
-    "CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes",
-    "CPU/Main thread/Render flush/Scene collection + residency/Viewport previews",
-    "CPU/Main thread/Render flush/Scene collection + residency/GPU residency",
+    "CPU/Submission thread/Shadows/Lamp tiles",
+    "CPU/Submission thread/Ambient occlusion",
+    "CPU/Main thread/Render flush/Scene collection/Instanced prop batches/World list build",
+    "CPU/Main thread/Render flush/Scene collection/World list copies",
+    "CPU/Main thread/Render flush/Scene collection/Scene instances",
+    "CPU/Main thread/Render flush/Scene collection/Scene instances/Walker palettes",
+    "CPU/Main thread/Render flush/Scene collection/Viewport previews",
+    "CPU/Submission thread/GPU residency",
     "CPU/Threads/Render workers (sum)",
-    "CPU/Main thread/Render flush/Wait for render workers",
+    "CPU/Submission thread/Wait for render workers",
     "CPU/Main thread/Physics sync/Render poses",
-    "CPU/Main thread/Render flush/Shadows/Sun cascades/Caster collection"};
+    "CPU/Submission thread/Shadows/Sun cascades/Caster collection",
+    "CPU/Submission thread",
+    "CPU/Main thread/Render flush/Wait for submission"};
 static_assert(std::size(kZonePaths) == static_cast<size_t>(Zone::Count));
 
 dbg::Stat &zone_stat(Zone zone) {
@@ -147,9 +155,10 @@ void restart(int frames_per_window) {
   auto &s = state();
   s.frames_per_window = std::max(0, frames_per_window);
   s.last_frame = s.window_start = 0;
-  s.frame_zones.fill(0);
+  for (auto& zone : s.frame_zones) zone.store(0, std::memory_order_relaxed);
   s.window_zones.fill(0.);
   s.frame_ms.clear();
+  std::lock_guard lock(s.render_mu);
   s.render_thread = s.gpu = s.wait_render = 0.;
   s.draws = s.instances = s.batch_instances = 0.;
   s.kind_draws.fill(0.);
@@ -161,7 +170,7 @@ void restart(int frames_per_window) {
 }
 
 void add(Zone zone, int64_t ticks) {
-  state().frame_zones[static_cast<size_t>(zone)] += ticks;
+  state().frame_zones[static_cast<size_t>(zone)].fetch_add(ticks, std::memory_order_relaxed);
   zone_stat(zone).add(to_ms(ticks));
 }
 
@@ -169,6 +178,7 @@ void set_render_sample(const RenderSample &sample) {
   auto &s = state();
   if (!s.enabled)
     return;
+  std::lock_guard lock(s.render_mu);
   s.render_thread += sample.render_thread_ms;
   s.gpu += sample.gpu_ms;
   s.wait_render += sample.wait_render_ms;
@@ -189,14 +199,13 @@ void end_frame() {
   const int64_t now = now_ticks();
   if (!s.last_frame) {
     s.last_frame = s.window_start = now;
-    s.frame_zones.fill(0);
+    for (auto& zone : s.frame_zones) zone.store(0, std::memory_order_relaxed);
     return;
   }
   s.frame_ms.push_back(to_ms(now - s.last_frame));
   s.last_frame = now;
   for (size_t i = 0; i < s.frame_zones.size(); ++i)
-    s.window_zones[i] += to_ms(s.frame_zones[i]);
-  s.frame_zones.fill(0);
+    s.window_zones[i] += to_ms(s.frame_zones[i].exchange(0, std::memory_order_relaxed));
   const double window = to_ms(now - s.window_start);
   if (s.frames_per_window > 0
           ? static_cast<int>(s.frame_ms.size()) < s.frames_per_window
@@ -212,6 +221,7 @@ void end_frame() {
   const double p95 = sorted[std::min(frames - 1, frames * 95 / 100)];
   const double worst = sorted.back();
   const double avg = total / static_cast<double>(frames);
+  std::lock_guard render_lock(s.render_mu);
   const double samples =
       s.render_samples ? static_cast<double>(s.render_samples) : 1.;
   s.last.ready = true;

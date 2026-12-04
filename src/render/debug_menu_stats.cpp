@@ -282,13 +282,20 @@ void draw_overview(const std::function<std::string()>& report,
     render_cpu = ms(stats->cpuTimeEnd - stats->cpuTimeBegin, stats->cpuTimerFreq);
     draws = stats->numDraw;
   }
-  const double present = s.shown("CPU/Main thread/Render flush/Present wait");
+  // The submission thread presents; the main thread waits for it (#676).
+  const double present = s.shown("CPU/Submission thread/Present wait");
+  const double submission = s.shown("CPU/Submission thread");
+  const double submission_wait = s.shown("CPU/Main thread/Render flush/Wait for submission");
   const double catch_up = s.shown("Physics/Sync/Catch-up wait");
   const char* bound = "CPU bound: the main thread";
-  if (gpu > frame_ms * .85 || present > 2) bound = "GPU or VSync bound: the main thread waits on present";
+  if (gpu > frame_ms * .85 || (present > 2 && submission_wait > 1))
+    bound = "GPU or VSync bound: the main thread waits for the submission, which waits on present";
+  else if (submission_wait > 1) bound = "Submission bound: the main thread waits for the submission thread";
   else if (catch_up > 1) bound = "Physics bound: the main thread waits for the physics thread";
   ImGui::Text("GPU %.2f ms | render thread %.2f ms | %u draws | present wait %.2f ms", gpu, render_cpu, draws,
               present);
+  ImGui::Text("Submission thread %.2f ms, beside the next game update | main thread wait %.2f ms", submission,
+              submission_wait);
   ImGui::TextColored(ImVec4(.6f, .85f, 1.f, 1.f), "%s", bound);
 
   // Main thread split.

@@ -1,25 +1,15 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
-#include "slrr/gameref.hpp"
-#include "slrr/part_runtime.hpp"
 #include "slrr/scene_instances.hpp"
 namespace slrr {
 // Environment probes omit the vehicle subtree, including seated occupants.
 // Independent walkers/people remain part of the reflected environment.
+// The faces run on the submission thread and pool workers (#676), so this
+// reads the frozen world's flag (scene_instances_freeze_world), never the
+// GameRef tree.
 inline bool reflection_capture_visible(const SceneInstance &object) {
-  if (object.sky || object.vehicle_material || part_render_owner(object.key))
-    return false;
-  void *key = object.key;
-  for (int depth = 0; key && depth < 32; ++depth) {
-    const auto *node = gameref_get(key);
-    if (!node)
-      break;
-    if (node->vehicle_material)
-      return false;
-    key = node->parent;
-  }
-  return true;
+  return !(object.sky || object.vehicle_material || object.vehicle_subtree);
 }
 // Whether an instance's bounding sphere reaches one reflection face (#650).
 // The faces of a frame share one collection made inside a box around the

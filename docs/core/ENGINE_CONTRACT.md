@@ -220,8 +220,10 @@ because the caller is a fiber.
 
 ### Host threads and the worker pool
 
-The host thread runs the VM, the frame pump, scene collection and bgfx
-submission. Physics steps on its own thread (#203, `PhysicsWorker` in
+The host thread runs the VM, the frame pump and scene collection. bgfx
+submission runs on its own submission thread (#676, see §12), beside the next
+frame's game update; that thread called `bgfx::init`, so it is bgfx's API
+thread. Physics steps on its own thread (#203, `PhysicsWorker` in
 `part_runtime.cpp`); within a solver step it steps the cars on a small team
 of helper threads (#627, `StepTeam` in `src/platform/step_team.cpp`), each
 car writing only its own state and output, merged in car order. bgfx
@@ -275,7 +277,8 @@ Loading work that only reads files goes to the shared worker pool in
 `src/platform/job_system.cpp`: one worker per logical processor besides
 the host thread. `jobs_parallel_for` spreads the indices over the workers
 and the calling thread and returns when all are done; a nested call runs
-serially. Its users are pack indexing at startup, the immutable traffic-lane spatial
+serially. Calls from different threads (the host and the submission thread)
+run at the same time and share the workers, oldest batch first. Its users are pack indexing at startup, the immutable traffic-lane spatial
 index (per-edge fragments merged on the host after the join), mesh loading for a map's
 props and for the render objects new in a frame, a map's object types (CFG
 and collision meshes), the placement collision bakes, their merge and prop
@@ -309,12 +312,12 @@ Worker bgfx encoders (#270) are the third, behind the renderer debug option
 "Worker encoders", on by default. The AO prepass, the car lamp shadow tiles
 and the reflection cube faces are queued during the frame and submitted by pool
 jobs, each on its own `bgfx::begin(true)` encoder and its own binding state,
-one job per Sequential view, while the host thread submits the main view on
-encoder 0. View setup, blits, transient vertex data of the sky, light data
-uploads (moved to frame setup) and texture creation stay on the host thread:
-the host resolves every texture a job will look up before the jobs start.
-With fewer than 3 pool threads the queued draws run on the host thread in the
-same order, and the image matches the serial path byte for byte.
+one job per Sequential view, while the submission thread submits the main
+view on encoder 0. View setup, blits, transient vertex data of the sky, light
+data uploads (moved to frame setup) and texture creation stay on the
+submission thread: it resolves every texture a job will look up before the
+jobs start. With fewer than 3 pool threads the queued draws run on the
+submission thread in the same order, and the image matches the serial path byte for byte.
 
 Map loading used to spend most of its time on the host thread: about 13 s
 of a warm Valo City start, mostly a merge of the placement collision that
@@ -896,11 +899,24 @@ collection. Texture ids are resolved by the collection (`draws_.textures`),
 the OSD copy keeps the fonts it draws (`slrr_font_share`), the paint
 registry is read under its lock (`paint_texture_copy_shown`), screenshots
 are queued for the submission and the hidden window is shown by the next
-collection. Step 2 runs submission N beside the game update of frame N+1
-and makes collection N+1 wait for it, so the two phases never overlap and
-their members need no second copy; the game thread must therefore not
-change what the submission reads. A new pass reads the game in the
-collection, never in its draw.
+collection. The submission runs on the submission thread (step 2c): `open`
+creates the window on the host thread, then `bgfx::init` and the GPU
+resources run there, as do `close`'s releases and `bgfx::shutdown`.
+`flush` waits for submission N, collects frame N+1 and posts its
+submission, so submission N runs beside the game update of frame N+1. The
+two phases never overlap and their members need no second copy; the game
+thread must therefore not change what the submission reads, and a backend
+call made outside `flush` that does (`clear_scene`, `add_scx_geometry`,
+`set_scx_mesh`) waits for the submission first, as the
+`scene_instances_set_submission_join` hook does. Every wait handles the
+messages sent to the window: the bgfx render thread can wait for one while
+the submission waits in `bgfx::frame`. The collection makes the frame's
+choices the submission acts on (`FrameCollect::debug_active` for the debug
+menu, toggled by F12 in the window procedure). The reflection faces run on
+pool workers during the submission, so their filter reads
+`SceneInstance::vehicle_subtree`, which `scene_instances_freeze_world` sets
+from the live parts, and not the parts or GameRef maps the game thread is
+changing. A new pass reads the game in the collection, never in its draw.
 
 The detailed contracts for reflections, mesh CPU/GPU ownership, shadows, sky
 and lights, script and scenery light sources and the renderer debug overrides

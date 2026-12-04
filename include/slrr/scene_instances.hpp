@@ -40,6 +40,10 @@ struct SceneInstance {
   // passes that leave car bodies out must leave it out too: nothing would
   // block its shadow, which then lands on the outside of its own car.
   bool occupant = false;
+  // Part of a vehicle: a part's render, or a node at or under a vehicle
+  // node (scene_instances_vehicle_subtree). Set only in the frozen world
+  // (scene_instances_freeze_world), which the reflection faces read (#676).
+  bool vehicle_subtree = false;
   bool ground_prop = false;  // a map placement (debug toggle, #243)
   uint32_t light_flags = 0;
   // Cracked or shattered glass (#577, GameRefState::glass_crack).
@@ -155,13 +159,19 @@ void scene_instances_frame_cache(bool enabled);
 // view. scene_instances_freeze_world (collection side, inside the frame cache)
 // builds and copies them; null outside a frame cache.
 struct SceneWorldSnapshot;
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world();
+// With `vehicle_focus` (render coordinates), instances whose origin lies
+// within `vehicle_reach` of it on every axis get SceneInstance::vehicle_subtree.
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(
+    const float* vehicle_focus = nullptr, float vehicle_reach = 0.f);
 // The world queries of the calling thread read `world` (null: the live
 // world). The submission binds its frame's snapshot (#676, step 2b).
 void scene_instances_bind_world(const SceneWorldSnapshot* world);
 // Called before a change that frees what a snapshot points into (map props,
 // the mesh cache): it waits for the submission that may read it.
 void scene_instances_set_submission_join(void (*join)());
+// Whether `key` draws part of a vehicle: a part's render, or a node at or
+// under a vehicle node. Reads the live GameRef tree (game thread).
+bool scene_instances_vehicle_subtree(void* key);
 SceneSun scene_instances_light(void* root=nullptr);
 // The world's sun as the renderer lights with it (#271): elevation of the
 // light (radians, negative below the horizon), diffuse luminance, the same

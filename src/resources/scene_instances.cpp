@@ -3254,7 +3254,8 @@ const WorldFrame& world_frame(const std::vector<SceneInstance>& bases, WorldFram
 }
 }  // namespace
 
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world() {
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const float* vehicle_focus,
+                                                                       float vehicle_reach) {
   if (!g_frame_cache || t_bound_world) return nullptr;
   static auto& t_freeze = dbg::stat("CPU/Main thread/Render flush/World snapshot", dbg::Kind::Time, {},
                                     "Copying the world list and prop shells for the submission (#676)");
@@ -3265,6 +3266,49 @@ std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world() {
   const auto& frame = world_frame(list, unused);
   auto snapshot = std::make_shared<SceneWorldSnapshot>();
   snapshot->list = list;
+  if (vehicle_focus) {
+    // The reflection faces leave vehicles out (#676): the submission reads
+    // the flag, not the GameRef tree the game keeps changing. Only the
+    // instances the faces can collect, and each node walked once: nodes
+    // share ancestors.
+    static auto& t_vehicles = dbg::stat("CPU/Main thread/Render flush/World snapshot/Vehicle subtrees",
+                                        dbg::Kind::Time);
+    dbg::Timer vehicles_timer(t_vehicles);
+    static std::unordered_map<void*, bool> under_vehicle;  // host thread only
+    under_vehicle.clear();
+    static std::vector<void*> path;
+    for (auto& instance : snapshot->list) {
+      if (instance.sky || instance.vehicle_material) continue;
+      const auto& m = instance.transform;
+      if (std::fabs(m[12] - vehicle_focus[0]) > vehicle_reach ||
+          std::fabs(m[13] - vehicle_focus[1]) > vehicle_reach ||
+          std::fabs(m[14] - vehicle_focus[2]) > vehicle_reach)
+        continue;
+      if (part_render_owner(instance.key)) {
+        instance.vehicle_subtree = true;
+        continue;
+      }
+      path.clear();
+      bool inside = false;
+      void* key = instance.key;
+      for (int depth = 0; key && depth < 32; ++depth) {
+        if (const auto known = under_vehicle.find(key); known != under_vehicle.end()) {
+          inside = known->second;
+          break;
+        }
+        const auto* node = gameref_get(key);
+        if (!node) break;
+        path.push_back(key);
+        if (node->vehicle_material) {
+          inside = true;
+          break;
+        }
+        key = node->parent;
+      }
+      for (void* walked : path) under_vehicle.emplace(walked, inside);
+      instance.vehicle_subtree = inside;
+    }
+  }
   snapshot->frame = frame;
   snapshot->lod = g_lod_view;
   snapshot->lod.update = false;  // the passes reuse the main view's choices
@@ -3273,6 +3317,17 @@ std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world() {
 }
 
 void scene_instances_bind_world(const SceneWorldSnapshot* world) { t_bound_world = world; }
+
+bool scene_instances_vehicle_subtree(void* key) {
+  if (part_render_owner(key)) return true;
+  for (int depth = 0; key && depth < 32; ++depth) {
+    const auto* node = gameref_get(key);
+    if (!node) break;
+    if (node->vehicle_material) return true;
+    key = node->parent;
+  }
+  return false;
+}
 void scene_instances_set_submission_join(void (*join)()) { g_submission_join = join; }
 
 bool scene_instances_has_ground_props() {
@@ -3342,10 +3397,10 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
     };
     static std::vector<Fresh> fresh;  // host thread only, capacity kept
     // The palette phases (#671).
-    static auto& skin_scan = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Scan", dbg::Kind::Time);
-    static auto& skin_build = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Build", dbg::Kind::Time);
-    static auto& skin_publish = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/Publish", dbg::Kind::Time);
-    static auto& skin_count = dbg::stat("CPU/Main thread/Render flush/Scene collection + residency/Scene instances/Walker palettes/New palettes", dbg::Kind::Count);
+    static auto& skin_scan = dbg::stat("CPU/Main thread/Render flush/Scene collection/Scene instances/Walker palettes/Scan", dbg::Kind::Time);
+    static auto& skin_build = dbg::stat("CPU/Main thread/Render flush/Scene collection/Scene instances/Walker palettes/Build", dbg::Kind::Time);
+    static auto& skin_publish = dbg::stat("CPU/Main thread/Render flush/Scene collection/Scene instances/Walker palettes/Publish", dbg::Kind::Time);
+    static auto& skin_count = dbg::stat("CPU/Main thread/Render flush/Scene collection/Scene instances/Walker palettes/New palettes", dbg::Kind::Count);
     int64_t skin_mark = dbg::now_ns();
     const auto skin_lap = [&skin_mark](dbg::Stat& stat) {
       const int64_t now = dbg::now_ns();

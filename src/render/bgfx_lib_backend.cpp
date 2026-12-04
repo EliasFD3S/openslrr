@@ -48,6 +48,8 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -282,7 +284,26 @@ bool bgfx_request_renderer(const std::string& name) {
       SendMessageA(hwnd_, WM_SETICON, ICON_SMALL,
                    reinterpret_cast<LPARAM>(wc.hIcon));
     }
+#else
+    (void)title;
+#endif
+    // bgfx starts on the submission thread, which becomes its API thread.
+    if (!start_submission()) return false;
+    bool opened = false;
+    run_submission([&] { opened = open_device(); });
+    if (!opened) {
+      stop_submission();
+      return false;
+    }
+    s_open_backend_ = this;
+    scene_instances_set_submission_join(&LibBgfxBackend::join_open_submission);
+    video_fmv_set_hwnd(hwnd_);
+    return true;
+  }
 
+  bool LibBgfxBackend::open_device()
+{
+#ifdef _WIN32
     bgfx::Init init;
     const bgfx::RendererType::Enum requested = requested_renderer();
     init.type = requested;
@@ -302,7 +323,6 @@ bool bgfx_request_renderer(const std::string& name) {
       return false;
     }
 #else
-    (void)title;
     bgfx::Init init;
     init.type = bgfx::RendererType::Noop;
     if (!bgfx::init(init)) return false;
@@ -528,7 +548,6 @@ bool bgfx_request_renderer(const std::string& name) {
     ready_ = true;
     capture_frame_env();
     quit_ = false;
-    video_fmv_set_hwnd(hwnd_);
     // The adapter matters with two GPUs: each backend picks its own default.
     std::printf("[bgfx] open %dx%d GPU=libbgfx renderer=%s adapter=%04x:%04x\n",
                 width_, height_, bgfx::getRendererName(rt),
@@ -536,6 +555,24 @@ bool bgfx_request_renderer(const std::string& name) {
     return true;
   }
   void LibBgfxBackend::close()
+{
+    if (s_open_backend_ == this) {
+      scene_instances_set_submission_join(nullptr);
+      s_open_backend_ = nullptr;
+    }
+    // bgfx shuts down on its API thread; the window goes on its own thread.
+    run_submission([this] { close_device(); });
+    stop_submission();
+#ifdef _WIN32
+    if (hwnd_) {
+      DestroyWindow(hwnd_);
+      hwnd_ = nullptr;
+    }
+#endif
+    ready_ = false;
+  }
+
+  void LibBgfxBackend::close_device()
 {
     if (bgfx::isValid(text_program_)) bgfx::destroy(text_program_);
     text_program_ = BGFX_INVALID_HANDLE;
@@ -740,13 +777,6 @@ bool bgfx_request_renderer(const std::string& name) {
     fmv_tex_w_ = fmv_tex_h_ = 0;
     fmv_tex_serial_ = 0;
     if (ready_) { bgfx::shutdown(); host_encoder_ = nullptr; }
-#ifdef _WIN32
-    if (hwnd_) {
-      DestroyWindow(hwnd_);
-      hwnd_ = nullptr;
-    }
-#endif
-    ready_ = false;
   }
   void LibBgfxBackend::pump(int32_t /*ms*/)
 {
@@ -848,6 +878,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
   void LibBgfxBackend::flush()
 {
     if (!ready_) return;
+    {
+      // The previous frame's submission, which ran beside this frame's game
+      // update (#676, step 2c).
+      perf::Scope scope(perf::Zone::SubmissionWait);
+      wait_submission();
+    }
     struct FrameCache {
       FrameCache() { scene_instances_frame_cache(true); }
       ~FrameCache() { scene_instances_frame_cache(false); }
@@ -856,7 +892,144 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // kept and the renderer's own state (#676).
     FrameCollect frame;
     if (!collect_frame(frame)) return;
-    submit_frame(frame);
+    submit_pending_ = std::move(frame);
+    post_submission([this] {
+      perf::Scope scope(perf::Zone::Submission);
+      submit_frame(submit_pending_);
+      submit_pending_ = {};  // the frozen world goes with it
+    });
+  }
+
+  LibBgfxBackend* LibBgfxBackend::s_open_backend_ = nullptr;
+
+  LibBgfxBackend::~LibBgfxBackend() { stop_submission(); }
+
+  void LibBgfxBackend::join_open_submission() {
+    if (s_open_backend_) s_open_backend_->wait_submission();
+  }
+
+  bool LibBgfxBackend::start_submission()
+{
+    if (submit_thread_.joinable()) return true;
+#ifdef _WIN32
+    submit_idle_event_ = CreateEventA(nullptr, TRUE, TRUE, nullptr);
+    if (!submit_idle_event_) {
+      std::fprintf(stderr, "[bgfx] cannot create the submission event\n");
+      return false;
+    }
+#endif
+    submit_busy_ = submit_stop_ = false;
+    submit_error_ = nullptr;
+    try {
+      submit_thread_ = std::thread([this] { submission_loop(); });
+    } catch (const std::system_error&) {
+      std::fprintf(stderr, "[bgfx] cannot start the submission thread\n");
+#ifdef _WIN32
+      CloseHandle(submit_idle_event_);
+      submit_idle_event_ = nullptr;
+#endif
+      return false;
+    }
+    return true;
+  }
+
+  void LibBgfxBackend::stop_submission()
+{
+    if (!submit_thread_.joinable()) return;
+    try {
+      wait_submission();
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "[bgfx] submission failed: %s\n", error.what());
+    } catch (...) {
+      std::fprintf(stderr, "[bgfx] submission failed\n");
+    }
+    {
+      std::lock_guard lock(submit_mutex_);
+      submit_stop_ = true;
+    }
+    submit_wake_.notify_one();
+    submit_thread_.join();
+#ifdef _WIN32
+    CloseHandle(submit_idle_event_);
+    submit_idle_event_ = nullptr;
+#endif
+  }
+
+  void LibBgfxBackend::submission_loop()
+{
+#ifdef _WIN32
+    // The name shows in debuggers and profilers (Windows 10 1607 and later).
+    using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    if (const auto set = reinterpret_cast<SetDescription>(reinterpret_cast<void*>(
+            GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"))))
+      set(GetCurrentThread(), L"slrr submission");
+#endif
+    std::unique_lock lock(submit_mutex_);
+    while (true) {
+      submit_wake_.wait(lock, [this] { return submit_task_ || submit_stop_; });
+      if (!submit_task_) return;
+      auto task = std::move(submit_task_);
+      submit_task_ = nullptr;
+      lock.unlock();
+      std::exception_ptr error;
+      try {
+        task();
+      } catch (...) {
+        error = std::current_exception();
+      }
+      lock.lock();
+      if (error && !submit_error_) submit_error_ = error;
+      submit_busy_ = false;
+#ifdef _WIN32
+      SetEvent(submit_idle_event_);
+#endif
+      submit_idle_.notify_all();
+    }
+  }
+
+  void LibBgfxBackend::post_submission(std::function<void()> task)
+{
+    if (!submit_thread_.joinable() || std::this_thread::get_id() == submit_thread_.get_id()) {
+      task();
+      return;
+    }
+    wait_submission();
+    std::lock_guard lock(submit_mutex_);
+    submit_task_ = std::move(task);
+    submit_busy_ = true;
+#ifdef _WIN32
+    ResetEvent(submit_idle_event_);
+#endif
+    submit_wake_.notify_one();
+  }
+
+  void LibBgfxBackend::wait_submission()
+{
+    if (!submit_thread_.joinable() || std::this_thread::get_id() == submit_thread_.get_id()) return;
+    std::unique_lock lock(submit_mutex_);
+#ifdef _WIN32
+    while (submit_busy_) {
+      lock.unlock();
+      // Messages sent to this thread's window are handled while waiting: the
+      // bgfx render thread may wait for one (a swap chain resize or a mode
+      // change) while the submission waits for it in bgfx::frame. Posted
+      // messages stay queued for pump().
+      HANDLE idle = submit_idle_event_;
+      if (MsgWaitForMultipleObjects(1, &idle, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
+        MSG msg;
+        PeekMessageA(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+      }
+      lock.lock();
+    }
+#else
+    submit_idle_.wait(lock, [this] { return !submit_busy_; });
+#endif
+    if (submit_error_) {
+      const auto error = submit_error_;
+      submit_error_ = nullptr;
+      lock.unlock();
+      std::rethrow_exception(error);
+    }
   }
 
   bool LibBgfxBackend::collect_frame(FrameCollect& f)
@@ -1059,14 +1232,21 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       // Car, street and garage lights: live reads, no bgfx call.
       update_local_light();
       // The world queries of the passes read only this frame's frozen world
-      // list, prop shells and LOD view (#676, steps 2a and 2b).
-      f.world = scene_instances_freeze_world();
+      // list, prop shells and LOD view (#676, steps 2a and 2b). With dynamic
+      // reflections it marks the vehicles the faces can collect, which they
+      // leave out: around the followed car or the eye, as in the submission.
+      // The margin covers a showroom or garage car near the camera and the
+      // origin that faces keep for a frame or two.
+      const bool reflections = frame_graphics().dynamic_reflections && frame_debug().reflections;
+      const float* around = scene_.follow_placed ? scene_.follow_matrix + 12 : world_eye;
+      const float focus[3] = {around[0], around[1] + .8f, -around[2]};
+      f.world = scene_instances_freeze_world(reflections ? focus : nullptr, kReflectionFar + 50.f);
       capture_frame_textures();
     }
     // The debug menu (#676): its widgets read and edit the game, so it is
     // built here; the submission only renders it.
-    if (debug_overlay_.active()) {
-      perf::Scope scope(perf::Zone::Osd);
+    f.debug_active = debug_overlay_.active();
+    if (f.debug_active) {
       // The menu's own cost (#638), so a report taken with it open can be
       // read without it.
       static auto& t_menu = dbg::stat("CPU/Main thread/Render flush/Debug menu build", dbg::Kind::Time, {},
@@ -1220,7 +1400,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     const auto submit_game_osd = [&] {
       if (game_osd_done) return;
       game_osd_done = true;
-      static auto& t_osd = dbg::stat("CPU/Main thread/Render flush/Game OSD", dbg::Kind::Time);
+      static auto& t_osd = dbg::stat("CPU/Submission thread/Game OSD", dbg::Kind::Time);
       dbg::Timer osd_timer(t_osd);
       if (osd_frame_.draw) draw_osd();
     };
@@ -1317,7 +1497,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                      submit_game_osd();
                    });
 
-      static auto& t_post = dbg::stat("CPU/Main thread/Render flush/Flares, skid marks, particles", dbg::Kind::Time);
+      static auto& t_post = dbg::stat("CPU/Submission thread/Flares, skid marks, particles", dbg::Kind::Time);
       dbg::Timer post_timer(t_post);
       if (debug_render.sun_flare && video.flares) draw_sun_flare(view, render_proj, world_view);
       // Runtime reports only active-world nitrous children. Never submit this
@@ -1336,14 +1516,14 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // Boot intros own the frame. Menu OSD from the probe must not cover them.
     submit_game_osd();
     {
-      static auto& t_previews = dbg::stat("CPU/Main thread/Render flush/Viewport preview draws", dbg::Kind::Time);
+      static auto& t_previews = dbg::stat("CPU/Submission thread/Viewport preview draws", dbg::Kind::Time);
       dbg::Timer previews_timer(t_previews);
       if (!covered && !draws_.movie.block_osd) draw_previews();
     }
 
-    if (debug_overlay_.active()) {
+    if (f.debug_active) {
       perf::Scope scope(perf::Zone::Osd);
-      static auto& t_render = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu render",
+      static auto& t_render = dbg::stat("CPU/Submission thread/OSD + debug submission/Debug menu render",
                                         dbg::Kind::Time, {}, "ImGui's draw lists to bgfx (#676)");
       dbg::Timer render_timer(t_render);
       debug_overlay_.render();
@@ -1368,10 +1548,10 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       perf::Scope scope(perf::Zone::Present);
       bgfx::frame();
     }
-    if (debug_overlay_.active()) {
+    if (f.debug_active) {
       // What the next collection's menu shows (#676): renderer counters
       // and bgfx's stats, copied after the frame.
-      static auto& t_publish = dbg::stat("CPU/Main thread/Render flush/OSD + debug submission/Debug menu stats",
+      static auto& t_publish = dbg::stat("CPU/Submission thread/OSD + debug submission/Debug menu stats",
                                          dbg::Kind::Time);
       dbg::Timer publish_timer(t_publish);
       publish_debug_stats();
@@ -1427,6 +1607,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                     int32_t triangles, const float bbox_min[3],
                     const float bbox_max[3])
 {
+    wait_submission();  // the submission reads the bounds (#676)
     mesh_ok_ = vertices > 0 || triangles > 0;
     if (bbox_min && bbox_max) {
       for (int i = 0; i < 3; ++i) {
@@ -1444,6 +1625,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
   }
   void LibBgfxBackend::clear_scene()
 {
+    wait_submission();  // it frees what a submission draws (#676)
     for(auto& entry:instance_meshes_)destroy_part(entry.second);
     instance_meshes_.clear();deformed_meshes_.clear();instances_.clear();previews_.clear();
     night_batches_.clear();
@@ -1457,6 +1639,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
   void LibBgfxBackend::add_scx_geometry(ScxGeometry geo)
 {
     if (!geo.info.ok) return;
+    wait_submission();  // parts_ is the submission's (#676)
     ScenePart part;
     part.source = std::make_shared<ScxGeometry>(std::move(geo));
     expand_scene_bbox(part.source->info.bbox_min, part.source->info.bbox_max);
@@ -2468,7 +2651,7 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       const bx::Vec3 centre{reflection_origin_[0], reflection_origin_[1], reflection_origin_[2]};
       const bx::Vec3 up = face == 2 ? bx::Vec3{0,0,-1}
                           : face == 3 ? bx::Vec3{0,0,1} : bx::Vec3{0,1,0};
-      constexpr float far_plane = 150.f;
+      constexpr float far_plane = kReflectionFar;
       float view[16], proj[16];
       bx::mtxLookAt(view, centre, bx::add(centre, axes[face]), up);
       bx::mtxProj(proj, 90.f, 1.f, .15f, far_plane, bgfx::getCaps()->homogeneousDepth);
@@ -2687,9 +2870,9 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
   ++worker_submit_runs_;
   if (perf::enabled()) perf::add(perf::Zone::WorkerSubmit, worker_ticks.load());
   {
-    static auto& t_host = dbg::stat("CPU/Main thread/Render flush/Worker window/Host work", dbg::Kind::Time, {},
+    static auto& t_host = dbg::stat("CPU/Submission thread/Worker window/Host work", dbg::Kind::Time, {},
                                     "What the host submits while the workers run (blended world, after-work)");
-    static auto& t_start = dbg::stat("CPU/Main thread/Render flush/Worker window/Until first job starts",
+    static auto& t_start = dbg::stat("CPU/Submission thread/Worker window/Until first job starts",
                                      dbg::Kind::Time, {}, "std::async launch and pool hand-off");
     static std::vector<dbg::Stat*> t_jobs;
     while (t_jobs.size() < count) {

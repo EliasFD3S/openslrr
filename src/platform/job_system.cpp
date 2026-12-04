@@ -118,12 +118,10 @@ class Pool {
   void run(size_t count, const std::function<void(size_t)>& body) {
     if (count == 0) return;
     start();
-    std::unique_lock submit(submit_mu_, std::defer_lock);
-    // One batch at a time. A nested call, or a second thread's call while a
-    // batch runs, does its own work instead of waiting for the pool. The lock
-    // is taken last, so the serial path never holds it: a body that calls
-    // jobs_parallel_for again must not try_lock a mutex its thread owns.
-    if (count == 1 || t_in_job || !has_workers() || !submit.try_lock()) {
+    // A nested call does its own work instead of waiting for the pool. Calls
+    // from different threads share the workers (#676): the submission thread
+    // and the game thread can each run a batch at the same time.
+    if (count == 1 || t_in_job || !has_workers()) {
       std::exception_ptr error;
       for (size_t i = 0; i < count; ++i) {
         try {
@@ -141,7 +139,7 @@ class Pool {
     batch->logs.resize(count);
     {
       std::lock_guard lock(mu_);
-      batch_ = batch;
+      batches_.push_back(batch);
       ++generation_;
     }
     wake_.notify_all();
@@ -153,7 +151,7 @@ class Pool {
       // done; one that wakes later finds no index left and never calls body.
       std::unique_lock lock(mu_);
       done_.wait(lock, [&] { return batch->finished.load() == count; });
-      batch_.reset();
+      batches_.erase(std::find(batches_.begin(), batches_.end(), batch));
     }
     flush_logs(*batch);
     if (batch->error) std::rethrow_exception(batch->error);
@@ -200,20 +198,29 @@ class Pool {
       wake_.wait(lock, stop, [&] { return generation_ != seen; });
       if (stop.stop_requested()) return;
       seen = generation_;
-      const auto batch = batch_;
-      if (!batch) continue;
-      lock.unlock();
-      drain(*batch, mu_, done_);
-      lock.lock();
+      // Every batch with an index left, oldest first. A batch started while
+      // this one drained changed the generation, so it is found here or
+      // after the next wait.
+      while (true) {
+        std::shared_ptr<Batch> batch;
+        for (const auto& candidate : batches_)
+          if (candidate->next.load() < candidate->count) {
+            batch = candidate;
+            break;
+          }
+        if (!batch) break;
+        lock.unlock();
+        drain(*batch, mu_, done_);
+        lock.lock();
+      }
     }
   }
 
   std::once_flag started_;
-  std::mutex submit_mu_;
   std::mutex mu_;
   std::condition_variable_any wake_;
   std::condition_variable done_;
-  std::shared_ptr<Batch> batch_;
+  std::vector<std::shared_ptr<Batch>> batches_;  // running, oldest first
   uint64_t generation_ = 0;
   bool stopped_ = false;
   std::vector<std::jthread> workers_;
