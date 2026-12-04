@@ -53,10 +53,22 @@ For pre-existing source checkouts, pass absolute paths with
 wrapper. `FETCHCONTENT_FULLY_DISCONNECTED=ON` requires sources already present;
 it does not download a missing dependency.
 
+bgfx is not bgfx.cmake's pin but OpenSLRR's fork (#717):
+`https://github.com/EliasFD3S/bgfx.git`, branch `openslrr`, which is
+bgfx.cmake's upstream commit plus the Vulkan renderer patches
+([backend.md](../rendering/backend.md) "bgfx fork"). `CMakeLists.txt` pins it
+by commit (`SLRR_BGFX_COMMIT`) and declares it before bgfx.cmake, so FetchContent
+fetches the fork; bx and bimg keep bgfx.cmake's pins. A bgfx checkout given by
+`FETCHCONTENT_SOURCE_DIR_BGFX`, `BGFX_DIR` or an in-tree `bgfx` folder must be
+at that commit, or configuring stops: an upstream checkout would build without
+the patches. `-DSLRR_BGFX_ANY_COMMIT=ON` builds another checkout anyway, with a
+warning, for A/B runs against upstream bgfx. To move the pin, commit on the
+fork's `openslrr` branch, push it, and update `SLRR_BGFX_COMMIT`.
+
 ### Faster builds
 
 - Every target compiles its files in parallel (`/MP`). Set `-DSLRR_COMPILE_JOBS=<n>` to cap the `cl.exe` processes per project; the default uses all logical processors. `slrr_host` also precompiles the standard headers most sources include.
-- The shader compiler `shaderc` (with glslang, SPIRV-Tools and Tint) is most of bgfx's build time and is the same for every checkout. To build it once and reuse it from any number of checkouts or worktrees, set `-DSLRR_TOOLS_CACHE_DIR=<dir>` or the environment variable of that name. The first build fills `<dir>/shaderc-<key>` under a lock while other builds wait; the key covers the revisions and uncommitted changes of bgfx.cmake, bgfx, bimg and bx and the compiler, so a changed pin, edit or toolchain builds a new copy. Leave it unset to build `shaderc` inside the build directory. See [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
+- The shader compiler `shaderc` (with glslang, SPIRV-Tools and Tint) is most of bgfx's build time and is the same for every checkout. To build it once and reuse it from any number of checkouts or worktrees, set `-DSLRR_TOOLS_CACHE_DIR=<dir>` or the environment variable of that name. The first build fills `<dir>/shaderc-<key>` under a lock while other builds wait; the key covers the revisions and uncommitted changes of bgfx.cmake, bgfx, bimg and bx and the compiler, so a changed pin, edit or toolchain builds a new copy. bgfx counts as its upstream commit (`SLRR_BGFX_UPSTREAM`) plus every change since it outside bgfx's `src` `renderer_*` files, so a fork commit that only patches renderers reuses the cached `shaderc`. Leave it unset to build `shaderc` inside the build directory. See [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
 
 ## Regression tests
 

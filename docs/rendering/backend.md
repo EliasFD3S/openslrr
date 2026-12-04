@@ -782,14 +782,14 @@ the cause; #186 attributed about 1.4 of it to anisotropic filtering and
 0.25 to the Vulkan AO pass. The pipeline cache changes nothing in the image
 (0.00/255 against the run without it).
 
-What a multithreaded renderer needs (a bgfx fork pinned in CMake, not done
-here; bgfx `fe9bbdec6`, its `renderer_vk.cpp`):
+What a multithreaded renderer needs (a bgfx fork pinned in CMake; bgfx
+`fe9bbdec6`, its `renderer_vk.cpp`):
 
 1. Memory: sub-allocate buffers and textures from large blocks instead of
    one `vkAllocateMemory` each (`RendererContextVK::allocateMemory`), and
    upload through a staging ring instead of a host buffer per upload
    (`createHostBuffer`). That removes most of the 368 ms above, on one
-   thread already.
+   thread already. Done in #717 (see "bgfx fork (#717)" below).
 2. Resource creation on workers: `rendererExecCommands(m_cmdPre)` runs
    every create on the render thread and records the copies into the frame's
    single command buffer. A fork creates the Vulkan objects on worker
@@ -816,3 +816,133 @@ and `scene_environment` (`static_shadow_active_`) and then crashes in the
 garage case, with `[jvm] load_class: classpath not ready` before each; `main`
 does the same on Direct3D 11 and on Vulkan, so this change does not cause
 it. Not validated in game by a player yet.
+
+## bgfx fork (#717)
+
+bgfx now comes from OpenSLRR's fork,
+[EliasFD3S/bgfx](https://github.com/EliasFD3S/bgfx) branch `openslrr`: the
+upstream commit bgfx.cmake pins (`fe9bbdec6`) plus OpenSLRR's patches to
+bgfx's `renderer_vk.cpp` and `renderer_vk.h`. It is the first step of the
+multithreaded renderer planned above (#714).
+
+Build:
+
+- `CMakeLists.txt` declares bgfx with `FetchContent_Declare` before
+  `add_subdirectory(third_party/bgfx.cmake)`; the first declaration of a
+  name wins, so bgfx.cmake's own bgfx pin is ignored. bx and bimg keep
+  bgfx.cmake's pins. `SLRR_BGFX_COMMIT` is the fork commit,
+  `SLRR_BGFX_UPSTREAM` the upstream commit it branches from.
+- A bgfx checkout supplied by `FETCHCONTENT_SOURCE_DIR_BGFX`, `BGFX_DIR` or an
+  in-tree folder must be at `SLRR_BGFX_COMMIT`, or configuring stops with the
+  fix. `-DSLRR_BGFX_ANY_COMMIT=ON` builds it anyway (A/B runs against
+  upstream, as below).
+- The shared `shaderc` key counts bgfx as `SLRR_BGFX_UPSTREAM` plus the
+  checkout's changes since it outside bgfx's `src` `renderer_*` files. Renderer patches do
+  not reach `shaderc`, so the fork keeps the key of upstream bgfx
+  (`shaderc-f29860f2ce950458` here) and no 13-minute `shaderc` build.
+- To change the fork: commit on `openslrr`, push it, update
+  `SLRR_BGFX_COMMIT`. A worktree that points `FETCHCONTENT_SOURCE_DIR_BGFX`
+  at a shared upstream `bgfx-src` must point it at a fork checkout instead.
+
+Patch 1, device memory (`RendererContextVK::allocateMemory`):
+
+- Device-local, non host-visible requests up to 16 MB are sub-allocated from
+  64 MB blocks (`MemoryBlockPoolVK`), one list of blocks per memory type,
+  first fit in a free list sorted by offset, neighbours merged on free.
+  Offsets and sizes are rounded to `bufferImageGranularity`, so buffers and
+  optimal images can share a block. A freed range returns to its block when
+  the frame that freed it completes (`CommandQueueVK::consume`); an empty
+  block is freed unless it is the only empty one of its memory type.
+- Host-visible memory (staging, readback, uniform scratch) keeps one
+  allocation each and bgfx's LRU cache: bgfx maps those, and a
+  `VkDeviceMemory` can be mapped only once at a time. Requests over 16 MB and
+  a failed block allocation take the old path (one `vkAllocateMemory`).
+- Vulkan only guarantees 4,096 live allocations
+  (`maxMemoryAllocationCount`); the drive start alone made 3,488.
+
+Patch 2, uploads (`allocFromScratchStagingBuffer`):
+
+- bgfx already stages uploads in a 32 MB scratch buffer per frame in
+  flight; once it was full, every further upload created its own host
+  buffer (`createHostBuffer`: buffer, allocation, map, copy, unmap). The fork
+  continues in 32 MB overflow chunks (host-visible, coherent) per frame
+  slot, flushed and rewound with the scratch buffer at the end of `submit`
+  and reused by later frames; chunks a slot has not needed for 300 of its
+  frames are freed. Only uploads over 16 MB still get their own buffer.
+
+Measurements: same machine and drive as #714 (Valo City career,
+`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13 --seed 3
+--weather scattered`, `drive.path` replay, 30 s, `--no-vsync`,
+`--bench-realtime`), warm pipeline cache, one session, upstream build first.
+Upstream is the same tree built with `-DSLRR_BGFX_ANY_COMMIT=ON` against
+bgfx `fe9bbdec6`. Long frames are host frames over 250 ms after the map
+starts.
+
+| CPUs | bgfx | fps | Frame ms | p95 ms | Render thread ms | GPU ms | Long frames ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 E-cores | upstream | 108.8 / 109.5 | 9.25 / 9.17 | 11.37 / 11.26 | 6.31 / 6.34 | 6.02 / 6.02 | 531, 671, 478 / 541, 674, 391 |
+| 4 E-cores | fork | 105.9 / 108.2 | 9.49 / 9.29 | 11.66 / 11.48 | 6.48 / 6.34 | 6.04 / 6.03 | 541, 681 / 533, 675 |
+| all | upstream | 150.4 | 6.79 | 8.12 | 6.22 | 6.06 | 424, 319, 290 |
+| all | fork | 149.2 | 6.84 | 8.24 | 6.19 | 6.09 | 402, 305 |
+
+- The third long frame Vulkan added at the drive start (391 to 478 ms on
+  4 E-cores, 290 ms on all cores) is gone. The two left are host frames
+  that load the city and the car; the render thread waits for them.
+- The steady frame does not change beyond the noise (4 E-cores ±0.2 to
+  0.3 ms between runs of one build): the fork changes creation and
+  uploads, not drawing.
+
+Render thread at the drive start, 4 E-cores, from bgfx's profiler scopes in a
+probe build (not committed: `BGFX_CONFIG_PROFILER=1`, a callback summing
+scopes per frame, the pipeline cache off), ms:
+
+| Frame | Scope | Upstream | Fork |
+| --- | --- | --- | --- |
+| drive start | whole render frame | 304 | 255 |
+| drive start | resource commands (`Exec commands pre`) | 106 | 33 |
+| next frame | whole render frame | 474 | 174 |
+| next frame | resource commands | 358 | 59 |
+| next frame | `vkAllocateMemory` | 228 (3,488 calls) | below 0.5 |
+| next frame | `createHostBuffer` | 142 (1,657 calls) | 0 |
+| next frame | vertex / index / texture creation | 131 / 110 / 116 | 13 / 6 / 39 |
+
+Over every frame the probe printed (those over 15 ms) upstream called
+`vkAllocateMemory` 4,915 times for 397 ms, the fork 11 times for 4 ms. The
+rest of the render frame is pipeline creation (the cache is off in the
+probe) and drawing.
+
+Captures: the frame-locked drive with `--bench-shots` every 3 s; fork against
+upstream, t000 to t002: 0.00/255 mean, largest difference 1/255 (t000: 0).
+
+Validation: Release build of `slrr_host`, no new warnings; the runs above;
+`render_programs_gpu` passes. `scene_shadow_gpu` was not run (it fails and
+crashes on `main` too, see #714). Not validated in game by a player yet.
+
+Resource creation on worker threads (step 2 of the #714 plan) is not done:
+after the two patches the drive-start frames spend 33 and 59 ms creating
+resources, and the long frames left are the host's, so moving creation off
+the render thread would not shorten them today. What it needs, read in
+`renderer_vk.cpp`:
+
+- A thread-safe `MemoryBlockPoolVK` and LRU cache (a lock, or a pool per
+  worker), and a staging ring per worker: the scratch and overflow buffers
+  are per frame slot and rewound by `submit`.
+- Copies recorded on the worker's own command pool and submitted to a
+  transfer queue (or the graphics queue), with queue-family ownership
+  transfers or concurrent sharing, and a timeline semaphore the frame's
+  `vkQueueSubmit` waits on before the first draw that uses the resource.
+- Image layouts: `TextureVK` tracks `m_currentImageLayout` and sets it lazily
+  in the frame's command buffer; a worker must publish the final layout.
+- The front end frees a create's `Memory` after `rendererExecCommands`; a
+  worker must copy it first or keep it until its upload is recorded.
+- Handle tables (`m_textures`, `m_vertexBuffers`, ...) stay on the render
+  thread; a worker fills a reserved slot and the render thread publishes it.
+
+Parallel recording (step 4) needs, besides that: the sorted draws split at
+view boundaries; one secondary command buffer per view group recorded on a
+worker (`VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS`), executed in view
+order from the primary buffer; a descriptor pool and a slice of the uniform
+scratch buffer per worker; the state cache (pipeline, descriptor sets,
+vertex streams) per worker; pipeline creation under a lock (or prebuilt,
+step 3); image layout transitions resolved serially before the parallel part;
+timer and occlusion queries per group.

@@ -291,7 +291,45 @@ if(SLRR_TOOLS_CACHE_DIR)
 else()
   set(BGFX_BUILD_TOOLS_SHADER ON CACHE BOOL "" FORCE)
 endif()
+# bgfx comes from OpenSLRR's fork (#717): the upstream commit bgfx.cmake pins,
+# plus the Vulkan renderer patches listed in docs/rendering/backend.md. The
+# first FetchContent_Declare of a name wins, so bgfx.cmake's own bgfx pin is
+# not used. bx and bimg stay on bgfx.cmake's pins.
+set(SLRR_BGFX_REPOSITORY "https://github.com/EliasFD3S/bgfx.git")
+set(SLRR_BGFX_COMMIT "42ef84c093b0ff0551d8894734e11d1fbf78534d")
+# The upstream commit the fork branches from. The shared shaderc is keyed by
+# it and by the fork's changes outside src/renderer_*, which shaderc does not
+# compile, so renderer patches reuse the cached shaderc.
+set(SLRR_BGFX_UPSTREAM "fe9bbdec66110f8626b9251a4947fc336ac3f62c")
+FetchContent_Declare(bgfx
+  GIT_REPOSITORY "${SLRR_BGFX_REPOSITORY}"
+  GIT_TAG "${SLRR_BGFX_COMMIT}")
 add_subdirectory(third_party/bgfx.cmake EXCLUDE_FROM_ALL)
+find_package(Git QUIET)
+# FETCHCONTENT_SOURCE_DIR_BGFX or an in-tree third_party/bgfx.cmake/bgfx
+# bypass the pin: refuse a checkout at another commit, which would silently
+# build without the fork's patches. SLRR_BGFX_ANY_COMMIT builds it anyway, for
+# A/B runs against upstream bgfx.
+option(SLRR_BGFX_ANY_COMMIT "Build a bgfx checkout that is not at the pinned fork commit (A/B runs)" OFF)
+get_directory_property(_slrr_bgfx_dir
+  DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/bgfx.cmake"
+  DEFINITION BGFX_DIR)
+if(GIT_FOUND)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" --no-optional-locks -C "${_slrr_bgfx_dir}" rev-parse HEAD
+    OUTPUT_VARIABLE _slrr_bgfx_rev RESULT_VARIABLE _slrr_bgfx_rev_result OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(_slrr_bgfx_rev_result EQUAL 0 AND NOT _slrr_bgfx_rev STREQUAL SLRR_BGFX_COMMIT)
+    if(SLRR_BGFX_ANY_COMMIT)
+      message(WARNING "Building bgfx ${_slrr_bgfx_rev} from ${_slrr_bgfx_dir}, not the pinned fork commit ${SLRR_BGFX_COMMIT}")
+    else()
+      message(FATAL_ERROR "bgfx at ${_slrr_bgfx_dir} is at ${_slrr_bgfx_rev}, not the pinned fork commit "
+        "${SLRR_BGFX_COMMIT}. Check out ${SLRR_BGFX_REPOSITORY} at that commit there, or point "
+        "FETCHCONTENT_SOURCE_DIR_BGFX at such a checkout (or clear it to let CMake fetch it). "
+        "-DSLRR_BGFX_ANY_COMMIT=ON builds it anyway.")
+    endif()
+  endif()
+else()
+  message(WARNING "git not found: cannot check that bgfx is the pinned fork commit ${SLRR_BGFX_COMMIT}")
+endif()
 # Vulkan is the only backend (#714). Defining one BGFX_CONFIG_RENDERER_* turns
 # every other backend off in bgfx's config.h; the no-op backend remains.
 target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_VULKAN=1)
@@ -299,9 +337,10 @@ target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_VULKAN=1)
 if(SLRR_TOOLS_CACHE_DIR)
   # Key the cached shaderc by every input that changes it: the revisions and
   # uncommitted changes of bgfx.cmake, bgfx, bimg and bx, the compiler and the
-  # toolset. Sources that are not git checkouts cannot be keyed, so shaderc is
-  # then built once inside this build tree instead of the shared directory.
-  find_package(Git QUIET)
+  # toolset. bgfx counts as its upstream commit plus every change since it
+  # outside src/renderer_* (the fork's renderer patches do not reach shaderc).
+  # Sources that are not git checkouts cannot be keyed, so shaderc is then
+  # built once inside this build tree instead of the shared directory.
   set(_slrr_shaderc_key "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_GENERATOR_TOOLSET}")
   foreach(_slrr_dep IN ITEMS BGFX BIMG BX)
     get_directory_property(${_slrr_dep}_DIR
@@ -315,7 +354,18 @@ if(SLRR_TOOLS_CACHE_DIR)
     if(GIT_FOUND)
       execute_process(COMMAND "${GIT_EXECUTABLE}" --no-optional-locks -C "${_slrr_path}" rev-parse HEAD
         OUTPUT_VARIABLE _slrr_rev RESULT_VARIABLE _slrr_rev_result OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-optional-locks -C "${_slrr_path}" diff HEAD
+      set(_slrr_base HEAD)
+      set(_slrr_pathspec)
+      if(_slrr_path STREQUAL BGFX_DIR)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" --no-optional-locks -C "${_slrr_path}" merge-base --is-ancestor "${SLRR_BGFX_UPSTREAM}" HEAD
+          RESULT_VARIABLE _slrr_is_fork ERROR_QUIET)
+        if(_slrr_is_fork EQUAL 0)
+          set(_slrr_rev "${SLRR_BGFX_UPSTREAM}")
+          set(_slrr_base "${SLRR_BGFX_UPSTREAM}")
+          set(_slrr_pathspec -- . ":(exclude)src/renderer_*")
+        endif()
+      endif()
+      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-optional-locks -C "${_slrr_path}" diff ${_slrr_base} ${_slrr_pathspec}
         OUTPUT_VARIABLE _slrr_changes ERROR_QUIET)
       execute_process(COMMAND "${GIT_EXECUTABLE}" --no-optional-locks -C "${_slrr_path}" ls-files --others --exclude-standard
         OUTPUT_VARIABLE _slrr_untracked ERROR_QUIET)
