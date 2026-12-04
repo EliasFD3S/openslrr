@@ -696,8 +696,9 @@ tick per frame (60 FPS) only the display latency and the cage timing differ.
    depend on the thread count.
 
 When results must be appended, keep the serial order: split the work into
-contiguous runs and append the runs in order
-(`src/resources/scene_instances.cpp:index_floor`). The same applies to
+contiguous runs and append the runs in order. When the results go into keyed
+cells, merge them in parallel by key shard, each shard walking the runs in
+order (`src/resources/scene_instances.cpp:index_floor`). The same applies to
 offsets computed before a parallel copy
 (`src/resources/scene_instances.cpp:merge_static_meshes`).
 
@@ -722,8 +723,9 @@ limits the speed-up.
   this reason.
 - A `std::future` from `std::async` blocks in its destructor. Keep the
   futures in the function that owns the data they read.
-- Freeing per-job containers costs time too: the cell runs of a large
-  `index_floor` take a few milliseconds to destroy.
+- Freeing per-job containers costs time too: the cell runs of a Valo City
+  collision mesh took 17 ms to destroy, so `index_floor` frees them on the
+  pool (#699).
 - Do not grow a buffer by one element range at a time with `reserve` of the
   exact size. It reallocates every time and made `merge_static_meshes`
   quadratic: 12.5 s of a city load.

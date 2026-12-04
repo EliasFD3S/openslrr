@@ -7,6 +7,7 @@
 #include "slrr/scene_ambience.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/part_runtime.hpp"
+#include "slrr/race_runtime.hpp"
 #include "slrr/paint_texture.hpp"
 #include "slrr/host_cursor.hpp"
 #include "slrr/host_input.hpp"
@@ -70,6 +71,7 @@ void spawn_ground_shell(Jvm& jvm, const RpkIndex& rpk, Object* ground) {
     } else {
       map = scene_instances_ground_map(rpk, id);
     }
+    race_note_ground_map(rpk, id, map);
     const uint32_t full = map.render_id;
     if (!full) continue;
     const bool already_attached = std::any_of(st->children.begin(), st->children.end(),
@@ -120,6 +122,9 @@ void spawn_ground_shell(Jvm& jvm, const RpkIndex& rpk, Object* ground) {
                 map.poly ? map.poly->info.triangles : 0,
                 map.collision ? map.collision->indices.size() / 3 : 0);
   }
+  // The road graph is built behind the loading screen, not on the first
+  // traffic tick in the city (#699).
+  race_ground_roads(rpk, ground);
 }
 
 // Catalog categories. The walk is a stack: the last sibling is shown first.

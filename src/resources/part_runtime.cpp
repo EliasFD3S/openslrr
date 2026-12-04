@@ -1887,6 +1887,38 @@ part_mass_properties(const std::shared_ptr<const PartConfig> &config) {
       physics::accumulate(sum, body_mass_properties(body));
   return part_masses.emplace(config.get(), CachedMass{config, sum}).first->second.local;
 }
+// A mesh body's first mass loads its collision SCX from disk and integrates
+// it. Streamed traffic parks a dozen car models in the first tick entering a
+// city, so those first masses took 1.2 s in one frame (#699). Compute the
+// missing ones of a tree together on the worker pool: body_mass_properties
+// reads only the configuration and its files. The cache stays on the calling
+// thread.
+void prefetch_part_masses(const std::vector<InstalledPart> &tree) {
+  std::vector<std::shared_ptr<const PartConfig>> missing;
+  for (const auto &part : tree) {
+    const auto *rec = record(part.object);
+    if (!rec || !rec->config || part_masses.count(rec->config.get()))
+      continue;
+    const auto &bodies = rec->config->bodies;
+    if (std::none_of(bodies.begin(), bodies.end(), [](const PartBody &body) {
+          return body.shape == PartBodyShape::Mesh && body.mass > 0.f;
+        }))
+      continue;
+    if (std::none_of(missing.begin(), missing.end(),
+                     [&](const auto &seen) { return seen.get() == rec->config.get(); }))
+      missing.push_back(rec->config);
+  }
+  if (missing.size() < 2 || jobs_inside())
+    return;
+  std::vector<physics::MassProperties> sums(missing.size());
+  jobs_parallel_for(missing.size(), [&](size_t i) {
+    for (const auto &body : missing[i]->bodies)
+      if (body.mass > 0.f)
+        physics::accumulate(sums[i], body_mass_properties(body));
+  });
+  for (size_t i = 0; i < missing.size(); ++i)
+    part_masses.emplace(missing[i].get(), CachedMass{missing[i], sums[i]});
+}
 // Mass distribution of `root`'s installed subtree in root's frame. When no
 // installed part has a positive body mass, each body-less part with a CFG
 // mass counts as a point mass at its origin, as the previous point-mass sum
@@ -1896,6 +1928,7 @@ physics::MassProperties subtree_mass_properties(Object *root) {
   physics::MassProperties sum;
   const PartMatrix inverse = part_matrix_inverse_rigid(world_matrix(root));
   const auto tree = part_installed_tree(root);
+  prefetch_part_masses(tree);
   for (const auto &part : tree) {
     auto *rec = record(part.object);
     if (!rec)

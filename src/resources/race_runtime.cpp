@@ -23,6 +23,26 @@ struct Ground {
 };
 std::unordered_map<void *, Ground> grounds;
 void *plot_ground = nullptr;
+// A map's traffic lights (its "trlight" placements) and the maps it names.
+struct MapSignals {
+  uint64_t generation = 0;
+  std::string root;
+  std::vector<RoadPoint> signals;
+  std::vector<uint32_t> exterior;
+};
+std::unordered_map<uint32_t, MapSignals> noted_maps;
+MapSignals map_signals(const RpkIndex &rpk, const GroundMapData &map) {
+  MapSignals out;
+  out.generation = rpk.generation();
+  out.root = rpk.game_root();
+  out.exterior = map.exterior_maps;
+  for (const auto &placement : map.placements) {
+    std::string kind;
+    if (!rpk.native_config(placement.type, &kind).empty() && kind == "trlight")
+      out.signals.push_back(placement.position);
+  }
+  return out;
+}
 Ground *ground_state(const RpkIndex &rpk, void *key) {
   auto *n = gameref_get(key);
   if (!n)
@@ -72,14 +92,15 @@ Ground *ground_state(const RpkIndex &rpk, void *key) {
     for (size_t i = 0; i < maps.size(); ++i) {
       if (!visited.insert(maps[i]).second)
         continue;
-      auto map = scene_instances_ground_map(rpk, maps[i]);
-      maps.insert(maps.end(), map.exterior_maps.begin(),
-                  map.exterior_maps.end());
-      for (const auto &placement : map.placements) {
-        std::string kind;
-        if (!rpk.native_config(placement.type, &kind).empty() && kind == "trlight")
-          signals.push_back(placement.position);
-      }
+      // The map the ground native already parsed while loading, or a parse.
+      const auto noted = noted_maps.find(maps[i]);
+      const MapSignals map =
+          noted != noted_maps.end() && noted->second.generation == rpk.generation() &&
+                  noted->second.root == rpk.game_root()
+              ? noted->second
+              : map_signals(rpk, scene_instances_ground_map(rpk, maps[i]));
+      maps.insert(maps.end(), map.exterior.begin(), map.exterior.end());
+      signals.insert(signals.end(), map.signals.begin(), map.signals.end());
     }
     g.roads = std::make_shared<RoadRoutes>(network, signals);
   }
@@ -119,6 +140,10 @@ std::shared_ptr<const RoadRoutes> race_ground_roads(const RpkIndex &rpk,
                                                     void *key) {
   auto *g = ground_state(rpk, key);
   return g ? g->roads : nullptr;
+}
+void race_note_ground_map(const RpkIndex &rpk, uint32_t map,
+                          const GroundMapData &data) {
+  noted_maps[map] = map_signals(rpk, data);
 }
 std::optional<RoadRoute> race_query_route(const RpkIndex &rpk, void *key,
                                           const RoadPoint &a,

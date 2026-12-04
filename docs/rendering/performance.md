@@ -2181,3 +2181,52 @@ Not fixed:
   helper (the old `24 / 4` rule gave none at four processors) to one.
 - The pool still starts one worker per processor minus one, beside the
   dedicated threads; on four processors they compete.
+
+## City entry frame (#699)
+
+Entering Valo City in the career bench, the first driving frame took
+0.4-0.5 s warm and up to 1.5 s with a cold disk cache. Its first traffic tick
+paid three one-time costs on the game thread:
+
+- **Part masses.** Streamed traffic parks a dozen car models. A mesh body's
+  first `part_mass_properties` loads its collision SCX and integrates it
+  (1.2 s cold, about 30 ms warm). `subtree_mass_properties` now computes the
+  missing masses of a tree together on the worker pool
+  (`src/resources/part_runtime.cpp:prefetch_part_masses`); the cache stays on
+  the calling thread.
+- **Road graph, 163 ms.** `race_ground_roads` built the graph lazily, and
+  123 ms of it was `scene_instances_ground_map` parsing the city's two maps
+  again to find the traffic lights. The ground native now notes each map's
+  lights and exterior maps as it parses them
+  (`src/resources/race_runtime.cpp:race_note_ground_map`) and builds the
+  graph at the end of `spawn_ground_shell`, behind the loading screen.
+- **Floor index, 134 ms.** The camera's first collision sweep runs
+  `scene_instances_prepare_physics` for the new world (the physics sync would
+  otherwise run it in the same frame). Its four large meshes were indexed in
+  parallel runs, then merged and freed serially: 78 ms of merge and about
+  30 ms of frees on the two largest meshes (48,777 and 67,484 cells).
+  `index_floor` now merges by key shard on the pool, each shard walking the
+  runs in order (every cell keeps the triangle order of a serial pass), and
+  frees the runs on the pool. 134 ms became about 90 ms.
+
+Validation, realtime career bench (`--bench-realtime`, warm, first long
+frame, report threshold lowered to 100 ms in a local build):
+
+| Profile | `main` | #699 |
+|---|---|---|
+| All cores | 513 / 404 ms | 198 / 171 ms |
+| e4 (4 efficiency cores) | 709 ms | 387 ms |
+
+The frame-locked bench on all cores is identical (0 of 301 lines, 1921
+frames).
+
+Not fixed:
+
+- The floor index still costs about 90 ms of the entry frame: 13-16 ms of
+  parallel runs, the shard merge, and about 23 ms of serial inserts into the
+  mesh's single cell map. Indexing the maps' collision in local space at
+  load, and reusing it when the ground's matrix matches, would remove it.
+- Two frames of 140-250 ms (420 ms on e4) follow the entry frame with no CPU
+  stat, on `main` as well; probably first draws and uploads.
+- The cold case (disk cache empty) was not measured again after the road
+  graph and merge changes.

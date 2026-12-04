@@ -116,7 +116,10 @@ explicitly deferred by the user. Knowledge check: 219 references, zero errors.
 
 ## Shared race support (#179; #60, #61, #62)
 
-Road ownership and cache: `src/resources/race_runtime.cpp:race_ground_roads`;
+Road ownership and cache: `src/resources/race_runtime.cpp:race_ground_roads`.
+The ground native builds a ground's road graph while it loads, from the
+traffic lights and exterior maps it noted while parsing each map
+(`src/resources/race_runtime.cpp:race_note_ground_map`, #699);
 directed TRC solver: `src/resources/road_routes.cpp:RoadRoutes`;
 traffic identities/streaming/halts: `src/resources/traffic_runtime.cpp:race_traffic_tick`;
 brain commands: `src/resources/race_brain.cpp:race_brain_command` and
