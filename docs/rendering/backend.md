@@ -805,6 +805,8 @@ What a multithreaded renderer needs (a bgfx fork pinned in CMake; bgfx
    its own descriptor pool and slice of the uniform scratch buffer, then
    executes them in view order from the primary buffer. The state cache
    (bound pipeline, descriptor sets, vertex streams) becomes per worker.
+   Done in #719 for offscreen views (see "Parallel view recording (#719)"
+   below).
 5. Uniforms: per-draw copies of the whole uniform block (`fs_mesh` is 102
    vec4) dominate the render thread; smaller blocks or per-view blocks
    help every step above.
@@ -938,11 +940,96 @@ the render thread would not shorten them today. What it needs, read in
 - Handle tables (`m_textures`, `m_vertexBuffers`, ...) stay on the render
   thread; a worker fills a reserved slot and the render thread publishes it.
 
-Parallel recording (step 4) needs, besides that: the sorted draws split at
-view boundaries; one secondary command buffer per view group recorded on a
-worker (`VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS`), executed in view
-order from the primary buffer; a descriptor pool and a slice of the uniform
-scratch buffer per worker; the state cache (pipeline, descriptor sets,
-vertex streams) per worker; pipeline creation under a lock (or prebuilt,
-step 3); image layout transitions resolved serially before the parallel part;
-timer and occlusion queries per group.
+Parallel recording (step 4) did not need any of that: it is done in #719
+below, with resources still created on the render thread.
+
+## Parallel view recording (#719)
+
+Step 4 of the #714 plan, in the bgfx fork (`renderer_vk.cpp`, commits on
+`openslrr` after `42ef84c09`): worker threads record most draws into
+secondary command buffers while the render thread records the rest.
+
+How a frame is split (`RendererContextVK::recordPlan`, before the draw loop):
+
+- A run is the views that share one render pass instance in the serial loop:
+  consecutive views on one frame buffer with no compute, blit or occlusion
+  query between them. A run is recorded in parallel when its frame buffer is
+  offscreen and renderable, it has at least 48 draws and none of them issues
+  an occlusion query. Window (swap chain) views, compute and blits stay on the
+  render thread.
+- A parallel run is cut into chunks of draws (a third of a worker's share of
+  the frame's parallel draws, at least 64). Chunk *i* goes to worker
+  *i* mod *W*. A frame with fewer than 256 draws, or fewer than 256 in
+  parallel runs, is recorded serially. In the Valo City drive about 2,200 of
+  2,400 draws go to 10 parallel runs (the scene, reflection and shadow
+  targets, the HUD target), in 18 chunks.
+- Uniforms: bgfx keeps one uniform storage that each draw updates in sort
+  order. The plan replays those updates (and the per-view uniform cache) on a
+  copy and saves a snapshot at each chunk's first draw; a worker starts from
+  its snapshot. The copy holds only the uniforms live shaders read (8.6 KB
+  here), laid out again when a shader is created or destroyed.
+
+Each worker owns, per frame in flight, a command pool, descriptor pools and a
+descriptor set cache, and a uniform scratch buffer (1 MB chunks). The
+pipeline, render pass, sampler and image view caches, device memory
+allocation and the deferred release list take a lock.
+
+At a parallel run's first view the render thread waits for the run's chunks,
+moves the textures they sample to the layouts their descriptors use (a worker
+cannot change a texture's tracked layout), begins the render pass with
+`VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS`, executes the chunks in
+order, ends the pass, applies the run's uniform updates to the real storage
+and skips to the run's end.
+
+Workers: `BGFX_VK_RECORD_THREADS` sets their number (0 records serially, as
+before; at most 8). By default there are none below 8 processors in the
+process affinity, else the processors minus 4, at most 4.
+
+Also fixed in every draw path (an upstream bgfx bug): a draw that kept the
+previous draw's program and uniforms but changed its textures bound a
+descriptor set written with an uninitialized uniform buffer and no dynamic
+offsets (invalid Vulkan usage that worked because the stack slot still held
+the previous draw's buffer). The last written constants are now bound again.
+
+Measurements: the #717 drive (Valo City career, `drive.path` replay, 30 s,
+`--no-vsync`, `--bench-realtime`, muted), one session. Before is the #717
+fork; after is this fork with 2 workers on 4 E-cores and 4 on all cores
+(forced on 4 E-cores, where the default is now none); serial is this fork with
+`BGFX_VK_RECORD_THREADS=0`. Long frames are host frames over 250 ms after
+the map starts.
+
+| CPUs | Build | fps | Frame ms | p95 ms | Render thread ms | GPU ms | Long frames ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 E-cores | before | 107.0 | 9.39 | 11.56 | 6.57 | 5.98 | 544, 708 |
+| 4 E-cores | after, 2 workers | 98.5 | 10.26 | 14.23 | 5.19 | 5.97 | 557, 676 |
+| 4 E-cores | serial | 105.5 | 9.54 | 11.62 | 7.00 | 5.98 | 534, 678 |
+| all | before | 153.8 | 6.66 | 8.00 | 5.92 | 6.02 | 384, 319 |
+| all | after, 4 workers | 150.8 | 6.73 | 8.11 | 5.97 | 6.04 | 394, 345 |
+| all | serial | 153.6 | 6.66 | 8.00 | 5.88 | 6.02 | 386, 321 |
+
+- On 4 E-cores the render thread gets 1.4 ms (21 %) shorter, but the frame
+  0.9 ms longer: the host, submission and physics threads already fill the
+  four cores and the workers take time from them. Hence no workers by default
+  below 8 processors.
+- On all cores the frame is bound by the GPU (6 ms), and bgfx's render thread
+  time includes its wait for the frame in flight, so it does not move; the
+  frame is within the noise (±2 %). Parallel recording pays off once the
+  render thread, not the GPU or the host, sets the frame: lower GPU settings,
+  a faster GPU, or more draws.
+- The serial path is 0.15 ms of frame slower on 4 E-cores than the #717 fork
+  (the plan is skipped; the uncontended cache locks remain), within the
+  run-to-run noise.
+
+Captures: the frame-locked drive with `--bench-shots` every 3 s, parallel
+against serial: t000 to t002 identical (largest difference 1/255), later
+shots within 0.3/255 mean (the drive is not bit-exact after 6 s: two serial
+runs differ as much).
+
+The HUD sometimes misses its tyre panel for a whole run, or misses entirely
+on one shot, when several game instances run at once; serial recording does
+the same, so it is not this change (game state or window focus; not
+investigated).
+
+Validation: Release build of `slrr_host`, no warnings; the runs above;
+`render_programs_gpu` passes. `scene_shadow_gpu` was not run (it fails and
+crashes on `main` too, see #714). Not validated in game by a player yet.

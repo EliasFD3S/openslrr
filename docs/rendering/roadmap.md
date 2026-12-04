@@ -105,10 +105,12 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Backend
 
-- One render thread: bgfx records every view and creates every resource on
-  its own render thread, whatever the backend. Vulkan costs that thread
-  more than Direct3D 11 did (uniform copies and descriptor sets per draw,
-  pipelines created at first use); see [backend.md](backend.md) #714.
+- One render thread: bgfx creates every resource on its own render thread.
+  Since #719 the bgfx fork records offscreen views on up to four worker
+  threads, but only with 8 processors or more: on 4 cores the workers made
+  the frame slower. In the Valo City drive the frame is bound by the GPU on
+  all cores and by the host on 4 cores, so the frame did not get faster; see
+  [backend.md](backend.md) #714 and #719.
 - Pipelines are still created at their first draw on the render thread. The
   disk cache of #714 makes that a driver lookup from the second launch on;
   the first launch after a driver or shader change compiles them again.
@@ -221,10 +223,10 @@ In the order the recent work points to; none is scheduled yet.
 4. LOD crossfade (dither, as traffic fade-in already does).
 5. Pedestrians in the lamp, fixture and reflection passes.
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
-   sub-allocation and staging chunks are done; next are pipelines built at
-   load, parallel recording of views (secondary command buffers), resource
-   creation on workers and smaller uniform blocks. The plan is in
-   [backend.md](backend.md) #714 and #717.
+   sub-allocation and staging chunks (#717) and parallel recording of
+   offscreen views (#719) are done; next are pipelines built at load,
+   resource creation on workers and smaller uniform blocks. The plan is in
+   [backend.md](backend.md) #714, #717 and #719.
 7. Temporal AO.
 
 ## Delivered increments of the overhaul (#201)
