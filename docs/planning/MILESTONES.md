@@ -170,6 +170,9 @@ the knowledge base.
 
 ## M7 — Multicore frame
 
+The current performance plan, after #676 and the city-entry work, is in
+[performance-roadmap.md](performance-roadmap.md) (#713).
+
 Goal: when the host thread limits the frame rate, the work of one frame is
 spread over the cores. Script semantics, simulation results and the drawn
 image must not change.

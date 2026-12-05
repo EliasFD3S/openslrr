@@ -243,10 +243,10 @@ re-implemented here rather than merged; that fork has no bloom.
   `submit_world`) and `kFmvLayer`. Since #697 `kOsdUnder` and the previews
   `kPreview0`..63 draw on the window (see "Interface without post-process").
   Off restores the backbuffer for every one of them.
-- `ensure_scene_target`: RGBA16F colour (sampled, multisampled like the saved
-  MSAA level when the format supports it, resolved by bgfx) + D24S8 write-only
-  depth; recreated on a size or MSAA change, destroyed when the override is
-  off and in `close`.
+- `ensure_scene_target`: `hdr_format` colour (sampled, resolved by bgfx) +
+  D24S8 write-only depth, both multisampled like the saved MSAA level when
+  both formats support that count, neither otherwise (#724); recreated on a
+  size or MSAA change, destroyed when the override is off and in `close`.
 - `present_scene`, view `kPresentView` (69; since #697 after `kFmvLayer`
   and before `kOsdUnder` in the base order): a fullscreen triangle with `vs_ao` +
   `shaders/fs_present.sc`, exposure (`render_debug().exposure`, 1) and an
@@ -395,8 +395,9 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
 - `LibBgfxBackend::hdr_format`: the scene target and the bloom chain use
   RG11B10F (4 bytes a texel instead of 8, no alpha, no sign) when
   `render_debug().hdr_compact_format` (on; debug Passes "Compact RG11B10F")
-  and the GPU can render it, and multisample it when MSAA is on; RGBA16F
-  otherwise. No pass blends with destination alpha, and the present pass
+  and the GPU can render it with the scene's MSAA count; RGBA16F otherwise.
+  Until #724 a 16-bit copy of the 32-bit caps word dropped the MSAA bits, so
+  the scene target stayed RGBA16F whenever MSAA was on. No pass blends with destination alpha, and the present pass
   writes an opaque window, so the target's alpha was never read.
 - Memory: about half of the 350 MB the RGBA16F target took at 8x MSAA,
   2560x1440 (colour only; depth unchanged).
@@ -1045,6 +1046,55 @@ investigated).
 Validation: Release build of `slrr_host`, no warnings; the runs above;
 `render_programs_gpu` passes. `scene_shadow_gpu` was not run (it fails and
 crashes on `main` too, see #714). Not validated in game by a player yet.
+
+## Scene target MSAA sample count (#724)
+
+- Symptom: with MSAA on (default `msaa=1`, 2x) a `BX_CONFIG_DEBUG` build
+  asserted on the first scene frame in `bgfx::createFrameBuffer`, "Mismatch
+  in texture sample count", from `ensure_scene_target`. Release builds skip
+  that validation and got a frame buffer with mismatched attachments.
+- Cause: the colour was created with `BGFX_TEXTURE_RT | msaa`. The
+  `BGFX_TEXTURE_RT_MSAA_*` values share `BGFX_TEXTURE_RT`'s 3-bit field
+  (`RT` = 1, `X2` = 2, `X4` = 3, `X8` = 4), so the OR asked 4x for setting 1
+  and 16x for setting 3, while the depth (`BGFX_TEXTURE_RT_WRITE_ONLY | msaa`,
+  bit 39 outside the field) asked 2x and 8x. bgfx records the count from that
+  field (`TextureRef::init`) after lowering it per format
+  (`clampTextureMsaa`). On the RTX 4060 / Vulkan the caps of RGBA16F,
+  RG11B10F and D24S8 all list 2x, 4x and 8x and no 16x, so only setting 1
+  mismatched (4x colour, 2x depth); setting 3 was lowered back to 8x and
+  setting 2 matched by accident.
+- Second gap: `submit_frame` checked only RGBA16F with the any-count mask,
+  and `hdr_format` copied the 32-bit caps word into a `uint16_t`, which drops
+  every `BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_*` bit; with MSAA on the
+  compact RG11B10F target was therefore never chosen.
+- Fix (`src/render/bgfx_lib_backend.cpp`): the colour takes `msaa` alone
+  (`BGFX_TEXTURE_RT` only without MSAA). `rt_msaa_supported` tests the exact
+  `..._MSAA_X2 << (level - 2)` bit for a format. `ensure_scene_target` keeps
+  the requested count only when both the chosen colour format and D24S8
+  support it, and otherwise creates both without MSAA (recomputing
+  `hdr_format(0)`); `submit_frame` no longer checks a format itself.
+  `hdr_format` uses the same test, so RG11B10F is now used with MSAA when the
+  GPU supports it. The window MSAA (`BGFX_RESET_MSAA_*`, its own encoding and
+  depth) is unchanged.
+- Behaviour change: setting 1 is now a real 2x scene target (it was 4x
+  colour) and the scene target is RG11B10F instead of RGBA16F with MSAA on,
+  so GPU time and memory at the default settings should drop (not measured).
+  The #605 compact format measurements were taken while this bug kept
+  RGBA16F whenever MSAA was on.
+- Validation: Release and `BX_CONFIG_DEBUG=ON` builds of `slrr_host`
+  compile and link without new warnings. Runtime on the RTX 4060 Laptop,
+  Vulkan, 800x600, on a copy of the 23f4578 launcher instance: the
+  unmodified debug build asserts as reported with no options file
+  (`msaa=1`). The fixed debug build passes scene target creation with no
+  options file and with `msaa` 0, 1, 2 and 3, then stops in the first intro
+  on the separate #725 assert (`draw_fmv` runs after `ensure_scene_target`
+  in the same frame). A local debug build with the #725 fix added (not part
+  of this change) plays both intros at every setting and stops at the
+  splash screen on an unrelated `u_color` "already set for this draw call"
+  assert. The fixed Release build reaches the main menu with `msaa` 0, 1
+  and 3 and runs 60 s without a crash. Not checked: the Iris Xe, a GPU whose
+  formats differ in their supported counts (the fallback path), image
+  comparison, in-game driving.
 
 ## DXGI presentation (#729)
 

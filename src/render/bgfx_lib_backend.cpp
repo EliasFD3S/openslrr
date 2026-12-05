@@ -1269,11 +1269,11 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // go to the window after kPresentView, and a frame whose world is an
     // inset among the previews draws it all on the window.
     {
+      // ensure_scene_target drops to no MSAA when the colour or the depth
+      // format cannot take this sample count (#724).
       static constexpr uint64_t kSceneMsaa[] = {0, BGFX_TEXTURE_RT_MSAA_X2,
                                                 BGFX_TEXTURE_RT_MSAA_X4, BGFX_TEXTURE_RT_MSAA_X8};
-      const bool msaa_supported = (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA16F] &
-                                   BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA) != 0;
-      const uint64_t scene_msaa = overrides.msaa && msaa_supported
+      const uint64_t scene_msaa = overrides.msaa
           ? kSceneMsaa[std::clamp(frame_graphics().msaa, 0, 3)] : 0;
       const bool world_inset = preview_main_inset_ && !draws_.movie.playing;
       scene_rt_frame_ = overrides.hdr_scene_target && !world_inset &&
@@ -2192,25 +2192,48 @@ void LibBgfxBackend::update_scenery_lights() {
     for (const auto* fade : leaving) push(*fade);
 }
 
+namespace {
+// True when `format` can be a frame buffer with the sample count of `msaa`
+// (a BGFX_TEXTURE_RT_MSAA_* value, 0 for none). bgfx lowers each texture's
+// count to what its own format supports, so two attachments asked for the
+// same count can still get different ones (#724).
+bool rt_msaa_supported(bgfx::TextureFormat::Enum format, uint64_t msaa) {
+  const uint32_t caps = bgfx::getCaps()->formats[format];
+  if (!(caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)) return false;
+  const auto level = uint32_t((msaa & BGFX_TEXTURE_RT_MSAA_MASK) >> BGFX_TEXTURE_RT_MSAA_SHIFT);
+  return level <= 1 || (caps & (BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_X2 << (level - 2))) != 0;
+}
+}  // namespace
+
 bgfx::TextureFormat::Enum LibBgfxBackend::hdr_format(uint64_t msaa) const {
-  const uint16_t caps = bgfx::getCaps()->formats[bgfx::TextureFormat::RG11B10F];
+  // The caps word is 32 bits: a 16-bit copy lost the MSAA bits, so the
+  // compact format was never picked with MSAA on (#724).
   const bool compact = frame_debug().hdr_compact_format &&
-      (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) &&
-      (!msaa || (caps & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA));
+      rt_msaa_supported(bgfx::TextureFormat::RG11B10F, msaa);
   return compact ? bgfx::TextureFormat::RG11B10F : bgfx::TextureFormat::RGBA16F;
 }
 
 bool LibBgfxBackend::ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa) {
-  const auto format = hdr_format(msaa);
+  // Both attachments get the same sample count, or neither is multisampled:
+  // bgfx rejects a frame buffer whose attachments' counts differ (#724).
+  auto format = hdr_format(msaa);
+  if (msaa && (!rt_msaa_supported(format, msaa) ||
+               !rt_msaa_supported(bgfx::TextureFormat::D24S8, msaa))) {
+    msaa = 0;
+    format = hdr_format(0);
+  }
   if (bgfx::isValid(scene_fb_) && scene_w_ == width && scene_h_ == height && scene_msaa_ == msaa &&
       scene_format_ == format)
     return true;
   destroy_scene_target();
   if (!width || !height) return false;
   // The colour is sampled by the present pass (bgfx resolves the samples);
-  // the depth only serves the world draws.
+  // the depth only serves the world draws. A BGFX_TEXTURE_RT_MSAA_* value
+  // already marks a render target: OR-ing BGFX_TEXTURE_RT (field value 1)
+  // into it asked 4x instead of 2x and 16x instead of 8x for the colour
+  // alone (#724).
   const auto color = bgfx::createTexture2D(width, height, false, 1, format,
-      BGFX_TEXTURE_RT | msaa | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+      (msaa ? msaa : BGFX_TEXTURE_RT) | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
   const auto depth = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::D24S8,
       BGFX_TEXTURE_RT_WRITE_ONLY | msaa);
   if (!bgfx::isValid(color) || !bgfx::isValid(depth)) {

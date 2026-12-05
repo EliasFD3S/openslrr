@@ -1179,8 +1179,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       set_uniform(u_mesh_base_uv_,identity_uv);
       set_uniform(u_mesh_mix_uv_,identity_uv);
     }
+    // u_localLight is set once, by bind_point_light below (#725).
     const float no_sky[4]{};
-    set_uniform(u_local_light_, no_sky);
     set_uniform(u_cloud_sky_, sky ? sky : no_sky);
     if (sky) {
       // xy: cloud field offset (noon is the reference field of the early
