@@ -802,6 +802,8 @@ What a multithreaded renderer needs (a bgfx fork pinned in CMake; bgfx
 3. Pipelines on workers: `vkCreateGraphicsPipelines` is thread-safe; the
    pipelines of known states (the 39 above) can be built at load from the
    cache, in parallel, instead of at the first draw in `getPipeline`.
+   Done in #737 on one thread of its own (see "Pipelines built at load
+   (#737)" below).
 4. Parallel recording: `RendererContextVK::submit` walks the sorted draws in
    one loop into one command buffer. A fork splits the views into groups and
    records each group into a secondary command buffer on a worker, each with
@@ -1338,8 +1340,74 @@ run) is left out of the columns but in the total.
 The cold run wrote all 51 files (no `.tmp` left); the next run read them all
 and wrote none. The host's long frames at the city entry do not move (35 to
 65 ms, the host loading, as #714 found). The creation left, 14 ms over a
-warm drive and 347 ms cold, is the driver's: building the pipelines a
-previous run used at load, before the drive, is the next part of #737.
+warm drive and 347 ms cold, is the driver's; the second part of #737 builds
+the pipelines a previous run used at load (next section).
 
 Validation: Release build, no warnings; the four replay runs above. Not
 validated in game by a player yet.
+
+## Pipelines built at load (#737)
+
+The second part of #737: the pipelines a previous run used are built before
+their first draw, on a thread of their own, instead of on the render thread
+at that draw. The change is in the bgfx fork (`renderer_vk.cpp`, fork commit
+`23676ae6e`); OpenSLRR only bumps `SLRR_BGFX_COMMIT`. bgfx's renderer-only
+change keeps the `shaderc` key.
+
+How it works:
+
+- `getPipelineFb` is split into `pipelineHash` (the key it already used) and
+  `createGraphicsPipeline`, which builds from a `PipelineCreateVK` (states,
+  layouts, colour attachment count, sample count, render pass) instead of a
+  frame buffer, so both paths build the same pipeline.
+- Each pipeline created at a draw is recorded in a manifest: states, stencil,
+  blend factor, sample mask, vertex and fragment shader hashes, vertex
+  layouts, depth bias, colour attachment count and how its render pass was
+  built (`getRenderPass` now keeps each pass's description). The manifest is
+  stored through the same callback as the blobs, id `0x534c52524d414e49`
+  ("SLRRMANI"), so it is `534c52524d414e49.bin` in the cache folder, written
+  by the I/O thread. Its header holds the GPU vendor, device and driver
+  version: a manifest from another GPU or driver is ignored. 592 bytes per
+  entry; the Valo City drive leaves 51 entries.
+- On the next run the render thread loads it at the first frame and starts
+  the `bgfx - vk pipelines` thread. In each frame after `createProgram` ran,
+  it matches the waiting entries against the programs by shader hashes,
+  recomputes the hash (an entry that gives another one, after a shader or
+  layout change, is dropped), gets the render pass (created if needed) and
+  queues the entry. The thread builds the pipeline from its blob and adds it
+  under that hash in `m_pipelineStateCache`, under `m_recCacheMutex`; if the
+  render thread drew it first, its copy is destroyed. Only the render thread
+  merges into `m_pipelineCache` (not synchronised).
+- Program and shader creation and destruction lock a mutex the thread holds
+  while building, so a program is not destroyed under it.
+- An entry not used for 4 runs is dropped. `BGFX_VK_PRECREATE=0` turns
+  pre-creation off (the manifest is then neither read nor written). At
+  shutdown the log says `[bgfx] vulkan: N pipelines built at load (X ms on
+  their thread)`.
+
+A first version scanned every 15 frames: on this drive the programs appear
+in frame 5 and 35 of the 51 pipelines were drawn before the next scan, so
+only 15 were ready. Scanning in the frame programs are created fixed it.
+
+Measured with a temporary timer around the creation at the draw (not
+committed), the same Valo City replay as above (seed 3, Baiern, 2560x1440,
+RTX 4080, `--no-vsync`, 13 s), one run each:
+
+| Run | Built at load | Created at the draw | Render thread creation ms |
+| --- | --- | --- | --- |
+| Empty folder (first run, records the manifest) | 0 | 51 | 365.3 |
+| Warm, pre-creation off (`BGFX_VK_PRECREATE=0`) | 0 | 51 | 20.4 |
+| Warm, manifest | 48 to 50 (16 to 22 ms on their thread) | 1 to 3 | 0.1 to 1.7 |
+| Manifest kept, blobs deleted | 46 (356 ms on their thread) | 5 | 17.3 |
+
+Which pipelines the render thread still creates varies by run: the thread
+races the first draws of the frames right after the programs appear.
+
+Validation layer (`VK_LOADER_LAYERS_ENABLE=*validation`), empty folder then
+the same folder again: one warning in each run, the same one, also without
+pre-creation: a fragment shader writes `bgfx_FragData1` into a pipeline with
+one colour attachment (`Undefined-Value-ShaderOutputNotConsumed`, harmless).
+The pipelines built at load raise nothing else.
+
+Validation: Release build, no warnings; the runs above. Not validated in game
+by a player yet.

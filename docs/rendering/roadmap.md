@@ -228,8 +228,9 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
    sub-allocation and staging chunks (#717) and parallel recording of
    offscreen views (#719) are done, and pipeline cache blobs are kept in
-   memory (#737); next are pipelines built at load,
-   resource creation on workers and smaller uniform blocks. The plan is in
+   memory and the pipelines a previous run used are built at load (#737);
+   next are parallel recording of the main view, resource creation on
+   workers and smaller uniform blocks. The plan is in
    [backend.md](backend.md) #714, #717 and #719.
 7. Temporal AO.
 
