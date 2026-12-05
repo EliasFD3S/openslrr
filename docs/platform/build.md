@@ -63,3 +63,23 @@ Fixtures/logs remain under build/ for inspection. They reference the existing
 sources through directory junctions without modifying dependency checkouts.
 A tiny fixture-only compile_game_sources.cpp isolates the independent missing
 utility file in HEAD; the pre-existing local optional-target edit stays excluded.
+
+## Shared shaderc key scoped to bgfx.cmake's own files (#721)
+
+Cause: the `SLRR_TOOLS_CACHE_DIR` key ran `git rev-parse HEAD`, `git diff HEAD`
+and `git ls-files --others` in `third_party/bgfx.cmake`. That folder is
+usually a plain copy ignored by OpenSLRR's `.gitignore` (worktrees reach it
+through a junction), not its own repository, so git answered for the whole
+OpenSLRR checkout. Every commit or edit anywhere gave a new `shaderc-<key>` and
+a 13-minute shaderc build; the cache had collected 14 keys by 2026-12-05.
+
+Fix: `CMakeLists.txt` hashes every file under `third_party/bgfx.cmake` (path
+and SHA-256, sorted), leaving out `.git` and any in-tree bgfx, bimg or bx
+checkout. bgfx, bimg and bx keep their git revision and diff keys. The key is
+computed at configure time; bgfx.cmake's CMake files are configure
+dependencies, so editing them reconfigures.
+
+Validation (configure only, Visual Studio 17 2022): an uncommitted edit and a
+commit to `README.md` kept the key `shaderc-7c688df6ef26a28c`; a copy of
+bgfx.cmake with the same content gave the same key, and appending a line to
+its shaderc CMake file gave `shaderc-edf93394e933719a`.
