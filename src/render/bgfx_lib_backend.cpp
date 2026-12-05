@@ -2403,7 +2403,11 @@ bool LibBgfxBackend::update_auto_exposure() {
     return true;
   };
   uint16_t view = kExposureFirst;
-  if (!pass(view++, exposure_fb_[0], 64, scene_color_, exposure_tex_[0], 0.f)) return false;
+  // The first pass never reads s_exposurePrev, but the shader declares it, so
+  // something must be bound there: the scene, not exposure_tex_[0], which this
+  // pass renders to. Sampling its own target made Vulkan transition it inside
+  // the render pass and leave it in the wrong layout for the next pass (#735).
+  if (!pass(view++, exposure_fb_[0], 64, scene_color_, scene_color_, 0.f)) return false;
   for (uint16_t i = 1; i < kExposureLevels; ++i)
     if (!pass(view++, exposure_fb_[i], uint16_t(64 >> i), exposure_tex_[i - 1], exposure_tex_[i - 1], 1.f))
       return false;

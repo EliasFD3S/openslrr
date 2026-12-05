@@ -417,7 +417,8 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
   first frame.
 - `LibBgfxBackend::update_auto_exposure`, called by `present_scene`, views
   `kExposureFirst` (173) to 180 after the bloom views and before
-  `kPresentView` in both view orders. `fs_present.sc` multiplies the scene by
+  `kPresentView` in both view orders. Pass 0 does not read `s_exposurePrev`
+  but binds the scene there, never its own target (#735). `fs_present.sc` multiplies the scene by
   clamp(target / average, min, max)^(1/2.2) after the manual exposure (the
   gain is linear, the scene gamma-encoded).
 - Debug Passes "Auto exposure" (off by default) with target 0.093 (the
@@ -1223,10 +1224,75 @@ Validation:
   recording also match the baseline.
 - With the Khronos validation layer, a run reports the same VUIDs, in the
   same numbers, as the previous fork commit. Those errors were already
-  there and remain open:
+  there; #735 below fixes them:
   - descriptors of unbound samplers never written
     (`VUID-vkCmdDrawIndexed-None-08114`, for example `s_aoFieldSampler`);
   - `s_exposureInputTexture` sampled while still in the colour attachment
     layout (`VUID-vkCmdDraw-imageLayout-00344`);
   - pipeline barriers inside a render pass (`VUID-vkCmdPipelineBarrier-None-07889`).
+- The cache's pools, released at each flush, were never destroyed
+  (`CommandQueueVK::consume` had no descriptor pool case); #735 fixes that
+  leak. The cache also keeps creating sets after the start, because the key
+  holds the uniform scratch chunk's `VkBuffer`: it fills to its cap and is
+  flushed every few seconds.
 - Not yet validated in game by a player.
+
+## Vulkan validation errors (#735)
+
+The Khronos validation layer reported, in an 8 s spawn-car Valo City drive
+(seed 7, Baiern), with the fork at `b6eb1d0ef` and `f6779f552` alike:
+
+| VUID | Occurrences | Cause |
+| --- | --- | --- |
+| `vkCmdDrawIndexed-None-08114`, `vkCmdDraw-None-08114` | 5,101,744 and 77,880 | declared but unbound sampler bindings left unwritten |
+| `vkCmdDraw-imageLayout-00344` | 6,528 | the first auto exposure pass sampled its own target |
+| `vkCmdPipelineBarrier-None-07889` | 3,264 | same |
+| `vkCmdDraw-None-09600` | 3,262 | same |
+| `vkDestroyDevice-device-05137` | 2 | released descriptor pools never destroyed |
+
+The counts are `grep -o` matches: each message names its VUID twice (its
+header and the spec link), so a message counts 2.
+
+Unwritten descriptors (fork `5b77e6726`, `getDescriptorSet`): bgfx wrote only
+the stages a draw bound. A shader that declares a sampler the draw leaves
+empty (`s_aperture` in the static shadow pass, `s_glassCrack`,
+`s_aoField`/`s_aoDepth`, `s_sceneReflection` in `fs_vehicle`, `s_texColor`,
+the shadow maps of a few lit draws) got a binding that was never written:
+undefined behaviour, reading whatever a recycled set held. Most of these
+reads sit behind uniforms the draw sets to skip them; where one is reached
+it now reads zero instead of an arbitrary texture. The fork now enables `VK_EXT_robustness2`'s
+`nullDescriptor` feature (its robust access features stay off) and writes a
+null image view or buffer for such a binding, which reads zero as an unbound
+D3D11 slot does; the sampler half gets the default sampler, since a sampler
+descriptor cannot be null. Without the feature the binding stays unwritten
+as before. The cached sets (#733) are keyed by program and bound stages, and
+the null writes depend on the program only, so the cache key is unchanged.
+
+Auto exposure (`update_auto_exposure`, engine): pass 0 rendered into
+`exposure_tex_[0]` with that same texture bound as `s_exposurePrev`, which it
+never reads. bgfx then transitioned it to `SHADER_READ_ONLY_OPTIMAL` with a
+barrier inside the render pass (07889, no self-dependency), the render pass
+ended it in `COLOR_ATTACHMENT_OPTIMAL`, and pass 1 sampled it while bgfx
+believed it read-only (00344 for both of pass 1's samplers, 09600 at
+submit). Pass 0 now binds the scene there. Only with auto exposure on, which
+the needle-game options enable.
+
+Leaked descriptor pools (fork `3b3b0b0a3`): `CommandQueueVK::consume` had no
+case for `VK_OBJECT_TYPE_DESCRIPTOR_POOL`, so a pool passed to `release()`
+hit the default assert (compiled out in Release) and was never destroyed.
+The draw descriptor set cache (#733) releases its pools that way at every
+flush, so they leaked for the whole run: 278 pools and 276,000 sets after a
+25 s drive, a slow growth of driver memory.
+
+After: the same 25 s drive reports no validation message at all.
+
+Captures (`--bench-shots` every 2 s, saved settings): before against after,
+the first shot differs by 0.31/255 mean (0.04 % of pixels over 8/255). That
+drive is not reproducible here beyond the first shot, before or after: two
+runs of the same build differ by up to 8.5/255 mean on the first shot (some
+runs show it before the car interior and the reflection capture are ready:
+opaque rear window, dark mirrors, in both builds) and the car takes
+different paths from the second shot on, with auto exposure on or off.
+
+Validation: Release build, no warnings; the validation drive above; the
+capture runs. Not validated in game by a player yet.
