@@ -243,10 +243,10 @@ re-implemented here rather than merged; that fork has no bloom.
   `submit_world`) and `kFmvLayer`. Since #697 `kOsdUnder` and the previews
   `kPreview0`..63 draw on the window (see "Interface without post-process").
   Off restores the backbuffer for every one of them.
-- `ensure_scene_target`: RGBA16F colour (sampled, multisampled like the saved
-  MSAA level when the format supports it, resolved by bgfx) + D24S8 write-only
-  depth; recreated on a size or MSAA change, destroyed when the override is
-  off and in `close`.
+- `ensure_scene_target`: `hdr_format` colour (sampled, resolved by bgfx) +
+  D24S8 write-only depth, both multisampled like the saved MSAA level when
+  both formats support that count, neither otherwise (#724); recreated on a
+  size or MSAA change, destroyed when the override is off and in `close`.
 - `present_scene`, view `kPresentView` (69; since #697 after `kFmvLayer`
   and before `kOsdUnder` in the base order): a fullscreen triangle with `vs_ao` +
   `shaders/fs_present.sc`, exposure (`render_debug().exposure`, 1) and an
@@ -395,8 +395,9 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
 - `LibBgfxBackend::hdr_format`: the scene target and the bloom chain use
   RG11B10F (4 bytes a texel instead of 8, no alpha, no sign) when
   `render_debug().hdr_compact_format` (on; debug Passes "Compact RG11B10F")
-  and the GPU can render it, and multisample it when MSAA is on; RGBA16F
-  otherwise. No pass blends with destination alpha, and the present pass
+  and the GPU can render it with the scene's MSAA count; RGBA16F otherwise.
+  Until #724 a 16-bit copy of the 32-bit caps word dropped the MSAA bits, so
+  the scene target stayed RGBA16F whenever MSAA was on. No pass blends with destination alpha, and the present pass
   writes an opaque window, so the target's alpha was never read.
 - Memory: about half of the 350 MB the RGBA16F target took at 8x MSAA,
   2560x1440 (colour only; depth unchanged).
@@ -782,14 +783,14 @@ the cause; #186 attributed about 1.4 of it to anisotropic filtering and
 0.25 to the Vulkan AO pass. The pipeline cache changes nothing in the image
 (0.00/255 against the run without it).
 
-What a multithreaded renderer needs (a bgfx fork pinned in CMake, not done
-here; bgfx `fe9bbdec6`, its `renderer_vk.cpp`):
+What a multithreaded renderer needs (a bgfx fork pinned in CMake; bgfx
+`fe9bbdec6`, its `renderer_vk.cpp`):
 
 1. Memory: sub-allocate buffers and textures from large blocks instead of
    one `vkAllocateMemory` each (`RendererContextVK::allocateMemory`), and
    upload through a staging ring instead of a host buffer per upload
    (`createHostBuffer`). That removes most of the 368 ms above, on one
-   thread already.
+   thread already. Done in #717 (see "bgfx fork (#717)" below).
 2. Resource creation on workers: `rendererExecCommands(m_cmdPre)` runs
    every create on the render thread and records the copies into the frame's
    single command buffer. A fork creates the Vulkan objects on worker
@@ -805,6 +806,8 @@ here; bgfx `fe9bbdec6`, its `renderer_vk.cpp`):
    its own descriptor pool and slice of the uniform scratch buffer, then
    executes them in view order from the primary buffer. The state cache
    (bound pipeline, descriptor sets, vertex streams) becomes per worker.
+   Done in #719 for offscreen views (see "Parallel view recording (#719)"
+   below).
 5. Uniforms: per-draw copies of the whole uniform block (`fs_mesh` is 102
    vec4) dominate the render thread; smaller blocks or per-view blocks
    help every step above.
@@ -816,3 +819,334 @@ and `scene_environment` (`static_shadow_active_`) and then crashes in the
 garage case, with `[jvm] load_class: classpath not ready` before each; `main`
 does the same on Direct3D 11 and on Vulkan, so this change does not cause
 it. Not validated in game by a player yet.
+
+## bgfx fork (#717)
+
+bgfx now comes from OpenSLRR's fork,
+[EliasFD3S/bgfx](https://github.com/EliasFD3S/bgfx) branch `openslrr`: the
+upstream commit bgfx.cmake pins (`fe9bbdec6`) plus OpenSLRR's patches to
+bgfx's `renderer_vk.cpp` and `renderer_vk.h`. It is the first step of the
+multithreaded renderer planned above (#714).
+
+Build:
+
+- `CMakeLists.txt` declares bgfx with `FetchContent_Declare` before
+  `add_subdirectory(third_party/bgfx.cmake)`; the first declaration of a
+  name wins, so bgfx.cmake's own bgfx pin is ignored. bx and bimg keep
+  bgfx.cmake's pins. `SLRR_BGFX_COMMIT` is the fork commit,
+  `SLRR_BGFX_UPSTREAM` the upstream commit it branches from.
+- A bgfx checkout supplied by `FETCHCONTENT_SOURCE_DIR_BGFX`, `BGFX_DIR` or an
+  in-tree folder must be at `SLRR_BGFX_COMMIT`, or configuring stops with the
+  fix. `-DSLRR_BGFX_ANY_COMMIT=ON` builds it anyway (A/B runs against
+  upstream, as below).
+- The shared `shaderc` key counts bgfx as `SLRR_BGFX_UPSTREAM` plus the
+  checkout's changes since it outside bgfx's `src` `renderer_*` files. Renderer patches do
+  not reach `shaderc`, so the fork keeps the key of upstream bgfx
+  (`shaderc-f29860f2ce950458` here) and no 13-minute `shaderc` build.
+- To change the fork: commit on `openslrr`, push it, update
+  `SLRR_BGFX_COMMIT`. A worktree that points `FETCHCONTENT_SOURCE_DIR_BGFX`
+  at a shared upstream `bgfx-src` must point it at a fork checkout instead.
+
+Patch 1, device memory (`RendererContextVK::allocateMemory`):
+
+- Device-local, non host-visible requests up to 16 MB are sub-allocated from
+  64 MB blocks (`MemoryBlockPoolVK`), one list of blocks per memory type,
+  first fit in a free list sorted by offset, neighbours merged on free.
+  Offsets and sizes are rounded to `bufferImageGranularity`, so buffers and
+  optimal images can share a block. A freed range returns to its block when
+  the frame that freed it completes (`CommandQueueVK::consume`); an empty
+  block is freed unless it is the only empty one of its memory type.
+- Host-visible memory (staging, readback, uniform scratch) keeps one
+  allocation each and bgfx's LRU cache: bgfx maps those, and a
+  `VkDeviceMemory` can be mapped only once at a time. Requests over 16 MB and
+  a failed block allocation take the old path (one `vkAllocateMemory`).
+- Vulkan only guarantees 4,096 live allocations
+  (`maxMemoryAllocationCount`); the drive start alone made 3,488.
+
+Patch 2, uploads (`allocFromScratchStagingBuffer`):
+
+- bgfx already stages uploads in a 32 MB scratch buffer per frame in
+  flight; once it was full, every further upload created its own host
+  buffer (`createHostBuffer`: buffer, allocation, map, copy, unmap). The fork
+  continues in 32 MB overflow chunks (host-visible, coherent) per frame
+  slot, flushed and rewound with the scratch buffer at the end of `submit`
+  and reused by later frames; chunks a slot has not needed for 300 of its
+  frames are freed. Only uploads over 16 MB still get their own buffer.
+
+Measurements: same machine and drive as #714 (Valo City career,
+`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13 --seed 3
+--weather scattered`, `drive.path` replay, 30 s, `--no-vsync`,
+`--bench-realtime`), warm pipeline cache, one session, upstream build first.
+Upstream is the same tree built with `-DSLRR_BGFX_ANY_COMMIT=ON` against
+bgfx `fe9bbdec6`. Long frames are host frames over 250 ms after the map
+starts.
+
+| CPUs | bgfx | fps | Frame ms | p95 ms | Render thread ms | GPU ms | Long frames ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 E-cores | upstream | 108.8 / 109.5 | 9.25 / 9.17 | 11.37 / 11.26 | 6.31 / 6.34 | 6.02 / 6.02 | 531, 671, 478 / 541, 674, 391 |
+| 4 E-cores | fork | 105.9 / 108.2 | 9.49 / 9.29 | 11.66 / 11.48 | 6.48 / 6.34 | 6.04 / 6.03 | 541, 681 / 533, 675 |
+| all | upstream | 150.4 | 6.79 | 8.12 | 6.22 | 6.06 | 424, 319, 290 |
+| all | fork | 149.2 | 6.84 | 8.24 | 6.19 | 6.09 | 402, 305 |
+
+- The third long frame Vulkan added at the drive start (391 to 478 ms on
+  4 E-cores, 290 ms on all cores) is gone. The two left are host frames
+  that load the city and the car; the render thread waits for them.
+- The steady frame does not change beyond the noise (4 E-cores ±0.2 to
+  0.3 ms between runs of one build): the fork changes creation and
+  uploads, not drawing.
+
+Render thread at the drive start, 4 E-cores, from bgfx's profiler scopes in a
+probe build (not committed: `BGFX_CONFIG_PROFILER=1`, a callback summing
+scopes per frame, the pipeline cache off), ms:
+
+| Frame | Scope | Upstream | Fork |
+| --- | --- | --- | --- |
+| drive start | whole render frame | 304 | 255 |
+| drive start | resource commands (`Exec commands pre`) | 106 | 33 |
+| next frame | whole render frame | 474 | 174 |
+| next frame | resource commands | 358 | 59 |
+| next frame | `vkAllocateMemory` | 228 (3,488 calls) | below 0.5 |
+| next frame | `createHostBuffer` | 142 (1,657 calls) | 0 |
+| next frame | vertex / index / texture creation | 131 / 110 / 116 | 13 / 6 / 39 |
+
+Over every frame the probe printed (those over 15 ms) upstream called
+`vkAllocateMemory` 4,915 times for 397 ms, the fork 11 times for 4 ms. The
+rest of the render frame is pipeline creation (the cache is off in the
+probe) and drawing.
+
+Captures: the frame-locked drive with `--bench-shots` every 3 s; fork against
+upstream, t000 to t002: 0.00/255 mean, largest difference 1/255 (t000: 0).
+
+Validation: Release build of `slrr_host`, no new warnings; the runs above;
+`render_programs_gpu` passes. `scene_shadow_gpu` was not run (it fails and
+crashes on `main` too, see #714). Not validated in game by a player yet.
+
+Resource creation on worker threads (step 2 of the #714 plan) is not done:
+after the two patches the drive-start frames spend 33 and 59 ms creating
+resources, and the long frames left are the host's, so moving creation off
+the render thread would not shorten them today. What it needs, read in
+`renderer_vk.cpp`:
+
+- A thread-safe `MemoryBlockPoolVK` and LRU cache (a lock, or a pool per
+  worker), and a staging ring per worker: the scratch and overflow buffers
+  are per frame slot and rewound by `submit`.
+- Copies recorded on the worker's own command pool and submitted to a
+  transfer queue (or the graphics queue), with queue-family ownership
+  transfers or concurrent sharing, and a timeline semaphore the frame's
+  `vkQueueSubmit` waits on before the first draw that uses the resource.
+- Image layouts: `TextureVK` tracks `m_currentImageLayout` and sets it lazily
+  in the frame's command buffer; a worker must publish the final layout.
+- The front end frees a create's `Memory` after `rendererExecCommands`; a
+  worker must copy it first or keep it until its upload is recorded.
+- Handle tables (`m_textures`, `m_vertexBuffers`, ...) stay on the render
+  thread; a worker fills a reserved slot and the render thread publishes it.
+
+Parallel recording (step 4) did not need any of that: it is done in #719
+below, with resources still created on the render thread.
+
+## Parallel view recording (#719)
+
+Step 4 of the #714 plan, in the bgfx fork (`renderer_vk.cpp`, commits on
+`openslrr` after `42ef84c09`): worker threads record most draws into
+secondary command buffers while the render thread records the rest.
+
+How a frame is split (`RendererContextVK::recordPlan`, before the draw loop):
+
+- A run is the views that share one render pass instance in the serial loop:
+  consecutive views on one frame buffer with no compute, blit or occlusion
+  query between them. A run is recorded in parallel when its frame buffer is
+  offscreen and renderable, it has at least 48 draws and none of them issues
+  an occlusion query. Window (swap chain) views, compute and blits stay on the
+  render thread.
+- A parallel run is cut into chunks of draws (a third of a worker's share of
+  the frame's parallel draws, at least 64). Chunk *i* goes to worker
+  *i* mod *W*. A frame with fewer than 256 draws, or fewer than 256 in
+  parallel runs, is recorded serially. In the Valo City drive about 2,200 of
+  2,400 draws go to 10 parallel runs (the scene, reflection and shadow
+  targets, the HUD target), in 18 chunks.
+- Uniforms: bgfx keeps one uniform storage that each draw updates in sort
+  order. The plan replays those updates (and the per-view uniform cache) on a
+  copy and saves a snapshot at each chunk's first draw; a worker starts from
+  its snapshot. The copy holds only the uniforms live shaders read (8.6 KB
+  here), laid out again when a shader is created or destroyed.
+
+Each worker owns, per frame in flight, a command pool, descriptor pools and a
+descriptor set cache, and a uniform scratch buffer (1 MB chunks). The
+pipeline, render pass, sampler and image view caches, device memory
+allocation and the deferred release list take a lock.
+
+At a parallel run's first view the render thread waits for the run's chunks,
+moves the textures they sample to the layouts their descriptors use (a worker
+cannot change a texture's tracked layout), begins the render pass with
+`VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS`, executes the chunks in
+order, ends the pass, applies the run's uniform updates to the real storage
+and skips to the run's end.
+
+Workers: `BGFX_VK_RECORD_THREADS` sets their number (0 records serially, as
+before; at most 8). By default there are none below 8 processors in the
+process affinity, else the processors minus 4, at most 4.
+
+Also fixed in every draw path (an upstream bgfx bug): a draw that kept the
+previous draw's program and uniforms but changed its textures bound a
+descriptor set written with an uninitialized uniform buffer and no dynamic
+offsets (invalid Vulkan usage that worked because the stack slot still held
+the previous draw's buffer). The last written constants are now bound again.
+
+Measurements: the #717 drive (Valo City career, `drive.path` replay, 30 s,
+`--no-vsync`, `--bench-realtime`, muted), one session. Before is the #717
+fork; after is this fork with 2 workers on 4 E-cores and 4 on all cores
+(forced on 4 E-cores, where the default is now none); serial is this fork with
+`BGFX_VK_RECORD_THREADS=0`. Long frames are host frames over 250 ms after
+the map starts.
+
+| CPUs | Build | fps | Frame ms | p95 ms | Render thread ms | GPU ms | Long frames ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 E-cores | before | 107.0 | 9.39 | 11.56 | 6.57 | 5.98 | 544, 708 |
+| 4 E-cores | after, 2 workers | 98.5 | 10.26 | 14.23 | 5.19 | 5.97 | 557, 676 |
+| 4 E-cores | serial | 105.5 | 9.54 | 11.62 | 7.00 | 5.98 | 534, 678 |
+| all | before | 153.8 | 6.66 | 8.00 | 5.92 | 6.02 | 384, 319 |
+| all | after, 4 workers | 150.8 | 6.73 | 8.11 | 5.97 | 6.04 | 394, 345 |
+| all | serial | 153.6 | 6.66 | 8.00 | 5.88 | 6.02 | 386, 321 |
+
+- On 4 E-cores the render thread gets 1.4 ms (21 %) shorter, but the frame
+  0.9 ms longer: the host, submission and physics threads already fill the
+  four cores and the workers take time from them. Hence no workers by default
+  below 8 processors.
+- On all cores the frame is bound by the GPU (6 ms), and bgfx's render thread
+  time includes its wait for the frame in flight, so it does not move; the
+  frame is within the noise (±2 %). Parallel recording pays off once the
+  render thread, not the GPU or the host, sets the frame: lower GPU settings,
+  a faster GPU, or more draws.
+- The serial path is 0.15 ms of frame slower on 4 E-cores than the #717 fork
+  (the plan is skipped; the uncontended cache locks remain), within the
+  run-to-run noise.
+
+Captures: the frame-locked drive with `--bench-shots` every 3 s, parallel
+against serial: t000 to t002 identical (largest difference 1/255), later
+shots within 0.3/255 mean (the drive is not bit-exact after 6 s: two serial
+runs differ as much).
+
+Fixed after review (fork `ce72602c5`): `setBlendState` sized the pipeline's
+colour attachments from the render thread's current frame buffer (`m_fbh`)
+instead of the frame buffer the pipeline is created for. When a worker created
+a pipeline while the render thread was on a depth-only shadow map, the
+pipeline had no colour attachment state (the validation layer reports
+`VUID-VkGraphicsPipelineCreateInfo-renderPass-07609`, 0 against 1) and stayed
+cached under the run's render pass, so its draws wrote no colour: invisible car
+bodies, flat brown walls and a brown sky. It shows when a pipeline is first
+created inside a parallel run, as in the `--spawn-car` Valo City bench (seed
+7, Baiern), and not in the comparison above, where the pipelines already
+existed. After the fix that bench renders like serial recording.
+
+The HUD sometimes misses its tyre panel for a whole run, or misses entirely
+on one shot, when several game instances run at once; serial recording does
+the same, so it is not this change (game state or window focus; not
+investigated).
+
+Validation: Release build of `slrr_host`, no warnings; the runs above;
+`render_programs_gpu` passes. `scene_shadow_gpu` was not run (it fails and
+crashes on `main` too, see #714). Not validated in game by a player yet.
+
+## Scene target MSAA sample count (#724)
+
+- Symptom: with MSAA on (default `msaa=1`, 2x) a `BX_CONFIG_DEBUG` build
+  asserted on the first scene frame in `bgfx::createFrameBuffer`, "Mismatch
+  in texture sample count", from `ensure_scene_target`. Release builds skip
+  that validation and got a frame buffer with mismatched attachments.
+- Cause: the colour was created with `BGFX_TEXTURE_RT | msaa`. The
+  `BGFX_TEXTURE_RT_MSAA_*` values share `BGFX_TEXTURE_RT`'s 3-bit field
+  (`RT` = 1, `X2` = 2, `X4` = 3, `X8` = 4), so the OR asked 4x for setting 1
+  and 16x for setting 3, while the depth (`BGFX_TEXTURE_RT_WRITE_ONLY | msaa`,
+  bit 39 outside the field) asked 2x and 8x. bgfx records the count from that
+  field (`TextureRef::init`) after lowering it per format
+  (`clampTextureMsaa`). On the RTX 4060 / Vulkan the caps of RGBA16F,
+  RG11B10F and D24S8 all list 2x, 4x and 8x and no 16x, so only setting 1
+  mismatched (4x colour, 2x depth); setting 3 was lowered back to 8x and
+  setting 2 matched by accident.
+- Second gap: `submit_frame` checked only RGBA16F with the any-count mask,
+  and `hdr_format` copied the 32-bit caps word into a `uint16_t`, which drops
+  every `BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_*` bit; with MSAA on the
+  compact RG11B10F target was therefore never chosen.
+- Fix (`src/render/bgfx_lib_backend.cpp`): the colour takes `msaa` alone
+  (`BGFX_TEXTURE_RT` only without MSAA). `rt_msaa_supported` tests the exact
+  `..._MSAA_X2 << (level - 2)` bit for a format. `ensure_scene_target` keeps
+  the requested count only when both the chosen colour format and D24S8
+  support it, and otherwise creates both without MSAA (recomputing
+  `hdr_format(0)`); `submit_frame` no longer checks a format itself.
+  `hdr_format` uses the same test, so RG11B10F is now used with MSAA when the
+  GPU supports it. The window MSAA (`BGFX_RESET_MSAA_*`, its own encoding and
+  depth) is unchanged.
+- Behaviour change: setting 1 is now a real 2x scene target (it was 4x
+  colour) and the scene target is RG11B10F instead of RGBA16F with MSAA on,
+  so GPU time and memory at the default settings should drop (not measured).
+  The #605 compact format measurements were taken while this bug kept
+  RGBA16F whenever MSAA was on.
+- Validation: Release and `BX_CONFIG_DEBUG=ON` builds of `slrr_host`
+  compile and link without new warnings. Runtime on the RTX 4060 Laptop,
+  Vulkan, 800x600, on a copy of the 23f4578 launcher instance: the
+  unmodified debug build asserts as reported with no options file
+  (`msaa=1`). The fixed debug build passes scene target creation with no
+  options file and with `msaa` 0, 1, 2 and 3, then stops in the first intro
+  on the separate #725 assert (`draw_fmv` runs after `ensure_scene_target`
+  in the same frame). A local debug build with the #725 fix added (not part
+  of this change) plays both intros at every setting and stops at the
+  splash screen on an unrelated `u_color` "already set for this draw call"
+  assert. The fixed Release build reaches the main menu with `msaa` 0, 1
+  and 3 and runs 60 s without a crash. Not checked: the Iris Xe, a GPU whose
+  formats differ in their supported counts (the fallback path), image
+  comparison, in-game driving.
+
+## DXGI presentation (#729)
+
+After #714 the Vulkan swap chain made the window behave like an OpenGL or
+Vulkan window on Windows: the Xbox Game Bar overlay did not appear when
+opened, and the window felt stuck. The NVIDIA control panel's "Vulkan/OpenGL
+present method: Prefer layered on DXGI swapchain" fixed it, which pointed at
+presentation; that setting exists only on NVIDIA and per user. The bgfx fork
+(`renderer_vk.cpp`, `openslrr` commit `b6eb1d0ef`) now presents through DXGI
+itself on every vendor:
+
+- A Direct3D 11 device is created on the Vulkan device's adapter (matched by
+  the `VkPhysicalDeviceIDProperties` LUID, `IDXGIFactory4::EnumAdapterByLuid`)
+  with a flip-model swap chain (`FLIP_DISCARD`, 2 buffers, `ALLOW_TEARING`
+  when supported, Alt+Enter left to SDL).
+- The back buffers bgfx renders into are 3 D3D11 textures created with
+  `SHARED | SHARED_NTHANDLE` and imported into Vulkan
+  (`VK_KHR_external_memory_win32`, dedicated allocation).
+- Two shared `ID3D11Fence`s are imported as Vulkan timeline semaphores
+  (`VK_KHR_external_semaphore_win32`, D3D12 fence handles). Vulkan signals the
+  render fence when a frame is done; the D3D11 context waits on it, copies
+  the image into the swap chain's back buffer, signals the copy fence and
+  presents. Vulkan waits on the copy fence before rendering into that image
+  again. The images move to and from `VK_QUEUE_FAMILY_EXTERNAL` around each
+  frame.
+- `CommandQueueVK` passes timeline values (`VkTimelineSemaphoreSubmitInfo`)
+  when a submit waits on or signals a timeline semaphore.
+
+The renderer falls back to its Vulkan swap chain, as before, when an extension
+or timeline semaphores are missing, the back buffer is HDR10 or has no DXGI
+format, creating the D3D11 side fails, or `BGFX_VK_PRESENT=native` is set. The
+log says `[bgfx] present: DXGI flip model, ...` or why DXGI was not used.
+NVIDIA's low-latency mode (Reflex) needs the Vulkan swap chain, so it is off
+on the DXGI path.
+
+Cost: the extra copy on the D3D11 queue. Spawn-car Valo City drive, day, all
+cores, saved settings, 30 s, `--no-vsync`, two runs each, alternating:
+
+| Present | fps | Frame ms | p95 ms | Render thread ms | GPU ms |
+| --- | --- | --- | --- | --- | --- |
+| Vulkan swap chain | 154.96 / 154.15 | 6.55 / 6.56 | 8.14 / 8.03 | 5.53 / 5.60 | 5.89 / 6.02 |
+| DXGI | 147.39 / 152.17 | 6.86 / 6.64 | 8.81 / 8.32 | 4.73 / 4.60 | 6.60 / 6.33 |
+
+The frame is 0.1 to 0.3 ms longer (1 to 5 % fps, uncapped) and the GPU
+reading 0.3 to 0.6 ms higher; the render thread is 0.9 ms shorter because it
+no longer blocks in `vkQueuePresentKHR`. With vsync the difference is hidden.
+
+Validation: Release build, no warnings; the drives above in both modes. In the
+frame-locked spawn-car drive (seed 7, `--bench-shots` every 2 s) the first
+shot matches the Vulkan swap chain's (0.13/255 mean difference) and the car
+trace is identical throughout, but from the third shot the chase camera
+points elsewhere in DXGI runs (twice out of two). The cause was not found;
+window activation or mouse input reaching the window differently is the first
+lead. Not validated in game by a player yet (Game Bar, window focus, OSD
+flicker, resizing, fullscreen).

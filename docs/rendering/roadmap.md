@@ -105,16 +105,19 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Backend
 
-- One render thread: bgfx records every view and creates every resource on
-  its own render thread, whatever the backend. Vulkan costs that thread
-  more than Direct3D 11 did (uniform copies and descriptor sets per draw,
-  pipelines created at first use); see [backend.md](backend.md) #714.
+- One render thread: bgfx creates every resource on its own render thread.
+  Since #719 the bgfx fork records offscreen views on up to four worker
+  threads, but only with 8 processors or more: on 4 cores the workers made
+  the frame slower. In the Valo City drive the frame is bound by the GPU on
+  all cores and by the host on 4 cores, so the frame did not get faster; see
+  [backend.md](backend.md) #714 and #719.
 - Pipelines are still created at their first draw on the render thread. The
   disk cache of #714 makes that a driver lookup from the second launch on;
   the first launch after a driver or shader change compiles them again.
-- Every buffer and texture gets its own `vkAllocateMemory` and its own
-  staging buffer: the city entry spends about 230 ms of the render thread in
-  3,500 allocations (#714).
+- Resources are still created on the render thread. Since the bgfx fork
+  (#717) buffers and textures share 64 MB memory blocks and uploads stay in
+  staging chunks, so the drive start spends 33 and 59 ms there (was 106 and
+  358 ms on 4 E-cores); see [backend.md](backend.md) #717.
 - The `scene_shadow_gpu` `ambient_occlusion` case fails on Vulkan (cause not
   found; it also failed on Direct3D 11 when run alone).
 
@@ -222,10 +225,11 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
    lights.
 4. LOD crossfade (dither, as traffic fade-in already does).
 5. Pedestrians in the lamp, fixture and reflection passes.
-6. Multithreaded Vulkan in a bgfx fork: create resources on worker threads
-   and record views in parallel (Elias, 2026-12-04, after #714); memory
-   sub-allocation, a staging ring and smaller uniform blocks. The plan is in
-   [backend.md](backend.md) #714.
+6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
+   sub-allocation and staging chunks (#717) and parallel recording of
+   offscreen views (#719) are done; next are pipelines built at load,
+   resource creation on workers and smaller uniform blocks. The plan is in
+   [backend.md](backend.md) #714, #717 and #719.
 7. Temporal AO.
 
 ## Delivered increments of the overhaul (#201)

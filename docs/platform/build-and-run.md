@@ -53,10 +53,22 @@ For pre-existing source checkouts, pass absolute paths with
 wrapper. `FETCHCONTENT_FULLY_DISCONNECTED=ON` requires sources already present;
 it does not download a missing dependency.
 
+bgfx is not bgfx.cmake's pin but OpenSLRR's fork (#717):
+`https://github.com/EliasFD3S/bgfx.git`, branch `openslrr`, which is
+bgfx.cmake's upstream commit plus the Vulkan renderer patches
+([backend.md](../rendering/backend.md) "bgfx fork"). `CMakeLists.txt` pins it
+by commit (`SLRR_BGFX_COMMIT`) and declares it before bgfx.cmake, so FetchContent
+fetches the fork; bx and bimg keep bgfx.cmake's pins. A bgfx checkout given by
+`FETCHCONTENT_SOURCE_DIR_BGFX`, `BGFX_DIR` or an in-tree `bgfx` folder must be
+at that commit, or configuring stops: an upstream checkout would build without
+the patches. `-DSLRR_BGFX_ANY_COMMIT=ON` builds another checkout anyway, with a
+warning, for A/B runs against upstream bgfx. To move the pin, commit on the
+fork's `openslrr` branch, push it, and update `SLRR_BGFX_COMMIT`.
+
 ### Faster builds
 
 - Every target compiles its files in parallel (`/MP`). Set `-DSLRR_COMPILE_JOBS=<n>` to cap the `cl.exe` processes per project; the default uses all logical processors. `slrr_host` also precompiles the standard headers most sources include.
-- The shader compiler `shaderc` (with glslang, SPIRV-Tools and Tint) is most of bgfx's build time and is the same for every checkout. To build it once and reuse it from any number of checkouts or worktrees, set `-DSLRR_TOOLS_CACHE_DIR=<dir>` or the environment variable of that name. The first build fills `<dir>/shaderc-<key>` under a lock while other builds wait; the key covers the files of `third_party/bgfx.cmake`, the revisions and uncommitted changes of bgfx, bimg and bx, and the compiler, so a changed pin, edit or toolchain builds a new copy. Leave it unset to build `shaderc` inside the build directory. See [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
+- The shader compiler `shaderc` (with glslang, SPIRV-Tools and Tint) is most of bgfx's build time and is the same for every checkout. To build it once and reuse it from any number of checkouts or worktrees, set `-DSLRR_TOOLS_CACHE_DIR=<dir>` or the environment variable of that name. The first build fills `<dir>/shaderc-<key>` under a lock while other builds wait; the key covers the files of `third_party/bgfx.cmake`, the revisions and uncommitted changes of bgfx, bimg and bx, and the compiler, so a changed pin, edit or toolchain builds a new copy. bgfx counts as its upstream commit (`SLRR_BGFX_UPSTREAM`) plus every change since it outside bgfx's `src` `renderer_*` files, so a fork commit that only patches renderers reuses the cached `shaderc`. Leave it unset to build `shaderc` inside the build directory. See [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
 
 ## Regression tests
 
@@ -85,6 +97,8 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
 The renderer runs on Vulkan only (#714): bgfx is built without its other backends, shaders are compiled for SPIR-V alone, and the host stops at start when no Vulkan driver is found. `--renderer` and `SLRR_RENDERER` are gone. `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs (docs/rendering/backend.md). Vulkan pipelines are kept in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`, so the second launch does not compile them again; `SLRR_PIPELINE_CACHE=<directory>` moves that cache and `SLRR_PIPELINE_CACHE=0` turns it off (for a cold-start measurement). Deleting the folder is safe.
+
+On Windows the game presents its Vulkan frames through a DXGI flip-model swap chain (#729), so the Xbox Game Bar and other overlays work as with a Direct3D game; the log says `[bgfx] present: DXGI flip model`. `BGFX_VK_PRESENT=native` uses the Vulkan swap chain instead, for an A/B or if a driver misbehaves (docs/rendering/backend.md). `BGFX_VK_RECORD_THREADS=<n>` sets the Vulkan recording workers (0 records serially, #719).
 
 `--bench-traffic 0..1` sets the city traffic density for a benchmark; `scripts/perf_baseline.ps1 -Traffic 1` passes it (the stock save has 0: no traffic). Streamed traffic follows its lanes outside the solver and meets other cars as kinematic contact bodies; the slider spans 0 to 100 streamed cars, plus 6 to 12 physical racers and 2 to 4 physical police whatever the density (#620, docs/world/traffic-races.md). `SLRR_TRAFFIC_FULL_PHYSICS=1` keeps every traffic car in the solver, as before #620.
 
