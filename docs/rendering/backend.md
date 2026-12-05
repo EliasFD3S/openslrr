@@ -1045,3 +1045,58 @@ investigated).
 Validation: Release build of `slrr_host`, no warnings; the runs above;
 `render_programs_gpu` passes. `scene_shadow_gpu` was not run (it fails and
 crashes on `main` too, see #714). Not validated in game by a player yet.
+
+## DXGI presentation (#729)
+
+After #714 the Vulkan swap chain made the window behave like an OpenGL or
+Vulkan window on Windows: the Xbox Game Bar overlay did not appear when
+opened, and the window felt stuck. The NVIDIA control panel's "Vulkan/OpenGL
+present method: Prefer layered on DXGI swapchain" fixed it, which pointed at
+presentation; that setting exists only on NVIDIA and per user. The bgfx fork
+(`renderer_vk.cpp`, `openslrr` commit `b6eb1d0ef`) now presents through DXGI
+itself on every vendor:
+
+- A Direct3D 11 device is created on the Vulkan device's adapter (matched by
+  the `VkPhysicalDeviceIDProperties` LUID, `IDXGIFactory4::EnumAdapterByLuid`)
+  with a flip-model swap chain (`FLIP_DISCARD`, 2 buffers, `ALLOW_TEARING`
+  when supported, Alt+Enter left to SDL).
+- The back buffers bgfx renders into are 3 D3D11 textures created with
+  `SHARED | SHARED_NTHANDLE` and imported into Vulkan
+  (`VK_KHR_external_memory_win32`, dedicated allocation).
+- Two shared `ID3D11Fence`s are imported as Vulkan timeline semaphores
+  (`VK_KHR_external_semaphore_win32`, D3D12 fence handles). Vulkan signals the
+  render fence when a frame is done; the D3D11 context waits on it, copies
+  the image into the swap chain's back buffer, signals the copy fence and
+  presents. Vulkan waits on the copy fence before rendering into that image
+  again. The images move to and from `VK_QUEUE_FAMILY_EXTERNAL` around each
+  frame.
+- `CommandQueueVK` passes timeline values (`VkTimelineSemaphoreSubmitInfo`)
+  when a submit waits on or signals a timeline semaphore.
+
+The renderer falls back to its Vulkan swap chain, as before, when an extension
+or timeline semaphores are missing, the back buffer is HDR10 or has no DXGI
+format, creating the D3D11 side fails, or `BGFX_VK_PRESENT=native` is set. The
+log says `[bgfx] present: DXGI flip model, ...` or why DXGI was not used.
+NVIDIA's low-latency mode (Reflex) needs the Vulkan swap chain, so it is off
+on the DXGI path.
+
+Cost: the extra copy on the D3D11 queue. Spawn-car Valo City drive, day, all
+cores, saved settings, 30 s, `--no-vsync`, two runs each, alternating:
+
+| Present | fps | Frame ms | p95 ms | Render thread ms | GPU ms |
+| --- | --- | --- | --- | --- | --- |
+| Vulkan swap chain | 154.96 / 154.15 | 6.55 / 6.56 | 8.14 / 8.03 | 5.53 / 5.60 | 5.89 / 6.02 |
+| DXGI | 147.39 / 152.17 | 6.86 / 6.64 | 8.81 / 8.32 | 4.73 / 4.60 | 6.60 / 6.33 |
+
+The frame is 0.1 to 0.3 ms longer (1 to 5 % fps, uncapped) and the GPU
+reading 0.3 to 0.6 ms higher; the render thread is 0.9 ms shorter because it
+no longer blocks in `vkQueuePresentKHR`. With vsync the difference is hidden.
+
+Validation: Release build, no warnings; the drives above in both modes. In the
+frame-locked spawn-car drive (seed 7, `--bench-shots` every 2 s) the first
+shot matches the Vulkan swap chain's (0.13/255 mean difference) and the car
+trace is identical throughout, but from the third shot the chase camera
+points elsewhere in DXGI runs (twice out of two). The cause was not found;
+window activation or mouse input reaching the window differently is the first
+lead. Not validated in game by a player yet (Game Bar, window focus, OSD
+flicker, resizing, fullscreen).
