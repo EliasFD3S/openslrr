@@ -842,8 +842,10 @@ Build:
   upstream, as below).
 - The shared `shaderc` key counts bgfx as `SLRR_BGFX_UPSTREAM` plus the
   checkout's changes since it outside bgfx's `src` `renderer_*` files. Renderer patches do
-  not reach `shaderc`, so the fork keeps the key of upstream bgfx
-  (`shaderc-f29860f2ce950458` here) and no 13-minute `shaderc` build.
+  not reach `shaderc`, so a fork commit that only patches renderer files keeps
+  the previous key and needs no 13-minute `shaderc` build. The #733 commit
+  also changes bgfx's `bgfx_p.h`, which `shaderc` compiles (bgfx's `shader.cpp`
+  includes it), so it builds a new `shaderc` once.
 - To change the fork: commit on `openslrr`, push it, update
   `SLRR_BGFX_COMMIT`. A worktree that points `FETCHCONTENT_SOURCE_DIR_BGFX`
   at a shared upstream `bgfx-src` must point it at a fork checkout instead.
@@ -1151,6 +1153,84 @@ points elsewhere in DXGI runs (twice out of two). The cause was not found;
 window activation or mouse input reaching the window differently is the first
 lead. Not validated in game by a player yet (Game Bar, window focus, OSD
 flicker, resizing, fullscreen).
+
+## Render thread descriptor sets and uniforms (#733)
+
+Step 2 of the multithreaded Vulkan plan. The bgfx fork (`renderer_vk.cpp`,
+`renderer_vk.h`, `bgfx_p.h`, `openslrr` commit `f6779f552`) cuts two per-draw
+costs of the Vulkan render thread. Before it, an instrumented serial run
+(Valo City spawn-car drive, about 2,300 draws, `--no-vsync`,
+`BGFX_VK_RECORD_THREADS=0`) spent about 5 ms per frame in `submit`, 1.7 ms of
+it writing descriptor sets and 1 ms copying uniform blocks.
+
+Descriptor set cache:
+
+- bgfx keyed draw descriptor sets by the draw's bind index, which is new for
+  every draw, so it allocated and wrote one set per draw every frame.
+- Sets now live across frames in a cache shared by the render thread and the
+  recording workers (`cachedDescriptorSet`, one mutex for lookups and one
+  for its own descriptor pools). The key is the bytes the set depends on:
+  the program, the uniform scratch `VkBuffer`, the vertex and fragment block
+  sizes, the read-only depth layout, then for each used stage its `Binding`
+  and the layout its image is sampled in (`buildDescriptorKey`). Building
+  the key makes the image layout transitions that writing the set made
+  before, so a reused set finds its images in that layout.
+- The cache is flushed at the start of the next frame (`descriptorCacheBeginFrame`,
+  pools released after the frames in flight) when a set could point at
+  something gone or changed: a texture (also on resize), program or compute
+  buffer destroyed, the anisotropy or the colour palette changed, the image
+  view LRU (1,024 views) evicting, or more than 32,768 sets cached.
+- In the drive, 0 to 80 sets are created per frame instead of about 2,300;
+  about 17,000 stay cached and about 540 image views are live, with no
+  evictions.
+
+Unchanged fragment uniform blocks:
+
+- 77 % of the fragment uniform bytes a frame wrote (3.3 of 4.3 MB) were
+  identical to the previous draw of the same program.
+- `RendererContextI::updateUniform` now copies a value only when it differs
+  and then bumps that uniform's version (`m_uniformVersion`, from a global
+  `m_uniformSerial`). Each Vulkan shader keeps the handles its constant
+  buffer reads (`ShaderVK::m_uniformHandles`).
+- In the serial draw loop, a draw of the same program as the last fragment
+  block written, with no fragment predefined uniforms and none of its
+  fragment uniforms newer than that block, skips the fragment commit and
+  writes only the vertex block; its fragment dynamic offset points at the
+  previous block when both are in the same scratch chunk. It catches 75 % of
+  the fragment bytes. The worker recording path still writes every block.
+
+Instrumented serial run after both changes: `submit` 3.4 to 4.0 ms at 2,400
+to 2,700 draws; uniform commit 0.75 → 0.37 ms, scratch writes 0.3 → 0.15 ms.
+Key building and cache lookups still cost about 0.3 to 0.5 ms each.
+
+Recorded Valo City drive (`scripts/perf_baseline.ps1`, day, saved settings,
+`drive.path`, seed 3, default parallel recording), the fork's previous commit
+then this one, back to back:
+
+| Profile | Build | fps | Frame ms | p95 ms | Render thread ms | GPU ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| all cores | before | 167.5 | 6.06 | 7.34 | 3.59 | 6.00 |
+| all cores | #733 | 169.2 | 6.01 | 7.25 | 2.11 | 5.96 |
+| e4 | before | 143.4 | 7.19 | 8.89 | 4.54 | 5.79 |
+| e4 | #733 | 151.2 | 6.78 | 8.21 | 2.74 | 5.81 |
+
+The render thread is about 40 % shorter. With all cores the frame is bound by
+the GPU, so it barely moves; on the 4 E-cores it is 5.7 % shorter.
+
+Validation:
+
+- Renders match with and without the fragment skip (frame-locked drive, seed
+  7, 13 captures; only the known camera drift differs). Serial and parallel
+  recording also match the baseline.
+- With the Khronos validation layer, a run reports the same VUIDs, in the
+  same numbers, as the previous fork commit. Those errors were already
+  there and remain open:
+  - descriptors of unbound samplers never written
+    (`VUID-vkCmdDrawIndexed-None-08114`, for example `s_aoFieldSampler`);
+  - `s_exposureInputTexture` sampled while still in the colour attachment
+    layout (`VUID-vkCmdDraw-imageLayout-00344`);
+  - pipeline barriers inside a render pass (`VUID-vkCmdPipelineBarrier-None-07889`).
+- Not yet validated in game by a player.
 
 ## Vulkan validation errors (#735)
 
