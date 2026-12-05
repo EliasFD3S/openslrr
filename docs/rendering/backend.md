@@ -1224,12 +1224,17 @@ Validation:
   recording also match the baseline.
 - With the Khronos validation layer, a run reports the same VUIDs, in the
   same numbers, as the previous fork commit. Those errors were already
-  there and remain open:
+  there; #735 below fixes them:
   - descriptors of unbound samplers never written
     (`VUID-vkCmdDrawIndexed-None-08114`, for example `s_aoFieldSampler`);
   - `s_exposureInputTexture` sampled while still in the colour attachment
     layout (`VUID-vkCmdDraw-imageLayout-00344`);
   - pipeline barriers inside a render pass (`VUID-vkCmdPipelineBarrier-None-07889`).
+- The cache's pools, released at each flush, were never destroyed
+  (`CommandQueueVK::consume` had no descriptor pool case); #735 fixes that
+  leak. The cache also keeps creating sets after the start, because the key
+  holds the uniform scratch chunk's `VkBuffer`: it fills to its cap and is
+  flushed every few seconds.
 - Not yet validated in game by a player.
 
 ## Vulkan validation errors (#735)
