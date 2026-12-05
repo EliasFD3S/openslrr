@@ -1094,3 +1094,37 @@ Shadows and reflections:
 - Cost in the real-time career bench: reflections 0.21 to 0.60-0.63 ms of
   main thread, 131 to 109-116 FPS without VSync (one run before, two after;
   the bench is noisy).
+
+## u_localLight set twice per draw (#725)
+
+- Symptom: a `BX_CONFIG_DEBUG` build with MSAA off asserted while the intro
+  movie drew: `Encoder::setUniform`, "Uniform 48 (u_localLight) was already
+  set for this draw", from `bind_point_light` <- `bind_baked_light` <-
+  `draw_fmv`.
+- Cause: `bind_baked_light` (`src/render/bgfx_lighting.cpp`) set
+  `u_local_light_` to zero near its top, then always called
+  `bind_point_light`, which sets `u_local_light_` again in both of its
+  branches (the point light's position, the legacy `local_light_`, or
+  zero). Nothing else on the FMV path sets it; the second call came from
+  the same function. Outside a `BindingScope` (the FMV quad, for one)
+  `set_uniform` passes every call to bgfx, so every such draw set it twice.
+  Inside a scope (`draw_instance` and the other world draws) the value
+  cache hid the repeat when both values were zero, but a
+  world mesh lit by an active point light also set it twice with different
+  values. bgfx keeps the last value, so release builds used the
+  `bind_point_light` value in every case.
+- Fix: the first, unconditional set is removed; `bind_point_light` is the
+  only writer of `u_localLight` per draw. The values the shaders receive do
+  not change, since the removed write was always overwritten. For the FMV
+  quad and the sky `bind_point_light(false)` still writes zero.
+- Validation: Release and `BX_CONFIG_DEBUG=ON` builds of `slrr_host`
+  compile and link without new warnings. Runtime on the RTX 4060 Laptop,
+  Vulkan, 800x600, `msaa=0`, on a copy of the 23f4578 launcher instance:
+  the debug build plays both intros (`[fmv] boot intros played=2`) without
+  the `u_localLight` assert and reaches the splash screen, where it stops
+  on an unrelated `u_color` "already set for this draw call" assert. The
+  Release build reaches the main menu and runs 60 s without a crash.
+- Not fixed: with an active point light `bind_baked_light` also sets
+  `u_sun_dir_` (and `u_sun_amb_` when the sun is set) and then sets them
+  again in its `if (bind_point_light(...))` branch, which should trip the
+  same debug assert on world draws in a lit garage. Not reproduced here.
