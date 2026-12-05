@@ -1045,7 +1045,8 @@ investigated).
 
 Validation: Release build of `slrr_host`, no warnings; the runs above;
 `render_programs_gpu` passes. `scene_shadow_gpu` was not run (it fails and
-crashes on `main` too, see #714). Not validated in game by a player yet.
+crashes on `main` too, see #714). Played by Elias on the #730 build, which
+includes the blend-state fix (see "DXGI presentation (#729)").
 
 ## Scene target MSAA sample count (#724)
 
@@ -1126,7 +1127,10 @@ itself on every vendor:
 The renderer falls back to its Vulkan swap chain, as before, when an extension
 or timeline semaphores are missing, the back buffer is HDR10 or has no DXGI
 format, creating the D3D11 side fails, or `BGFX_VK_PRESENT=native` is set. The
-log says `[bgfx] present: DXGI flip model, ...` or why DXGI was not used.
+log says `[bgfx] present: DXGI flip model, ...` when DXGI is used, and
+`[bgfx] DXGI present unavailable` or `[bgfx] DXGI present failed (...)` when
+the D3D11 side could not be created; a missing extension or
+`BGFX_VK_PRESENT=native` falls back silently.
 NVIDIA's low-latency mode (Reflex) needs the Vulkan swap chain, so it is off
 on the DXGI path.
 
@@ -1148,5 +1152,11 @@ shot matches the Vulkan swap chain's (0.13/255 mean difference) and the car
 trace is identical throughout, but from the third shot the chase camera
 points elsewhere in DXGI runs (twice out of two). The cause was not found;
 window activation or mouse input reaching the window differently is the first
-lead. Not validated in game by a player yet (Game Bar, window focus, OSD
-flicker, resizing, fullscreen).
+lead.
+
+In game (Elias, 2026-12-05, the #730 branch before #724 and #725 were merged
+into it, NVIDIA "Prefer layered on DXGI swapchain" back to its default): the
+OSD flicker and the poorer smoke seen on the #718 build are gone, and damage
+looks better; he reported no other problem. Resizing and fullscreen were not
+reported on separately. The cause of the smoke difference was not isolated:
+the build also had the #719 blend-state fix.
