@@ -213,6 +213,9 @@ The delivered increments of the overhaul (#201) follow as history.
 ## Next candidates
 
 In the order the recent work points to; none is scheduled yet.
+The engine-wide performance plan (hitches, threads, physics, traffic) is
+in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
+(#713); item 1 below is its first candidate.
 
 1. Game-thread cost left by #676: the city-entry frame, the e4 present-wait
    spike, the night chassis lookup, HUD and OSD sync, GC finalizers.
