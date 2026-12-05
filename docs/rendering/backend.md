@@ -543,7 +543,7 @@ GPU suites ([gpu-tests.txt](https://github.com/EliasFD3S/openslrr/blob/8027eaf43
   Intel Iris Xe gives the same Vulkan result as the RTX 4060, so it is not
   one driver, and shaderc's `-O 0` gives the same SPIR-V size and result.
   The difference is therefore in the SPIR-V build of the first AO pass
-  (`shaders/fs_ao.sc`: `hbao`, `gtao`, `sampleDelta`) with identical
+  (`shaders/ao_pass.sh`: `hbao`, `gtao`, `sampleDelta`) with identical
   inputs. The cause inside that pass is not found.
 - `ambient_occlusion` run alone fails on Direct3D 11 and 12 too (GTAO contact
   pixels 0, other counts than in the full run): the case depends on state
@@ -723,8 +723,8 @@ What changed:
   leaves no torn blob; the driver checks the blob's header and ignores one
   from another driver or GPU. The callback keeps bgfx's default TGA writer,
   which `--bench-shots` uses. A Valo City drive leaves 52 files, 7.8 MB.
-  Stale files from older shaders are never deleted. Since #737 the blobs are
-  read into memory and written by the cache's own thread (below).
+  Since #737 the blobs are read into memory and written by the cache's own
+  thread, and a blob no run used for 30 days is deleted (below).
 
 Measurements: i7-13700KF, RTX 4080 (`10de:2704`), 2560x1440, Valo City career
 drive (`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13
@@ -802,6 +802,8 @@ What a multithreaded renderer needs (a bgfx fork pinned in CMake; bgfx
 3. Pipelines on workers: `vkCreateGraphicsPipelines` is thread-safe; the
    pipelines of known states (the 39 above) can be built at load from the
    cache, in parallel, instead of at the first draw in `getPipeline`.
+   Done in #737 on one thread of its own (see "Pipelines built at load
+   (#737)" below).
 4. Parallel recording: `RendererContextVK::submit` walks the sorted draws in
    one loop into one command buffer. A fork splits the views into groups and
    records each group into a secondary command buffer on a worker, each with
@@ -1335,11 +1337,107 @@ run) is left out of the columns but in the total.
 - `close_pipeline_cache`, after `bgfx::shutdown`, writes what is still
   queued and stops the thread.
 
+Later in #737 (see "Pipelines built at load (#737)"), the I/O thread also
+deletes, before reading the folder, every blob whose file was not written
+or read for `BgfxCallback::kPipelineCacheMaxIdleDays` (30); a blob bgfx reads
+has its file date refreshed. Once bgfx has read a blob and handed it back
+unchanged, or once a new blob is on disk, its bytes are freed and only its
+size and FNV-1a digest stay to recognise the next identical write; a later
+read reloads the file. The log line `[bgfx] pipeline cache: N blobs, X MB
+read, M unused for 30 days removed` reports the start. Checked with a
+40-day-old dummy blob: removed at the next start; the Valo City drive's
+folder then holds 52 blobs, 7.4 MB.
+
 The cold run wrote all 51 files (no `.tmp` left); the next run read them all
 and wrote none. The host's long frames at the city entry do not move (35 to
 65 ms, the host loading, as #714 found). The creation left, 14 ms over a
-warm drive and 347 ms cold, is the driver's: building the pipelines a
-previous run used at load, before the drive, is the next part of #737.
+warm drive and 347 ms cold, is the driver's; the second part of #737 builds
+the pipelines a previous run used at load (next section).
 
 Validation: Release build, no warnings; the four replay runs above. Not
 validated in game by a player yet.
+
+## Pipelines built at load (#737)
+
+The second part of #737: the pipelines a previous run used are built before
+their first draw, on a thread of their own, instead of on the render thread
+at that draw. The change is in the bgfx fork (`renderer_vk.cpp`); OpenSLRR
+bumps `SLRR_BGFX_COMMIT`. A renderer-only fork change keeps the `shaderc` key.
+
+How it works:
+
+- `getPipelineFb` is split into `pipelineHash` (the key it already used) and
+  `createGraphicsPipeline`, which builds from a `PipelineCreateVK` (states,
+  layouts, colour attachment count, sample count, render pass) instead of a
+  frame buffer, so both paths build the same pipeline.
+- Each pipeline created at a draw is recorded in a manifest: states, stencil,
+  blend factor, sample mask, vertex and fragment shader hashes, vertex
+  layouts, depth bias, colour attachment count and how its render pass was
+  built (`getRenderPass` now keeps each pass's description). The manifest is
+  stored through the same callback as the blobs, id `0x534c52524d414e49`
+  ("SLRRMANI"), so it is `534c52524d414e49.bin` in the cache folder, written
+  by the I/O thread within a second of each change: a run killed midway
+  keeps what it built (checked: killed 40 s into a drive, 50 entries and 50
+  blobs on disk, no `.tmp`). Its header holds the GPU vendor, device and
+  driver version: a manifest from another GPU or driver is ignored. 592
+  bytes per entry; the Valo City drive leaves 51 entries.
+- On the next run the render thread loads it at the first frame and starts
+  the `bgfx - vk pipelines` thread. In each frame after `createProgram` ran,
+  it matches the waiting entries against the programs by shader hashes,
+  recomputes the hash (an entry that gives another one, after a shader or
+  layout change, is dropped), gets the render pass (created if needed) and
+  queues the entry. The thread builds the pipeline from its blob and adds it
+  under that hash in `m_pipelineStateCache`, under `m_recCacheMutex`; if the
+  render thread drew it first, its copy is destroyed. Only the render thread
+  merges into `m_pipelineCache` (not synchronised).
+- Builders hold a shared lock on the programs while building; the render
+  thread takes it alone to create or destroy a program or shader.
+- An entry not used for 4 runs is dropped. `BGFX_VK_PRECREATE=0` turns
+  pre-creation off (the manifest is then neither read nor written);
+  `BGFX_VK_PRECREATE=1` to `3` sets the number of builder threads (1 by
+  default: three took as long together on the RTX 4080, see below).
+- At shutdown the log says `[bgfx] vulkan: N pipelines built at load (X ms on
+  1 threads), L listed and M new ones created at their draw (Y ms)`: "listed"
+  pipelines were in the manifest but drawn before the builder got to them.
+
+A first version scanned every 15 frames: on this drive the programs appear
+in frame 5 and 35 of the 51 pipelines were drawn before the next scan, so
+only 15 were ready. Scanning in the frame programs are created fixed it.
+
+Measured on the Valo City replay (seed 3, Baiern, 2560x1440, RTX 4080,
+`--no-vsync`, 13 s, `--bench-map ValoCity`, no other game instance running),
+one run each:
+
+| Run | Built at load (builder time) | Created at the draw | Draw-time creation ms |
+| --- | --- | --- | --- |
+| Empty folder (first run, records the manifest) | 0 | 51 | 365.3 |
+| Warm, pre-creation off (`BGFX_VK_PRECREATE=0`) | 0 | 51 | 20.4 |
+| Warm, manifest | 49 (17.4 ms) | 2 | 2.2 |
+| Manifest kept, blobs deleted | 46 (332 ms) | 5 | 18.2 |
+| Warm, 3 builders | 49 (28.1 ms) | 2 | 2.5 |
+| Blobs deleted, 3 builders | 48 (1,072 ms) | 3 | 22.9 |
+
+The first two rows come from a timer around the creation at the draw
+before the counters existed. With three builders each pipeline took about
+three times as long, so the driver serialises the creation; the first draws
+gained nothing and one builder stays the default.
+
+The pipelines still created at the draw come from `--bench-map`: it creates
+the programs in frame 5 and draws the world from the next frames, so the
+builder races the first draws. In the game the programs exist from the menu,
+seconds before the world is drawn.
+
+The single-target AO passes used the AO shader that also writes the geometry
+pass's second target, so their pipelines declared an output with no
+attachment (validation warning `Undefined-Value-ShaderOutputNotConsumed`,
+`bgfx_FragData1`). The shader body moved to `shaders/ao_pass.sh`;
+`shaders/fs_ao.sc` (AO and filters, one output) and
+`shaders/fs_ao_geometry.sc` (`AO_GEOMETRY`, two outputs) include it, and the
+geometry view uses its own program (`ao_geometry_program_`).
+
+Validation: Release build, no warnings. Validation layer
+(`VK_LOADER_LAYERS_ENABLE=*validation`), empty folder then the same folder
+again: no message in either run. The runs above, and the unclean-exit check.
+In game (Elias, before the counters, the AO split and the blob pruning): the
+second session built 40 pipelines at load in 13.3 ms and compiled none cold;
+no rendering issue seen. Not validated in game since those changes.

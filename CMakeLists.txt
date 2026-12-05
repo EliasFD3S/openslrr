@@ -296,7 +296,7 @@ endif()
 # first FetchContent_Declare of a name wins, so bgfx.cmake's own bgfx pin is
 # not used. bx and bimg stay on bgfx.cmake's pins.
 set(SLRR_BGFX_REPOSITORY "https://github.com/EliasFD3S/bgfx.git")
-set(SLRR_BGFX_COMMIT "3b3b0b0a39e1a86b95969bf1df2c634ce00e2bd0")
+set(SLRR_BGFX_COMMIT "b9e9f50790acf17eae8a88fa0409a07d02cd100c")
 # The upstream commit the fork branches from. The shared shaderc is keyed by
 # it and by the fork's changes outside src/renderer_*, which shaderc does not
 # compile, so renderer patches reuse the cached shaderc.
@@ -481,7 +481,7 @@ bgfx_compile_shaders(
 )
 bgfx_compile_shaders(
   TYPE FRAGMENT
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao_geometry.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -514,6 +514,12 @@ add_custom_command(
   OUTPUT "${SLRR_SHADER_OUT}/spirv/fs_particle.sc.bin.h"
   APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh"
 )
+foreach(_ao_pass IN ITEMS ao ao_geometry)
+  add_custom_command(
+    OUTPUT "${SLRR_SHADER_OUT}/spirv/fs_${_ao_pass}.sc.bin.h"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_pass.sh"
+  )
+endforeach()
 
 target_sources(slrr_host PRIVATE
   src/render/bgfx_lib_backend.cpp

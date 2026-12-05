@@ -1169,7 +1169,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::ProgramHandle bloom_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_bloom_input_=BGFX_INVALID_HANDLE,s_bloom_=BGFX_INVALID_HANDLE,
                       u_bloom_params_=BGFX_INVALID_HANDLE,u_bloom_texel_=BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle ao_program_=BGFX_INVALID_HANDLE,ao_skin_depth_program_=BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle ao_program_=BGFX_INVALID_HANDLE,ao_geometry_program_=BGFX_INVALID_HANDLE,ao_skin_depth_program_=BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle ao_depth_fb_=BGFX_INVALID_HANDLE,ao_raw_fb_=BGFX_INVALID_HANDLE,ao_filter_fb_=BGFX_INVALID_HANDLE;
   bgfx::TextureHandle ao_depth_tex_=BGFX_INVALID_HANDLE,ao_raw_tex_=BGFX_INVALID_HANDLE,ao_filter_tex_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_ao_depth_=BGFX_INVALID_HANDLE,s_ao_input_=BGFX_INVALID_HANDLE,s_ao_field_=BGFX_INVALID_HANDLE;
