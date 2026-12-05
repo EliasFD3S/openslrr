@@ -296,7 +296,7 @@ endif()
 # first FetchContent_Declare of a name wins, so bgfx.cmake's own bgfx pin is
 # not used. bx and bimg stay on bgfx.cmake's pins.
 set(SLRR_BGFX_REPOSITORY "https://github.com/EliasFD3S/bgfx.git")
-set(SLRR_BGFX_COMMIT "42ef84c093b0ff0551d8894734e11d1fbf78534d")
+set(SLRR_BGFX_COMMIT "ce72602c5577eb8b8af185059f25e298a2f44739")
 # The upstream commit the fork branches from. The shared shaderc is keyed by
 # it and by the fork's changes outside src/renderer_*, which shaderc does not
 # compile, so renderer patches reuse the cached shaderc.

@@ -614,6 +614,7 @@ this section is the working guide.
 | Physics thread | `src/resources/part_runtime.cpp:PhysicsWorker` | The bodies of one frame's physics batch (#203), while the host draws the frame |
 | Step team, one to three helpers (none below four processors) | `src/platform/step_team.cpp:StepTeam`, used by `part_runtime.cpp:simulate_step` | The cars of one solver step beside the physics thread (#627), sized on the process affinity (#691) |
 | bgfx render thread | bgfx (`src/render/bgfx_lib_backend.cpp:open`) | Graphics API calls for the frame the submission thread submitted |
+| Vulkan recording workers, up to four (`BGFX_VK_RECORD_THREADS`) | the bgfx fork's `renderer_vk.cpp` (#719) | The draws of offscreen views, into secondary command buffers the render thread executes; see [backend.md](../rendering/backend.md) #719 |
 | Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
 | Mass threads, two | `src/resources/part_runtime.cpp:MassThreads` | The mesh-body masses of configurations as they load (#707); the host takes the jobs not started yet and publishes every result |

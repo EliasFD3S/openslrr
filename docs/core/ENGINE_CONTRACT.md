@@ -230,7 +230,8 @@ car writing only its own state and output, merged in car order. Thread
 teams are sized on the processors the process may run on
 (`jobs_logical_processors`, which honours the process affinity), not on the
 machine's (#691). bgfx
-presents from its own render thread, pedestrians
+presents from its own render thread, whose Vulkan backend (the bgfx fork)
+records offscreen views on up to four threads of its own (#719), pedestrians
 step on their own worker (`PedSim` in `part_runtime.cpp`), and audio and video
 decoders keep their library threads.
 
