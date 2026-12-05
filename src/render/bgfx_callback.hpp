@@ -18,10 +18,15 @@ namespace slrr {
 
 class BgfxCallback final : public bgfx::CallbackI {
  public:
+  // A blob not read or written for this long is deleted when the cache
+  // opens (#737).
+  static constexpr int kPipelineCacheMaxIdleDays = 30;
+
   ~BgfxCallback() override { close_pipeline_cache(); }
   // SLRR_PIPELINE_CACHE=<directory> moves the cache, SLRR_PIPELINE_CACHE=0
   // turns it off; otherwise %LOCALAPPDATA%\OpenSLRR\pipeline-cache. Starts
-  // the cache's I/O thread, which reads every blob into memory (#737).
+  // the cache's I/O thread, which deletes stale blobs and reads the others
+  // into memory (#737).
   void open_pipeline_cache();
   // Writes the blobs still queued and stops the I/O thread; after
   // bgfx::shutdown.
@@ -43,15 +48,31 @@ class BgfxCallback final : public bgfx::CallbackI {
   void captureFrame(const void*, uint32_t) override {}
 
  private:
+  // One cached blob. Once bgfx has read it and handed it back unchanged,
+  // the bytes are freed and only the size and digest stay, to recognise the
+  // next identical write; a later read reloads the file (#737).
+  struct Blob {
+    std::vector<uint8_t> data;
+    uint64_t digest = 0;
+    uint32_t size = 0;
+    bool read = false;      // handed to bgfx this run
+    bool released = false;  // `data` freed, the file holds it
+    bool dirty = false;     // new bytes queued for the I/O thread
+  };
+  // What the I/O thread does with a queued id.
+  enum class Io : uint8_t { write, touch };
+
   std::filesystem::path cache_path(uint64_t id) const;
+  bool load_blob_locked(uint64_t id, Blob& blob);
   void cache_io_loop();
   std::filesystem::path cache_dir_;
   // Blobs by pipeline hash: those on disk once `loaded_`, and every one
-  // bgfx wrote since. The I/O thread writes the ids in `pending_`.
+  // bgfx wrote since. The I/O thread writes or touches the ids in
+  // `pending_`.
   std::mutex cache_mutex_;
   std::condition_variable cache_cv_;
-  std::unordered_map<uint64_t, std::vector<uint8_t>> blobs_;
-  std::deque<uint64_t> pending_;
+  std::unordered_map<uint64_t, Blob> blobs_;
+  std::deque<std::pair<uint64_t, Io>> pending_;
   bool loaded_ = false;
   bool stop_ = false;
   std::thread io_;

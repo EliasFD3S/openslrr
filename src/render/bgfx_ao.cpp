@@ -42,7 +42,8 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                                               uint16_t world_view) {
   const auto &options = frame_graphics();
   const bool ao = options.ao_method > 0 && options.ao_strength > 0 &&
-                  bgfx::isValid(ao_program_) && frame_debug().ambient_occlusion;
+                  bgfx::isValid(ao_program_) && bgfx::isValid(ao_geometry_program_) &&
+                  frame_debug().ambient_occlusion;
   // Without AO the depth prepass still runs while tyre smoke or dust lives,
   // so the particles stay soft against the scene (#454).
   const bool depth = ao || (!draws_.particles.empty() && frame_debug().soft_particles);
@@ -271,7 +272,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
     enc()->setTexture(3, s_ao_normal_, geometry ? white_tex_ : ao_normal_tex_, sampler);
     enc()->setVertexBuffer(0, &vb);
     enc()->setState(geometry ? BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A : BGFX_STATE_WRITE_RGB);
-    submit_counted(id, ao_program_);
+    submit_counted(id, geometry ? ao_geometry_program_ : ao_program_);
   }
 }
 } // namespace slrr

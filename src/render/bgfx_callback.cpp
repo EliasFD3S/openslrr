@@ -1,8 +1,8 @@
 // bgfx callbacks (#714): bgfx's default callbacks plus a pipeline cache on
 // disk. Vulkan creates a pipeline at its first draw on the render thread;
 // with the cache the driver rebuilds it from the stored blob instead of
-// compiling it again. The blobs are kept in memory and the disk is read and
-// written by the cache's own thread (#737).
+// compiling it again. The blobs are kept in memory until bgfx has used them,
+// and the disk is read and written by the cache's own thread (#737).
 #include "bgfx_callback.hpp"
 
 #include <bimg/bimg.h>
@@ -10,6 +10,7 @@
 #include <bx/debug.h>
 #include <bx/file.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +34,24 @@ std::filesystem::path env_path(const char* name) {
   const char* value = std::getenv(name);
 #endif
   return value ? std::filesystem::path(value) : std::filesystem::path();
+}
+
+// FNV-1a: recognises a blob bgfx hands back unchanged after its bytes were
+// freed.
+uint64_t blob_digest(const void* data, size_t size) {
+  uint64_t hash = 14695981039346656037ull;
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < size; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+  return hash;
+}
+
+bool read_file(const std::filesystem::path& path, std::vector<uint8_t>& out) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  const auto size = file ? std::streamoff(file.tellg()) : std::streamoff(-1);
+  if (size <= 0 || size > std::streamoff(UINT32_MAX)) return false;
+  out.resize(static_cast<size_t>(size));
+  file.seekg(0);
+  return bool(file.read(reinterpret_cast<char*>(out.data()), size));
 }
 
 }  // namespace
@@ -76,10 +95,15 @@ void BgfxCallback::close_pipeline_cache() {
 // The cache's I/O thread (#737). Reading a blob cost 0.6 ms and writing it
 // back 1.1 ms (up to 6 ms) on the render thread, at each pipeline's first
 // draw, while every recording worker waited on the pipeline mutex: 85 of the
-// 101 ms the first drive's 51 pipelines took. The thread reads the whole
-// folder once, then writes the blobs bgfx hands over.
+// 101 ms the first drive's 51 pipelines took. The thread deletes the blobs
+// no run used for kPipelineCacheMaxIdleDays, reads the others once, then
+// writes the blobs bgfx hands over and refreshes the date of those it read.
 void BgfxCallback::cache_io_loop() {
+  using clock = std::filesystem::file_time_type::clock;
+  const auto now = clock::now();
+  const auto max_idle = std::chrono::hours(24 * kPipelineCacheMaxIdleDays);
   std::unordered_map<uint64_t, std::vector<uint8_t>> disk;
+  size_t bytes = 0, removed = 0;
   std::error_code ec;
   for (std::filesystem::directory_iterator it(cache_dir_, ec), end; !ec && it != end; it.increment(ec)) {
     const auto& path = it->path();
@@ -88,27 +112,51 @@ void BgfxCallback::cache_io_loop() {
     char* rest = nullptr;
     const unsigned long long id = std::strtoull(stem.c_str(), &rest, 16);
     if (stem.size() != 16 || !rest || *rest) continue;
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    const auto size = file ? std::streamoff(file.tellg()) : std::streamoff(-1);
-    if (size <= 0 || size > std::streamoff(UINT32_MAX)) continue;
-    std::vector<uint8_t> blob(static_cast<size_t>(size));
-    file.seekg(0);
-    if (file.read(reinterpret_cast<char*>(blob.data()), size)) disk.emplace(id, std::move(blob));
+    std::error_code time_ec;
+    const auto written = std::filesystem::last_write_time(path, time_ec);
+    if (!time_ec && now - written > max_idle) {
+      std::error_code remove_ec;
+      removed += std::filesystem::remove(path, remove_ec) ? 1 : 0;
+      continue;
+    }
+    std::vector<uint8_t> blob;
+    if (!read_file(path, blob)) continue;
+    bytes += blob.size();
+    disk.emplace(id, std::move(blob));
   }
   std::unique_lock lock(cache_mutex_);
-  // A blob bgfx wrote meanwhile is newer than the file.
-  for (auto& [id, blob] : disk) blobs_.try_emplace(id, std::move(blob));
+  // A blob bgfx read or wrote meanwhile is at least as new as the file.
+  for (auto& [id, data] : disk) {
+    Blob blob;
+    blob.size = uint32_t(data.size());
+    blob.digest = blob_digest(data.data(), data.size());
+    blob.data = std::move(data);
+    blobs_.try_emplace(id, std::move(blob));
+  }
   loaded_ = true;
+  std::fprintf(stderr, "[bgfx] pipeline cache: %zu blobs, %.1f MB read, %zu unused for %d days removed\n",
+               disk.size(), double(bytes) / (1024.0 * 1024.0), removed, kPipelineCacheMaxIdleDays);
+  disk.clear();
   for (;;) {
     cache_cv_.wait(lock, [this] { return stop_ || !pending_.empty(); });
-    if (pending_.empty()) return;  // stop_, nothing left to write
-    const uint64_t id = pending_.front();
+    if (pending_.empty()) return;  // stop_, nothing left to do
+    const auto [id, op] = pending_.front();
     pending_.pop_front();
     const auto found = blobs_.find(id);
     if (found == blobs_.end()) continue;
-    const std::vector<uint8_t> blob = found->second;
-    lock.unlock();
     const auto path = cache_path(id);
+    if (op == Io::touch) {
+      lock.unlock();
+      std::error_code touch_ec;
+      std::filesystem::last_write_time(path, clock::now(), touch_ec);
+      lock.lock();
+      continue;
+    }
+    if (!found->second.dirty) continue;  // an earlier write of this id took it
+    found->second.dirty = false;
+    const std::vector<uint8_t> blob = found->second.data;
+    const uint64_t digest = found->second.digest;
+    lock.unlock();
     // Write beside and rename, so a crash never leaves a torn blob.
     auto temp = path;
     temp += ".tmp";
@@ -122,6 +170,14 @@ void BgfxCallback::cache_io_loop() {
     if (ok) std::filesystem::rename(temp, path, rename_ec);
     if (!ok || rename_ec) std::filesystem::remove(temp, rename_ec);
     lock.lock();
+    // Written and unchanged since: the file holds it now.
+    if (ok && !rename_ec) {
+      const auto again = blobs_.find(id);
+      if (again != blobs_.end() && !again->second.dirty && again->second.digest == digest) {
+        again->second.data = {};
+        again->second.released = true;
+      }
+    }
   }
 }
 
@@ -130,6 +186,19 @@ std::filesystem::path BgfxCallback::cache_path(uint64_t id) const {
   char name[32];
   std::snprintf(name, sizeof name, "%016llx.bin", static_cast<unsigned long long>(id));
   return cache_dir_ / name;
+}
+
+// Reads one blob's file into `blob`, under cache_mutex_: a pipeline built
+// before the I/O thread has read the folder, or a blob whose bytes were
+// freed and that bgfx asks for again.
+bool BgfxCallback::load_blob_locked(uint64_t id, Blob& blob) {
+  std::vector<uint8_t> data;
+  if (!read_file(cache_path(id), data)) return false;
+  blob.size = uint32_t(data.size());
+  blob.digest = blob_digest(data.data(), data.size());
+  blob.data = std::move(data);
+  blob.released = false;
+  return true;
 }
 
 void BgfxCallback::fatal(const char* path, uint16_t line, bgfx::Fatal::Enum code, const char* str) {
@@ -147,43 +216,62 @@ void BgfxCallback::traceVargs(const char* path, uint16_t line, const char* forma
   bx::debugOutput(text);
 }
 
-// bgfx asks the size, then the blob. Before the I/O thread has read the
-// folder (a pipeline built during the first frames), the size reads that one
-// file into memory.
+// bgfx asks the size, then the blob, from the render thread and from its
+// pipeline thread.
 uint32_t BgfxCallback::cacheReadSize(uint64_t id) {
   if (cache_dir_.empty()) return 0;
   std::lock_guard lock(cache_mutex_);
-  if (const auto found = blobs_.find(id); found != blobs_.end()) return uint32_t(found->second.size());
+  if (const auto found = blobs_.find(id); found != blobs_.end()) {
+    if (found->second.released && !load_blob_locked(id, found->second)) return 0;
+    return found->second.size;
+  }
   if (loaded_) return 0;
-  std::ifstream file(cache_path(id), std::ios::binary | std::ios::ate);
-  const auto size = file ? std::streamoff(file.tellg()) : std::streamoff(-1);
-  if (size <= 0 || size > std::streamoff(UINT32_MAX)) return 0;
-  std::vector<uint8_t> blob(static_cast<size_t>(size));
-  file.seekg(0);
-  if (!file.read(reinterpret_cast<char*>(blob.data()), size)) return 0;
+  Blob blob;
+  if (!load_blob_locked(id, blob)) return 0;
+  const uint32_t size = blob.size;
   blobs_.emplace(id, std::move(blob));
-  return uint32_t(size);
+  return size;
 }
 
 bool BgfxCallback::cacheRead(uint64_t id, void* data, uint32_t size) {
   if (cache_dir_.empty()) return false;
-  std::lock_guard lock(cache_mutex_);
-  const auto found = blobs_.find(id);
-  if (found == blobs_.end() || found->second.size() != size) return false;
-  std::memcpy(data, found->second.data(), size);
+  {
+    std::lock_guard lock(cache_mutex_);
+    const auto found = blobs_.find(id);
+    if (found == blobs_.end() || found->second.released || found->second.data.size() != size) return false;
+    std::memcpy(data, found->second.data.data(), size);
+    // Used this run: keep the file from being removed as stale.
+    if (found->second.read || !io_.joinable()) return true;
+    found->second.read = true;
+    pending_.emplace_back(id, Io::touch);
+  }
+  cache_cv_.notify_one();
   return true;
 }
 
 // bgfx hands back every pipeline's blob, also one it just loaded unchanged:
-// only a new or changed blob is queued for the I/O thread.
+// an unchanged blob frees its bytes, only a new or changed one is queued for
+// the I/O thread.
 void BgfxCallback::cacheWrite(uint64_t id, const void* data, uint32_t size) {
   if (cache_dir_.empty() || !io_.joinable()) return;
   {
     std::lock_guard lock(cache_mutex_);
     auto& blob = blobs_[id];
-    if (blob.size() == size && std::memcmp(blob.data(), data, size) == 0) return;
-    blob.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
-    pending_.push_back(id);
+    if (blob.size == size && (blob.released ? blob.digest == blob_digest(data, size)
+                                            : std::memcmp(blob.data.data(), data, size) == 0)) {
+      if (!blob.dirty && !blob.released) {
+        blob.data = {};
+        blob.released = true;
+      }
+      return;
+    }
+    blob.data.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+    blob.size = size;
+    blob.digest = blob_digest(data, size);
+    blob.released = false;
+    if (blob.dirty) return;  // already queued: the I/O thread takes the latest bytes
+    blob.dirty = true;
+    pending_.emplace_back(id, Io::write);
   }
   cache_cv_.notify_one();
 }
