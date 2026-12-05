@@ -1025,6 +1025,18 @@ against serial: t000 to t002 identical (largest difference 1/255), later
 shots within 0.3/255 mean (the drive is not bit-exact after 6 s: two serial
 runs differ as much).
 
+Fixed after review (fork `ce72602c5`): `setBlendState` sized the pipeline's
+colour attachments from the render thread's current frame buffer (`m_fbh`)
+instead of the frame buffer the pipeline is created for. When a worker created
+a pipeline while the render thread was on a depth-only shadow map, the
+pipeline had no colour attachment state (the validation layer reports
+`VUID-VkGraphicsPipelineCreateInfo-renderPass-07609`, 0 against 1) and stayed
+cached under the run's render pass, so its draws wrote no colour: invisible car
+bodies, flat brown walls and a brown sky. It shows when a pipeline is first
+created inside a parallel run, as in the `--spawn-car` Valo City bench (seed
+7, Baiern), and not in the comparison above, where the pipelines already
+existed. After the fix that bench renders like serial recording.
+
 The HUD sometimes misses its tyre panel for a whole run, or misses entirely
 on one shot, when several game instances run at once; serial recording does
 the same, so it is not this change (game state or window focus; not
