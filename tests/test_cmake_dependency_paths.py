@@ -81,7 +81,8 @@ def main():
         shutil.copytree(REPO / 'third_party/bgfx.cmake', wrapper,
                         ignore=lambda directory,names: [name for name in names if name == '.git' or
                             (Path(directory) == REPO / 'third_party/bgfx.cmake' and name in deps)])
-        options = ['-DFETCHCONTENT_FULLY_DISCONNECTED=ON']
+        # The checks here are about paths, not the bgfx fork pin (#717).
+        options = ['-DFETCHCONTENT_FULLY_DISCONNECTED=ON', '-DSLRR_BGFX_ANY_COMMIT=ON']
         expected = {}
         for dep, path in deps.items():
             if case in ('default-cache', 'custom-cache'):

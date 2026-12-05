@@ -112,9 +112,10 @@ The delivered increments of the overhaul (#201) follow as history.
 - Pipelines are still created at their first draw on the render thread. The
   disk cache of #714 makes that a driver lookup from the second launch on;
   the first launch after a driver or shader change compiles them again.
-- Every buffer and texture gets its own `vkAllocateMemory` and its own
-  staging buffer: the city entry spends about 230 ms of the render thread in
-  3,500 allocations (#714).
+- Resources are still created on the render thread. Since the bgfx fork
+  (#717) buffers and textures share 64 MB memory blocks and uploads stay in
+  staging chunks, so the drive start spends 33 and 59 ms there (was 106 and
+  358 ms on 4 E-cores); see [backend.md](backend.md) #717.
 - The `scene_shadow_gpu` `ambient_occlusion` case fails on Vulkan (cause not
   found; it also failed on Direct3D 11 when run alone).
 
@@ -222,10 +223,11 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
    lights.
 4. LOD crossfade (dither, as traffic fade-in already does).
 5. Pedestrians in the lamp, fixture and reflection passes.
-6. Multithreaded Vulkan in a bgfx fork: create resources on worker threads
-   and record views in parallel (Elias, 2026-12-04, after #714); memory
-   sub-allocation, a staging ring and smaller uniform blocks. The plan is in
-   [backend.md](backend.md) #714.
+6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
+   sub-allocation and staging chunks are done; next are pipelines built at
+   load, parallel recording of views (secondary command buffers), resource
+   creation on workers and smaller uniform blocks. The plan is in
+   [backend.md](backend.md) #714 and #717.
 7. Temporal AO.
 
 ## Delivered increments of the overhaul (#201)

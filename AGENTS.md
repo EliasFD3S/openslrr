@@ -71,7 +71,10 @@ limits and edge cases:
   file must still include what it uses.
 - The shared `shaderc` (`SLRR_TOOLS_CACHE_DIR`) is keyed by the git revisions
   and uncommitted changes of bgfx.cmake, bgfx, bimg and bx, the compiler and the
-  toolset. Changing the toolset's version or the sources builds a new copy;
+  toolset. bgfx is OpenSLRR's fork (#717): it is keyed by its upstream commit
+  (`SLRR_BGFX_UPSTREAM`) plus its changes outside bgfx's `src` `renderer_*` files, so fork
+  commits that only patch a renderer keep the same `shaderc`; a fork change to
+  any other bgfx file builds a new one. Changing the toolset's version or the sources builds a new copy;
   old `shaderc-<key>` folders are never deleted automatically, so remove them
   by hand when the disk fills.
 - If those sources are not git checkouts, `shaderc` is built once in
@@ -81,6 +84,11 @@ limits and edge cases:
   other builds wait on its lock for up to 2 hours. A build killed midway leaves
   no half-written copy; the next build retries.
 - `shaderc` is always built in Release, whatever configuration the game uses.
+- Pointing `FETCHCONTENT_SOURCE_DIR_BGFX` at another checkout compiles
+  bgfx's ImGui files again under a new object path and leaves the old objects
+  in `build/slrr_host.dir/Release`; `scripts/run_save_io_tests.ps1` links
+  every object there and fails with duplicate ImGui symbols. Delete the old
+  path's folder there first.
 - Shader outputs are not regenerated when only `shaderc` changes; delete
   `<build>/generated/shaders` after switching to another `shaderc`.
 - `tests/test_cmake_dependency_paths.py` needs Windows Python (it uses

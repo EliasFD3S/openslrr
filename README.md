@@ -163,7 +163,7 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --target slrr_host --parallel
 ```
 
-The executable is generated at `build/Release/slrr_host.exe`. The first build includes bgfx and its shader tools, so it may take a while. SDL3 and SDL3_mixer are downloaded (hash-pinned) and linked statically — no DLLs needed.
+The executable is generated at `build/Release/slrr_host.exe`. The first build includes bgfx and its shader tools, so it may take a while. bgfx itself comes from OpenSLRR's fork ([EliasFD3S/bgfx](https://github.com/EliasFD3S/bgfx), branch `openslrr`), pinned by commit in `CMakeLists.txt` and fetched by CMake. SDL3 and SDL3_mixer are downloaded (hash-pinned) and linked statically — no DLLs needed.
 
 #### Faster builds
 
