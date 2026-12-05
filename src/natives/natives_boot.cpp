@@ -599,8 +599,7 @@ void register_boot_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
     visit(sections.actual()); visit(sections.garage());
     for (const auto& entry : g_host_files) visit(entry.first);
     for (const auto& entry : g_object_wait) visit(entry.first);
-    gameref_visit_gc_roots(visit); lapr("gameref");
-    part_visit_gc_roots(visit); lapr("part");
+    // GameRef nodes and part records are sharded providers (below, #740).
     osd_visit_gc_roots(visit); lapr("osd");
     font_visit_gc_roots(visit); lapr("font");
     mainloop_visit_gc_roots(visit); lapr("mainloop");
@@ -608,6 +607,8 @@ void register_boot_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
     scene_visit_gc_roots(visit); lapr("scene");
     script_lights_visit_gc_roots(visit); lapr("lights");
   });
+  jvm.add_gc_root_shards(gameref_visit_gc_roots_shard);
+  jvm.add_gc_root_shards(part_visit_gc_roots_shard);
   scene_instances_set_resources(&rpk);
   register_io_natives(jvm, rpk, sections);
   register_lang_natives(jvm, rpk, sections);

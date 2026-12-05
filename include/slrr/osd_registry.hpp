@@ -89,6 +89,9 @@ OsdWidget* osd_widget_mut(int32_t index);
 int32_t osd_add_widget(OsdWidget w);
 void osd_destroy_owner(Object* owner);
 void osd_forget(Object* object);
+// Whether osd_forget has work for this object. Only reads: the parallel
+// sweep calls it from GC threads while the host waits (#740).
+bool osd_may_forget(const Object* object);
 void osd_compact_widgets();
 // Dialog.show sets Osd.OF_MODAL. That plate has to cover the catalog.
 bool osd_owner_modal(Object* owner);

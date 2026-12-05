@@ -779,6 +779,10 @@ void slrr_text_update(void* key) {
   g_osd_text.push_back(std::move(ot));
 }
 
+bool slrr_font_may_forget(const void* key) {
+  void* k = const_cast<void*>(key);
+  return g_fonts.count(k) || g_texts.count(k);
+}
 void slrr_font_forget(void* key) {
   if (auto alias=g_fonts.find(key);alias!=g_fonts.end()) {
     const auto asset_key=alias->second->cache_key;

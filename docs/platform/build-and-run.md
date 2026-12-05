@@ -104,6 +104,8 @@ On Windows the game presents its Vulkan frames through a DXGI flip-model swap ch
 
 `SLRR_PHYSICS_THREADS=<n>` sets the threads that step the cars of a solver step, the physics thread included: 1 steps them serially, for an A/B or to rule the team out. By default a quarter of the logical processors the process may run on (its affinity, #691), at most four, and 1 below four processors (#627, docs/core/KNOWLEDGE_BASE.md §5.10).
 
+`SLRR_GC_THREADS=<n>` sets the threads that mark during a garbage collection, the waiting host thread included: 1 keeps the whole collection on the host thread, for an A/B. By default the worker pool's thread count, at most eight (#740, docs/scripting/vm-gc.md). `SLRR_GC_STATS=1` adds per-phase and per-root-source lines to the `[gc]` log.
+
 That straight run leaves the road after about 12 s. For measurements, replay a
 recorded drive instead: play normally with `--record-path drive.path`, then
 run the benchmark with `--replay-path drive.path` (no `--bench-drive`; the
