@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -62,6 +63,29 @@ public:
         return;
       }
     }
+  }
+  // Erase from several threads at once (the parallel sweep, #740): each
+  // thread erases its own keys and nothing inserts meanwhile. A probe that
+  // meets a slot another thread turns into a tombstone keeps probing, as it
+  // would have past that key. Call finish_shared_erase with the total after.
+  bool erase_shared(const void *p) {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(p);
+    if (key <= kTombstone || slots_.empty())
+      return false;
+    for (size_t i = slot(key);; i = (i + 1) & mask_) {
+      std::atomic_ref<uintptr_t> s(slots_[i]);
+      const uintptr_t v = s.load(std::memory_order_relaxed);
+      if (v == kEmpty)
+        return false;
+      if (v == key) {
+        s.store(kTombstone, std::memory_order_relaxed);
+        return true;
+      }
+    }
+  }
+  void finish_shared_erase(size_t erased) {
+    size_ -= erased;
+    tombstones_ += erased;
   }
   size_t size() const { return size_; }
 

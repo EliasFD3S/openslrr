@@ -336,9 +336,12 @@ providers, scan the heap for pinned objects and trace the object graph. They
 read `Object` fields, slots and the registries the providers walk (GameRef
 nodes and part records in hash-bucket shards); the only word they write is an
 object's mark stamp, claimed with `std::atomic_ref`. Finalizer discovery
-filters the heap on the pool the same way. Finalizers, the sweep and every
-other VM call stay on the host thread. A root provider must therefore only
-read its registry and call `visit`. See
+filters the heap on the pool the same way, and the sweep drops dead objects
+from the membership index there (`PointerSet::erase_shared`) and asks the OSD
+and font registries, read-only, whether they know them. Finalizers, the
+forget hooks, the heap compaction and every other VM call stay on the host
+thread. A root provider, `osd_may_forget` and `slrr_font_may_forget` must
+therefore only read. See
 [vm-gc.md](../scripting/vm-gc.md#parallel-marking-740).
 
 Map loading used to spend most of its time on the host thread: about 13 s
@@ -403,8 +406,10 @@ scan of a whole registry per call.
 
 `System.gc()` requests a deferred collection. Safe points prevent collection
 in the middle of an unsafe mutation. `disableGC`/`enableGC` are idempotent
-protections, not a reference count. Finalizers and resurrection require a
-second trace. Both traces run on the worker pool while the host waits (#740).
+protections, not a reference count. An object whose finalizer runs stays
+alive, with everything it reaches, until the next collection, so resurrection
+needs no second trace from the roots; marking runs on the worker pool while
+the host waits (#740).
 See `docs/scripting/vm-gc.md`.
 
 Note: the Java graph, the resource graph, part registries, the CPU geometry

@@ -506,22 +506,36 @@ records walked one hash-map node at a time) and trace ~3 ms per pass for
 ~25,000 objects. The career bench paused 10.2-17.3 ms per collection (66 ms
 for the first one after the load), every ~7.5 s.
 
-Fix: both passes run on the worker pool while the host waits
-(`src/jvm/gc.cpp:ParallelMarker`): root providers and hash-bucket shards of
-the GameRef and part registries, the pinned-object scan and the trace, with
-an atomic claim of each object's mark stamp. Finalizer discovery filters the
-heap on the pool; the host keeps the finalizer order, the calls and the sweep.
+Fix (`src/jvm/gc.cpp`):
+- Marking runs on the worker pool while the host waits (`ParallelMarker`):
+  root providers and hash-bucket shards of the GameRef and part registries,
+  the pinned-object scan and the trace, with an atomic claim of each
+  object's mark stamp. Finalizer discovery filters the heap on the pool; the
+  host keeps the finalizer order.
+- Marking runs once. Objects to finalize stay alive with what they reach
+  until the next collection (as a JVM keeps them F-reachable): the collector
+  marks from them in the same epoch, sweeps, then calls the finalizers. This
+  also finalizes objects a finalizer makes unreachable, which #670 swept
+  without their finalizer (detached `RenderRef` children left in the GameRef
+  registry).
+- The sweep erases dead objects from the membership index on the pool
+  (`PointerSet::erase_shared`) and compacts from per-slot notes.
 `SLRR_GC_THREADS` sets the thread count. Details and table in
 [vm-gc.md](vm-gc.md#parallel-marking-740).
 
-Validation: Release build. Real time, back to back: all cores median
-11.6 -> 3.2 ms, worst 17.3 -> 3.8 ms; four E-cores median 19.6 -> 9.5 ms,
-worst 21.9 -> 11.2 ms. Serial re-marking after each parallel pass found 0
-differing objects (78 passes, 8 and 16 threads). Frame-locked bench: 1355
-`[bench]` lines, 0 differences; `[gc]` counts within the spread of two runs
-of main.
-`--probe-gc`, `gc_runtime` and `gameref_alias` pass. Not checked by hand in
-game. Evidence: assets/validation/gc-pauses-740.txt.
+Validation: Release build. Real time, back to back, no other game process
+running: all cores median 11.4 -> 2.7 ms, worst 15.6 -> 3.7 ms; four
+E-cores median 19.5 -> 6.3 ms, worst 24.9 -> 10.4 ms. Serial re-marking after
+each parallel pass found 0 differing objects (78 passes); a trace from the
+roots after the finalizers found 0 references to swept objects (11
+collections). Frame-locked bench: 1355 `[bench]` lines, 0 differences; 1,055
+finalizers instead of 1,051.
+`--probe-gc` (also `SLRR_GC_THREADS=1`), `gc_runtime` (8) and
+`gameref_alias` pass. Not checked by hand in game. Evidence:
+assets/validation/gc-pauses-740.txt.
 
-Not fixed: the serial sweep and finalizer calls (~0.9 ms), the full second
-pass, the allocation rate and the trigger.
+Not fixed: four E-cores still pause 6.3 ms median (root providers ~3.4 ms
+on cores shared with the render, submission and physics threads); finalizer
+calls stay on the host; the allocation rate (84% `Vector3`/`Ypr` returned
+to scripts) and the trigger are unchanged. Raising the GC threads' priority
+was tried and dropped (no gain beyond noise, one 166 ms stall).

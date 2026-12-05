@@ -726,8 +726,10 @@ offsets computed before a parallel copy
 The GC is the one user that reads VM objects from jobs (#740,
 `src/jvm/gc.cpp:ParallelMarker`): the host waits in the batch, the jobs read
 fields, slots and the root providers' registries, and write only mark stamps
-through `std::atomic_ref`. GC root providers (`Jvm::add_gc_roots`,
-`Jvm::add_gc_root_shards`) run there, so they must only read and call `visit`.
+through `std::atomic_ref`; the sweep erases dead objects from the membership
+index there (`PointerSet::erase_shared`). GC root providers
+(`Jvm::add_gc_roots`, `Jvm::add_gc_root_shards`) and the sweep's
+`osd_may_forget`/`slrr_font_may_forget` run there, so they must only read.
 
 Before calling a function from a job, check it for `static` locals, globals
 and lazily filled caches. `RpkIndex` keeps its payload and RSD caches behind

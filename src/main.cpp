@@ -339,6 +339,10 @@ int main(int argc, char** argv) {
     if (code.tag != ValueTag::Int || !code.v.i) return 20;
     natives.invoke("java.lang.Object", "enableGC", "()V", pinned, {});
     if (pinned->gc_disabled) return 21; // Idempotent flags, not nested counters.
+    // Object has a finalizer here: a finalized object is freed by the next
+    // collection (#740).
+    jvm.collect_garbage();
+    if (jvm.heap_size() != baseline + 1 || !pinned->gc_finalized) return 22;
     jvm.collect_garbage();
     if (jvm.heap_size() != baseline) return 22;
     Object* native_root = jvm.new_object("java.lang.Object");
@@ -348,6 +352,7 @@ int main(int argc, char** argv) {
     jvm.collect_garbage();
     if (jvm.heap_size() != baseline + 2) return 23;
     gameref_remove(native_root);
+    jvm.collect_garbage();
     jvm.collect_garbage();
     if (jvm.heap_size() != baseline) return 24;
     for (int i = 0; i < 16; ++i) jvm.new_string("requested cycle");

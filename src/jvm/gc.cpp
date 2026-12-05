@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <immintrin.h>
@@ -62,6 +63,8 @@ public:
     return GcClock::time_point(GcClock::duration(sources_done_.load()));
   }
   const std::vector<double> &source_ms() const { return source_ms_; }
+  // Objects this marker claimed (marked for the first time this epoch).
+  size_t marked() const { return marked_.load(); }
 
 private:
   static constexpr size_t kRootChunk = 512, kHeapChunk = 2048,
@@ -172,10 +175,12 @@ private:
     };
     active_.fetch_add(1);
     counted = true;
+    size_t claimed = 0;
     for (;;) {
       while (!local.empty()) {
         Object *o = local.back();
         local.pop_back();
+        ++claimed;
         scan(o, local);
         if (local.size() >= 2 * kShareChunk && shared_count_.load() < 4)
           share(local);
@@ -186,8 +191,10 @@ private:
       active_.fetch_sub(1);
       counted = false;
       for (unsigned spin = 0;; ++spin) {
-        if (failed_.load())
+        if (failed_.load()) {
+          marked_.fetch_add(claimed);
           return;
+        }
         if (shared_count_.load() != 0) {
           active_.fetch_add(1);
           counted = true;
@@ -197,8 +204,10 @@ private:
           counted = false;
         } else if (active_.load() == 0) {
           std::lock_guard lock(mu_);
-          if (shared_.empty())
+          if (shared_.empty()) {
+            marked_.fetch_add(claimed);
             return;
+          }
         }
         if (spin < 64)
           _mm_pause();
@@ -219,7 +228,7 @@ private:
   std::atomic<size_t> source_cursor_{0}, root_cursor_{0}, heap_cursor_{0};
   std::mutex mu_;
   std::vector<std::vector<Object *>> shared_;
-  std::atomic<size_t> shared_count_{0};
+  std::atomic<size_t> shared_count_{0}, marked_{0};
   std::atomic<int> active_{0};
   std::atomic<bool> failed_{false};
 };
@@ -357,25 +366,22 @@ int Jvm::collect_garbage() {
       frame.second(visit);
   });
   source_names.push_back("frames");
-  // Class statics (and, on the second pass, this cycle's allocations).
+  // Class statics, later this cycle's allocations and finalized objects.
   std::vector<const void *> roots;
-  // One marking pass. Pinned objects are found by scanning the heap prefix
-  // that exists when the pass starts, as the serial collector did. Returns
-  // when the root providers had all returned.
-  auto mark_pass = [&](size_t new_from) {
-    if (++gc_epoch_ == 0) {
-      for (const auto &o : heap_)
-        o->gc_mark_epoch = 0;
-      gc_epoch_ = 1;
-    }
-    const auto start = Clock::now();
-    roots.clear();
-    for (const auto &type : statics_)
-      for (const auto &field : type.second)
-        if (field.second.tag == ValueTag::Obj && field.second.v.o)
-          roots.push_back(field.second.v.o);
-    for (size_t i = new_from; i < heap_.size(); ++i)
-      roots.push_back(heap_[i].get());
+  // Marking from the roots: a fresh epoch, every root source, the statics
+  // and the pinned objects found in the heap.
+  if (++gc_epoch_ == 0) {
+    for (const auto &o : heap_)
+      o->gc_mark_epoch = 0;
+    gc_epoch_ = 1;
+  }
+  const auto t_start = Clock::now();
+  for (const auto &type : statics_)
+    for (const auto &field : type.second)
+      if (field.second.tag == ValueTag::Obj && field.second.v.o)
+        roots.push_back(field.second.v.o);
+  auto t_roots = t_start;
+  {
     ParallelMarker marker(heap_members_, gc_epoch_, heap_, heap_.size(), roots,
                           sources);
     marker.run(threads);
@@ -383,9 +389,8 @@ int Jvm::collect_garbage() {
       for (size_t i = 0; i < sources.size(); ++i)
         std::printf("[gc-roots] %s %.3fms\n", source_names[i].c_str(),
                     marker.source_ms()[i]);
-    return std::max(start, marker.sources_done());
-  };
-  const auto t_roots = mark_pass(heap_.size());
+    t_roots = std::max(t_start, marker.sources_done());
+  }
   const auto t_mark = Clock::now();
   std::vector<Object *> finalizers;
   // Finalizer lookup can allocate/load classes, but cannot sweep recursively.
@@ -425,27 +430,28 @@ int Jvm::collect_garbage() {
           finalizers.push_back(o);
   }
   const auto t_discover = Clock::now();
-  // SLRR_GC_STATS: per-class finalizer time, freed classes and strings.
-  std::unordered_map<std::string, std::pair<size_t, double>> finalize_ms;
-  for (Object *o : finalizers) {
-    o->gc_finalized = true;
-    const auto f0 = Clock::now();
-    invoke(o->class_name, "finalize", "()V", {Value::make_obj(o)}, false);
-    if (stats) {
-      auto &e = finalize_ms[o->class_name];
-      ++e.first;
-      e.second += ms(f0, Clock::now());
-    }
+  // An object whose finalizer runs stays alive until the next collection,
+  // with everything it reaches, as a JVM keeps it F-reachable (#740). A
+  // finalizer can only store what it reaches: its object's graph, marked
+  // objects, and objects it allocates. Marking from the finalized objects
+  // (and from what class loading allocated since `before`) in the same epoch
+  // therefore keeps everything a finalizer can resurrect, and the trace from
+  // the roots runs once. The next collection frees what is still
+  // unreachable; a finalizer runs once. finalized_kept counts what the old
+  // second trace would have freed, for the next threshold.
+  size_t finalized_kept = 0;
+  if (!finalizers.empty() || heap_.size() != before) {
+    const std::vector<GcRootSource> no_sources;
+    roots.clear();
+    for (size_t i = before; i < heap_.size(); ++i)
+      roots.push_back(heap_[i].get());
+    ParallelMarker(heap_members_, gc_epoch_, heap_, 0, roots, no_sources)
+        .run(threads);
+    roots.assign(finalizers.begin(), finalizers.end());
+    ParallelMarker kept(heap_members_, gc_epoch_, heap_, 0, roots, no_sources);
+    kept.run(threads);
+    finalized_kept = kept.marked();
   }
-  for (const auto &[name, e] : finalize_ms)
-    std::printf("[gc-stats] finalize %zu %.2fms %s\n", e.first, e.second,
-                name.c_str());
-  const auto t_calls = Clock::now();
-  auto t_reroots = t_calls;
-  // A finalizer may resurrect an object, change native roots or allocate.
-  // Trace again and keep this cycle's new allocations alive until next time.
-  if (!finalizers.empty() || heap_.size() != before)
-    t_reroots = mark_pass(before);
   const auto t_final = Clock::now();
   if (stats) {
     std::unordered_map<std::string, size_t> by_class, by_text;
@@ -474,18 +480,53 @@ int Jvm::collect_garbage() {
   host_input_forget_dead([this](const Object *o) {
     return o && heap_members_.contains(o) && o->gc_mark_epoch != gc_epoch_;
   });
+  // The pool drops the dead objects from the membership index in ranges,
+  // notes which slots die and lists the few objects that the OSD or font
+  // registries know (#740); the host calls those forget hooks, in heap order,
+  // and compacts the heap from the notes without touching the objects again.
+  std::vector<uint8_t> dead(sweep_size);
+  {
+    constexpr size_t kRange = 2048;
+    const size_t ranges = (sweep_size + kRange - 1) / kRange;
+    std::vector<std::vector<Object *>> hooked(ranges);
+    std::vector<size_t> erased(ranges, 0);
+    auto sweep = [&](size_t r) {
+      const size_t end = std::min(sweep_size, (r + 1) * kRange);
+      for (size_t i = r * kRange; i < end; ++i) {
+        Object *o = heap_[i].get();
+        if (o->gc_mark_epoch == gc_epoch_)
+          continue;
+        dead[i] = 1;
+        if (heap_members_.erase_shared(o))
+          ++erased[r];
+        if (osd_may_forget(o) || slrr_font_may_forget(o))
+          hooked[r].push_back(o);
+      }
+    };
+    if (threads > 1 && ranges > 1 && !jobs_inside())
+      jobs_parallel_for(ranges, sweep);
+    else
+      for (size_t r = 0; r < ranges; ++r)
+        sweep(r);
+    size_t total = 0;
+    for (size_t r = 0; r < ranges; ++r) {
+      total += erased[r];
+      for (Object *o : hooked[r]) {
+        osd_forget(o);
+        slrr_font_forget(o);
+      }
+    }
+    heap_members_.finish_shared_erase(total);
+  }
   size_t kept = 0;
   for (size_t i = 0; i < sweep_size; ++i) {
     auto &o = heap_[i];
-    if (o->gc_mark_epoch == gc_epoch_) {
+    if (!dead[i]) {
       if (kept != i)
         heap_[kept] = std::move(o);
       ++kept;
       continue;
     }
-    heap_members_.erase(o.get());
-    osd_forget(o.get());
-    slrr_font_forget(o.get());
     // Destruction (field maps, strings) is deferred to later safe points.
     gc_graveyard_.push_back(std::move(o));
   }
@@ -497,17 +538,37 @@ int Jvm::collect_garbage() {
     gc_report_ready_ = true;
   }
   const auto t_sweep = Clock::now();
+  // Finalizers run after the sweep: their objects and everything those reach
+  // are marked, so nothing a finalizer can touch was swept. Their own
+  // allocations are new objects, alive until the next collection.
+  // SLRR_GC_STATS: per-class finalizer time, freed classes and strings.
+  std::unordered_map<std::string, std::pair<size_t, double>> finalize_ms;
+  for (Object *o : finalizers) {
+    o->gc_finalized = true;
+    const auto f0 = Clock::now();
+    invoke(o->class_name, "finalize", "()V", {Value::make_obj(o)}, false);
+    if (stats) {
+      auto &e = finalize_ms[o->class_name];
+      ++e.first;
+      e.second += ms(f0, Clock::now());
+    }
+  }
+  for (const auto &[name, e] : finalize_ms)
+    std::printf("[gc-stats] finalize %zu %.2fms %s\n", e.first, e.second,
+                name.c_str());
+  const auto t_calls = Clock::now();
   gc_allocated_ = 0;
-  gc_threshold_ = std::max<size_t>(8192, heap_.size() / 2);
-  // Phases of this collection (#670). The second marking pass (after the
-  // finalizers) is counted in roots/trace, not in finalizers. Since #740 the
-  // tracing starts while the root providers still run: roots ends when the
-  // last provider returned, trace is the rest of the pass.
-  const double pause = ms(t0, t_sweep) - ms(t_final, t_stats);
-  const double roots_ms = ms(t0, t_roots) + ms(t_calls, t_reroots);
-  const double trace_ms = ms(t_roots, t_mark) + ms(t_reroots, t_final);
+  // Same threshold as when the finalized objects were freed in this cycle.
+  gc_threshold_ = std::max<size_t>(
+      8192, (heap_.size() - std::min(heap_.size(), finalized_kept)) / 2);
+  // Phases of this collection (#670, #740). roots ends when the last root
+  // provider returned (the trace has already started); trace is the rest of
+  // the marking from the roots plus the marking from the finalized objects.
+  const double pause = ms(t0, t_calls) - ms(t_final, t_stats);
+  const double roots_ms = ms(t0, t_roots);
+  const double trace_ms = ms(t_roots, t_mark) + ms(t_discover, t_final);
   const double discover_ms = ms(t_mark, t_discover);
-  const double calls_ms = ms(t_discover, t_calls);
+  const double calls_ms = ms(t_sweep, t_calls);
   const double sweep_ms = ms(t_stats, t_sweep);
   {
     using K = dbg::Kind;
@@ -523,9 +584,9 @@ int Jvm::collect_garbage() {
     static auto &worst = dbg::stat("Scripts/GC/Pause/Worst", K::Value, "ms",
                                    "The longest collection since the start");
     static auto &p_roots = dbg::stat("Scripts/GC/Pause/Roots", K::Value, "ms",
-                                     "Until the last root provider returned, both marking passes");
+                                     "Until the last root provider returned");
     static auto &p_trace = dbg::stat("Scripts/GC/Pause/Trace", K::Value, "ms",
-                                     "Rest of the parallel marking, both passes");
+                                     "Rest of the marking from the roots, plus the marking from finalized objects");
     static auto &p_disc = dbg::stat("Scripts/GC/Pause/Finalizer discovery", K::Value, "ms");
     static auto &p_calls = dbg::stat("Scripts/GC/Pause/Finalizer calls", K::Value, "ms");
     static auto &p_sweep = dbg::stat("Scripts/GC/Pause/Sweep", K::Value, "ms");

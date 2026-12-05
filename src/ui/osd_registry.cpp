@@ -163,6 +163,9 @@ void osd_destroy_owner(Object* owner) {
   for (auto& w : g_widgets) if (w.owner == owner) osd_hide_widget(w.id);
   slrr_text_destroy_owner(owner);
 }
+bool osd_may_forget(const Object* object) {
+  return object && g_widget_gc_refs.count(object);
+}
 void osd_forget(Object* object) {
   // Called during sweep after osd_visit_gc_roots built the root snapshot.
   if (!object || !g_widget_gc_refs.count(object)) return;

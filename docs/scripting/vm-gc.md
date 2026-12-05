@@ -11,8 +11,10 @@ not a claim that the original executable used this exact algorithm.
 - `Object.disableGC()` pins the receiver and its reachable graph.
   `enableGC()` clears that protection. Both are idempotent, not counters.
 - Unreachable objects with a finalizer are finalized once before reclamation.
-  Roots are traced again afterwards to support resurrection. New allocations
-  made by finalization survive the current cycle.
+  A finalized object stays alive, with everything it reaches, until the next
+  collection, which frees it if it is still unreachable (#740); this is what
+  makes resurrection safe. New allocations made by finalization survive the
+  current cycle.
 - `System.runFinalization()` returns zero, matching the reference native.
 - `Object.hashCode()` has a stable per-allocation identity. `Object.toString()`
   returns its class and identity. `String.finalize()` clears its payload.
@@ -68,8 +70,8 @@ A native address must pass that index before the collector reads any Object
 field; stack/foreign and no-longer-managed pointers are ignored without dereference.
 
 Marking uses a uint64 epoch on each Object. Each root trace advances the epoch;
-only the first visit queues an object. The post-finalization resurrection trace
-uses a fresh epoch. On epoch wrap, stamps are reset before reuse. The collector
+only the first visit queues an object. Since #740 the marking from the
+finalized objects keeps the same epoch (there is no resurrection trace). On epoch wrap, stamps are reset before reuse. The collector
 no longer builds whole-heap managed/marked hash sets or copies the heap into a
 pointer snapshot: finalizer discovery walks a fixed prefix of the owning vector.
 Class loading may append allocations, but collection cannot recursively sweep.
@@ -170,6 +172,7 @@ resurrect an object, change native roots or allocate. Each pass costs roots
   (`host_input_forget_dead`), not one pass per freed object. This halved it.
 - Root providers skip null handles before the type-erased visit.
 
+(Superseded by #740: the second trace is gone, see "Parallel marking (#740)".)
 The second pass cannot be skipped or narrowed safely. Without write barriers
 in the TREE interpreter and in natives, a finalizer can store an unmarked
 object into a field of an object already marked, and only a fresh trace from
@@ -190,27 +193,22 @@ first collection after the load, cold caches). At 144 fps that is one or two
 dropped frames every ~7.5 s. Two serial marking passes made most of it, each
 pass roots ~2 ms (GameRef nodes ~1.2 ms, part records ~0.5 ms: hash-map nodes
 visited one cache miss at a time) and trace ~3 ms (~25,000 live objects whose
-fields are node-based maps).
+fields are node-based maps). The trigger is allocation pressure,
+`max(8192, alive / 2)` new objects (~12,500 here); the bench allocates ~1,700
+objects a second, hence a collection every ~7.5 s.
 
-The trigger is unchanged: allocation pressure, `max(8192, alive / 2)` new
-objects (~12,500 here). The bench allocates ~1,700 objects a second (position
-natives' `Vector3`/`Ypr`, `Part` strings, traffic commands, see #621), hence a
-collection every ~7.5 s. A larger threshold would only space the same pauses
-out and change when finalizers run.
-
-Fix: both passes run on the worker pool while the host thread waits in
-`jobs_parallel_for` (`src/jvm/gc.cpp:ParallelMarker`). The marked set is the
-one the serial collector computed; only the visiting order changes.
+Fix, in two steps (`src/jvm/gc.cpp`): marking runs on the worker pool while
+the host thread waits in `jobs_parallel_for` (`ParallelMarker`), and it runs
+once per collection instead of twice.
 
 - `min(jobs_concurrency(), 8)` tasks, or `SLRR_GC_THREADS=<n>` (1 keeps every
   phase on the host thread). Each task claims, in this order: a root source
   (a provider registered with `Jvm::add_gc_roots`, one of four shards per
   thread of a provider registered with `Jvm::add_gc_root_shards`, or the
-  suspended stacks' scopes), a chunk of the statics and new-allocation list,
-  a chunk of the heap to find pinned objects. Between claims it traces from
-  its own stack. A task whose stack grows hands its oldest entries to a
-  shared list that idle tasks take from; a task ends when that list is empty
-  and no task is active.
+  suspended stacks' scopes), a chunk of the statics list, a chunk of the heap
+  to find pinned objects. Between claims it traces from its own stack. A task
+  whose stack grows hands its oldest entries to a shared list that idle tasks
+  take from; a task ends when that list is empty and no task is active.
 - A visited address is checked against the membership index, then claimed
   with an atomic exchange of its mark stamp (`std::atomic_ref`), so each
   object is scanned once. Nothing else is written: no other thread writes VM
@@ -224,38 +222,99 @@ one the serial collector computed; only the visiting order changes.
   read-only lookup of the eligibility cache; the host then asks
   `needs_finalizer` for the kept objects in heap order, so finalizers run in
   the same order and class loading stays on the host.
+- No second trace from the roots. An object whose finalizer runs stays
+  alive, with everything it reaches, until the next collection, as a JVM
+  keeps it F-reachable. A finalizer can only store what it can reach: its
+  object's graph, objects already marked, and objects it allocates. So the
+  collector marks, in the same epoch, from the objects class loading
+  allocated during the collection and then from the objects to finalize
+  (no root providers, no pinned scan), sweeps, and only then calls the
+  finalizers. The next collection frees what is still unreachable; a
+  finalizer still runs once. The next threshold leaves out what the marking
+  from the finalized objects kept (`finalized_kept`), so collections come at
+  the same allocation counts as before.
+- This also closes the #670 gap: an object a finalizer makes unreachable is
+  no longer swept without its own finalizer. On the bench this is detached
+  `RenderRef` children of a finalized `GameRef`, whose registry entries were
+  left keyed by a freed address: the frame-locked bench runs 1,055
+  finalizers instead of 1,051.
+- The sweep runs on the pool in ranges of 2,048: each range notes its dead
+  slots, erases them from the membership index (`PointerSet::erase_shared`,
+  relaxed atomic slot writes; the host fixes the counts afterwards) and lists
+  the few objects the OSD and font registries know (`osd_may_forget`,
+  `slrr_font_may_forget`, read-only). The host calls those forget hooks in
+  heap order and compacts the heap from the notes, without reading the
+  objects again. Destruction stays deferred to later safe points.
 - A task that throws stops the others and the collection ends without
   sweeping, as an exception during serial marking did.
-- `[gc] roots` now ends when the last provider returned (the trace has
-  already started), and `trace` is the rest of the pass. With
-  `SLRR_GC_STATS=1`, `[gc-roots]` gives each source's own time.
+- `[gc] roots` ends when the last provider returned (the trace has already
+  started), and `trace` is the rest of that marking plus the marking from the
+  finalized objects. With `SLRR_GC_STATS=1`, `[gc-roots]` gives each source's
+  own time.
 
 Results on the career bench (`--bench-career save/carrer/e-1 --bench-map
 ValoCity --bench-time 13 --seed 3 --weather scattered --replay-path
 assets/validation/perf-baseline/drive.path --bench-realtime`, same build
-tree, back to back, collections after the city loaded):
+tree, back to back, each run started when no other `slrr_host` was running,
+collections after the city loaded). "Parallel, two passes" is the first step
+alone:
 
-| Profile | Build | Pause median | Pause worst | Worst frame, seconds with a collection (median) |
-| --- | --- | --- | --- | --- |
-| all cores | main | 11.6 ms | 17.3 ms | 17.9 ms |
-| all cores | #740 | 3.2 ms | 3.8 ms | 9.9 ms |
-| e4 (4 E-cores) | main | 19.6 ms | 21.9 ms | 26.3 ms |
-| e4 (4 E-cores) | #740 | 9.5 ms | 11.2 ms | 17.2 ms |
+| Profile | Build | Pause median | Pause worst | Worst frame, seconds with a collection (median) | Other seconds |
+| --- | --- | --- | --- | --- | --- |
+| all cores | main | 11.4 ms | 15.6 ms | 19.0 ms | 9.8 ms |
+| all cores | parallel, two passes | 3.3 ms | 4.4 ms | 10.1 ms | 9.6 ms |
+| all cores | #740 | 2.7 ms | 3.7 ms | 11.7 ms | 10.3 ms |
+| e4 (4 E-cores) | main | 19.5 ms | 24.9 ms | 26.7 ms | 11.8 ms |
+| e4 (4 E-cores) | parallel, two passes | 9.4 ms | 13.4 ms | 17.2 ms | 11.5 ms |
+| e4 (4 E-cores) | #740 | 6.3 ms | 10.4 ms | 13.4 ms | 10.7 ms |
 
-All cores, a collection now splits into roots ~1.9, trace ~0.3, discovery
-~0.3, finalizer calls ~0.3 and sweep ~0.6 ms; the seconds with a collection
-have the same worst frame as the others (8.7-9.3 ms). On four E-cores the
-pool shares them with the physics, submission and render threads, so marking
-is only about twice as fast. Equivalence: a local build (not committed)
-re-ran the serial marking after each parallel pass and compared every heap
-object: 0 differences in 38 passes (8 threads) and 40 passes (16 threads). The
-frame-locked bench (without `--bench-realtime`) prints the same 1355 `[bench]`
-lines as main.
+All cores, a collection now splits into roots ~1.3, trace ~0.3, discovery
+~0.2, finalizer calls ~0.3 and sweep ~0.4 ms; on four E-cores roots ~3.4,
+trace ~1.0, discovery ~0.7, finalizer calls ~0.5, sweep ~0.6 ms.
+
+Equivalence:
+- Parallel marking: a local build (not committed) re-ran the serial marking
+  after each parallel pass and compared every heap object: 0 differences in
+  38 passes (8 threads) and 40 passes (16 threads).
+- Single marking: a local build (not committed) traced again from the roots
+  after the finalizers and counted references from reachable objects to
+  addresses no longer in the heap: 0 in 11 collections; 24-353 objects per
+  collection were kept one cycle longer for the finalizers.
+- The frame-locked bench (without `--bench-realtime`) prints the same 1,355
+  `[bench]` lines as main. Its `[gc]` lines run at the same allocation counts;
+  alive is 23-300 objects higher (the finalized objects kept one cycle).
+- `gc_runtime` (8 tests, among them a finalizer that stores into an object
+  already marked and drops another one) and `--probe-gc`, also with
+  `SLRR_GC_THREADS=1`.
+
 Evidence: assets/validation/gc-pauses-740.txt.
 
-Remaining: the sweep and the finalizer calls stay serial on the host
-(~0.9 ms); the second pass is still a full trace (see #670); the allocation
-rate and the trigger are unchanged.
+Tried and dropped: raising the GC threads to `THREAD_PRIORITY_HIGHEST` for
+the pause. On four E-cores the median moved 6.3 -> 6.0 ms (within run-to-run
+noise), and one all-core run had a 166 ms collection, a spinning
+high-priority task starving the others.
+
+Remaining:
+- Four E-cores: 6.3 ms median, 10.4 ms worst. The root providers take ~3.4 ms
+  there against ~1.3 ms on all cores: the pool's three workers share the four
+  cores with the render, submission and physics threads, and a source whose
+  task is preempted holds back the end of the listing. Shorter would need
+  root registries that are cheaper to walk (GameRef nodes and part records
+  are hash-map nodes, one cache miss each), not more parallelism.
+- Finalizer calls (0.3-0.6 ms median) stay on the host: they run script and
+  native code, which is single-threaded.
+- The sweep went from ~0.5 to ~0.4 ms (all cores) and ~0.9 to ~0.6 ms (four
+  E-cores). What is left is serial on purpose: the hotkey pass
+  (`host_input_forget_dead`), the OSD and font forget hooks and the heap
+  compaction, which keeps heap order (finalizers run in heap order).
+- Allocation rate and trigger: 84% of what a collection frees is `Vector3`
+  (47%) and `Ypr` (37%) objects that position natives return to scripts, one
+  new object per call as the original API does (scripts keep and change
+  them), and 15% strings, mostly traffic `car_add`/`car_rem` commands. That
+  rate is the scripts'. The trigger stays `max(8192, alive / 2)`: a collection
+  every ~7.5 s. With the pause under 3 ms, the seconds with a collection have
+  the same worst frame as the others within noise (11.7 against 10.3 ms), so
+  spacing collections out would not remove a visible hitch.
 
 ## References consulted
 
@@ -282,8 +341,7 @@ run through ordinary VM dispatch and retain once-only/resurrection behavior.
 
 The weak heap address index is updated at allocation/sweep, checked before any
 native-address dereference, and never acts as a GC root. Per-object epochs
-replace temporary managed/marked hash sets; each resurrection trace gets a new
-epoch. Finalizer discovery walks a stable owning-vector prefix instead of
+replace temporary managed/marked hash sets; each collection gets a new epoch. Finalizer discovery walks a stable owning-vector prefix instead of
 allocating another pointer snapshot. See "Collection costs and finalizer lookup (#110)" above for memory/CPU tradeoffs.
 
 `gc_runtime` covers native/script finalizers, late class/native availability,

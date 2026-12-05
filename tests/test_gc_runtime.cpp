@@ -111,13 +111,58 @@ static void finalizers_and_resurrection() {
   f.vm.collect_garbage();
   SLRR_REQUIRE(count == 1 && deferred && child->gc_finalized);
   SLRR_REQUIRE(f.vm.get_static("gcprobe.Scripted", "calls").v.i == 1);
-  SLRR_REQUIRE(f.vm.heap_size() == baseline + 4);
-  // Newly allocated, unrooted objects survive only this collection.
+  // Finalized objects stay alive with their graph until the next collection
+  // (#740): the resurrected child, its strings, the finalizer's allocation
+  // and the finalized Scripted object.
+  SLRR_REQUIRE(f.vm.heap_size() == baseline + 5);
+  // Newly allocated, unrooted objects survive only this collection; the
+  // finalized Scripted object is freed now, without a second finalizer call.
   f.vm.collect_garbage();
   SLRR_REQUIRE(f.vm.heap_size() == baseline + 3 && count == 1);
+  SLRR_REQUIRE(f.vm.get_static("gcprobe.Scripted", "calls").v.i == 1);
   f.vm.set_static("java.lang.Object", "gc_live", Value::make_obj(nullptr));
   f.vm.collect_garbage();
   SLRR_REQUIRE(f.vm.heap_size() == baseline && count == 1);
+}
+// A finalizer stores what its object reaches into an object the trace from
+// the roots already marked, and drops another marked object (#740).
+static void resurrection_through_marked_objects() {
+  GcFixture f;
+  f.compile("Keeper", "package gcprobe; public class Keeper {public native "
+                      "void finalize();}");
+  const auto baseline = f.vm.heap_size();
+  auto *holder = f.vm.new_object("java.lang.Object");
+  f.vm.set_static("java.lang.Object", "gc_holder", Value::make_obj(holder));
+  auto *victim = f.vm.new_object("gcprobe.Keeper");
+  holder->fields["victim"] = Value::make_obj(victim);
+  auto *dying = f.vm.new_object("gcprobe.Keeper");
+  auto *child = f.vm.new_string("kept by a marked object");
+  dying->fields["child"] = Value::make_obj(child);
+  int calls = 0;
+  f.registry.register_method(
+      "gcprobe.Keeper", "finalize", "()V",
+      [&](Object *self, const std::vector<Value> &) {
+        ++calls;
+        if (self == dying) {
+          holder->fields["saved"] = self->fields.at("child");
+          holder->fields.erase("victim");
+        }
+        return Value::make_void();
+      });
+  f.vm.collect_garbage();
+  SLRR_REQUIRE(calls == 1 && dying->gc_finalized && !victim->gc_finalized);
+  SLRR_REQUIRE(f.vm.heap_size() == baseline + 4);
+  // The victim, unreachable since that finalizer, gets its own finalizer.
+  f.vm.collect_garbage();
+  SLRR_REQUIRE(calls == 2 && victim->gc_finalized);
+  SLRR_REQUIRE(f.vm.heap_size() == baseline + 3);
+  SLRR_REQUIRE(holder->fields.at("saved").v.o == child && child->str ==
+               "kept by a marked object");
+  f.vm.collect_garbage();
+  SLRR_REQUIRE(f.vm.heap_size() == baseline + 2 && calls == 2);
+  f.vm.set_static("java.lang.Object", "gc_holder", Value::make_obj(nullptr));
+  f.vm.collect_garbage();
+  SLRR_REQUIRE(f.vm.heap_size() == baseline);
 }
 static void cache_and_late_bindings() {
   GcFixture f;
@@ -156,6 +201,9 @@ static void cache_and_late_bindings() {
   f.compile("LateClass", "package gcprobe; public class LateClass {public "
                          "native void finalize();}");
   f.vm.new_object("gcprobe.LateClass");
+  f.vm.collect_garbage();
+  // Finalized objects are freed by the next collection (#740).
+  SLRR_REQUIRE(calls == 201 && f.vm.heap_size() == baseline + 1);
   f.vm.collect_garbage();
   SLRR_REQUIRE(calls == 201 && f.vm.heap_size() == baseline);
 }
@@ -276,7 +324,7 @@ static void pointer_set() {
 int main() {
   const standalone::Test tests[] = {
       roots_cycles_and_foreign_pointers, finalizers_and_resurrection,
-      cache_and_late_bindings, suspended_stack_roots, deferred_release, pointer_set,
+      resurrection_through_marked_objects, cache_and_late_bindings, suspended_stack_roots, deferred_release, pointer_set,
       benchmark};
   return standalone::run("gc_runtime", tests);
 }

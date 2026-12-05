@@ -56,3 +56,54 @@ Tests: --probe-gc OK; gc_runtime 7 passed (60,000-object fixture: collect
 Not done: no hand check in game; sweep and finalizer calls stay serial on the
 host (~0.9 ms); the second pass is still a full trace; allocation rate and
 trigger unchanged.
+
+--- Limits fixed before merging (2026-12-05) ---
+
+Changes: marking runs once (objects to finalize are kept with their graph
+until the next collection, marked from in the same epoch; finalizers run
+after the sweep); the sweep erases from the membership index on the pool and
+compacts from per-slot notes.
+
+Another session ran its own slrr_host during the first batches (72-158 fps
+for one binary). Final batch: each run waited until no other slrr_host was
+running (build/gcclean.ps1). main = 7f90b23f, "two passes" = 85a53fc6 (first
+PR commit), #740 = this commit; e4 = affinity 0xF0000.
+
+  run              n   pause median  worst  | roots med trace med | worst frame median: seconds with a GC / others
+  main all         15  11.44         15.58  | 4.17      5.74      | 19.0 / 9.8 ms
+  two passes all   19   3.32          4.43  | 1.98      0.27      | 10.1 / 9.6 ms
+  #740 all         18   2.65          3.70  | 1.33      0.34      | 11.7 / 10.3 ms
+  main e4          17  19.50         24.92  | 4.94     11.15      | 26.7 / 11.8 ms
+  two passes e4    17   9.38         13.35  | 5.97      0.96      | 17.2 / 11.5 ms
+  #740 e4          18   6.30         10.39  | 3.37      0.95      | 13.4 / 10.7 ms
+
+Phase medians (#740): all cores roots 1.33 trace 0.34 discover 0.21
+finalize 0.34 sweep 0.41 (two passes: sweep 0.48); e4 roots 3.37 trace 0.95
+discover 0.69 finalize 0.49 sweep 0.64 (two passes: sweep 0.88).
+
+Single marking, safety check (local build, not committed): after the
+finalizers, a fresh trace from the roots counted references from reachable
+objects to addresses no longer in the heap: dangling=0 in 11 collections;
+finalized_kept 24-353 objects per collection (kept one cycle longer).
+
+Frame-locked bench: 1355 [bench] t= lines, 0 differences against main. [gc]
+lines: same 10 collections at the same allocation counts (before within
++33..+300), alive +23..+300 (finalized objects kept one cycle), finalized
+1055 in total against 1051: objects a finalizer made unreachable now get
+their own finalizer (the #670 gap). SLRR_GC_STATS: per collection RenderRef
+finalizers 35 (two passes: 30), GameRef 17, Part 10.
+
+Allocation sources (SLRR_GC_STATS, 18 collections, objects freed by class):
+Vector3 47%, Ypr 37%, String 14.5% (car_add/car_rem traffic commands first),
+TrafficTracker 0.7%. Vector3/Ypr come from position natives that return a new
+object per call to scripts.
+
+Tried and dropped: THREAD_PRIORITY_HIGHEST for GC tasks (env-gated local
+build). e4 median 6.30 -> 5.98 ms (noise); one all-core run had a 166 ms
+collection (trace 161 ms) and 61 fps.
+
+Tests: --probe-gc OK (also SLRR_GC_THREADS=1); gc_runtime 8 passed (new:
+resurrection through an object already marked); gameref_alias 5 passed;
+check_knowledge_refs 0 errors.
+
+Not done: no hand check in game.

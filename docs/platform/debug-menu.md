@@ -118,11 +118,11 @@ What is measured:
 - `Scripts/GC/...`: collections, objects freed and finalized, heap after a
   collection, next threshold. `Scripts/GC/Pause/{Last, Worst}` is the last and
   the longest collection in ms; `Scripts/GC/Pause/{Roots, Trace, Finalizer
-  discovery, Finalizer calls, Sweep}` split the last one (roots and trace over
-  both marking passes, #670). Since #740 marking runs on the worker pool and
-  the trace starts while root providers still run: Roots ends when the last
-  provider returned, Trace is the rest of the pass. They are values, so they
-  stay readable between collections.
+  discovery, Finalizer calls, Sweep}` split the last one. Since #740 marking
+  runs once, on the worker pool, and the trace starts while root providers
+  still run: Roots ends when the last provider returned, Trace is the rest of
+  that marking plus the marking from the finalized objects. They are values,
+  so they stay readable between collections.
 - `Scripts/Threads/Run time` (#670): script thread slices per frame;
   `MAX_PRIORITY loaders` is the part run by threads at priority 10, which may
   take up to 16 ms of a frame.
