@@ -232,7 +232,8 @@ teams are sized on the processors the process may run on
 machine's (#691). bgfx
 presents from its own render thread, whose Vulkan backend (the bgfx fork)
 records offscreen views on up to four threads of its own (#719), pedestrians
-step on their own worker (`PedSim` in `part_runtime.cpp`), and audio and video
+step on their own worker (`PedSim` in `part_runtime.cpp`), the Vulkan pipeline
+cache reads and writes its folder on its own thread (#737), and audio and video
 decoders keep their library threads.
 
 In the game the physics thread is free-running (#380): it runs one solver

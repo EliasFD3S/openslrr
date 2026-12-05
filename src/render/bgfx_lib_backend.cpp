@@ -696,6 +696,7 @@ uint16_t requested_gpu_vendor() {
     fmv_tex_w_ = fmv_tex_h_ = 0;
     fmv_tex_serial_ = 0;
     if (ready_) { bgfx::shutdown(); host_encoder_ = nullptr; }
+    g_bgfx_callback.close_pipeline_cache();
   }
   void LibBgfxBackend::pump(int32_t /*ms*/)
 {
