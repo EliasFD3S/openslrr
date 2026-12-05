@@ -723,7 +723,8 @@ What changed:
   leaves no torn blob; the driver checks the blob's header and ignores one
   from another driver or GPU. The callback keeps bgfx's default TGA writer,
   which `--bench-shots` uses. A Valo City drive leaves 52 files, 7.8 MB.
-  Stale files from older shaders are never deleted.
+  Stale files from older shaders are never deleted. Since #737 the blobs are
+  read into memory and written by the cache's own thread (below).
 
 Measurements: i7-13700KF, RTX 4080 (`10de:2704`), 2560x1440, Valo City career
 drive (`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13
@@ -1296,3 +1297,49 @@ different paths from the second shot on, with auto exposure on or off.
 
 Validation: Release build, no warnings; the validation drive above; the
 capture runs. Not validated in game by a player yet.
+
+## Pipeline cache in memory (#737)
+
+Step 3 of the multithreaded Vulkan plan: no pipeline work on the render
+thread during play. bgfx (the fork's `getPipelineFb`) still creates each
+pipeline at its first draw, under `m_recCacheMutex`, which every recording
+worker (#719) waits on. For each one it asked the host callback for the
+blob's size and contents, created the pipeline from it, then handed the
+blob back to be stored, even when it had just loaded it unchanged.
+
+Measured with a temporary timer around that code (not committed), warm
+cache, the Valo City replay (`drive.path`, seed 3, Baiern, 2560x1440, RTX
+4080, `--no-vsync`): 51 pipelines in the first 3.4 s of the drive, in bursts
+of about 20 in one frame.
+
+| Per run, ms | Read | Create | Write | Total | Worst 50 ms burst | Worst pipeline |
+| --- | --- | --- | --- | --- | --- | --- |
+| Before (files read and rewritten on the render thread) | 29.2 | 15.7 | 55.7 | 103.1 | 38.3 | 9.7 |
+| After, warm | 5.7 | 14.4 | 1.4 | 23.0 | 10.5 | 2.4 |
+| After, warm again (second run on a new folder) | 2.7 | 14.3 | 0.7 | 18.4 | 8.8 | 1.5 |
+| After, cold (empty folder) | 0.1 | 346.7 | 3.5 | 352.0 | 57.2 | 13.7 |
+
+"Write" includes bgfx's `vkGetPipelineCacheData`; "merge" (under 2.5 ms per
+run) is left out of the columns but in the total.
+
+`src/render/bgfx_callback.cpp` now:
+
+- starts a pipeline cache I/O thread in `open_pipeline_cache`, which reads
+  every `<16 hex digits>.bin` of the folder into memory (the current folder:
+  137 files, 38 MB);
+- answers `cacheReadSize` and `cacheRead` from memory; before that thread has
+  finished, `cacheReadSize` reads the one file asked for (the remaining read
+  time above: pipelines built in the first frames);
+- in `cacheWrite`, drops a blob equal to the one held, otherwise keeps it and
+  queues it for the I/O thread, which writes beside and renames as before;
+- `close_pipeline_cache`, after `bgfx::shutdown`, writes what is still
+  queued and stops the thread.
+
+The cold run wrote all 51 files (no `.tmp` left); the next run read them all
+and wrote none. The host's long frames at the city entry do not move (35 to
+65 ms, the host loading, as #714 found). The creation left, 14 ms over a
+warm drive and 347 ms cold, is the driver's: building the pipelines a
+previous run used at load, before the drive, is the next part of #737.
+
+Validation: Release build, no warnings; the four replay runs above. Not
+validated in game by a player yet.

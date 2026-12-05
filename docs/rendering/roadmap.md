@@ -227,7 +227,8 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
 5. Pedestrians in the lamp, fixture and reflection passes.
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
    sub-allocation and staging chunks (#717) and parallel recording of
-   offscreen views (#719) are done; next are pipelines built at load,
+   offscreen views (#719) are done, and pipeline cache blobs are kept in
+   memory (#737); next are pipelines built at load,
    resource creation on workers and smaller uniform blocks. The plan is in
    [backend.md](backend.md) #714, #717 and #719.
 7. Temporal AO.

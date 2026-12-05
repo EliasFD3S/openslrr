@@ -617,6 +617,7 @@ this section is the working guide.
 | Vulkan recording workers, up to four (`BGFX_VK_RECORD_THREADS`) | the bgfx fork's `renderer_vk.cpp` (#719) | The draws of offscreen views, into secondary command buffers the render thread executes; see [backend.md](../rendering/backend.md) #719 |
 | Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
+| Pipeline cache I/O | `src/render/bgfx_callback.cpp:cache_io_loop` | Reads the Vulkan pipeline cache folder into memory at startup, then writes the new blobs bgfx hands over (#737) |
 | Mass threads, two | `src/resources/part_runtime.cpp:MassThreads` | The mesh-body masses of configurations as they load (#707); the host takes the jobs not started yet and publishes every result |
 | Pedestrian stepper | `src/resources/part_runtime.cpp:PedSim` | Walker steering on copies of the walker records |
 | Audio and video | SDL3_mixer (effects/music/Cinepak PCM), optional VLC/Windows codecs | Their own decode and output threads |
