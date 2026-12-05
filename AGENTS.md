@@ -69,12 +69,13 @@ limits and edge cases:
 - `slrr_host` uses a precompiled header of standard headers. Do not put project
   headers, macros such as `NOMINMAX`, or Windows headers in it, and a source
   file must still include what it uses.
-- The shared `shaderc` (`SLRR_TOOLS_CACHE_DIR`) is keyed by the git revisions
-  and uncommitted changes of bgfx.cmake, bgfx, bimg and bx, the compiler and the
-  toolset. Changing the toolset's version or the sources builds a new copy;
-  old `shaderc-<key>` folders are never deleted automatically, so remove them
-  by hand when the disk fills.
-- If those sources are not git checkouts, `shaderc` is built once in
+- The shared `shaderc` (`SLRR_TOOLS_CACHE_DIR`) is keyed by the files of
+  `third_party/bgfx.cmake`, the git revisions and uncommitted changes of bgfx,
+  bimg and bx, the compiler and the toolset. Edits and commits elsewhere in
+  OpenSLRR keep the same key. Changing the toolset's version or the sources
+  builds a new copy; old `shaderc-<key>` folders are never deleted
+  automatically, so remove them by hand when the disk fills.
+- If bgfx, bimg or bx are not git checkouts, `shaderc` is built once in
   `<build>/shaderc-local` instead and is not shared. It is not rebuilt when the
   sources change: delete that folder after changing them.
 - The first build for a new key compiles `shaderc` (about 13 minutes) while the

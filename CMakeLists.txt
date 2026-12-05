@@ -297,10 +297,11 @@ add_subdirectory(third_party/bgfx.cmake EXCLUDE_FROM_ALL)
 target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_VULKAN=1)
 
 if(SLRR_TOOLS_CACHE_DIR)
-  # Key the cached shaderc by every input that changes it: the revisions and
-  # uncommitted changes of bgfx.cmake, bgfx, bimg and bx, the compiler and the
-  # toolset. Sources that are not git checkouts cannot be keyed, so shaderc is
-  # then built once inside this build tree instead of the shared directory.
+  # Key the cached shaderc by every input that changes it: the files of
+  # bgfx.cmake, the revisions and uncommitted changes of bgfx, bimg and bx, the
+  # compiler and the toolset. bgfx, bimg or bx sources that are not git
+  # checkouts cannot be keyed, so shaderc is then built once inside this build
+  # tree instead of the shared directory.
   find_package(Git QUIET)
   set(_slrr_shaderc_key "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_GENERATOR_TOOLSET}")
   foreach(_slrr_dep IN ITEMS BGFX BIMG BX)
@@ -308,8 +309,38 @@ if(SLRR_TOOLS_CACHE_DIR)
       DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/bgfx.cmake"
       DEFINITION ${_slrr_dep}_DIR)
   endforeach()
+  # bgfx.cmake is keyed by its own files. It is usually a plain copy inside
+  # this repository (ignored, not its own git checkout), where git would answer
+  # for all of OpenSLRR and any unrelated edit or commit would give a new key.
+  # .git and in-tree bgfx, bimg and bx checkouts are left out; those three are
+  # keyed below.
+  set(_slrr_bgfx_cmake_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/bgfx.cmake")
+  file(GLOB_RECURSE _slrr_bgfx_cmake_files LIST_DIRECTORIES FALSE "${_slrr_bgfx_cmake_dir}/*")
+  list(SORT _slrr_bgfx_cmake_files)
+  set(_slrr_bgfx_cmake_content "")
+  foreach(_slrr_file IN LISTS _slrr_bgfx_cmake_files)
+    file(RELATIVE_PATH _slrr_rel "${_slrr_bgfx_cmake_dir}" "${_slrr_file}")
+    set(_slrr_skip FALSE)
+    if(_slrr_rel MATCHES "(^|/)\\.git(/|$)")
+      set(_slrr_skip TRUE)
+    endif()
+    foreach(_slrr_dep_dir IN ITEMS "${BGFX_DIR}" "${BIMG_DIR}" "${BX_DIR}")
+      if(_slrr_dep_dir)
+        cmake_path(IS_PREFIX _slrr_dep_dir "${_slrr_file}" NORMALIZE _slrr_in_dep)
+        if(_slrr_in_dep)
+          set(_slrr_skip TRUE)
+        endif()
+      endif()
+    endforeach()
+    if(NOT _slrr_skip)
+      file(SHA256 "${_slrr_file}" _slrr_file_hash)
+      string(APPEND _slrr_bgfx_cmake_content "${_slrr_rel} ${_slrr_file_hash}\n")
+    endif()
+  endforeach()
+  string(SHA256 _slrr_bgfx_cmake_hash "${_slrr_bgfx_cmake_content}")
+  string(APPEND _slrr_shaderc_key " ${_slrr_bgfx_cmake_hash}")
   set(_slrr_shaderc_keyed TRUE)
-  foreach(_slrr_path IN ITEMS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/bgfx.cmake" "${BGFX_DIR}" "${BIMG_DIR}" "${BX_DIR}")
+  foreach(_slrr_path IN ITEMS "${BGFX_DIR}" "${BIMG_DIR}" "${BX_DIR}")
     set(_slrr_rev "")
     set(_slrr_rev_result 1)
     if(GIT_FOUND)
