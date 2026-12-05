@@ -497,3 +497,31 @@ Not fixed: the second marking pass (needs write barriers to narrow), GameRef
 root enumeration (~1.3 ms per pass for ~10,000 nodes), incremental marking,
 the finalizer calls of a section change (19-25 ms), and the loader threads'
 full 16 ms slices after a load.
+
+## GC pauses while driving in town (#740)
+
+Cause: each collection marked twice (before and after the finalizers, #670),
+serially on the host thread: roots ~2 ms per pass (GameRef nodes and part
+records walked one hash-map node at a time) and trace ~3 ms per pass for
+~25,000 objects. The career bench paused 10.2-17.3 ms per collection (66 ms
+for the first one after the load), every ~7.5 s.
+
+Fix: both passes run on the worker pool while the host waits
+(`src/jvm/gc.cpp:ParallelMarker`): root providers and hash-bucket shards of
+the GameRef and part registries, the pinned-object scan and the trace, with
+an atomic claim of each object's mark stamp. Finalizer discovery filters the
+heap on the pool; the host keeps the finalizer order, the calls and the sweep.
+`SLRR_GC_THREADS` sets the thread count. Details and table in
+[vm-gc.md](vm-gc.md#parallel-marking-740).
+
+Validation: Release build. Real time, back to back: all cores median
+11.6 -> 3.2 ms, worst 17.3 -> 3.8 ms; four E-cores median 19.6 -> 9.5 ms,
+worst 21.9 -> 11.2 ms. Serial re-marking after each parallel pass found 0
+differing objects (78 passes, 8 and 16 threads). Frame-locked bench: 1355
+`[bench]` lines, 0 differences; `[gc]` counts within the spread of two runs
+of main.
+`--probe-gc`, `gc_runtime` and `gameref_alias` pass. Not checked by hand in
+game. Evidence: assets/validation/gc-pauses-740.txt.
+
+Not fixed: the serial sweep and finalizer calls (~0.9 ms), the full second
+pass, the allocation rate and the trigger.

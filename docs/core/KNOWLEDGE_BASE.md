@@ -213,7 +213,7 @@ current gaps to SLRR_rev code are in
 | Class files | `src/jvm/tufa.cpp:tufa_parse` | TUFA containers, constants, TREE node lists |
 | VM | `src/jvm/jvm.cpp:invoke`, `src/jvm/jvm.cpp:invoke_by_name`, `src/jvm/tree_eval.cpp:tree_eval` | Classes, statics, method lookup, TREE interpretation |
 | Threads | `src/jvm/script_threads.cpp:script_threads_tick` | Cooperative Windows fibers |
-| GC | `src/jvm/gc.cpp:collect_garbage`, `src/jvm/gc.cpp:gc_safe_point` | Mark/sweep heap, root providers |
+| GC | `src/jvm/gc.cpp:collect_garbage`, `src/jvm/gc.cpp:gc_safe_point` | Mark/sweep heap, root providers, parallel marking (#740) |
 | Script compiler | `src/jvm/script_compiler.cpp:script_compile_all`, `third_party/slrrc` | `System.compileAll` |
 | Native registry | `src/natives/native_registry.cpp:alternate_descriptor`, `src/natives/natives_internal.hpp:native_noop` | `class#method#descriptor` table |
 | Natives | `src/natives/natives_boot.cpp:register_boot_natives` and the `natives_*.cpp` files | Script API adapters |
@@ -615,7 +615,7 @@ this section is the working guide.
 | Step team, one to three helpers (none below four processors) | `src/platform/step_team.cpp:StepTeam`, used by `part_runtime.cpp:simulate_step` | The cars of one solver step beside the physics thread (#627), sized on the process affinity (#691) |
 | bgfx render thread | bgfx (`src/render/bgfx_lib_backend.cpp:open`) | Graphics API calls for the frame the submission thread submitted |
 | Vulkan recording workers, up to four (`BGFX_VK_RECORD_THREADS`) | the bgfx fork's `renderer_vk.cpp` (#719) | The draws of offscreen views, into secondary command buffers the render thread executes; see [backend.md](../rendering/backend.md) #719 |
-| Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread |
+| Worker pool, one per logical CPU minus one | `src/platform/job_system.cpp:jobs_parallel_for` | Data-parallel batches started by the host thread, including GC marking while the host waits (#740) |
 | Exterior map parser | `src/natives/natives_resref.cpp:spawn_ground_shell` (`std::async`) | `scene_instances_ground_map` for the next chained map file |
 | Pipeline cache I/O | `src/render/bgfx_callback.cpp:cache_io_loop` | Reads the Vulkan pipeline cache folder into memory at startup, then writes the new blobs bgfx hands over (#737) |
 | Mass threads, two | `src/resources/part_runtime.cpp:MassThreads` | The mesh-body masses of configurations as they load (#707); the host takes the jobs not started yet and publishes every result |
@@ -722,6 +722,12 @@ offsets computed before a parallel copy
 | `load_scx_geometry`, `load_texture_file`, `parse_part_config`, `scene_instances_ground_map`, `src/resources/scene_instances.cpp:load_geometry`, `src/resources/scene_instances.cpp:build_native_collision` | GameRef state (`gameref_get`, matrices, parents) |
 | Immutable data that nothing writes during the batch | Scene caches: `g_meshes` through `geometry()`, `g_native_collision`, floor and ground caches. Preload missing meshes with `preload_meshes` first; a lookup that misses inserts. |
 | | bgfx: create textures and buffers after the batch. Decode on the pool, upload on the host (`src/render/bgfx_lib_backend.cpp:prefetch_part_textures`). |
+
+The GC is the one user that reads VM objects from jobs (#740,
+`src/jvm/gc.cpp:ParallelMarker`): the host waits in the batch, the jobs read
+fields, slots and the root providers' registries, and write only mark stamps
+through `std::atomic_ref`. GC root providers (`Jvm::add_gc_roots`,
+`Jvm::add_gc_root_shards`) run there, so they must only read and call `visit`.
 
 Before calling a function from a job, check it for `static` locals, globals
 and lazily filled caches. `RpkIndex` keeps its payload and RSD caches behind
@@ -907,8 +913,8 @@ VM and lifetime:
   only its own slot of a result the caller prepared and never touches the
   VM, GameRef state, other cache entries or bgfx; the host thread publishes
   the results. Steady per-frame work stays on the host thread, except the
-  placement loop of `scene_instances_collect_batches` (#266). §5.10 is the
-  guide for adding parallel work.
+  placement loop of `scene_instances_collect_batches` (#266) and GC marking
+  while the host waits (#740). §5.10 is the guide for adding parallel work.
 - An `Object*` held in C++ is not a root. Use `Jvm::RootScope`
   (`include/slrr/jvm.hpp:RootScope`) across yields, or register a root
   provider for a native registry.

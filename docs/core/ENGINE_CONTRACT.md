@@ -330,6 +330,17 @@ submission thread: it resolves every texture a job will look up before the
 jobs start. With fewer than 3 pool threads the queued draws run on the
 submission thread in the same order, and the image matches the serial path byte for byte.
 
+Garbage collection marking (#740) is the fourth. While the host thread waits
+in `jobs_parallel_for` at the safe point, up to eight jobs run the GC root
+providers, scan the heap for pinned objects and trace the object graph. They
+read `Object` fields, slots and the registries the providers walk (GameRef
+nodes and part records in hash-bucket shards); the only word they write is an
+object's mark stamp, claimed with `std::atomic_ref`. Finalizer discovery
+filters the heap on the pool the same way. Finalizers, the sweep and every
+other VM call stay on the host thread. A root provider must therefore only
+read its registry and call `visit`. See
+[vm-gc.md](../scripting/vm-gc.md#parallel-marking-740).
+
 Map loading used to spend most of its time on the host thread: about 13 s
 of a warm Valo City start, mostly a merge of the placement collision that
 grew its buffer by one mesh at a time. `merge_static_meshes` now sizes its
@@ -393,7 +404,8 @@ scan of a whole registry per call.
 `System.gc()` requests a deferred collection. Safe points prevent collection
 in the middle of an unsafe mutation. `disableGC`/`enableGC` are idempotent
 protections, not a reference count. Finalizers and resurrection require a
-second trace. See `docs/scripting/vm-gc.md`.
+second trace. Both traces run on the worker pool while the host waits (#740).
+See `docs/scripting/vm-gc.md`.
 
 Note: the Java graph, the resource graph, part registries, the CPU geometry
 cache, and GPU handles have different owners. An FPS leak after scrolling

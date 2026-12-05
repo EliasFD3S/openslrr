@@ -48,6 +48,9 @@ Native ownership is deliberately conservative: an object retained by a native
 registry stays alive until that registry releases it. The collector does not
 automatically evict graphics caches or replace missing resource destruction.
 New native systems retaining Java pointers must register a root provider.
+Providers run on the GC's worker threads while the host waits (#740): they
+only read their registry and call `visit`. A large registry registers a
+sharded provider (`Jvm::add_gc_root_shards`), whose shards run at once.
 
 `--probe-gc --root ..\game` is a headless diagnostic for cycles, static/native
 roots, arrays, pin/unpin semantics, finalizer resurrection, reentrant deferral,
@@ -178,6 +181,81 @@ identical. Prefetching objects ahead of the trace gave no measurable gain.
 One known gap remains from before: an object marked by the first pass that a
 finalizer makes unreachable is swept by the second pass without running its
 own finalizer. Measurements: assets/validation/gc-pause-670.txt.
+
+## Parallel marking (#740)
+
+Driving in Valo City showed small hitches on traffic cars, one per collection:
+10.2-12.1 ms per collection on the career bench, with 17-66 ms outliers (the
+first collection after the load, cold caches). At 144 fps that is one or two
+dropped frames every ~7.5 s. Two serial marking passes made most of it, each
+pass roots ~2 ms (GameRef nodes ~1.2 ms, part records ~0.5 ms: hash-map nodes
+visited one cache miss at a time) and trace ~3 ms (~25,000 live objects whose
+fields are node-based maps).
+
+The trigger is unchanged: allocation pressure, `max(8192, alive / 2)` new
+objects (~12,500 here). The bench allocates ~1,700 objects a second (position
+natives' `Vector3`/`Ypr`, `Part` strings, traffic commands, see #621), hence a
+collection every ~7.5 s. A larger threshold would only space the same pauses
+out and change when finalizers run.
+
+Fix: both passes run on the worker pool while the host thread waits in
+`jobs_parallel_for` (`src/jvm/gc.cpp:ParallelMarker`). The marked set is the
+one the serial collector computed; only the visiting order changes.
+
+- `min(jobs_concurrency(), 8)` tasks, or `SLRR_GC_THREADS=<n>` (1 keeps every
+  phase on the host thread). Each task claims, in this order: a root source
+  (a provider registered with `Jvm::add_gc_roots`, one of four shards per
+  thread of a provider registered with `Jvm::add_gc_root_shards`, or the
+  suspended stacks' scopes), a chunk of the statics and new-allocation list,
+  a chunk of the heap to find pinned objects. Between claims it traces from
+  its own stack. A task whose stack grows hands its oldest entries to a
+  shared list that idle tasks take from; a task ends when that list is empty
+  and no task is active.
+- A visited address is checked against the membership index, then claimed
+  with an atomic exchange of its mark stamp (`std::atomic_ref`), so each
+  object is scanned once. Nothing else is written: no other thread writes VM
+  objects or the providers' registries while the host waits.
+- GameRef nodes (`src/resources/gameref.cpp:gameref_visit_gc_roots_shard`)
+  and part records (`src/resources/part_runtime.cpp:part_visit_gc_roots_shard`)
+  are split by hash bucket. Every root provider must only read and call
+  `visit`; `osd_visit_gc_roots` also rebuilds its own `g_widget_gc_refs`,
+  which only the sweep reads.
+- Finalizer discovery filters the heap on the pool in ranges of 1,024 with a
+  read-only lookup of the eligibility cache; the host then asks
+  `needs_finalizer` for the kept objects in heap order, so finalizers run in
+  the same order and class loading stays on the host.
+- A task that throws stops the others and the collection ends without
+  sweeping, as an exception during serial marking did.
+- `[gc] roots` now ends when the last provider returned (the trace has
+  already started), and `trace` is the rest of the pass. With
+  `SLRR_GC_STATS=1`, `[gc-roots]` gives each source's own time.
+
+Results on the career bench (`--bench-career save/carrer/e-1 --bench-map
+ValoCity --bench-time 13 --seed 3 --weather scattered --replay-path
+assets/validation/perf-baseline/drive.path --bench-realtime`, same build
+tree, back to back, collections after the city loaded):
+
+| Profile | Build | Pause median | Pause worst | Worst frame, seconds with a collection (median) |
+| --- | --- | --- | --- | --- |
+| all cores | main | 11.6 ms | 17.3 ms | 17.9 ms |
+| all cores | #740 | 3.2 ms | 3.8 ms | 9.9 ms |
+| e4 (4 E-cores) | main | 19.6 ms | 21.9 ms | 26.3 ms |
+| e4 (4 E-cores) | #740 | 9.5 ms | 11.2 ms | 17.2 ms |
+
+All cores, a collection now splits into roots ~1.9, trace ~0.3, discovery
+~0.3, finalizer calls ~0.3 and sweep ~0.6 ms; the seconds with a collection
+have the same worst frame as the others (8.7-9.3 ms). On four E-cores the
+pool shares them with the physics, submission and render threads, so marking
+is only about twice as fast. Equivalence: a local build (not committed)
+re-ran the serial marking after each parallel pass and compared every heap
+object: 0 differences in 38 passes (8 threads) and 40 passes (16 threads). The
+frame-locked bench (without `--bench-realtime`) prints the same 1355 `[bench]`
+lines as main.
+Evidence: assets/validation/gc-pauses-740.txt.
+
+Remaining: the sweep and the finalizer calls stay serial on the host
+(~0.9 ms); the second pass is still a full trace (see #670); the allocation
+rate and the trigger are unchanged.
 
 ## References consulted
 

@@ -7,7 +7,9 @@
 // The VM, script fibers, GameRef state, GC objects and bgfx stay on the host
 // thread (ENGINE_CONTRACT.md §6). A job body must not touch them: it fills a
 // slot of a caller-owned result, and the caller publishes the results once
-// jobs_parallel_for returns.
+// jobs_parallel_for returns. The one exception is GC marking (#740,
+// src/jvm/gc.cpp): the host waits in the batch while its jobs read objects
+// and root registries and write only mark stamps.
 
 #include <cstddef>
 #include <functional>

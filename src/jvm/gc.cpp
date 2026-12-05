@@ -1,15 +1,229 @@
 #include "slrr/jvm.hpp"
 #include "slrr/debug_stats.hpp"
+#include "slrr/job_system.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/slrr_font.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <immintrin.h>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <limits>
 
 namespace slrr {
+namespace {
+// Threads that mark and look for finalizers: the worker pool's, at most 8.
+// SLRR_GC_THREADS=<n> overrides it; 1 keeps every phase on the host thread.
+size_t gc_threads() {
+  static const size_t threads = [] {
+    if (const char *text = std::getenv("SLRR_GC_THREADS")) {
+      const long n = std::strtol(text, nullptr, 10);
+      if (n >= 1)
+        return static_cast<size_t>(n);
+    }
+    return std::min<size_t>(jobs_concurrency(), 8);
+  }();
+  return threads;
+}
+
+using GcClock = std::chrono::steady_clock;
+// One root provider, or one shard of a sharded provider.
+using GcRootSource = std::function<void(const GcRootVisitor &)>;
+
+// Stop-the-world parallel marking (#740). The host thread waits in
+// jobs_parallel_for while the tasks run the root providers, scan the heap for
+// pinned objects and trace. No other thread writes VM objects or the
+// registries the providers read, so the tasks only read; the mark stamp is
+// the one word they write, claimed with an atomic exchange so each object is
+// scanned once. The marked set is the same as a serial trace's: only the
+// visiting order changes.
+class ParallelMarker {
+public:
+  ParallelMarker(const PointerSet &members, uint64_t epoch,
+                 const std::vector<std::unique_ptr<Object>> &heap,
+                 size_t heap_end, const std::vector<const void *> &roots,
+                 const std::vector<GcRootSource> &sources)
+      : members_(members), epoch_(epoch), heap_(heap), heap_end_(heap_end),
+        roots_(roots), sources_(sources), source_ms_(sources.size()) {}
+
+  void run(size_t threads) {
+    if (threads <= 1 || jobs_inside()) {
+      task();
+      return;
+    }
+    jobs_parallel_for(threads, [this](size_t) { task(); });
+  }
+  // When the last root provider returned (the end of the root listing).
+  GcClock::time_point sources_done() const {
+    return GcClock::time_point(GcClock::duration(sources_done_.load()));
+  }
+  const std::vector<double> &source_ms() const { return source_ms_; }
+
+private:
+  static constexpr size_t kRootChunk = 512, kHeapChunk = 2048,
+                          kShareChunk = 128;
+
+  bool claim(Object *o) const {
+    std::atomic_ref<uint64_t> stamp(o->gc_mark_epoch);
+    if (stamp.load(std::memory_order_relaxed) == epoch_)
+      return false;
+    return stamp.exchange(epoch_, std::memory_order_relaxed) != epoch_;
+  }
+  // Root providers hand over native addresses: only heap members are read.
+  void visit(const void *address, std::vector<Object *> &local) const {
+    if (!address || !members_.contains(address))
+      return;
+    auto *o = static_cast<Object *>(const_cast<void *>(address));
+    if (claim(o))
+      local.push_back(o);
+  }
+  void scan(const Object *o, std::vector<Object *> &local) const {
+    for (const auto &field : o->fields)
+      if (field.second.tag == ValueTag::Obj)
+        visit(field.second.v.o, local);
+    for (const Value &v : o->slots)
+      if (v.tag == ValueTag::Obj)
+        visit(v.v.o, local);
+  }
+  // Seeds: the root providers, chunks of the root list, then chunks of the
+  // heap for pinned objects.
+  bool seed(std::vector<Object *> &local, const GcRootVisitor &visitor) {
+    if (source_cursor_.load(std::memory_order_relaxed) < sources_.size()) {
+      const size_t i = source_cursor_.fetch_add(1);
+      if (i < sources_.size()) {
+        const auto start = GcClock::now();
+        sources_[i](visitor);
+        const auto end = GcClock::now();
+        source_ms_[i] =
+            std::chrono::duration<double, std::milli>(end - start).count();
+        auto done = sources_done_.load();
+        while (done < end.time_since_epoch().count() &&
+               !sources_done_.compare_exchange_weak(
+                   done, end.time_since_epoch().count())) {
+        }
+        return true;
+      }
+    }
+    if (root_cursor_.load(std::memory_order_relaxed) < roots_.size()) {
+      const size_t begin = root_cursor_.fetch_add(kRootChunk);
+      if (begin < roots_.size()) {
+        const size_t end = std::min(roots_.size(), begin + kRootChunk);
+        for (size_t i = begin; i < end; ++i)
+          visit(roots_[i], local);
+        return true;
+      }
+    }
+    if (heap_cursor_.load(std::memory_order_relaxed) < heap_end_) {
+      const size_t begin = heap_cursor_.fetch_add(kHeapChunk);
+      if (begin < heap_end_) {
+        const size_t end = std::min(heap_end_, begin + kHeapChunk);
+        for (size_t i = begin; i < end; ++i) {
+          Object *o = heap_[i].get();
+          if (o->gc_disabled && claim(o))
+            local.push_back(o);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+  bool take(std::vector<Object *> &local) {
+    if (shared_count_.load() == 0)
+      return false;
+    std::lock_guard lock(mu_);
+    if (shared_.empty())
+      return false;
+    local.insert(local.end(), shared_.back().begin(), shared_.back().end());
+    shared_.pop_back();
+    shared_count_.fetch_sub(1);
+    return true;
+  }
+  // Hands the oldest (shallowest) entries to idle tasks.
+  void share(std::vector<Object *> &local) {
+    std::vector<Object *> chunk(local.begin(), local.begin() + kShareChunk);
+    local.erase(local.begin(), local.begin() + kShareChunk);
+    std::lock_guard lock(mu_);
+    shared_.push_back(std::move(chunk));
+    shared_count_.fetch_add(1);
+  }
+  void task() {
+    // A task that throws (a provider, an allocation) leaves the marking
+    // incomplete: the others stop waiting for it, run() rethrows and the
+    // collection ends without sweeping.
+    bool counted = false;
+    try {
+      work(counted);
+    } catch (...) {
+      failed_.store(true);
+      if (counted)
+        active_.fetch_sub(1);
+      throw;
+    }
+  }
+  void work(bool &counted) {
+    std::vector<Object *> local;
+    local.reserve(4096);
+    const GcRootVisitor visitor = [this, &local](const void *address) {
+      visit(address, local);
+    };
+    active_.fetch_add(1);
+    counted = true;
+    for (;;) {
+      while (!local.empty()) {
+        Object *o = local.back();
+        local.pop_back();
+        scan(o, local);
+        if (local.size() >= 2 * kShareChunk && shared_count_.load() < 4)
+          share(local);
+      }
+      if (seed(local, visitor) || take(local))
+        continue;
+      // Idle: only an active task can share more work. Seeds never refill.
+      active_.fetch_sub(1);
+      counted = false;
+      for (unsigned spin = 0;; ++spin) {
+        if (failed_.load())
+          return;
+        if (shared_count_.load() != 0) {
+          active_.fetch_add(1);
+          counted = true;
+          if (take(local))
+            break;
+          active_.fetch_sub(1);
+          counted = false;
+        } else if (active_.load() == 0) {
+          std::lock_guard lock(mu_);
+          if (shared_.empty())
+            return;
+        }
+        if (spin < 64)
+          _mm_pause();
+        else
+          std::this_thread::yield();
+      }
+    }
+  }
+
+  const PointerSet &members_;
+  const uint64_t epoch_;
+  const std::vector<std::unique_ptr<Object>> &heap_;
+  const size_t heap_end_;
+  const std::vector<const void *> &roots_;
+  const std::vector<GcRootSource> &sources_;
+  std::vector<double> source_ms_; // each slot written by one task
+  std::atomic<GcClock::rep> sources_done_{0};
+  std::atomic<size_t> source_cursor_{0}, root_cursor_{0}, heap_cursor_{0};
+  std::mutex mu_;
+  std::vector<std::vector<Object *>> shared_;
+  std::atomic<size_t> shared_count_{0};
+  std::atomic<int> active_{0};
+  std::atomic<bool> failed_{false};
+};
+} // namespace
 Jvm::RootScope::RootScope(Jvm &vm, GcRootProvider provider)
     : vm_(vm), id_(++vm.gc_frame_id_) {
   vm_.gc_frames_.emplace(id_, std::move(provider));
@@ -22,6 +236,9 @@ void Jvm::exchange_execution_state(ExecutionState &state) {
 }
 void Jvm::add_gc_roots(GcRootProvider provider) {
   gc_roots_.push_back(std::move(provider));
+}
+void Jvm::add_gc_root_shards(GcRootShards provider) {
+  gc_root_shards_.push_back(std::move(provider));
 }
 int Jvm::request_gc() {
   if (gc_report_ready_ && !gc_running_) {
@@ -57,14 +274,17 @@ size_t Jvm::release_garbage(double budget_ms) {
     gc_graveyard_.shrink_to_fit();
   return released;
 }
-bool Jvm::needs_finalizer(const std::string &name) {
-  // Array descriptors are not classes and cannot declare a finalizer.
-  if (name.empty() || name.front() == '[')
-    return false;
+void Jvm::refresh_finalizer_cache() {
   if (gc_native_count_ != natives_->method_count()) {
     gc_finalizer_cache_.clear();
     gc_native_count_ = natives_->method_count();
   }
+}
+bool Jvm::needs_finalizer(const std::string &name) {
+  // Array descriptors are not classes and cannot declare a finalizer.
+  if (name.empty() || name.front() == '[')
+    return false;
+  refresh_finalizer_cache();
   if (const auto it = gc_finalizer_cache_.find(name);
       it != gc_finalizer_cache_.end())
     return it->second;
@@ -107,77 +327,105 @@ int Jvm::collect_garbage() {
   osd_compact_widgets();
   const size_t before = heap_.size();
   const size_t lookups_before = gc_finalizer_lookups_;
-  std::vector<Object *> work;
-  auto mark = [&](const void *address) {
-    if (!address || !heap_members_.contains(address))
-      return;
-    auto *object = static_cast<Object *>(const_cast<void *>(address));
-    if (object->gc_mark_epoch == gc_epoch_)
-      return;
-    object->gc_mark_epoch = gc_epoch_;
-    work.push_back(object);
-  };
-  auto mark_roots = [&] {
-    work.clear();
+  const size_t threads = gc_threads();
+  static const bool stats = std::getenv("SLRR_GC_STATS") != nullptr;
+  // Every root provider, each shard of a sharded one, and the suspended
+  // stacks' scopes are sources the marking tasks claim one at a time (#740).
+  std::vector<GcRootSource> sources;
+  std::vector<std::string> source_names;
+  // Several shards per thread: a task the OS preempts in the middle of one
+  // holds back less of the root listing.
+  const size_t shard_count = threads > 1 ? threads * 4 : 1;
+  for (const auto &shards : gc_root_shards_)
+    for (size_t k = 0; k < shard_count; ++k) {
+      sources.push_back([&shards, k, shard_count](const GcRootVisitor &visit) {
+        shards(k, shard_count, visit);
+      });
+      source_names.push_back("shards " +
+                             std::to_string(&shards - gc_root_shards_.data()) +
+                             "." + std::to_string(k));
+    }
+  for (const auto &provider : gc_roots_) {
+    sources.push_back([&provider](const GcRootVisitor &visit) {
+      provider(visit);
+    });
+    source_names.push_back("provider " +
+                           std::to_string(&provider - gc_roots_.data()));
+  }
+  sources.push_back([this](const GcRootVisitor &visit) {
+    for (const auto &frame : gc_frames_)
+      frame.second(visit);
+  });
+  source_names.push_back("frames");
+  // Class statics (and, on the second pass, this cycle's allocations).
+  std::vector<const void *> roots;
+  // One marking pass. Pinned objects are found by scanning the heap prefix
+  // that exists when the pass starts, as the serial collector did. Returns
+  // when the root providers had all returned.
+  auto mark_pass = [&](size_t new_from) {
     if (++gc_epoch_ == 0) {
       for (const auto &o : heap_)
         o->gc_mark_epoch = 0;
       gc_epoch_ = 1;
     }
-    static const bool rstats = std::getenv("SLRR_GC_STATS") != nullptr;
-    auto r0 = Clock::now();
-    auto lapr = [&](const char *what) {
-      if (!rstats) return;
-      auto n = Clock::now();
-      std::printf("[gc-roots] %s %.3fms work=%zu\n", what, ms(r0, n), work.size());
-      r0 = n;
-    };
+    const auto start = Clock::now();
+    roots.clear();
     for (const auto &type : statics_)
       for (const auto &field : type.second)
-        if (field.second.tag == ValueTag::Obj)
-          mark(field.second.v.o);
-    lapr("statics");
-    for (const auto &o : heap_)
-      if (o->gc_disabled)
-        mark(o.get());
-    lapr("pinned");
-    for (const auto &provider : gc_roots_) {
-      provider(mark);
-      lapr("provider");
-    }
-    for (const auto &frame : gc_frames_)
-      frame.second(mark);
-    lapr("frames");
+        if (field.second.tag == ValueTag::Obj && field.second.v.o)
+          roots.push_back(field.second.v.o);
+    for (size_t i = new_from; i < heap_.size(); ++i)
+      roots.push_back(heap_[i].get());
+    ParallelMarker marker(heap_members_, gc_epoch_, heap_, heap_.size(), roots,
+                          sources);
+    marker.run(threads);
+    if (stats)
+      for (size_t i = 0; i < sources.size(); ++i)
+        std::printf("[gc-roots] %s %.3fms\n", source_names[i].c_str(),
+                    marker.source_ms()[i]);
+    return std::max(start, marker.sources_done());
   };
-  auto trace = [&] {
-    for (size_t cursor = 0; cursor < work.size(); ++cursor) {
-      Object *o = work[cursor];
-      for (const auto &field : o->fields)
-        if (field.second.tag == ValueTag::Obj)
-          mark(field.second.v.o);
-      for (const Value &v : o->slots)
-        if (v.tag == ValueTag::Obj)
-          mark(v.v.o);
-    }
-  };
-  mark_roots();
-  const auto t_roots = Clock::now();
-  trace();
+  const auto t_roots = mark_pass(heap_.size());
   const auto t_mark = Clock::now();
   std::vector<Object *> finalizers;
   // Finalizer lookup can allocate/load classes, but cannot sweep recursively.
   // Indexing a fixed prefix avoids copying every pointer into a snapshot.
+  // The workers keep the unmarked objects whose class is not known to have no
+  // finalizer, in heap order; the host then asks needs_finalizer for each,
+  // so the finalizers run in the same order as a serial walk.
   const size_t candidates = heap_.size();
-  for (size_t i = 0; i < candidates; ++i) {
-    Object *o = heap_[i].get();
-    if (o->gc_mark_epoch == gc_epoch_ || o->gc_finalized)
-      continue;
-    if (needs_finalizer(o->class_name))
-      finalizers.push_back(o);
+  refresh_finalizer_cache();
+  {
+    constexpr size_t kRange = 1024;
+    const size_t ranges = (candidates + kRange - 1) / kRange;
+    std::vector<std::vector<Object *>> found(ranges);
+    auto discover = [&](size_t r) {
+      const size_t end = std::min(candidates, (r + 1) * kRange);
+      for (size_t i = r * kRange; i < end; ++i) {
+        Object *o = heap_[i].get();
+        if (o->gc_mark_epoch == gc_epoch_ || o->gc_finalized)
+          continue;
+        const std::string &name = o->class_name;
+        if (name.empty() || name.front() == '[')
+          continue;
+        // Read-only lookup: nothing inserts while the workers run.
+        const auto it = gc_finalizer_cache_.find(name);
+        if (it == gc_finalizer_cache_.end() || it->second)
+          found[r].push_back(o);
+      }
+    };
+    if (threads > 1 && ranges > 1 && !jobs_inside())
+      jobs_parallel_for(ranges, discover);
+    else
+      for (size_t r = 0; r < ranges; ++r)
+        discover(r);
+    for (const auto &range : found)
+      for (Object *o : range)
+        if (needs_finalizer(o->class_name))
+          finalizers.push_back(o);
   }
   const auto t_discover = Clock::now();
   // SLRR_GC_STATS: per-class finalizer time, freed classes and strings.
-  static const bool stats = std::getenv("SLRR_GC_STATS") != nullptr;
   std::unordered_map<std::string, std::pair<size_t, double>> finalize_ms;
   for (Object *o : finalizers) {
     o->gc_finalized = true;
@@ -196,13 +444,8 @@ int Jvm::collect_garbage() {
   auto t_reroots = t_calls;
   // A finalizer may resurrect an object, change native roots or allocate.
   // Trace again and keep this cycle's new allocations alive until next time.
-  if (!finalizers.empty() || heap_.size() != before) {
-    mark_roots();
-    for (size_t i = before; i < heap_.size(); ++i)
-      mark(heap_[i].get());
-    t_reroots = Clock::now();
-    trace();
-  }
+  if (!finalizers.empty() || heap_.size() != before)
+    t_reroots = mark_pass(before);
   const auto t_final = Clock::now();
   if (stats) {
     std::unordered_map<std::string, size_t> by_class, by_text;
@@ -257,7 +500,9 @@ int Jvm::collect_garbage() {
   gc_allocated_ = 0;
   gc_threshold_ = std::max<size_t>(8192, heap_.size() / 2);
   // Phases of this collection (#670). The second marking pass (after the
-  // finalizers) is counted in roots/trace, not in finalizers.
+  // finalizers) is counted in roots/trace, not in finalizers. Since #740 the
+  // tracing starts while the root providers still run: roots ends when the
+  // last provider returned, trace is the rest of the pass.
   const double pause = ms(t0, t_sweep) - ms(t_final, t_stats);
   const double roots_ms = ms(t0, t_roots) + ms(t_calls, t_reroots);
   const double trace_ms = ms(t_roots, t_mark) + ms(t_reroots, t_final);
@@ -278,9 +523,9 @@ int Jvm::collect_garbage() {
     static auto &worst = dbg::stat("Scripts/GC/Pause/Worst", K::Value, "ms",
                                    "The longest collection since the start");
     static auto &p_roots = dbg::stat("Scripts/GC/Pause/Roots", K::Value, "ms",
-                                     "Root enumeration, both marking passes");
+                                     "Until the last root provider returned, both marking passes");
     static auto &p_trace = dbg::stat("Scripts/GC/Pause/Trace", K::Value, "ms",
-                                     "Object graph tracing, both marking passes");
+                                     "Rest of the parallel marking, both passes");
     static auto &p_disc = dbg::stat("Scripts/GC/Pause/Finalizer discovery", K::Value, "ms");
     static auto &p_calls = dbg::stat("Scripts/GC/Pause/Finalizer calls", K::Value, "ms");
     static auto &p_sweep = dbg::stat("Scripts/GC/Pause/Sweep", K::Value, "ms");
