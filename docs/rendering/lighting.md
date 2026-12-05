@@ -1109,9 +1109,10 @@ Shadows and reflections:
   the same function. Outside a `BindingScope` (the FMV quad, for one)
   `set_uniform` passes every call to bgfx, so every such draw set it twice.
   Inside a scope (`draw_instance` and the other world draws) the value
-  cache hid the repeat when both values were zero, but a
-  world mesh lit by an active point light also set it twice with different
-  values. bgfx keeps the last value, so release builds used the
+  cache hid the repeat when both values were zero, but a world mesh lit by
+  an active point light also set it twice with different values (read from
+  the code, not reproduced). bgfx keeps the last value, so release builds
+  used the
   `bind_point_light` value in every case.
 - Fix: the first, unconditional set is removed; `bind_point_light` is the
   only writer of `u_localLight` per draw. The values the shaders receive do
@@ -1122,8 +1123,11 @@ Shadows and reflections:
   Vulkan, 800x600, `msaa=0`, on a copy of the 23f4578 launcher instance:
   the debug build plays both intros (`[fmv] boot intros played=2`) without
   the `u_localLight` assert and reaches the splash screen, where it stops
-  on an unrelated `u_color` "already set for this draw call" assert. The
-  Release build reaches the main menu and runs 60 s without a crash.
+  on an unrelated `u_color` "already set for this draw call" assert
+  (`draw_osd_quad`, `bgfx_osd.cpp:218`, <- `draw_osd` <- the
+  `run_worker_submits` path of `submit_world`; that draw sets `u_color` once, so
+  probably an earlier draw left it pending on the encoder; not investigated). The Release build reaches
+  the main menu and runs 60 s without a crash.
 - Not fixed: with an active point light `bind_baked_light` also sets
   `u_sun_dir_` (and `u_sun_amb_` when the sun is set) and then sets them
   again in its `if (bind_point_light(...))` branch, which should trip the
