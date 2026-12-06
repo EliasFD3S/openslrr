@@ -211,6 +211,9 @@ struct Record {
   // accelerator. `starter_command` is the time left of a crank asked by the
   // `engine` command.
   bool ignition = false, ignition_down = false, engine_auto = false;
+  // Speed limiter (#748), the stock `cruise` command: the throttle falls to
+  // zero at the speed limit of the zone the car is in (Vehicle.hasCrime).
+  bool cruise = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
   // The gearbox (#526): the stock box's type (stock_gearbox), the box's
@@ -2732,6 +2735,21 @@ void play_ignition_key();
 } // namespace
 
 namespace { void settle_coolant(Record &rec); }
+
+namespace {
+// 0 for a warm engine, 1 for a cold one (#553): coolant at 20 C or below.
+double engine_coldness(const Record &rec) {
+  const double coolant = rec.dynamics.coolant();
+  return coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 1.0;
+}
+
+// Idle speed in rpm: the engine's engine_rpm_idle, at least 400. A cold
+// engine (#553) idles 250 rpm higher until its coolant is at 70 C.
+double engine_idle_rpm(const Record &rec, Object *chassis) {
+  return std::max(400.f, comp(chassis, "engine_rpm_idle")) + 250 * engine_coldness(rec);
+}
+} // namespace
+
 bool part_command(Object *part, const std::string &command) {
   if (Object* body = as_part(part)) part = body;
   else part = canonical(part);
@@ -3048,6 +3066,36 @@ bool part_command(Object *part, const std::string &command) {
   if (verb == "stop" && rec->config->native_kind == "car") {
     rec->physics_released = false;
     stop_nitro(*rec);
+    return true;
+  }
+  if (verb == "idle" && rec->config->native_kind == "car") {
+    // Stock idle (0x0045A279) sets the engine speed (car+0x1E18) to the
+    // engine's idle speed (engine+0xEC) and does nothing else; City sends it
+    // on a start grid after reset and stop, CarSelect on its show car.
+    // OpenSLRR adds "idle ignition" (#748): the ignition goes on with the
+    // engine running, so the car waits at idle for start. Plain idle leaves
+    // the ignition as it is, so an engine that is off spins down again.
+    std::string flag;
+    input >> flag;
+    const bool ignition = flag == "ignition";
+    if (!flag.empty() && !ignition) return false;
+    if (rec->native_vehicle || comp(part, "maxRPM") <= 0) return true;
+    rec->dynamics.engine_omega = engine_idle_rpm(*rec, part) / 9.54929658551372;
+    if (ignition) {
+      rec->ignition = true;
+      rec->starter_command = 0;
+      rec->dynamics.engine_running = true;
+      rec->engine_running = true;
+    }
+    return true;
+  }
+  if (verb == "cruise") {
+    // Stock cruise (0x004598E9): "cruise <f>" with f > 0 sets the speed
+    // limiter flag (car+0x70 bit 0x1000), otherwise clears it. Vehicle.java
+    // sends 0 or 1 from setCruiseControl. configure_drive applies it.
+    float value = 0;
+    if (!(input >> value)) return false;
+    rec->cruise = value > 0;
     return true;
   }
   if (verb == "suspend" && rec->config->native_kind == "car") {
@@ -4667,6 +4715,39 @@ void play_ignition_key() {
   if (!path.empty()) host_sfx_play_file(path);
 }
 
+// Speed limit in m/s of the zone the car is in, or -1 (Vehicle.hasCrime, PE
+// 0x440BF0 reads car+0x2104). The original zone producers are not
+// recovered; like SLRR_rev vehicle-crime-native.ts, the host zone is the
+// speed band of the road the car is on (RoadRoutes::speed_limit). An
+// explicit crime_speed field takes precedence.
+float zone_speed_limit(Object *chassis) {
+  const auto *node = gameref_get(chassis);
+  if (!node || node->empty) return -1.f;
+  const auto found = chassis->fields.find("crime_speed");
+  if (found != chassis->fields.end()) {
+    const float limit = found->second.tag == ValueTag::Float ? found->second.v.f :
+        found->second.tag == ValueTag::Int ? float(found->second.v.i) : -1.f;
+    return std::isfinite(limit) && limit >= 0.f ? limit : -1.f;
+  }
+  PartMatrix frame;
+  if (!index || !scene_instances_script_matrix(chassis, frame.data())) return -1.f;
+  const auto graph = race_ground_roads(*index, race_car_ground(*index, chassis));
+  return graph ? graph->speed_limit({frame[12], frame[13], frame[14]}) : -1.f;
+}
+
+// Stock speed limiter (0x0044E92A, flag 0x1000 set by `cruise`): below half
+// the zone limit the throttle is untouched; from there it falls linearly to
+// zero at the limit, and stays zero above it. No zone, no limit.
+double limit_throttle(Object *chassis, const Record &rec, double throttle) {
+  if (!rec.cruise || throttle <= 0) return throttle;
+  const double limit = zone_speed_limit(chassis);
+  if (limit <= 0) return throttle;
+  const double speed = rec.dynamics.body.velocity.length();
+  if (speed > limit) return 0;
+  if (speed > .5 * limit) return throttle * (limit - speed) / (.5 * limit);
+  return throttle;
+}
+
 DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   DriveRefresh refresh;
   // Chassis.updatevariables leaves C_drag (fully_stripped_drag less the
@@ -4771,7 +4852,7 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   if (!engine && !rec.engine_lost) return refresh;
   refresh.mode = engine ? DriveRefresh::Mode::Engine : DriveRefresh::Mode::EngineLost;
   const auto &in = host_input();
-  drive.throttle = autonomous ? ai.throttle : controls ? in.drive_throttle : 0.f;
+  drive.throttle = limit_throttle(chassis, rec, autonomous ? ai.throttle : controls ? in.drive_throttle : 0.f);
   drive.brake = autonomous ? ai.brake : controls ? in.drive_brake : 0.f;
   // The handbrake is analog: a lever or axis pulls in proportion, up to the
   // 0.3 a key always gave.
@@ -4844,10 +4925,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       }
   }
   drive.clutch = autonomous ? (ai.start ? 1.f : 0.f) : controls ? 1.f - std::clamp(in.drive_clutch, 0.f, 1.f) : 0.f;
-  // A cold engine (#553) idles 250 rpm higher until its coolant is at 70 C.
-  const double coolant = rec.dynamics.coolant();
-  const double cold = coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 1.0;
-  drive.idle = std::max(400.f, comp(chassis, "engine_rpm_idle")) + 250 * cold;
+  const double cold = engine_coldness(rec);
+  drive.idle = engine_idle_rpm(rec, chassis);
   drive.limit = std::max(drive.idle + 100.0, double(comp(chassis, "RPM_limit")));
   // Crank + flywheel + clutch, kg m^2. Chassis.engine_inertia sums the parts
   // (0.09 per kg, 5.6-7.6 on stock engines). 0.02 x that gives 0.11-0.15,
@@ -12457,20 +12536,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       // vehicle-crime-native.ts, the host zone is the speed band of the road
       // the car is on (RoadRoutes::speed_limit). City adds its 10% tolerance.
       // An explicit crime_speed field still takes precedence.
-      Object* chassis = as_part(self);
-      const auto* node = gameref_get(chassis);
-      if (!node || node->empty) return Value::make_float(-1.f);
-      const auto found = chassis->fields.find("crime_speed");
-      if (found != chassis->fields.end()) {
-        const float limit = found->second.tag == ValueTag::Float ? found->second.v.f :
-            found->second.tag == ValueTag::Int ? float(found->second.v.i) : -1.f;
-        return Value::make_float(std::isfinite(limit) && limit >= 0.f ? limit : -1.f);
-      }
-      PartMatrix frame;
-      if (!index || !scene_instances_script_matrix(chassis, frame.data()))
-        return Value::make_float(-1.f);
-      const auto graph = race_ground_roads(*index, race_car_ground(*index, chassis));
-      return Value::make_float(graph ? graph->speed_limit({frame[12], frame[13], frame[14]}) : -1.f);
+      return Value::make_float(zone_speed_limit(as_part(self)));
     });
   const std::string owner = "java.game.parts.Part";
   auto bind = [&](const char *name, const char *signature, NativeFn fn) {

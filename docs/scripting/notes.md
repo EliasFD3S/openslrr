@@ -539,3 +539,46 @@ on cores shared with the render, submission and physics threads); finalizer
 calls stay on the host; the allocation rate (84% `Vector3`/`Ypr` returned
 to scripts) and the trigger are unchanged. Raising the GC threads' priority
 was tried and dropped (no gain beyond noise, one 166 ms stall).
+
+## queueEvent verbs: idle and cruise (#748)
+
+Cause: `GameRef.queueEvent` dropped every verb no handler knew, without a
+trace. The executable's vehicle command parser (around 0x00459000) handles
+them; two are now ported.
+
+- `idle` (0x0045A279) copies the engine's idle speed (engine+0xEC) into the
+  car's engine speed (car+0x1E18), which `reset` zeroes (0x00459FC5). It does
+  not touch the ignition, the clutch or the controls: `stop` (flag 0x4 at
+  car+0x70) and `brake` (0x40000) hold the car, `start` clears both. The host
+  sets `engine_omega` to the same idle speed `configure_drive` uses
+  (`engine_rpm_idle`, at least 400, +250 rpm cold, #553). Without the
+  ignition our engine then spins down, so OpenSLRR adds `idle ignition`: the
+  ignition goes on and the engine is running. The patched `City.java` sends
+  it on the quick-race and night-race grids (seven calls); `finishNightRace`
+  and CarSelect keep plain `idle`.
+- `cruise <f>` (0x004598E9) sets flag 0x1000 when f > 0, else clears it. The
+  drive step (0x0044E92A) reads the zone speed limit car+0x2104, the value
+  `Vehicle.hasCrime` returns (0x00440C61): above the limit the throttle is
+  zero, from half the limit it is scaled by `(limit - v) / (0.5 limit)`. It
+  is a speed limiter, not a cruise control. `limit_throttle` applies it to
+  the player's and the AI's throttle; with no zone (off the roads) nothing
+  changes. The stock CRUISE CONTROL key (`Track.CMD_CRUISECONTROL`) toggles it.
+- The first unhandled use of each verb is now logged once
+  (`natives_gameref.cpp`).
+
+Validation (Release build, needle-game copy of the game):
+- `idle ignition` through a temporary hook on a spawned Baiern in Valo City
+  after `reset` and `stop`: 1,250 rpm (1,000 idle + 250 cold) with the
+  ignition on; 2 s later, at `start`, still 1,250 rpm and running.
+- `cruise 1` on a 25 s bench drive at full throttle in a 35 km/h zone: the
+  car settles at 30 km/h.
+- The rebuilt `City.class` is byte-identical to the shipped one before the
+  edit, once the `cars.misc.Police` token is written `cars.Misc.Police` like
+  the class's string.
+- Logged as still dropped on the DEMO run: `cursor`, `move`, `enable`,
+  `disable`, `activate`, `deactivate`, `render` and `look` (on GameRefs that
+  are not parts), `renderinstance` on a Controller, `viewport`, `obs_add`,
+  `corpse`.
+
+Not checked: the night-race and quick-race grids in game (reached only
+through the menus); the speed limiter with the CRUISE CONTROL key.

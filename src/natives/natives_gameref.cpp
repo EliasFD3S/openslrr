@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <unordered_set>
 
 namespace slrr {
 
@@ -606,8 +607,15 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
         }
         if (!jvm.tree_instance_of(self,"java.io.Controller") && race_brain_command(rpk,self,line)) return Value::make_void();
         if (part_command(self, line)) return Value::make_void();
-        if (!st || (st->type_id & 0xFFFF) != 0x33) return Value::make_void();
-        gameref_scene_command(st->key, line);
+        if (st && (st->type_id & 0xFFFF) == 0x33 && gameref_scene_command(st->key, line))
+          return Value::make_void();
+        // Name each dropped verb once, so stock or mod commands the host
+        // does not handle yet show up in the log (#748).
+        static std::unordered_set<std::string> dropped;
+        const std::string verb = line.substr(0, line.find_first_of(" \t"));
+        if (dropped.insert(verb).second)
+          std::printf("[native] GameRef.queueEvent: command '%s' not handled (%s)\n",
+                      verb.c_str(), self ? self->class_name.c_str() : "null");
         return Value::make_void();
       });
   jvm.natives().register_method(

@@ -146,6 +146,15 @@ scripted drivers start by themselves as before. `sound/wav/engine/ignition_key.w
 is the key turning, named by the patched `sound.rpk` (#526); a mod can replace the file. The starter plays the stock
 `engine/ignition.wav` the chassis already names (`SFX_ignition`).
 
+## Start grids wait with the engine running (#748)
+
+`sl/Scripts/game/City.class` sends `idle ignition` instead of `idle` to every
+car on the quick-race and night-race grids: the ignition is on and the engine
+idles until the race starts. Plain `idle` only sets the engine to its idle
+speed, as in the original game, and our engine then stalls with the ignition
+off. The source token for the police car is written `cars.Misc.Police`, the
+case the shipped class already had.
+
 ## Scripts use the Math functions (#465)
 
 Copy `sl`, `MW_Mod` and `parts` with `system/Scripts/lang/Math.class`: the
