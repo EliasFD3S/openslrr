@@ -929,7 +929,8 @@ The batched props still cost one instanced submit per mesh section in the
 colour pass: about 450 of a Valo City day frame's 1,720 draws. A bake per
 cell would not help. Valo City's props use 252 textures (all 64-1024 px,
 DXT1/3/5), so a cell would still need one draw per texture it holds.
-Instead, the engine groups the textures and the meshes once per world:
+Instead, the engine groups the textures and the meshes once per world (per
+set of maps since #744):
 
 - **Texture arrays** (`ensure_prop_arrays`, `src/render/bgfx_prop_arrays.cpp`).
   Every texture the batched meshes use is read again on the job pool and
@@ -2442,3 +2443,90 @@ Not fixed:
 - The first traffic tick on four efficiency cores still takes about 53 ms
   (lane cars and parking, spawns, police, script events), and the physics
   batch preparing the new cars about 20-30 ms more in the same frame.
+
+## City entry behind the loading screen (#744)
+
+After #737, the first Valo City frame in career still took 62-66 ms on all
+cores. Temporary timers in `update_residency` split the submission thread's
+53 ms of `GPU residency` in that frame: buffers and textures created serially
+23-24 ms, texture files decoded on the job pool 16-18 ms, vertices, indices
+and draw groups built on the job pool 12 ms. 650 meshes were new, 587 of them
+models of the city maps. `ensure_prop_arrays` built the prop texture arrays
+in the same submission (16-17 ms, 32.9 MB), and the render thread then
+created all of it over its next two frames (60 and 87-90 ms).
+
+The section builds the city while the loading screen is up
+(`spawn_ground_shell` adds each map's props), but it selects its world only
+once the screen is gone: the first frame after the screen still has the
+garage's world selected. A frame under the screen (`covered`) collects nothing, so
+nothing could become resident before the first city frame.
+
+Fix:
+
+- `spawn_ground_shell` notes each spawned map
+  (`src/resources/scene_instances.cpp:scene_instances_note_ground_shell`).
+  Every frame, the game thread lists the noted maps' models and ids
+  (`warm_props_`, `warm_maps_` in `src/render/bgfx_lib_backend.cpp`).
+- Under the screen, the submission makes those models resident
+  (`LibBgfxBackend::warm_residency`: the same texture decode, parallel prepare
+  and creation as `update_residency`, through `prepare_new_meshes`) and
+  builds the prop arrays for those maps. Nothing is released there.
+- `update_residency` keeps the listed models until the main view has
+  collected their world (`scene_instances_forget_shown_maps`: a shell of each
+  map is a child of the selected world), so the frame after the screen, still on
+  the garage's world, does not release them. A map whose world is never shown is let go
+  300 frames after the screen.
+- The prop arrays are keyed by the sorted ids of the maps
+  (`ensure_prop_arrays(maps)`, `scene_instances_world_map_ids`,
+  `scene_instances_map_batch_meshes`), not by the world pointer, so the
+  arrays warmed under the screen are the ones the city uses. Meshes are
+  ordered by map id instead of shell order; the arrays hold the same meshes.
+- `CPU/Submission thread/GPU residency/{Texture decode, Mesh prepare, Create,
+  Release}` and `Render/Residency/{New meshes, Behind the loading screen}`
+  stay in the debug menu.
+
+Measuring the entry: the loading screen's frames run nested in the script
+pump (#676), so their stats are added to the first main-loop frame after the
+screen, and the `[long frame]` line of that frame mixed both. A temporary
+probe printed instead the interval between two collected frames.
+
+Validation, realtime career bench (warm, the same build with and without the
+warm-up through a temporary switch, alternated): the two longest intervals
+in the first 1.5 s after the screen, one pair per run, and the loading screen
+from `start map` to the first city frame:
+
+| Profile | Without (as `main`) | #744 |
+|---|---|---|
+| All cores, longest intervals | 79.0 / 50.4, 79.3 / 51.6, 75.3 / 53.4 ms | 52.0 / 28.0, 44.9 / 35.4, 45.1 / 37.3 ms |
+| e4 (4 efficiency cores), longest intervals | 158.4 / 65.9, 151.3 / 63.8 ms | 80.6 / 45.8, 80.6 / 45.1 ms |
+| All cores, loading screen | 0.371 s | 0.420 s |
+| e4, loading screen | 0.626, 0.608 s | 0.702, 0.692 s |
+
+The warm-up takes 20-22 ms on all cores and 37 ms on four efficiency cores,
+plus the prop arrays' 17-20 ms, under the screen; the render thread creates
+them in a loading frame (303 textures, 1,180 buffers). At the entry,
+`update_residency` creates 63 new meshes (cars and pedestrians) and no map
+model.
+
+Screenshots of the entry (`--bench-shots`, one a second) with and without
+the warm-up differ only in the pedestrians and isolated pixels: 0.14 % of the
+first shot's pixels by more than 15 levels (0.02 % between two runs without
+it), 0.28-0.29 % of the next three (0.25-0.26 %).
+
+Not run: the frame-locked bench (rendering resources only, no simulation
+change). Not checked in game.
+
+Not fixed:
+
+- The entry still has frames of 45-52 ms on all cores and about 80 ms on four
+  efficiency cores, not split yet. Their known parts: the first traffic tick
+  and the new cars' physics batch (item 2 of
+  [performance-roadmap.md](../planning/performance-roadmap.md)), the scene
+  collection (14 ms), the depth cells built from the world's placements
+  (`ensure_depth_cells`, time-sliced since #703), and the render thread
+  creating the cars' and pedestrians' textures.
+- Travelling from one city straight to another: the frames that still show
+  the previous city draw its props without the arrays (the per-batch path),
+  since the arrays are the new city's. Not checked in game.
+- `[long frame]` and the spike log still add the loading screen's nested
+  frames to the first frame after it.

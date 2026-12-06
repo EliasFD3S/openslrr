@@ -1407,21 +1407,31 @@ void gameref_camera_set_fog(GameRefState& camera, int32_t color, float near_z,
 
 
 void gameref_visit_gc_roots(const GcRootVisitor& visit) {
-  for (const auto& entry : g_refs) {
-    const auto& n = entry.second;
-    // A detached RenderRef type is owned by its script references.
-    // ResourceRef.finalize releases its registry entry when the type dies.
-    if (n.kind == GameRefKind::RenderRef && !n.live_id && !n.binding &&
-        !n.parent && n.children.empty() && !n.flags &&
-        n.class_name == "java.util.resource.RenderRef")
-      continue;
-    // Most handles are null: skip them before the type-erased visit (#670).
-    visit(entry.first);
-    if (n.binding) visit(n.binding);
-    if (n.parent) visit(n.parent);
-    if (n.script) visit(n.script);
-    if (n.viewport) visit(n.viewport);
-    for (void* child : n.children) visit(child);
+  gameref_visit_gc_roots_shard(0, 1, visit);
+}
+// Shards split the hash buckets: during a collection they run at once on the
+// GC's worker threads while the host waits, so they only read (#740).
+void gameref_visit_gc_roots_shard(size_t shard, size_t shards,
+                                  const GcRootVisitor& visit) {
+  const size_t buckets = g_refs.bucket_count();
+  const size_t end = buckets * (shard + 1) / shards;
+  for (size_t b = buckets * shard / shards; b < end; ++b) {
+    for (auto entry = g_refs.cbegin(b); entry != g_refs.cend(b); ++entry) {
+      const auto& n = entry->second;
+      // A detached RenderRef type is owned by its script references.
+      // ResourceRef.finalize releases its registry entry when the type dies.
+      if (n.kind == GameRefKind::RenderRef && !n.live_id && !n.binding &&
+          !n.parent && n.children.empty() && !n.flags &&
+          n.class_name == "java.util.resource.RenderRef")
+        continue;
+      // Most handles are null: skip them before the type-erased visit (#670).
+      visit(entry->first);
+      if (n.binding) visit(n.binding);
+      if (n.parent) visit(n.parent);
+      if (n.script) visit(n.script);
+      if (n.viewport) visit(n.viewport);
+      for (void* child : n.children) visit(child);
+    }
   }
 }
 }  // namespace slrr

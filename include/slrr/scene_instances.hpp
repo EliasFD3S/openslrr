@@ -102,6 +102,24 @@ void scene_instances_select(void *world, void *skydome, bool preview_lamps,
 bool scene_instances_outdoor();
 using SceneFrustum = std::array<std::array<float, 4>, 6>;
 bool scene_instances_has_ground_props();
+// Render ids of the maps with a shell in the world (the bound one on a
+// submission), sorted.
+void scene_instances_world_map_ids(std::vector<uint32_t>& out);
+// The batchable meshes of these maps (their batch layouts, #260), each once,
+// in map and slot order. The prop texture arrays are built from them.
+void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
+                                      std::vector<std::shared_ptr<const ScxGeometry>>& out);
+// Ground shells spawned and not shown yet (#744). A section builds its city
+// behind the loading screen but selects its world only once the screen is
+// gone, so the renderer warms these maps' models (what the main view will
+// keep resident) while the screen is up. Game thread only.
+void scene_instances_note_ground_shell(uint32_t render_id);
+void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out);
+// Their render ids, sorted (the prop arrays' key).
+void scene_instances_spawned_map_ids(std::vector<uint32_t>& out);
+// Drops the maps with a shell in the selected world; true when none is left.
+bool scene_instances_forget_shown_maps();
+void scene_instances_forget_spawned_maps();
 void* scene_instances_world();
 // Optional projected-size filter: true keeps the sphere. No depth/occlusion
 // data is read. Null disables filtering for shadow maps and reflection faces.

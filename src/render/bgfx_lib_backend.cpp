@@ -72,6 +72,7 @@
 #include "spirv/fs_static_shadow.sc.bin.h"
 #include "spirv/vs_ao.sc.bin.h"
 #include "spirv/fs_ao.sc.bin.h"
+#include "spirv/fs_ao_geometry.sc.bin.h"
 #include "spirv/fs_present.sc.bin.h"
 #include "spirv/fs_bloom.sc.bin.h"
 #include "spirv/fs_exposure.sc.bin.h"
@@ -107,7 +108,8 @@ static const bgfx::EmbeddedShader k_particle[] = {
     BGFX_EMBEDDED_SHADER(vs_particle), BGFX_EMBEDDED_SHADER(fs_particle),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_ao[] = {
-    BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_ao), BGFX_EMBEDDED_SHADER_END()};
+    BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_ao), BGFX_EMBEDDED_SHADER(fs_ao_geometry),
+    BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_present[] = {
     BGFX_EMBEDDED_SHADER(vs_ao), BGFX_EMBEDDED_SHADER(fs_present), BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_bloom[] = {
@@ -277,6 +279,9 @@ uint16_t requested_gpu_vendor() {
         bgfx::createEmbeddedShader(k_skin, rt, "vs_skin"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
     ao_program_=create_owned_program(bgfx::createEmbeddedShader(k_ao,rt,"vs_ao"),bgfx::createEmbeddedShader(k_ao,rt,"fs_ao"));
+    // The geometry pass writes two targets; its own program keeps the
+    // single-target passes' pipelines at one output (#737).
+    ao_geometry_program_=create_owned_program(bgfx::createEmbeddedShader(k_ao,rt,"vs_ao"),bgfx::createEmbeddedShader(k_ao,rt,"fs_ao_geometry"));
     present_program_=create_owned_program(bgfx::createEmbeddedShader(k_present,rt,"vs_ao"),bgfx::createEmbeddedShader(k_present,rt,"fs_present"));
     s_scene_color_=bgfx::createUniform("s_sceneColor",bgfx::UniformType::Sampler);
     u_present_params_=bgfx::createUniform("u_presentParams",bgfx::UniformType::Vec4);
@@ -418,7 +423,7 @@ uint16_t requested_gpu_vendor() {
     // behind these programs then switch themselves off silently.
     const std::pair<const char*, bgfx::ProgramHandle> programs[] = {
         {"mesh", program_}, {"osd_text", text_program_}, {"skin", skin_program_},
-        {"ao",ao_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
+        {"ao",ao_program_},{"ao_geometry",ao_geometry_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"inst_shadow", inst_shadow_program_}, {"depth", depth_program_}, {"vehicle", vehicle_program_},
         {"vehicle_inst", vehicle_inst_program_},
@@ -638,7 +643,7 @@ uint16_t requested_gpu_vendor() {
     destroy_scene_target();
     destroy_bloom();
     destroy_auto_exposure();
-    for(auto* program:{&ao_program_,&ao_skin_depth_program_,&present_program_,&bloom_program_,&exposure_program_}) {
+    for(auto* program:{&ao_program_,&ao_geometry_program_,&ao_skin_depth_program_,&present_program_,&bloom_program_,&exposure_program_}) {
       if(bgfx::isValid(*program)) bgfx::destroy(*program);*program=BGFX_INVALID_HANDLE;
     }
     for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&u_grade_params_,&u_gt7_params_,&s_exposure_input_,&s_exposure_prev_,&s_exposure_,&u_exposure_pass_,&u_exposure_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
@@ -696,6 +701,7 @@ uint16_t requested_gpu_vendor() {
     fmv_tex_w_ = fmv_tex_h_ = 0;
     fmv_tex_serial_ = 0;
     if (ready_) { bgfx::shutdown(); host_encoder_ = nullptr; }
+    g_bgfx_callback.close_pipeline_cache();
   }
   void LibBgfxBackend::pump(int32_t /*ms*/)
 {
@@ -1073,6 +1079,20 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       perf::Scope scope(perf::Zone::Collect);
       sync_instances(view, proj);
     }
+    // The city a section builds under the loading screen (#744): its map
+    // models are made resident while the screen is up, and kept until the
+    // main view has collected their world (resident_props_ then keeps them).
+    // The first frames after the screen may still show the previous world.
+    // A map whose world is never shown is let go after kWarmFrames.
+    scene_instances_spawned_map_resources(warm_props_);
+    scene_instances_spawned_map_ids(warm_maps_);
+    if (!covered && !warm_props_.empty()) {
+      constexpr uint32_t kWarmFrames = 300;
+      if (scene_instances_forget_shown_maps() || ++warm_frames_ > kWarmFrames) {
+        scene_instances_forget_spawned_maps();
+        warm_frames_ = 0;
+      }
+    }
     auto is_opening = [](const std::string& path) {
       std::string low = path;
       for (char& c : low)
@@ -1252,9 +1272,18 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     if (world_cam) {
       // Before any depth job of this frame reads them (#613).
       if (outdoor_lighting_) ensure_depth_cells();
-      ensure_prop_arrays();
+    }
+    // The prop texture arrays follow the world's maps. A city warmed under
+    // the loading screen gets them there and keeps them while the previous
+    // world is still shown (#744). A covered frame binds no world.
+    if (!warm_maps_.empty()) {
+      ensure_prop_arrays(warm_maps_);
+    } else if (world_cam && !covered) {
+      scene_instances_world_map_ids(world_maps_scratch_);
+      ensure_prop_arrays(world_maps_scratch_);
     }
     if (!covered) update_residency();
+    else warm_residency();
     // Offscreen shadow views run before either world view.
     float render_proj[16];
     std::memcpy(render_proj, proj, sizeof(render_proj));
@@ -1764,6 +1793,8 @@ void LibBgfxBackend::cache_scene_mesh(
       for (const auto& batch : slot.static_batches) note(batch.geometry.get(), nullptr, false);
     }
     for (const auto& mesh : resident_props) note(mesh.get(), nullptr, false);
+    // Maps warmed under the loading screen stay until their world is shown (#744).
+    for (const auto& mesh : warm_props_) note(mesh.get(), nullptr, false);
     for (const auto& instance : instances_)
       if (!instance.sky) note(instance.geometry.get(), instance.key, instance.deformed);
     for (const auto& preview : previews_)
@@ -1801,8 +1832,8 @@ void LibBgfxBackend::cache_scene_mesh(
       if (deformed) current_deformed[owner] = key;
       cache_scene_mesh(source, owner, map_prop, deformed);
     };
-    // A map or a car brings many new meshes in one frame. Decode all of their
-    // texture files together on the job pool; cache() then creates them.
+    // New meshes: textures decoded and CPU halves built together on the job
+    // pool (prepare_new_meshes), then created by cache().
     std::vector<std::pair<const ScxGeometry*, bool>> fresh;
     std::vector<std::pair<const ScxGeometry*, bool>> to_prepare;  // with cache_scene_mesh's merge_groups
     std::unordered_set<const ScxGeometry*> queued;
@@ -1816,35 +1847,31 @@ void LibBgfxBackend::cache_scene_mesh(
       fresh.emplace_back(key, map_prop);
     };
     for (const auto& mesh : resident_props) prefetch(mesh, nullptr, true);
+    for (const auto& mesh : warm_props_) prefetch(mesh, nullptr, true);
     for (const auto& instance : instances_)
       if (!instance.sky) prefetch(instance.geometry, instance.key, false, instance.deformed);
     for (const auto& preview : previews_)
       for (const auto& instance : preview.instances)
         prefetch(instance.geometry, instance.key, false, instance.deformed);
-    if (!fresh.empty()) prefetch_part_textures(fresh);
-    // Their vertices, indices and draw groups too: serially, 755 new meshes
-    // entering Valo City took 22 ms of the first submission (#705).
-    if (to_prepare.size() > 1) {
-      std::vector<PreparedPart> prepared(to_prepare.size());
-      jobs_parallel_for(to_prepare.size(), [&](size_t i) {
-        prepared[i] = prepare_part(*to_prepare[i].first, to_prepare[i].second);
-      });
-      for (size_t i = 0; i < to_prepare.size(); ++i)
-        prepared_parts_.emplace(to_prepare[i].first, std::move(prepared[i]));
-    }
+    prepare_new_meshes(fresh, to_prepare);
     // Resident map models are shared by their placements. Camera culling only
     // affects draw submission; leaving the map releases the GPU resources.
-    for (const auto& mesh : resident_props) cache(mesh, nullptr, true);
-    for (const auto& instance : instances_)
-      if (!instance.sky) cache(instance.geometry, instance.key, false, instance.deformed);
-    for (const auto& preview : previews_)
-      for (const auto& instance : preview.instances)
-        cache(instance.geometry, instance.key, false, instance.deformed);
-    prefetched_textures_.clear();
-    prepared_parts_.clear();
-    for (const auto& instance : instances_) ensure_skin(instance);
-    for (const auto& preview : previews_)
-      for (const auto& instance : preview.instances) ensure_skin(instance);
+    {
+      dbg::Timer timer(residency_stats().create);
+      for (const auto& mesh : resident_props) cache(mesh, nullptr, true);
+      for (const auto& mesh : warm_props_) cache(mesh, nullptr, true);
+      for (const auto& instance : instances_)
+        if (!instance.sky) cache(instance.geometry, instance.key, false, instance.deformed);
+      for (const auto& preview : previews_)
+        for (const auto& instance : preview.instances)
+          cache(instance.geometry, instance.key, false, instance.deformed);
+      prefetched_textures_.clear();
+      prepared_parts_.clear();
+      for (const auto& instance : instances_) ensure_skin(instance);
+      for (const auto& preview : previews_)
+        for (const auto& instance : preview.instances) ensure_skin(instance);
+    }
+    dbg::Timer release_timer(residency_stats().release);
     for(auto it=instance_meshes_.begin();it!=instance_meshes_.end();) {
       if(used.count(it->first)){++it;continue;}destroy_part(it->second);it=instance_meshes_.erase(it);
     }
@@ -1852,6 +1879,75 @@ void LibBgfxBackend::cache_scene_mesh(
     residency_uses_.swap(uses);
     residency_count_ = instance_meshes_.size();
   }
+const LibBgfxBackend::ResidencyStats& LibBgfxBackend::residency_stats() {
+    // The phases of a residency change (#744), so a hitch says which one it is.
+    static const ResidencyStats stats{
+        dbg::stat("CPU/Submission thread/GPU residency/Texture decode", dbg::Kind::Time, {},
+                  "New meshes' texture files decoded on the job pool."),
+        dbg::stat("CPU/Submission thread/GPU residency/Mesh prepare", dbg::Kind::Time, {},
+                  "New meshes' vertices, indices and draw groups built on the job pool."),
+        dbg::stat("CPU/Submission thread/GPU residency/Create", dbg::Kind::Time, {},
+                  "bgfx buffers and textures created for the new meshes, serially."),
+        dbg::stat("CPU/Submission thread/GPU residency/Release", dbg::Kind::Time, {},
+                  "Meshes no longer used, released."),
+        dbg::stat("Render/Residency/New meshes", dbg::Kind::Count, {},
+                  "Meshes made resident; those of the loading screen included."),
+        dbg::stat("Render/Residency/Behind the loading screen", dbg::Kind::Count, {},
+                  "Map models made resident while the loading screen hid the world (#744)."),
+    };
+    return stats;
+  }
+
+  void LibBgfxBackend::prepare_new_meshes(const std::vector<std::pair<const ScxGeometry*, bool>>& fresh,
+                                          const std::vector<std::pair<const ScxGeometry*, bool>>& to_prepare) {
+    const auto& stats = residency_stats();
+    stats.new_meshes.add(static_cast<double>(to_prepare.size()));
+    // A map or a car brings many new meshes in one frame. Decode all of their
+    // texture files together on the job pool; cache_scene_mesh then creates them.
+    if (!fresh.empty()) {
+      dbg::Timer timer(stats.textures);
+      prefetch_part_textures(fresh);
+    }
+    // Their vertices, indices and draw groups too: serially, 755 new meshes
+    // entering Valo City took 22 ms of the first submission (#705).
+    if (to_prepare.size() > 1) {
+      dbg::Timer timer(stats.prepare);
+      std::vector<PreparedPart> prepared(to_prepare.size());
+      jobs_parallel_for(to_prepare.size(), [&](size_t i) {
+        prepared[i] = prepare_part(*to_prepare[i].first, to_prepare[i].second);
+      });
+      for (size_t i = 0; i < to_prepare.size(); ++i)
+        prepared_parts_.emplace(to_prepare[i].first, std::move(prepared[i]));
+    }
+  }
+
+  void LibBgfxBackend::warm_residency() {
+    // A loading screen hides the world (#744): the map models the main view
+    // will keep resident are created now, so the first frame that shows the
+    // world only creates what depends on its camera. Nothing is released
+    // here; the next update_residency keeps or sweeps them.
+    std::vector<std::pair<const ScxGeometry*, bool>> fresh;
+    std::unordered_set<const ScxGeometry*> queued;
+    for (const auto& mesh : warm_props_)
+      if (mesh && !instance_meshes_.contains(mesh.get()) && queued.insert(mesh.get()).second)
+        fresh.emplace_back(mesh.get(), true);
+    if (fresh.empty()) return;
+    perf::Scope residency_scope(perf::Zone::Residency);
+    const auto& stats = residency_stats();
+    stats.warmed.add(static_cast<double>(fresh.size()));
+    // Map models merge their draw groups (cache_scene_mesh's merge_groups).
+    prepare_new_meshes(fresh, fresh);
+    {
+      dbg::Timer timer(stats.create);
+      for (const auto& mesh : warm_props_)
+        if (mesh && queued.contains(mesh.get())) cache_scene_mesh(mesh, nullptr, true);
+    }
+    prefetched_textures_.clear();
+    prepared_parts_.clear();
+    // instance_meshes_ grew: the next update_residency must not skip.
+    residency_uses_.clear();
+  }
+
 void LibBgfxBackend::update_local_light() {
     ++light_uniform_revision_;
     local_light_ = {};
@@ -2403,7 +2499,11 @@ bool LibBgfxBackend::update_auto_exposure() {
     return true;
   };
   uint16_t view = kExposureFirst;
-  if (!pass(view++, exposure_fb_[0], 64, scene_color_, exposure_tex_[0], 0.f)) return false;
+  // The first pass never reads s_exposurePrev, but the shader declares it, so
+  // something must be bound there: the scene, not exposure_tex_[0], which this
+  // pass renders to. Sampling its own target made Vulkan transition it inside
+  // the render pass and leave it in the wrong layout for the next pass (#735).
+  if (!pass(view++, exposure_fb_[0], 64, scene_color_, scene_color_, 0.f)) return false;
   for (uint16_t i = 1; i < kExposureLevels; ++i)
     if (!pass(view++, exposure_fb_[i], uint16_t(64 >> i), exposure_tex_[i - 1], exposure_tex_[i - 1], 1.f))
       return false;

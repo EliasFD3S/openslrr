@@ -294,34 +294,56 @@ void draw_overview(const std::function<std::string()>& report,
   else if (catch_up > 1) bound = "Physics bound: the main thread waits for the physics thread";
   ImGui::Text("GPU %.2f ms | render thread %.2f ms | %u draws | present wait %.2f ms", gpu, render_cpu, draws,
               present);
-  ImGui::Text("Submission thread %.2f ms, beside the next game update | main thread wait %.2f ms", submission,
-              submission_wait);
+  ImGui::Text("Submission thread %.2f ms, beside the next game update: work %.2f | present wait %.2f ms",
+              submission, std::max(0., submission - present), present);
+  ImGui::Text("Main thread wait for the submission %.2f ms", submission_wait);
   ImGui::TextColored(ImVec4(.6f, .85f, 1.f, 1.f), "%s", bound);
 
-  // Main thread split.
+  // Main thread split. Render flush is shown as its work and its wait for
+  // the previous frame's submission (#742): the wait is the GPU, VSync or
+  // the submission thread showing through, not main-thread work.
   if (ImGui::CollapsingHeader("Main thread, per frame", ImGuiTreeNodeFlags_DefaultOpen)) {
     constexpr std::string_view kMain = "CPU/Main thread/";
+    constexpr std::string_view kFlush = "Render flush";
+    struct Part {
+      std::string name;
+      double ms = 0, worst = 0;
+      bool wait = false;
+    };
     double measured = 0;
-    std::vector<const Row*> parts;
+    std::vector<Part> parts;
+    const Row* flush_wait = s.find("CPU/Main thread/Render flush/Wait for submission");
     for (const auto& row : s.rows)
       if (row.active && row.kind == Kind::Time && row.path.starts_with(kMain) &&
           row.path.find('/', kMain.size()) == std::string::npos) {
-        parts.push_back(&row);
         measured += row.window.average;
+        const std::string name = row.path.substr(kMain.size());
+        if (name == kFlush && flush_wait && flush_wait->active) {
+          const double wait = std::min(flush_wait->window.average, row.window.average);
+          parts.push_back({name + ": collection and submission start", row.window.average - wait, -1});
+          parts.push_back({name + ": wait for the previous frame (GPU, VSync, submission)", wait,
+                           flush_wait->window.maximum, true});
+        } else {
+          parts.push_back({name, row.window.average, row.window.maximum});
+        }
       }
-    std::sort(parts.begin(), parts.end(),
-              [](const Row* a, const Row* b) { return a->window.average > b->window.average; });
-    const auto bar = [&](const char* name, double ms, double worst) {
-      char label[160];
-      std::snprintf(label, sizeof label, "%s  %.2f ms (worst %.2f)", name, ms, worst);
-      ImGui::PushStyleColor(ImGuiCol_PlotHistogram, time_colour(ms));
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.ms > b.ms; });
+    const auto bar = [&](const std::string& name, double ms, double worst, bool wait) {
+      char label[200];
+      if (worst >= 0)
+        std::snprintf(label, sizeof label, "%s  %.2f ms (worst %.2f)", name.c_str(), ms, worst);
+      else
+        std::snprintf(label, sizeof label, "%s  %.2f ms", name.c_str(), ms);
+      ImGui::PushStyleColor(ImGuiCol_PlotHistogram,
+                            wait ? ImVec4(.45f, .5f, .6f, 1.f) : time_colour(ms));
       ImGui::ProgressBar(frame_ms > 0 ? float(std::clamp(ms / frame_ms, 0., 1.)) : 0.f, ImVec2(-FLT_MIN, 0),
                          label);
       ImGui::PopStyleColor();
     };
-    for (const Row* row : parts) bar(row->path.c_str() + kMain.size(), row->window.average, row->window.maximum);
-    bar("Other (not measured: input, sections, sleep)", std::max(0., frame_ms - measured), 0);
+    for (const Part& part : parts) bar(part.name, part.ms, part.worst, part.wait);
+    bar("Other (not measured: input, sections, sleep)", std::max(0., frame_ms - measured), 0, false);
     if (parts.empty()) ImGui::TextDisabled("Profiler zones appear once the menu has been open for a second.");
+    else ImGui::TextDisabled("Grey bars are waits, not work.");
   }
 
   if (ImGui::CollapsingHeader("Subsystems", ImGuiTreeNodeFlags_DefaultOpen)) {

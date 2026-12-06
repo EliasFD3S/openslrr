@@ -417,7 +417,8 @@ the HLSL port github.com/aletschfirn/gt7tonemapper, checked against the C++.
   first frame.
 - `LibBgfxBackend::update_auto_exposure`, called by `present_scene`, views
   `kExposureFirst` (173) to 180 after the bloom views and before
-  `kPresentView` in both view orders. `fs_present.sc` multiplies the scene by
+  `kPresentView` in both view orders. Pass 0 does not read `s_exposurePrev`
+  but binds the scene there, never its own target (#735). `fs_present.sc` multiplies the scene by
   clamp(target / average, min, max)^(1/2.2) after the manual exposure (the
   gain is linear, the scene gamma-encoded).
 - Debug Passes "Auto exposure" (off by default) with target 0.093 (the
@@ -542,7 +543,7 @@ GPU suites ([gpu-tests.txt](https://github.com/EliasFD3S/openslrr/blob/8027eaf43
   Intel Iris Xe gives the same Vulkan result as the RTX 4060, so it is not
   one driver, and shaderc's `-O 0` gives the same SPIR-V size and result.
   The difference is therefore in the SPIR-V build of the first AO pass
-  (`shaders/fs_ao.sc`: `hbao`, `gtao`, `sampleDelta`) with identical
+  (`shaders/ao_pass.sh`: `hbao`, `gtao`, `sampleDelta`) with identical
   inputs. The cause inside that pass is not found.
 - `ambient_occlusion` run alone fails on Direct3D 11 and 12 too (GTAO contact
   pixels 0, other counts than in the full run): the case depends on state
@@ -722,7 +723,8 @@ What changed:
   leaves no torn blob; the driver checks the blob's header and ignores one
   from another driver or GPU. The callback keeps bgfx's default TGA writer,
   which `--bench-shots` uses. A Valo City drive leaves 52 files, 7.8 MB.
-  Stale files from older shaders are never deleted.
+  Since #737 the blobs are read into memory and written by the cache's own
+  thread, and a blob no run used for 30 days is deleted (below).
 
 Measurements: i7-13700KF, RTX 4080 (`10de:2704`), 2560x1440, Valo City career
 drive (`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13
@@ -800,6 +802,8 @@ What a multithreaded renderer needs (a bgfx fork pinned in CMake; bgfx
 3. Pipelines on workers: `vkCreateGraphicsPipelines` is thread-safe; the
    pipelines of known states (the 39 above) can be built at load from the
    cache, in parallel, instead of at the first draw in `getPipeline`.
+   Done in #737 on one thread of its own (see "Pipelines built at load
+   (#737)" below).
 4. Parallel recording: `RendererContextVK::submit` walks the sorted draws in
    one loop into one command buffer. A fork splits the views into groups and
    records each group into a secondary command buffer on a worker, each with
@@ -841,8 +845,10 @@ Build:
   upstream, as below).
 - The shared `shaderc` key counts bgfx as `SLRR_BGFX_UPSTREAM` plus the
   checkout's changes since it outside bgfx's `src` `renderer_*` files. Renderer patches do
-  not reach `shaderc`, so the fork keeps the key of upstream bgfx
-  (`shaderc-f29860f2ce950458` here) and no 13-minute `shaderc` build.
+  not reach `shaderc`, so a fork commit that only patches renderer files keeps
+  the previous key and needs no 13-minute `shaderc` build. The #733 commit
+  also changes bgfx's `bgfx_p.h`, which `shaderc` compiles (bgfx's `shader.cpp`
+  includes it), so it builds a new `shaderc` once.
 - To change the fork: commit on `openslrr`, push it, update
   `SLRR_BGFX_COMMIT`. A worktree that points `FETCHCONTENT_SOURCE_DIR_BGFX`
   at a shared upstream `bgfx-src` must point it at a fork checkout instead.
@@ -1160,3 +1166,288 @@ OSD flicker and the poorer smoke seen on the #718 build are gone, and damage
 looks better; he reported no other problem. Resizing and fullscreen were not
 reported on separately. The cause of the smoke difference was not isolated:
 the build also had the #719 blend-state fix.
+
+## Render thread descriptor sets and uniforms (#733)
+
+Step 2 of the multithreaded Vulkan plan. The bgfx fork (`renderer_vk.cpp`,
+`renderer_vk.h`, `bgfx_p.h`, `openslrr` commit `f6779f552`) cuts two per-draw
+costs of the Vulkan render thread. Before it, an instrumented serial run
+(Valo City spawn-car drive, about 2,300 draws, `--no-vsync`,
+`BGFX_VK_RECORD_THREADS=0`) spent about 5 ms per frame in `submit`, 1.7 ms of
+it writing descriptor sets and 1 ms copying uniform blocks.
+
+Descriptor set cache:
+
+- bgfx keyed draw descriptor sets by the draw's bind index, which is new for
+  every draw, so it allocated and wrote one set per draw every frame.
+- Sets now live across frames in a cache shared by the render thread and the
+  recording workers (`cachedDescriptorSet`, one mutex for lookups and one
+  for its own descriptor pools). The key is the bytes the set depends on:
+  the program, the uniform scratch `VkBuffer`, the vertex and fragment block
+  sizes, the read-only depth layout, then for each used stage its `Binding`
+  and the layout its image is sampled in (`buildDescriptorKey`). Building
+  the key makes the image layout transitions that writing the set made
+  before, so a reused set finds its images in that layout.
+- The cache is flushed at the start of the next frame (`descriptorCacheBeginFrame`,
+  pools released after the frames in flight) when a set could point at
+  something gone or changed: a texture (also on resize), program or compute
+  buffer destroyed, the anisotropy or the colour palette changed, the image
+  view LRU (1,024 views) evicting, or more than 32,768 sets cached.
+- In the drive, 0 to 80 sets are created per frame instead of about 2,300;
+  about 17,000 stay cached and about 540 image views are live, with no
+  evictions.
+
+Unchanged fragment uniform blocks:
+
+- 77 % of the fragment uniform bytes a frame wrote (3.3 of 4.3 MB) were
+  identical to the previous draw of the same program.
+- `RendererContextI::updateUniform` now copies a value only when it differs
+  and then bumps that uniform's version (`m_uniformVersion`, from a global
+  `m_uniformSerial`). Each Vulkan shader keeps the handles its constant
+  buffer reads (`ShaderVK::m_uniformHandles`).
+- In the serial draw loop, a draw of the same program as the last fragment
+  block written, with no fragment predefined uniforms and none of its
+  fragment uniforms newer than that block, skips the fragment commit and
+  writes only the vertex block; its fragment dynamic offset points at the
+  previous block when both are in the same scratch chunk. It catches 75 % of
+  the fragment bytes. The worker recording path still writes every block.
+
+Instrumented serial run after both changes: `submit` 3.4 to 4.0 ms at 2,400
+to 2,700 draws; uniform commit 0.75 → 0.37 ms, scratch writes 0.3 → 0.15 ms.
+Key building and cache lookups still cost about 0.3 to 0.5 ms each.
+
+Recorded Valo City drive (`scripts/perf_baseline.ps1`, day, saved settings,
+`drive.path`, seed 3, default parallel recording), the fork's previous commit
+then this one, back to back:
+
+| Profile | Build | fps | Frame ms | p95 ms | Render thread ms | GPU ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| all cores | before | 167.5 | 6.06 | 7.34 | 3.59 | 6.00 |
+| all cores | #733 | 169.2 | 6.01 | 7.25 | 2.11 | 5.96 |
+| e4 | before | 143.4 | 7.19 | 8.89 | 4.54 | 5.79 |
+| e4 | #733 | 151.2 | 6.78 | 8.21 | 2.74 | 5.81 |
+
+The render thread is about 40 % shorter. With all cores the frame is bound by
+the GPU, so it barely moves; on the 4 E-cores it is 5.7 % shorter.
+
+Validation:
+
+- Renders match with and without the fragment skip (frame-locked drive, seed
+  7, 13 captures; only the known camera drift differs). Serial and parallel
+  recording also match the baseline.
+- With the Khronos validation layer, a run reports the same VUIDs, in the
+  same numbers, as the previous fork commit. Those errors were already
+  there; #735 below fixes them:
+  - descriptors of unbound samplers never written
+    (`VUID-vkCmdDrawIndexed-None-08114`, for example `s_aoFieldSampler`);
+  - `s_exposureInputTexture` sampled while still in the colour attachment
+    layout (`VUID-vkCmdDraw-imageLayout-00344`);
+  - pipeline barriers inside a render pass (`VUID-vkCmdPipelineBarrier-None-07889`).
+- The cache's pools, released at each flush, were never destroyed
+  (`CommandQueueVK::consume` had no descriptor pool case); #735 fixes that
+  leak. The cache also keeps creating sets after the start, because the key
+  holds the uniform scratch chunk's `VkBuffer`: it fills to its cap and is
+  flushed every few seconds.
+- Not yet validated in game by a player.
+
+## Vulkan validation errors (#735)
+
+The Khronos validation layer reported, in an 8 s spawn-car Valo City drive
+(seed 7, Baiern), with the fork at `b6eb1d0ef` and `f6779f552` alike:
+
+| VUID | Occurrences | Cause |
+| --- | --- | --- |
+| `vkCmdDrawIndexed-None-08114`, `vkCmdDraw-None-08114` | 5,101,744 and 77,880 | declared but unbound sampler bindings left unwritten |
+| `vkCmdDraw-imageLayout-00344` | 6,528 | the first auto exposure pass sampled its own target |
+| `vkCmdPipelineBarrier-None-07889` | 3,264 | same |
+| `vkCmdDraw-None-09600` | 3,262 | same |
+| `vkDestroyDevice-device-05137` | 2 | released descriptor pools never destroyed |
+
+The counts are `grep -o` matches: each message names its VUID twice (its
+header and the spec link), so a message counts 2.
+
+Unwritten descriptors (fork `5b77e6726`, `getDescriptorSet`): bgfx wrote only
+the stages a draw bound. A shader that declares a sampler the draw leaves
+empty (`s_aperture` in the static shadow pass, `s_glassCrack`,
+`s_aoField`/`s_aoDepth`, `s_sceneReflection` in `fs_vehicle`, `s_texColor`,
+the shadow maps of a few lit draws) got a binding that was never written:
+undefined behaviour, reading whatever a recycled set held. Most of these
+reads sit behind uniforms the draw sets to skip them; where one is reached
+it now reads zero instead of an arbitrary texture. The fork now enables `VK_EXT_robustness2`'s
+`nullDescriptor` feature (its robust access features stay off) and writes a
+null image view or buffer for such a binding, which reads zero as an unbound
+D3D11 slot does; the sampler half gets the default sampler, since a sampler
+descriptor cannot be null. Without the feature the binding stays unwritten
+as before. The cached sets (#733) are keyed by program and bound stages, and
+the null writes depend on the program only, so the cache key is unchanged.
+
+Auto exposure (`update_auto_exposure`, engine): pass 0 rendered into
+`exposure_tex_[0]` with that same texture bound as `s_exposurePrev`, which it
+never reads. bgfx then transitioned it to `SHADER_READ_ONLY_OPTIMAL` with a
+barrier inside the render pass (07889, no self-dependency), the render pass
+ended it in `COLOR_ATTACHMENT_OPTIMAL`, and pass 1 sampled it while bgfx
+believed it read-only (00344 for both of pass 1's samplers, 09600 at
+submit). Pass 0 now binds the scene there. Only with auto exposure on, which
+the needle-game options enable.
+
+Leaked descriptor pools (fork `3b3b0b0a3`): `CommandQueueVK::consume` had no
+case for `VK_OBJECT_TYPE_DESCRIPTOR_POOL`, so a pool passed to `release()`
+hit the default assert (compiled out in Release) and was never destroyed.
+The draw descriptor set cache (#733) releases its pools that way at every
+flush, so they leaked for the whole run: 278 pools and 276,000 sets after a
+25 s drive, a slow growth of driver memory.
+
+After: the same 25 s drive reports no validation message at all.
+
+Captures (`--bench-shots` every 2 s, saved settings): before against after,
+the first shot differs by 0.31/255 mean (0.04 % of pixels over 8/255). That
+drive is not reproducible here beyond the first shot, before or after: two
+runs of the same build differ by up to 8.5/255 mean on the first shot (some
+runs show it before the car interior and the reflection capture are ready:
+opaque rear window, dark mirrors, in both builds) and the car takes
+different paths from the second shot on, with auto exposure on or off.
+
+Validation: Release build, no warnings; the validation drive above; the
+capture runs. Not validated in game by a player yet.
+
+## Pipeline cache in memory (#737)
+
+Step 3 of the multithreaded Vulkan plan: no pipeline work on the render
+thread during play. bgfx (the fork's `getPipelineFb`) still creates each
+pipeline at its first draw, under `m_recCacheMutex`, which every recording
+worker (#719) waits on. For each one it asked the host callback for the
+blob's size and contents, created the pipeline from it, then handed the
+blob back to be stored, even when it had just loaded it unchanged.
+
+Measured with a temporary timer around that code (not committed), warm
+cache, the Valo City replay (`drive.path`, seed 3, Baiern, 2560x1440, RTX
+4080, `--no-vsync`): 51 pipelines in the first 3.4 s of the drive, in bursts
+of about 20 in one frame.
+
+| Per run, ms | Read | Create | Write | Total | Worst 50 ms burst | Worst pipeline |
+| --- | --- | --- | --- | --- | --- | --- |
+| Before (files read and rewritten on the render thread) | 29.2 | 15.7 | 55.7 | 103.1 | 38.3 | 9.7 |
+| After, warm | 5.7 | 14.4 | 1.4 | 23.0 | 10.5 | 2.4 |
+| After, warm again (second run on a new folder) | 2.7 | 14.3 | 0.7 | 18.4 | 8.8 | 1.5 |
+| After, cold (empty folder) | 0.1 | 346.7 | 3.5 | 352.0 | 57.2 | 13.7 |
+
+"Write" includes bgfx's `vkGetPipelineCacheData`; "merge" (under 2.5 ms per
+run) is left out of the columns but in the total.
+
+`src/render/bgfx_callback.cpp` now:
+
+- starts a pipeline cache I/O thread in `open_pipeline_cache`, which reads
+  every `<16 hex digits>.bin` of the folder into memory (the current folder:
+  137 files, 38 MB);
+- answers `cacheReadSize` and `cacheRead` from memory; before that thread has
+  finished, `cacheReadSize` reads the one file asked for (the remaining read
+  time above: pipelines built in the first frames);
+- in `cacheWrite`, drops a blob equal to the one held, otherwise keeps it and
+  queues it for the I/O thread, which writes beside and renames as before;
+- `close_pipeline_cache`, after `bgfx::shutdown`, writes what is still
+  queued and stops the thread.
+
+Later in #737 (see "Pipelines built at load (#737)"), the I/O thread also
+deletes, before reading the folder, every blob whose file was not written
+or read for `BgfxCallback::kPipelineCacheMaxIdleDays` (30); a blob bgfx reads
+has its file date refreshed. Once bgfx has read a blob and handed it back
+unchanged, or once a new blob is on disk, its bytes are freed and only its
+size and FNV-1a digest stay to recognise the next identical write; a later
+read reloads the file. The log line `[bgfx] pipeline cache: N blobs, X MB
+read, M unused for 30 days removed` reports the start. Checked with a
+40-day-old dummy blob: removed at the next start; the Valo City drive's
+folder then holds 52 blobs, 7.4 MB.
+
+The cold run wrote all 51 files (no `.tmp` left); the next run read them all
+and wrote none. The host's long frames at the city entry do not move (35 to
+65 ms, the host loading, as #714 found). The creation left, 14 ms over a
+warm drive and 347 ms cold, is the driver's; the second part of #737 builds
+the pipelines a previous run used at load (next section).
+
+Validation: Release build, no warnings; the four replay runs above. Not
+validated in game by a player yet.
+
+## Pipelines built at load (#737)
+
+The second part of #737: the pipelines a previous run used are built before
+their first draw, on a thread of their own, instead of on the render thread
+at that draw. The change is in the bgfx fork (`renderer_vk.cpp`); OpenSLRR
+bumps `SLRR_BGFX_COMMIT`. A renderer-only fork change keeps the `shaderc` key.
+
+How it works:
+
+- `getPipelineFb` is split into `pipelineHash` (the key it already used) and
+  `createGraphicsPipeline`, which builds from a `PipelineCreateVK` (states,
+  layouts, colour attachment count, sample count, render pass) instead of a
+  frame buffer, so both paths build the same pipeline.
+- Each pipeline created at a draw is recorded in a manifest: states, stencil,
+  blend factor, sample mask, vertex and fragment shader hashes, vertex
+  layouts, depth bias, colour attachment count and how its render pass was
+  built (`getRenderPass` now keeps each pass's description). The manifest is
+  stored through the same callback as the blobs, id `0x534c52524d414e49`
+  ("SLRRMANI"), so it is `534c52524d414e49.bin` in the cache folder, written
+  by the I/O thread within a second of each change: a run killed midway
+  keeps what it built (checked: killed 40 s into a drive, 50 entries and 50
+  blobs on disk, no `.tmp`). Its header holds the GPU vendor, device and
+  driver version: a manifest from another GPU or driver is ignored. 592
+  bytes per entry; the Valo City drive leaves 51 entries.
+- On the next run the render thread loads it at the first frame and starts
+  the `bgfx - vk pipelines` thread. In each frame after `createProgram` ran,
+  it matches the waiting entries against the programs by shader hashes,
+  recomputes the hash (an entry that gives another one, after a shader or
+  layout change, is dropped), gets the render pass (created if needed) and
+  queues the entry. The thread builds the pipeline from its blob and adds it
+  under that hash in `m_pipelineStateCache`, under `m_recCacheMutex`; if the
+  render thread drew it first, its copy is destroyed. Only the render thread
+  merges into `m_pipelineCache` (not synchronised).
+- Builders hold a shared lock on the programs while building; the render
+  thread takes it alone to create or destroy a program or shader.
+- An entry not used for 4 runs is dropped. `BGFX_VK_PRECREATE=0` turns
+  pre-creation off (the manifest is then neither read nor written);
+  `BGFX_VK_PRECREATE=1` to `3` sets the number of builder threads (1 by
+  default: three took as long together on the RTX 4080, see below).
+- At shutdown the log says `[bgfx] vulkan: N pipelines built at load (X ms on
+  1 threads), L listed and M new ones created at their draw (Y ms)`: "listed"
+  pipelines were in the manifest but drawn before the builder got to them.
+
+A first version scanned every 15 frames: on this drive the programs appear
+in frame 5 and 35 of the 51 pipelines were drawn before the next scan, so
+only 15 were ready. Scanning in the frame programs are created fixed it.
+
+Measured on the Valo City replay (seed 3, Baiern, 2560x1440, RTX 4080,
+`--no-vsync`, 13 s, `--bench-map ValoCity`, no other game instance running),
+one run each:
+
+| Run | Built at load (builder time) | Created at the draw | Draw-time creation ms |
+| --- | --- | --- | --- |
+| Empty folder (first run, records the manifest) | 0 | 51 | 365.3 |
+| Warm, pre-creation off (`BGFX_VK_PRECREATE=0`) | 0 | 51 | 20.4 |
+| Warm, manifest | 49 (17.4 ms) | 2 | 2.2 |
+| Manifest kept, blobs deleted | 46 (332 ms) | 5 | 18.2 |
+| Warm, 3 builders | 49 (28.1 ms) | 2 | 2.5 |
+| Blobs deleted, 3 builders | 48 (1,072 ms) | 3 | 22.9 |
+
+The first two rows come from a timer around the creation at the draw
+before the counters existed. With three builders each pipeline took about
+three times as long, so the driver serialises the creation; the first draws
+gained nothing and one builder stays the default.
+
+The pipelines still created at the draw come from `--bench-map`: it creates
+the programs in frame 5 and draws the world from the next frames, so the
+builder races the first draws. In the game the programs exist from the menu,
+seconds before the world is drawn.
+
+The single-target AO passes used the AO shader that also writes the geometry
+pass's second target, so their pipelines declared an output with no
+attachment (validation warning `Undefined-Value-ShaderOutputNotConsumed`,
+`bgfx_FragData1`). The shader body moved to `shaders/ao_pass.sh`;
+`shaders/fs_ao.sc` (AO and filters, one output) and
+`shaders/fs_ao_geometry.sc` (`AO_GEOMETRY`, two outputs) include it, and the
+geometry view uses its own program (`ao_geometry_program_`).
+
+Validation: Release build, no warnings. Validation layer
+(`VK_LOADER_LAYERS_ENABLE=*validation`), empty folder then the same folder
+again: no message in either run. The runs above, and the unclean-exit check.
+In game (Elias, before the counters, the AO split and the blob pruning): the
+second session built 40 pipelines at load in 13.3 ms and compiled none cold;
+no rendering issue seen. Not validated in game since those changes.

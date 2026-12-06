@@ -76,7 +76,11 @@ class Jvm : public TreeHost {
 
   bool classpath_ready() const { return classpath_ready_; }
   int classes_loaded() const { return static_cast<int>(by_name_.size()); }
+  // Root providers run during a collection while the host thread waits,
+  // each on whichever GC thread claims it (#740): they read their registry
+  // and call visit, nothing else. Shards of one registry run at once.
   void add_gc_roots(GcRootProvider provider);
+  void add_gc_root_shards(GcRootShards provider);
   int request_gc(); // -1: queued/busy; collection runs at the host safe point.
   int collect_garbage();
   void gc_safe_point();
@@ -138,7 +142,10 @@ class Jvm : public TreeHost {
   std::unordered_map<std::string, bool> gc_finalizer_cache_;
   size_t gc_native_count_ = 0, gc_finalizer_lookups_ = 0;
   bool needs_finalizer(const std::string& class_name);
+  // Drops cached eligibility when native registrations changed.
+  void refresh_finalizer_cache();
   std::vector<GcRootProvider> gc_roots_;
+  std::vector<GcRootShards> gc_root_shards_;
   uint64_t gc_frame_id_=0;
   std::unordered_map<uint64_t,GcRootProvider> gc_frames_;
   std::string resolve_class_path(const std::string& fqn) const;

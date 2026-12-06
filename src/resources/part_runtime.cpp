@@ -13865,18 +13865,30 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
 }
 
 void part_visit_gc_roots(const GcRootVisitor& visit) {
-  for (const auto& entry : records) {
-    const auto& r = entry.second;
-    visit(entry.first);
-    if (r.state.object) visit(r.state.object);
-    if (r.state.parent) visit(r.state.parent);
-    if (r.physics_parent) visit(r.physics_parent);
-    for (const auto& child : r.children) visit(child.second);
-    for (auto* render : r.renders) visit(render);
-    for (const auto& needle : r.needles) visit(needle.node);
-    for (const auto& link : r.links) visit(link.node);
-    for (auto* sfx : r.sfx) visit(sfx);
+  part_visit_gc_roots_shard(0, 1, visit);
+}
+// Shards split the records' hash buckets; shard 0 also lists the sound,
+// driver and crowd roots. They run at once on the GC's worker threads while
+// the host waits, so they only read (#740).
+void part_visit_gc_roots_shard(size_t shard, size_t shards,
+                               const GcRootVisitor& visit) {
+  const size_t buckets = records.bucket_count();
+  const size_t last = buckets * (shard + 1) / shards;
+  for (size_t b = buckets * shard / shards; b < last; ++b) {
+    for (auto entry = records.cbegin(b); entry != records.cend(b); ++entry) {
+      const auto& r = entry->second;
+      visit(entry->first);
+      if (r.state.object) visit(r.state.object);
+      if (r.state.parent) visit(r.state.parent);
+      if (r.physics_parent) visit(r.physics_parent);
+      for (const auto& child : r.children) visit(child.second);
+      for (auto* render : r.renders) visit(render);
+      for (const auto& needle : r.needles) visit(needle.node);
+      for (const auto& link : r.links) visit(link.node);
+      for (auto* sfx : r.sfx) visit(sfx);
+    }
   }
+  if (shard != 0) return;
   for (const auto& entry : sfx_items) visit(entry.first);
   for (const auto& entry : drivers) visit(entry.second.render);
   for (const auto& entry : crowds) {

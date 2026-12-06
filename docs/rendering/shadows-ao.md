@@ -147,7 +147,7 @@ measurement exists yet.
 
 Reported at `905dee4`: with HBAO or GTAO on, dark lines spread on the
 ground beside cars (rear wheel, bumper) and pedestrians' legs; AO Off removes
-them. Both methods in `shaders/fs_ao.sc` sampled every receiver at the same
+them. Both methods in `shaders/ao_pass.sh` sampled every receiver at the same
 radial distances (`(k+0.75)/steps`), and only varied the direction rotation
 with interleaved gradient noise. That hash is built for temporal accumulation,
 which this AO does not have; on its own it varies slowly along diagonals. The
@@ -155,7 +155,7 @@ which this AO does not have; on its own it varies slowly along diagonals. The
 outline appeared as shifted copies on the ground.
 
 The main pass now takes rotation and step offset from a 4x4 tile
-(`shaders/fs_ao.sc:hbao`, `shaders/fs_ao.sc:gtao`), and the separable filter
+(`shaders/ao_pass.sh:hbao`, `shaders/ao_pass.sh:gtao`), and the separable filter
 uses [1,2,2,2,1]/8, one full tile period. This follows the HBAO+ approach
 (per-texel rotation and jitter from a small tile, then a matched blur).
 Assetto Corsa's Custom Shaders Patch, which the user named as a reference,
@@ -176,7 +176,7 @@ contact darkening under them comes only from AO.
 - `src/render/bgfx_ao.cpp:update_ambient_occlusion` now sizes the AO buffers
   at half resolution for every quality; the debug "AO resolution scale"
   multiplies that half size (0.25–2, 2 = full resolution, the old High).
-- Samples per pixel (`shaders/fs_ao.sc`, quality Low / Medium / High):
+- Samples per pixel (`shaders/ao_pass.sh`, quality Low / Medium / High):
   HBAO directions × steps 4×3 / 6×4 / 10×6 (High was 8×6 at full res);
   GTAO slices × steps (× 2 sides) 2×4 / 3×6 / 5×8 (High was 4×8 at full res).
   High therefore keeps about 1.25× the old per-pixel samples on a quarter of
@@ -222,7 +222,8 @@ contact darkening under them comes only from AO.
 ## AO geometry pass and depth fetches (#256)
 
 - New view 141 (`src/render/bgfx_ao.cpp:update_ambient_occlusion`, shader
-  pass 3 of `shaders/fs_ao.sc`) writes, at AO resolution, the linear view
+  `shaders/fs_ao_geometry.sc`, the `AO_GEOMETRY` branch of `shaders/ao_pass.sh`;
+  its own program since #737) writes, at AO resolution, the linear view
   depth (R32F, 0 = no surface) and the 9-tap reconstructed normal (RGBA32F,
   w = valid) of the full-resolution depth texel under each AO texel centre.
   AO pass 1 and both filters read the centre position and normal from it
@@ -260,7 +261,7 @@ contact darkening under them comes only from AO.
   rebuilt at its neighbour. On a frontal wall the two depths are equal; at a
   grazing angle they differ a lot, so samples left the wall plane, became
   occluders and darkened open walls in bands.
-- Fix: `shaders/fs_ao.sc` `aoFullCentre` picks the full texel with a
+- Fix: `shaders/ao_pass.sh` `aoFullCentre` picks the full texel with a
   quarter-texel bias (texel 2t at half resolution, t at full resolution) and
   every pass uses it: the geometry pass (depth, position, normal), the
   receiver and samples of the AO pass and the filter weights.

@@ -227,11 +227,13 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
 5. Pedestrians in the lamp, fixture and reflection passes.
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
    sub-allocation and staging chunks (#717), parallel recording of offscreen
-   views (#719) and DXGI presentation on Windows (#729) are merged. Next, in
-   the order agreed on 2026-12-05: smaller uniform blocks (the render thread
-   takes 6.2 ms on Vulkan against 2.6 ms on Direct3D 11), pipelines built at
-   load, parallel recording of the main world view, then resource creation on
-   workers. The plan is in [backend.md](backend.md) #714, #717, #719 and
+   views (#719, which covers the world: it is drawn into the HDR scene
+   target, an offscreen view, and about 90 % of the frame's draws are
+   recorded by workers), DXGI presentation on Windows (#729), smaller
+   uniform blocks and a descriptor set cache (#733) and the pipelines built
+   at load (#737) are merged. Left: resource creation on workers, and the
+   render thread helping record the chunks it waits for (about 1 ms a
+   frame). The plan is in [backend.md](backend.md) #714, #717, #719 and
    #729.
 7. Temporal AO.
 

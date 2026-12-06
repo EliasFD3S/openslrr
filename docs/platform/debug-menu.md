@@ -96,6 +96,13 @@ What is measured:
   wait for the previous frame's submission before it collects; the
   Performance tab reports the frame as submission bound when that wait
   passes 1 ms.
+- `CPU/Submission thread/GPU residency/{Texture decode, Mesh prepare,
+  Create, Release}` (#744): the phases of a residency change (new meshes'
+  textures decoded and CPU halves built on the job pool, their bgfx
+  resources created serially, unused meshes released).
+  `Render/Residency/New meshes` counts the meshes made resident and
+  `Render/Residency/Behind the loading screen` those of a city warmed while
+  the loading screen was up.
 - `Render/Sun casters/{Instances, Instances kept, Prop batches}` (#669):
   the sun cascades' outer-frustum collection (inside `Sun cascades/Caster
   collection`); `Prop batches/{Collect, Far LOD swap}` time the rebuild of
@@ -118,9 +125,11 @@ What is measured:
 - `Scripts/GC/...`: collections, objects freed and finalized, heap after a
   collection, next threshold. `Scripts/GC/Pause/{Last, Worst}` is the last and
   the longest collection in ms; `Scripts/GC/Pause/{Roots, Trace, Finalizer
-  discovery, Finalizer calls, Sweep}` split the last one (roots and trace over
-  both marking passes, #670). They are values, so they stay readable between
-  collections.
+  discovery, Finalizer calls, Sweep}` split the last one. Since #740 marking
+  runs once, on the worker pool, and the trace starts while root providers
+  still run: Roots ends when the last provider returned, Trace is the rest of
+  that marking plus the marking from the finalized objects. They are values,
+  so they stay readable between collections.
 - `Scripts/Threads/Run time` (#670): script thread slices per frame;
   `MAX_PRIORITY loaders` is the part run by threads at priority 10, which may
   take up to 16 ms of a frame.
@@ -132,6 +141,14 @@ What is measured:
   above 85 % of the frame or present wait above 2 ms: GPU or VSync; catch-up
   wait above 1 ms: physics), the main thread split with the unmeasured rest,
   headline numbers for physics, traffic, scripts and audio, and the spike log.
+  The main thread split shows the render flush as two bars (#742): its work
+  (collection and the start of the submission, which includes this menu's
+  own build while it is open) and, in grey, its wait for the previous
+  frame's submission. That wait is the GPU, VSync or the submission thread
+  showing through, not main-thread work: a GPU-bound frame at 144 Hz spends
+  about 5 ms of 7 there. The submission thread line splits its frame the same
+  way into work and present wait (`bgfx::frame` waiting for the render
+  thread, the GPU and VSync).
   **Copy full report**, **Save full report** (`perf/debug_report_*.txt` next to
   `slrr_host.exe`) and **Reset stats**.
 - **CPU**, **Physics**, **Traffic**, **Scripts**: the stats under that root as a
@@ -146,7 +163,9 @@ What is measured:
 - **Renderer**, **Vehicle**, **Tuning**, **Section**, **OSD**, **Input**: as before
   (docs/platform/build-and-run.md). The renderer also shows the render flush
   tree. Renderer timings are now sampled whenever the menu is open, so the
-  report has them whichever tab is shown.
+  report has them whichever tab is shown. Its CPU frame phases (and the
+  report's `CPU ...` lines) end with the render flush and the submission
+  thread split into work and wait (#742).
 - **All stats**: every stat.
 
 The full report holds the time, section, physics clock, the frame summary,
@@ -167,6 +186,8 @@ example at the end of a bench, without opening the menu.
   sleep outside a script thread) runs nested frames through the script pump.
   Each nested frame is measured on its own, so neither the spike log nor
   `[long frame]` reports the outer frame; the perf log's `frame_max_ms`
-  does.
+  does. The loading screen's frames are such nested frames: at a city entry
+  their stats (the warm-up of #744 included) land in the first main-loop
+  frame after the screen.
 - Profiler zones are off until the menu is opened or `--perf-log` is given;
   the registry's own stats always run (a few atomics per update).

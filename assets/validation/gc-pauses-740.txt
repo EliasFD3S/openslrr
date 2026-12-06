@@ -1,0 +1,109 @@
+#740 GC pauses while driving in town, career Valo City (2026-12-05)
+
+Repro (private copy of build/career-perf, SDL_AUDIO_DRIVER=dummy):
+  slrr_host.exe --game --window --root <copy> --no-vsync --bench-career save/carrer/e-1
+    --bench-map ValoCity --bench-time 13 --seed 3 --weather scattered
+    --replay-path assets\validation\perf-baseline\drive.path
+    --bench-realtime --perf-log perf.csv
+main = 7f90b23f (#738 merged), #740 = this branch, same build tree, run back
+to back on an i7-13700KF / RTX 4080, Vulkan. e4 = process affinity 0xF0000
+(four E-cores, the pool then has 3 workers + host).
+
+Collections after the city loaded (before > 20,000 objects; ~37,000 before,
+~25,000 alive, ~12,500 freed, 0-150 finalized, one every ~7.5 s):
+
+  run          n   pause median  worst   min   | roots med  trace med | fps   | worst frame median: seconds with a GC / others
+  main all     19  11.59         17.33   10.18 | 4.46       5.41      | 158.5 | 17.9 / 9.3 ms
+  #740 all     19   3.18          3.79    2.77 | 1.88       0.27      | 158.0 |  9.9 / 8.7 ms
+  main e4      16  19.60         21.88   16.14 | 4.95      10.81      | 134.2 | 26.3 / 12.1 ms
+  #740 e4      17   9.53         11.21    8.57 | 6.01       1.08      | 142.9 | 17.2 / 11.2 ms
+
+A first diagnostic run of main with SLRR_GC_STATS=1 had a 65.98 ms first
+collection (roots 18.0, trace 40.3: cold caches after the load) and a 21.1 ms
+one; the same collection on #740 took 3.7 ms.
+
+Typical collection, all cores:
+  main  before=35183 ms=12.18 roots=3.83 trace=7.18 discover=0.53 finalize=0.20 sweep=0.44
+  #740  before=35190 ms=2.77  roots=1.88 trace=0.25 discover=0.15 finalize=0.08 sweep=0.41
+(#740: roots ends when the last root provider returned, the trace runs
+alongside it; trace is the rest of the pass.)
+
+Where main's time went (SLRR_GC_STATS=1, per marking pass, two passes):
+  GameRef nodes 1.2 ms, part records 0.54 ms, pinned scan 0.1-0.25 ms,
+  statics 0.05-0.07 ms; trace ~3 ms for ~25,000 objects.
+#740 with SLRR_GC_STATS=1: each root source (4 shards per thread of GameRef
+and part records, the boot provider, the suspended stacks) takes <= 0.25 ms.
+
+Intermediate step (parallel trace only, root providers still serial on the
+host, listing addresses): median 6.4 ms, worst 7.2 ms, roots ~3.2 ms. Running
+the providers as sources in the parallel phase gave 3.6 ms; four shards per
+thread instead of one: 3.2 ms all cores, e4 worst 18.4 -> 11.2 ms.
+
+Equivalence (local build, not committed): after each parallel pass, the serial
+marking of main ran again with a fresh epoch and every heap object's mark was
+compared. 38 passes with 8 threads and 40 passes with SLRR_GC_THREADS=16 on
+the realtime bench: 0 differing objects.
+
+Frame-locked bench (same command without --bench-realtime): 1355 [bench] t=
+lines, 0 differences between main and #740, and 0 between two runs of main.
+The first three [gc] lines are identical; from the fourth, before/freed
+already vary by a few objects between two runs of main (alive mostly the
+same), and #740 stays within that spread.
+
+Tests: --probe-gc OK; gc_runtime 7 passed (60,000-object fixture: collect
+2.8-3.6 ms); gameref_alias 5 passed.
+
+Not done: no hand check in game; sweep and finalizer calls stay serial on the
+host (~0.9 ms); the second pass is still a full trace; allocation rate and
+trigger unchanged.
+
+--- Limits fixed before merging (2026-12-05) ---
+
+Changes: marking runs once (objects to finalize are kept with their graph
+until the next collection, marked from in the same epoch; finalizers run
+after the sweep); the sweep erases from the membership index on the pool and
+compacts from per-slot notes.
+
+Another session ran its own slrr_host during the first batches (72-158 fps
+for one binary). Final batch: each run waited until no other slrr_host was
+running (build/gcclean.ps1). main = 7f90b23f, "two passes" = 85a53fc6 (first
+PR commit), #740 = this commit; e4 = affinity 0xF0000.
+
+  run              n   pause median  worst  | roots med trace med | worst frame median: seconds with a GC / others
+  main all         15  11.44         15.58  | 4.17      5.74      | 19.0 / 9.8 ms
+  two passes all   19   3.32          4.43  | 1.98      0.27      | 10.1 / 9.6 ms
+  #740 all         18   2.65          3.70  | 1.33      0.34      | 11.7 / 10.3 ms
+  main e4          17  19.50         24.92  | 4.94     11.15      | 26.7 / 11.8 ms
+  two passes e4    17   9.38         13.35  | 5.97      0.96      | 17.2 / 11.5 ms
+  #740 e4          18   6.30         10.39  | 3.37      0.95      | 13.4 / 10.7 ms
+
+Phase medians (#740): all cores roots 1.33 trace 0.34 discover 0.21
+finalize 0.34 sweep 0.41 (two passes: sweep 0.48); e4 roots 3.37 trace 0.95
+discover 0.69 finalize 0.49 sweep 0.64 (two passes: sweep 0.88).
+
+Single marking, safety check (local build, not committed): after the
+finalizers, a fresh trace from the roots counted references from reachable
+objects to addresses no longer in the heap: dangling=0 in 11 collections;
+finalized_kept 24-353 objects per collection (kept one cycle longer).
+
+Frame-locked bench: 1355 [bench] t= lines, 0 differences against main. [gc]
+lines: same 10 collections at the same allocation counts (before within
++33..+300), alive +23..+300 (finalized objects kept one cycle), finalized
+1055 in total against 1051: objects a finalizer made unreachable now get
+their own finalizer (the #670 gap). SLRR_GC_STATS: per collection RenderRef
+finalizers 35 (two passes: 30), GameRef 17, Part 10.
+
+Allocation sources (SLRR_GC_STATS, 18 collections, objects freed by class):
+Vector3 47%, Ypr 37%, String 14.5% (car_add/car_rem traffic commands first),
+TrafficTracker 0.7%. Vector3/Ypr come from position natives that return a new
+object per call to scripts.
+
+Tried and dropped: THREAD_PRIORITY_HIGHEST for GC tasks (env-gated local
+build). e4 median 6.30 -> 5.98 ms (noise); one all-core run had a 166 ms
+collection (trace 161 ms) and 61 fps.
+
+Tests: --probe-gc OK (also SLRR_GC_THREADS=1); gc_runtime 8 passed (new:
+resurrection through an object already marked); gameref_alias 5 passed;
+check_knowledge_refs 0 errors.
+
+Not done: no hand check in game.

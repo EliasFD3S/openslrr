@@ -72,6 +72,9 @@ bool slrr_font_load(void* key, const char* name);
 bool slrr_font_load_from_rid(void* key, int32_t rid);
 bool slrr_font_ready(void* key);
 void slrr_font_forget(void* key);
+// Whether slrr_font_forget has work for this key. Only reads: the parallel
+// sweep calls it from GC threads while the host waits (#740).
+bool slrr_font_may_forget(const void* key);
 bool slrr_font_asset_live(const std::string& cache_key);
 void slrr_text_destroy_owner(void* owner);
 const SlrrFont* slrr_font_get(void* key);
