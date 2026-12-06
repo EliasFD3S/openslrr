@@ -1085,7 +1085,8 @@ peak; a rough road plays no periodic effect. Each part has its own host
 option, in percent: 26 road feel (saved as `ffb_detail`), 27 impacts, 28
 vibration, 29 damper; 30 is a minimum force (0-20 %) for a wheel's dead band
 and 31 a low-pass on the force (0-50 ms). `Config.FFB_strength_emulated`
-and `Controller.user_SetAxisForce`'s force coefficient are not implemented.
+is not implemented. `Controller.user_SetAxisForce` plays a script spring
+beside the host force (#748).
 
 Service brakes (#400): with the stock brake scripts the host gain is 25 /
 `brake_inertia` (the handbrake 50), and the chassis `brake_balance` is read as
