@@ -709,6 +709,7 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   std::string verb;
   input >> verb;
   if (verb != "controllable" && verb != "renderinstance" && verb != "leave" &&
+      verb != "camera" &&
       verb != "AI_level" && verb != "AI_NightRace" && verb != "AI_BeginRace" &&
       verb != "AI_stop" && verb != "AI_suspend" && verb != "AI_race" &&
       verb != "AI_spline" && verb != "AI_follow" && verb != "AI_GoToTraffic" &&
@@ -717,6 +718,14 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   auto *n = gameref_get(key);
   if (!n)
     return false;
+  // Stock 0x0047AC13 binds the brain's camera to its car. Only City sends it,
+  // when GameLogic.klampiPatch >= 2, which stock never sets: accepted and
+  // ignored for a known brain, the host camera follows the controlled car
+  // (#748). Any other GameRef falls through and is logged.
+  if (verb == "camera") {
+    const auto found = brains.find(n->key);
+    return found != brains.end() && found->second.incarnation == n->incarnation;
+  }
   auto &b = brains[n->key];
   if (b.incarnation != n->incarnation) {
     b = {};
