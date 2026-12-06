@@ -163,6 +163,17 @@ void host_cursor_end_camera_drag() {
   host_cursor_set_pointer(g_saved_letter ? g_saved_letter : 'J');
 }
 
+void host_cursor_lock(bool locked) {
+  if (!locked) {
+    ClipCursor(nullptr);
+    return;
+  }
+  POINT at;
+  if (!GetCursorPos(&at)) return;
+  const RECT clip{at.x, at.y, at.x + 1, at.y + 1};
+  ClipCursor(&clip);
+}
+
 void host_cursor_set_visible(bool visible) {
   if (g_visible == visible) return;
   g_visible = visible;

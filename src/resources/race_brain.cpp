@@ -669,6 +669,15 @@ void race_note_impact(Object *car) {
 void *race_car_ground(const RpkIndex &rpk, Object *car) {
   return car_ground(rpk, car);
 }
+Object *race_brain_car(void *brain) {
+  auto *n = gameref_get(brain);
+  if (!n) return nullptr;
+  const auto found = brains.find(n->key);
+  if (found == brains.end() || found->second.incarnation != n->incarnation) return nullptr;
+  auto *car = gameref_get(found->second.car);
+  return car && car->incarnation == found->second.car_incarnation ? found->second.car : nullptr;
+}
+
 bool race_brain_drives(Object *car) {
   auto *n = gameref_get(car);
   if (!n)

@@ -540,11 +540,11 @@ calls stay on the host; the allocation rate (84% `Vector3`/`Ypr` returned
 to scripts) and the trigger are unchanged. Raising the GC threads' priority
 was tried and dropped (no gain beyond noise, one 166 ms stall).
 
-## queueEvent verbs: idle and cruise (#748)
+## queueEvent verbs (#748)
 
 Cause: `GameRef.queueEvent` dropped every verb no handler knew, without a
-trace. The executable's vehicle command parser (around 0x00459000) handles
-them; two are now ported.
+trace. The executable's vehicle command parser (around 0x00459000) and the
+Controller's (around 0x0042E000) handle them; these are now ported.
 
 - `idle` (0x0045A279) copies the engine's idle speed (engine+0xEC) into the
   car's engine speed (car+0x1E18), which `reset` zeroes (0x00459FC5). It does
@@ -563,6 +563,30 @@ them; two are now ported.
   is a speed limiter, not a cruise control. `limit_throttle` applies it to
   the player's and the AI's throttle; with no zone (off the roads) nothing
   changes. The stock CRUISE CONTROL key (`Track.CMD_CRUISECONTROL`) toggles it.
+- `brake` (0x00459DD2) sets flag 0x40000; the drive step (0x0044EB24) then
+  cuts the throttle, brakes and selects neutral. SLRR_rev releases it below
+  0.5 m/s, and so does the host (`brake_hold` in `configure_drive`): City and
+  the tracks send it at the finish line. `start` also clears it.
+- `corpse <seat> <render id>` (0x004593F9) seats a RenderRef in a car, 0
+  empties the seat. `pose_driver` now poses, besides the controlled car's
+  driver, every render `corpse` seated in another car (`seat_occupants`,
+  `pose_seat` without the default driver). Bot sends `corpse 0 0` before the
+  car has its state: an empty seat needs none, so it is accepted.
+- `RenderRef.id()` of a render placed in a parent now returns a live id,
+  assigned on first call, as the executable's instances have. Before, it
+  returned the type id, which `corpse` and `renderinstance` cannot resolve.
+  Only those two stock commands use an instance's `id()`.
+- `osd <id>` on a Controller (0x0042E08A) or a brain binds the HUD:
+  `part_vehicle_hud` shows that sender's car (`race_brain_car`) instead of
+  the controlled car, `osd 0` unbinds it.
+- `lock`/`unlock` on the MouseCursor's GameRef clip the OS pointer to its
+  current position (`host_cursor_lock`), as the host's own right-drag does.
+  `cursor`, `move`, `enable`, `disable`, `activate`, `deactivate` and `sens`
+  on that GameRef are accepted: the host already drives the pointer and
+  picking. The constructor sends its first commands before `Input.cursor`
+  is set, so the GameRef is also recognised by its type (0x2A, alias
+  "Mouse cursor"). `device` on a Controller is accepted: SDL3 assigns the
+  devices.
 - The first unhandled use of each verb is now logged once
   (`natives_gameref.cpp`).
 
@@ -575,10 +599,13 @@ Validation (Release build, needle-game copy of the game):
 - The rebuilt `City.class` is byte-identical to the shipped one before the
   edit, once the `cars.misc.Police` token is written `cars.Misc.Police` like
   the class's string.
-- Logged as still dropped on the DEMO run: `cursor`, `move`, `enable`,
-  `disable`, `activate`, `deactivate`, `render` and `look` (on GameRefs that
-  are not parts), `renderinstance` on a Controller, `viewport`, `obs_add`,
-  `corpse`.
+- DEMO run (`--auto-cmd demo`, exit 0): every `corpse 0 <id>` resolves its
+  render and is followed by `[driver] vin seated`; the MouseCursor verbs are
+  no longer logged. Still logged: the camera verbs `render`, `look`, `move`,
+  `deactivate`, `hide` and `viewport`, `renderinstance` on a Controller,
+  `obs_add`/`obs_rem`.
 
 Not checked: the night-race and quick-race grids in game (reached only
-through the menus); the speed limiter with the CRUISE CONTROL key.
+through the menus); the speed limiter with the CRUISE CONTROL key; `brake`
+(the DEMO race does not reach its finish within 400 s); the HUD binding of
+`osd`; the cursor lock during a camera drag.

@@ -439,6 +439,10 @@ void register_resref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
       [](Object* self, const std::vector<Value>&) {
         if (!self) return Value::make_int(0);
         if (GameRefState* st = gameref_get(self)) {
+          // A render placed in the world is an instance: its id is a live id,
+          // which `corpse` and `renderinstance` resolve (#748).
+          if (!st->live_id && st->kind == GameRefKind::RenderRef && st->parent)
+            return Value::make_int(gameref_make_live(st->key));
           if(st->live_id)return Value::make_int(st->live_id);
           if (st->type_id != 0) return Value::make_int(st->type_id);
         }

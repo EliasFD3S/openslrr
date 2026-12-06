@@ -607,12 +607,46 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
         }
         if (!jvm.tree_instance_of(self,"java.io.Controller") && race_brain_command(rpk,self,line)) return Value::make_void();
         if (part_command(self, line)) return Value::make_void();
+        if (line.rfind("osd ", 0) == 0) {
+          // Controller or brain: its car feeds the vehicle HUD (#748).
+          char* end = nullptr;
+          const long id = std::strtol(line.c_str() + 4, &end, 10);
+          if (end != line.c_str() + 4) {
+            part_bind_hud(self, static_cast<int>(id));
+            return Value::make_void();
+          }
+        }
+        const std::string verb = line.substr(0, line.find_first_of(" \t"));
+        // MouseCursor's GameRef (Input.cursor.cursor).
+        const Value input_cursor = jvm.get_static("java.io.Input", "cursor");
+        Object* mouse = input_cursor.tag == ValueTag::Obj ? input_cursor.v.o : nullptr;
+        const auto mouse_ref = mouse ? mouse->fields.find("cursor") : std::unordered_map<std::string, Value>::iterator{};
+        // MouseCursor's constructor sends its first commands before
+        // Input.cursor is set, so its resource type also identifies it.
+        const bool cursor = (mouse && mouse_ref != mouse->fields.end() &&
+                             mouse_ref->second.tag == ValueTag::Obj && mouse_ref->second.v.o == self) ||
+                            (st && (st->type_id & 0xFFFF) == 0x2A && st->alias == "Mouse cursor");
+        if (cursor && (verb == "lock" || verb == "unlock")) {
+          // Keep the pointer where it is during a camera drag (#748).
+#ifdef _WIN32
+          host_cursor_lock(verb == "lock");
+#endif
+          return Value::make_void();
+        }
+        // The host drives these itself (#748): the pointer follows the OS
+        // mouse in the scene camera's view, picks whatever a cursor listener
+        // can hit, and SDL3 assigns the devices (InputDevices).
+        if (cursor && (verb == "cursor" || verb == "move" || verb == "enable" ||
+                       verb == "disable" || verb == "activate" || verb == "deactivate" ||
+                       verb == "sens"))
+          return Value::make_void();
+        if (verb == "device" && jvm.tree_instance_of(self, "java.io.Controller"))
+          return Value::make_void();
         if (st && (st->type_id & 0xFFFF) == 0x33 && gameref_scene_command(st->key, line))
           return Value::make_void();
         // Name each dropped verb once, so stock or mod commands the host
         // does not handle yet show up in the log (#748).
         static std::unordered_set<std::string> dropped;
-        const std::string verb = line.substr(0, line.find_first_of(" \t"));
         if (dropped.insert(verb).second)
           std::printf("[native] GameRef.queueEvent: command '%s' not handled (%s)\n",
                       verb.c_str(), self ? self->class_name.c_str() : "null");

@@ -214,6 +214,9 @@ struct Record {
   // Speed limiter (#748), the stock `cruise` command: the throttle falls to
   // zero at the speed limit of the zone the car is in (Vehicle.hasCrime).
   bool cruise = false;
+  // The stock `brake` command (#748): throttle cut, full brake until the car
+  // stops or Java sends `start`.
+  bool brake_hold = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
   // The gearbox (#526): the stock box's type (stock_gearbox), the box's
@@ -553,6 +556,8 @@ struct FreeBody {
 std::unordered_map<void *, FreeBody> free_bodies;
 std::unordered_set<uint32_t> invalid_dynamic_types;
 int32_t controlled_vehicle = 0;
+// The Controller or brain that last sent `osd <id>` (#748).
+Object *hud_sender = nullptr;
 
 struct DriverSeat {
   Object* render = nullptr;
@@ -2735,6 +2740,7 @@ void play_ignition_key();
 } // namespace
 
 namespace { void settle_coolant(Record &rec); }
+namespace { void seat_occupant_set(Object* chassis, Object* render); }
 
 namespace {
 // 0 for a warm engine, 1 for a cold one (#553): coolant at 20 C or below.
@@ -2961,6 +2967,14 @@ bool part_command(Object *part, const std::string &command) {
     return true;
   }
   auto *rec = record(part);
+  if (!rec && verb == "corpse") {
+    // Bot.enterCar empties the seat ("corpse 0 0") before the car has its
+    // state; an empty seat needs none (#748).
+    int seat_index = -1, render_id = -1;
+    if (!(input >> seat_index >> render_id) || seat_index != 0 || render_id) return false;
+    seat_occupant_set(part, nullptr);
+    return true;
+  }
   if (!rec)
     return false;
   if (verb == "reload" && rec->config->native_kind == "car") {
@@ -3059,6 +3073,7 @@ bool part_command(Object *part, const std::string &command) {
     return true;
   }
   if (verb == "start" && rec->config->native_kind == "car") {
+    rec->brake_hold = false;
     rec->physics_suspended = false;
     rec->physics_released = true;
     return true;
@@ -3087,6 +3102,31 @@ bool part_command(Object *part, const std::string &command) {
       rec->dynamics.engine_running = true;
       rec->engine_running = true;
     }
+    return true;
+  }
+  if (verb == "corpse" && rec->config->native_kind == "car") {
+    // Stock corpse (0x004593F9, "%*s %d %d"): seat index, then the live id
+    // of a RenderRef to seat there, 0 to empty it. Bot leaves its figure in
+    // a car it gets out of; TestTrack seats a policeman. The cfg has one
+    // seat, the driver's, which is all stock uses.
+    int seat_index = -1, render_id = 0;
+    if (!(input >> seat_index >> render_id) || seat_index != 0) return false;
+    Object* render = nullptr;
+    if (render_id) {
+      const auto* node = gameref_find_live(render_id);
+      if (!node || node->kind != GameRefKind::RenderRef) return false;
+      render = static_cast<Object*>(node->key);
+    }
+    seat_occupant_set(part, render);
+    return true;
+  }
+  if (verb == "brake" && rec->config->native_kind == "car") {
+    // Stock brake (0x00459DD2) sets flag 0x40000; while it is set the drive
+    // step (0x0044EB24) zeroes the throttle, holds the brake and selects
+    // neutral, until start (or a change of driver) clears it. City sends it
+    // at a race finish, and a street race sends no start afterwards, so like
+    // SLRR_rev java-car-brake.ts the hold ends once the car has stopped.
+    rec->brake_hold = true;
     return true;
   }
   if (verb == "cruise") {
@@ -4854,6 +4894,12 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   const auto &in = host_input();
   drive.throttle = limit_throttle(chassis, rec, autonomous ? ai.throttle : controls ? in.drive_throttle : 0.f);
   drive.brake = autonomous ? ai.brake : controls ? in.drive_brake : 0.f;
+  // `brake` (#748): below 0.5 m/s the car has stopped and the hold ends.
+  if (rec.brake_hold && rec.dynamics.body.velocity.length() < .5) rec.brake_hold = false;
+  if (rec.brake_hold) {
+    drive.throttle = 0;
+    drive.brake = 1;
+  }
   // The handbrake is analog: a lever or axis pulls in proportion, up to the
   // 0.3 a key always gave.
   const double handbrake_pull =
@@ -10167,21 +10213,52 @@ void hide_duplicate_drivers(Object* chassis, Object* keep, int32_t type, DriverS
   gameref_mask_duplicate_renders(seat.duplicate_mask, chassis_root(chassis), keep, type);
 }
 
+void pose_seat(Object* chassis, Object* scripted, bool default_driver);
+
+// Renders the `corpse` command seats in a car (#748), chassis -> render.
+std::unordered_map<Object*, Object*> seat_occupants;
+
+// `corpse <seat> <render id>` (#748). A render id of 0 empties the seat: its
+// render leaves the car (the exe detaches it, 0x00449570).
+void seat_occupant_set(Object* chassis, Object* render) {
+  const auto found = seat_occupants.find(chassis);
+  if (found != seat_occupants.end() && found->second != render) {
+    if (auto* node = gameref_get(found->second)) {
+      node->occupant = false;
+      node->matrix_override = false;
+      gameref_set_parent(found->second, nullptr);
+    }
+    seat_occupants.erase(found);
+  }
+  if (render) seat_occupants[chassis] = render;
+}
+
+// The controlled car's driver (the player's render, or a host vin), then
+// every render `corpse` seated in another car.
 void pose_driver() {
-  Object* chassis = part_controlled_chassis();
+  Object* controlled = part_controlled_chassis();
+  for (auto it = seat_occupants.begin(); it != seat_occupants.end();) {
+    if (!gameref_get(it->first) || !gameref_get(it->second)) it = seat_occupants.erase(it);
+    else ++it;
+  }
   for (auto it = drivers.begin(); it != drivers.end();) {
-    if (it->first != chassis) {
+    if (it->first != controlled && !seat_occupants.count(it->first)) {
       release_driver(it->second);
       it = drivers.erase(it);
     } else {
       ++it;
     }
   }
-  if (!chassis || !runtime || !index) return;
+  if (!runtime || !index) return;
+  if (controlled) pose_seat(controlled, player_render(), true);
+  for (const auto& [car, render] : seat_occupants)
+    if (car != controlled) pose_seat(car, render, false);
+}
+
+void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
   auto* rec = record(chassis);
   if (!rec || !rec->config || !rec->config->has_seat) return;
   DriverSeat& seat = drivers[chassis];
-  Object* scripted = player_render();
   if (scripted) {
     if (seat.render != scripted) {
       if (seat.owned && seat.render && gameref_get(seat.render))
@@ -10190,7 +10267,7 @@ void pose_driver() {
       seat.owned = false;
       std::fprintf(stderr, "[driver] vin seated\n");
     }
-  } else if (!seat.render) {
+  } else if (!seat.render && default_driver) {
     const RpkPack* pack = index->pack_by_name("humans.rpk");
     if (!pack || !index->model_for_resource(pack->pack_id, 0x000C).ok) return;
     Object* render = runtime->new_object("java.util.resource.RenderRef");
@@ -12010,6 +12087,11 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
 }
 }  // namespace
 
+void part_bind_hud(Object *sender, int osd_id) {
+  if (osd_id) hud_sender = sender;
+  else if (hud_sender == sender) hud_sender = nullptr;
+}
+
 bool part_vehicle_hud(VehicleHudState &state) {
   if (!runtime) return false;
   const Value player = runtime->get_static("java.game.GameLogic", "player");
@@ -12020,6 +12102,8 @@ bool part_vehicle_hud(VehicleHudState &state) {
     return false;
   state.owner = osd;
   const auto *target = gameref_find_live(controlled_vehicle);
+  if (Object *watched = hud_sender ? race_brain_car(hud_sender) : nullptr)
+    target = gameref_get(watched);
   const auto *rec = target ? record(as_part(static_cast<Object *>(target->key))) : nullptr;
   if (!rec) return true; // The GPS frame also belongs to the empty HUD.
   state.layout = hud_preview_directory.empty() ? &rec->config->hud : &hud_preview;
