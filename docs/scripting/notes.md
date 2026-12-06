@@ -709,3 +709,30 @@ press axes; it now sets a smoothing value.
 Validation: `slrr_host` builds; the `menu_debounce` and `sdl_input` suites
 pass. The spring is not checked on a wheel, and the sensitivity slider is not
 checked in game.
+
+## Small natives (#748)
+
+Decisions with Elias, after reading the exe:
+- `Chassis.getCM` (0x0043CB80) returns the car's centre of mass
+  (car+0x1EAC), in the frame `getMin`/`getMax` use. The host returned the
+  mean wheel position; it now returns `assembly_mass_center`, the sum
+  `getMass` already uses. Its only stock caller (CarInfo) does not show it.
+- `Float.toString` calls the CRT `sprintf` in the exe (0x00481DD0). The host
+  dropped widths and flags and printed `%g` as `%f`; it now hands each float
+  conversion, checked (flags, width and precision of at most two digits), to
+  `snprintf`. Stock formats only use `%1.Nf`, `%.Nf` and `%%`, which print as
+  before. `test_script_safety` covers it.
+- `Part.setMesh`/`setRenderType` return 1 in the exe too (0x00469EC5,
+  0x0046A0D5): documentation only.
+- Kept, documented: `GII_BONE` (Track aims camera `look`/`move` at it; the
+  host resolves the live id to the car), `SFX_NOAUTOSTOP` (passed raw to the
+  sound engine at 0x0048CFB0; the host never stops a script loop by itself),
+  `Chassis.getMin`/`getMax` (exe: a body mesh's vertex extremes offset by the
+  centre of mass, with a 0.1 m margin; the sizes CarInfo shows match apart
+  from the margin), the `makeTexture` parent (0x0047FFE0 only files the
+  texture under it; every stock call passes `system:0x0008r`), and the z of
+  `scaleMesh` (0x00480390 scales the mesh; the only stock call is
+  `RectangleTemplate` with z = 1).
+
+Validation: `slrr_host` builds; `script_safety` passes. `getCM` is not
+checked in game (no stock display).

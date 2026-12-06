@@ -58,6 +58,18 @@ int main() {
   call("java.render.Camera","destroy","()V",{},&camera);
   auto time=call("java.lang.String","timeToString","(FI)Ljava.lang.String;",{I(79),F(2)});
   SLRR_REQUIRE(time.tag==ValueTag::Obj && time.v.o->str==format_game_time(79,2));
+  // Float.toString formats each float conversion as the exe's sprintf (#748).
+  auto ftos=[&](float v,const char* fmt){
+    auto r=call("java.lang.Float","toString","(FLjava.lang.String;)Ljava.lang.String;",{F(v),Value::make_obj(f.vm.new_string(fmt))});
+    return r.tag==ValueTag::Obj&&r.v.o?r.v.o->str:std::string("<null>");
+  };
+  SLRR_REQUIRE(ftos(2.5f,"%1.0f mm")=="2 mm");
+  SLRR_REQUIRE(ftos(12.25f,"   %1.1f deg")=="   12.2 deg"||ftos(12.25f,"   %1.1f deg")=="   12.3 deg");
+  SLRR_REQUIRE(ftos(50.f,"%1.0f%%")=="50%");
+  SLRR_REQUIRE(ftos(3.5f,"%6.2f|%-6.1f|%+.1f")=="  3.50|3.5   |+3.5");
+  SLRR_REQUIRE(ftos(1500.f,"%g")=="1500" && ftos(1500.f,"%.2e")=="1.50e+03");
+  SLRR_REQUIRE(ftos(1.f,"%d %s (% of)")=="  (f)"); // a non-float conversion letter is dropped
+  SLRR_REQUIRE(ftos(1.f,"%999f")=="f"); // a width past two digits is refused
   time=call("java.lang.String","timeToString","(F)Ljava.lang.String;",{Value::make_obj(&object)});
   SLRR_REQUIRE(time.v.o->str==format_game_time(0,0));
   call("java.lang.System","exit","(Ljava.lang.String;)V",{I(1)});

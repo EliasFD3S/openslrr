@@ -13337,24 +13337,13 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       p->ackermann = scalar(a, 0, 0);
     return Value::make_void();
   });
+  // The exe (0x0043CB80) returns the assembled car's centre of mass
+  // (car+0x1EAC). Same sum as getMass, in the chassis frame (#748).
   chassis("getCM", "()Ljava.lang.Vector3;",
           [](Object *s, const std::vector<Value> &) {
-            float c[3]{};
-            int n = 0;
-            if (auto *p = record(s)) {
-              const int count = wheel_count(s);
-              for (int i = 0; i < count; ++i) {
-                seed_wheel(*p, i);
-                if (!p->wheels[static_cast<size_t>(i)].has_pos)
-                  continue;
-                for (int k = 0; k < 3; ++k)
-                  c[k] += p->wheels[static_cast<size_t>(i)].pos[k];
-                ++n;
-              }
-            }
-            if (n)
-              for (float &v : c)
-                v /= static_cast<float>(n);
+            float mass = 0, c[3]{};
+            if (record(s))
+              assembly_mass_center(s, mass, c);
             return Value::make_obj(vec3(c[0], c[1], c[2]));
           });
   chassis("getWheelPos", "(I)Ljava.lang.Vector3;",
