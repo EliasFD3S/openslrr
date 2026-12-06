@@ -134,6 +134,14 @@ What is measured:
   above 85 % of the frame or present wait above 2 ms: GPU or VSync; catch-up
   wait above 1 ms: physics), the main thread split with the unmeasured rest,
   headline numbers for physics, traffic, scripts and audio, and the spike log.
+  The main thread split shows the render flush as two bars (#742): its work
+  (collection and the start of the submission, which includes this menu's
+  own build while it is open) and, in grey, its wait for the previous
+  frame's submission. That wait is the GPU, VSync or the submission thread
+  showing through, not main-thread work: a GPU-bound frame at 144 Hz spends
+  about 5 ms of 7 there. The submission thread line splits its frame the same
+  way into work and present wait (`bgfx::frame` waiting for the render
+  thread, the GPU and VSync).
   **Copy full report**, **Save full report** (`perf/debug_report_*.txt` next to
   `slrr_host.exe`) and **Reset stats**.
 - **CPU**, **Physics**, **Traffic**, **Scripts**: the stats under that root as a
@@ -148,7 +156,9 @@ What is measured:
 - **Renderer**, **Vehicle**, **Tuning**, **Section**, **OSD**, **Input**: as before
   (docs/platform/build-and-run.md). The renderer also shows the render flush
   tree. Renderer timings are now sampled whenever the menu is open, so the
-  report has them whichever tab is shown.
+  report has them whichever tab is shown. Its CPU frame phases (and the
+  report's `CPU ...` lines) end with the render flush and the submission
+  thread split into work and wait (#742).
 - **All stats**: every stat.
 
 The full report holds the time, section, physics clock, the frame summary,

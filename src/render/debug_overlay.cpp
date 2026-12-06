@@ -61,9 +61,14 @@ void draw_render_session(Jvm* vm) {
     ImGui::Text("CPU collect %.2f | shadows %.2f | reflections %.2f ms",
                 ms(perf::Zone::Collect), ms(perf::Zone::Shadows),
                 ms(perf::Zone::Reflections));
-    ImGui::Text("CPU flush %.2f | present wait %.2f | peak frame %.2f ms",
-                ms(perf::Zone::Flush), ms(perf::Zone::Present),
-                timing.worst_ms);
+    // Render flush and the submission thread as work and wait (#742).
+    const double flush_wait = std::min(ms(perf::Zone::SubmissionWait), ms(perf::Zone::Flush));
+    ImGui::Text("CPU flush %.2f: work %.2f | wait for the previous frame %.2f ms",
+                ms(perf::Zone::Flush), ms(perf::Zone::Flush) - flush_wait, flush_wait);
+    ImGui::Text("Submission %.2f: work %.2f | present wait %.2f | peak frame %.2f ms",
+                ms(perf::Zone::Submission),
+                std::max(0., ms(perf::Zone::Submission) - ms(perf::Zone::Present)),
+                ms(perf::Zone::Present), timing.worst_ms);
     const double measured = ms(perf::Zone::Scripts) + ms(perf::Zone::Traffic) +
                             ms(perf::Zone::Physics) + ms(perf::Zone::Flush) +
                             ms(perf::Zone::Gc);
@@ -226,12 +231,12 @@ constexpr std::pair<perf::Zone, const char*> kRenderZones[] = {
     {perf::Zone::Reflections, "Reflections"},
     {perf::Zone::World, "World submission"},
     {perf::Zone::Osd, "OSD + debug submission"},
-    {perf::Zone::Present, "Present wait"},
     // #676: GPU residency and the zones from worker submission on, street
     // lamp selection aside, run on the submission thread beside the next
-    // frame's game update.
+    // frame's game update. Its work and present wait are listed with the
+    // render flush split (#742).
+    {perf::Zone::Present, "Present wait (render thread, GPU, VSync)"},
     {perf::Zone::Submission, "Submission thread (all of it)"},
-    {perf::Zone::SubmissionWait, "Main thread wait for the submission"},
     // Main-thread host work outside the renderer (#260).
     {perf::Zone::Scripts, "Scripts"},
     {perf::Zone::Traffic, "Traffic"},
@@ -240,8 +245,22 @@ constexpr std::pair<perf::Zone, const char*> kRenderZones[] = {
     {perf::Zone::Collision, "  collision"},
     {perf::Zone::Vehicles, "Physics thread (beside the host)"},
     {perf::Zone::Gc, "GC"},
-    {perf::Zone::Flush, "Render flush (main thread: collection, wait)"},
+    {perf::Zone::Flush, "Render flush (main thread, all of it)"},
 };
+// Render flush and the submission thread as work and wait (#742): the waits
+// are the GPU, VSync or another thread showing through, not work.
+struct WaitSplitRow {
+  const char* name;
+  double ms;
+};
+std::array<WaitSplitRow, 4> wait_split_rows(const perf::Snapshot& timing) {
+  const auto ms = [&](perf::Zone z) { return timing.zones[static_cast<size_t>(z)]; };
+  const double flush_wait = std::min(ms(perf::Zone::SubmissionWait), ms(perf::Zone::Flush));
+  return {{{"  render flush work (collection)", ms(perf::Zone::Flush) - flush_wait},
+           {"  render flush wait (previous frame)", flush_wait},
+           {"  submission thread work", std::max(0., ms(perf::Zone::Submission) - ms(perf::Zone::Present))},
+           {"  submission thread present wait", ms(perf::Zone::Present)}}};
+}
 // Frame time not covered by scripts, traffic, physics, flush and GC.
 double other_main_thread(const perf::Snapshot& timing) {
   const auto ms = [&](perf::Zone z) { return timing.zones[static_cast<size_t>(z)]; };
@@ -335,6 +354,10 @@ std::string render_timing_dump() {
     for (const auto& [zone, name] : kRenderZones) {
       std::snprintf(line, sizeof(line), "CPU %s: %.3f ms\n", name,
                     timing.zones[static_cast<size_t>(zone)]);
+      out += line;
+    }
+    for (const auto& row : wait_split_rows(timing)) {
+      std::snprintf(line, sizeof(line), "CPU %s: %.3f ms\n", row.name, row.ms);
       out += line;
     }
     std::snprintf(line, sizeof(line), "CPU other main thread: %.3f ms (frame %.3f ms)\n",
@@ -452,6 +475,8 @@ void draw_render_timings() {
     ImGui::SeparatorText("CPU frame phases (1 s average)");
     for (const auto& [zone, name] : kRenderZones)
       ImGui::Text("%-32s %.3f ms", name, timing.zones[static_cast<size_t>(zone)]);
+    for (const auto& row : wait_split_rows(timing))
+      ImGui::Text("%-32s %.3f ms", row.name, row.ms);
     ImGui::Text("%-32s %.3f ms", "Other main thread", other_main_thread(timing));
   }
 }
