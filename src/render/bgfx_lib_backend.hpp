@@ -8,6 +8,7 @@
 #include "osd_text_batch.hpp"
 #include "scene_mesh_data.hpp"
 #include "slrr/dds_image.hpp"
+#include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/osd_registry.hpp"
@@ -231,7 +232,28 @@ class LibBgfxBackend final : public IRenderBackend {
   // The GPU half of sync_instances (#676): meshes made resident, skins
   // uploaded and unused meshes freed, from what the collection kept.
   void update_residency();
+  // Under a loading screen (#744): the models of the maps spawned and not
+  // shown yet (warm_props_, listed by the game thread), made resident
+  // without a sweep. update_residency keeps them too.
+  void warm_residency();
   std::vector<std::shared_ptr<const ScxGeometry>> resident_props_;
+  std::vector<std::shared_ptr<const ScxGeometry>> warm_props_;
+  std::vector<uint32_t> warm_maps_;  // their maps, sorted: the prop arrays' key
+  std::vector<uint32_t> world_maps_scratch_;
+  uint32_t warm_frames_ = 0;  // frames shown since warm_props_ filled
+  // New meshes' textures decoded and CPU halves built on the job pool, for
+  // cache_scene_mesh (prefetched_textures_, prepared_parts_).
+  void prepare_new_meshes(const std::vector<std::pair<const ScxGeometry*, bool>>& fresh,
+                          const std::vector<std::pair<const ScxGeometry*, bool>>& to_prepare);
+  struct ResidencyStats {
+    dbg::Stat& textures;
+    dbg::Stat& prepare;
+    dbg::Stat& create;
+    dbg::Stat& release;
+    dbg::Stat& new_meshes;
+    dbg::Stat& warmed;
+  };
+  static const ResidencyStats& residency_stats();
   static SceneFrustum view_frustum(const float* view, const float* projection);
   void apply_video_mode(const VideoMode& mode);
   void update_static_shadow(const float* eye, const VideoOptions& video);
@@ -583,7 +605,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle s_prop_materials_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_prop_command_count_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout prop_array_layout_, prop_instance_layout_;
-  void* prop_arrays_world_ = nullptr;
+  std::vector<uint32_t> prop_arrays_maps_;  // the maps they were built for, sorted
   bool prop_material_msaa_ = false;
   size_t prop_array_bytes_ = 0;
   // This frame's draws, prepared on the host before the worker passes.
@@ -597,7 +619,8 @@ class LibBgfxBackend final : public IRenderBackend {
   int64_t prop_array_frame_ = -1;
   static std::vector<MeshVertex> build_mesh_vertices(const ScxGeometry& source);
   void create_prop_array_programs(bgfx::RendererType::Enum renderer);
-  void ensure_prop_arrays();
+  // For these maps (render ids, sorted); empty releases them.
+  void ensure_prop_arrays(const std::vector<uint32_t>& maps);
   void destroy_prop_arrays();
   void upload_prop_materials();
   void prepare_prop_arrays();

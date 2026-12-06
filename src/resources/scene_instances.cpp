@@ -174,6 +174,7 @@ struct DormantProp {
   std::vector<std::pair<GroundPropCell*, uint32_t>> props;  // render instances to hide
 };
 struct GroundPropMap {
+  uint32_t render_id = 0;
   std::shared_ptr<const ScxGeometry> signal_geometry;
   uint64_t signal_stamp=0;
   std::vector<DormantProp> dormant;
@@ -208,6 +209,8 @@ ScenePropLodView g_lod_view;
 // chain members and by both collection paths (#257).
 uint64_t g_lod_epoch = 1;
 std::unordered_map<uint32_t, GroundPropMap> g_ground_props;
+// Maps whose shells were spawned since the main view last showed a world (#744).
+std::vector<uint32_t> g_spawned_maps;
 // The map is cached per render id and outlives its GroundRef: each visit to a
 // city builds a new GroundRef, so the one to parent a promoted prop to is
 // taken from the shell that woke it, never stored with the placement.
@@ -1024,6 +1027,7 @@ void scene_instances_set_resources(const RpkIndex *resources) {
   ++g_mesh_generation;
   g_collision_overrides.clear();
   g_ground_props.clear();
+  g_spawned_maps.clear();
   g_world_frame_valid = false;
   scene_ambience_reset();
   g_pending_dormant.clear();
@@ -3429,6 +3433,36 @@ bool scene_instances_has_ground_props() {
   return false;
 }
 
+void scene_instances_note_ground_shell(uint32_t render_id) {
+  if (std::find(g_spawned_maps.begin(), g_spawned_maps.end(), render_id) == g_spawned_maps.end())
+    g_spawned_maps.push_back(render_id);
+}
+
+void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out) {
+  out.clear();
+  for (const auto id : g_spawned_maps)
+    if (const auto found = g_ground_props.find(id); found != g_ground_props.end())
+      for (const auto resource : found->second.resources)
+        if (auto mesh = geometry(resource)) out.push_back(std::move(mesh));
+}
+
+void scene_instances_spawned_map_ids(std::vector<uint32_t>& out) {
+  out.clear();
+  for (const auto id : g_spawned_maps)
+    if (g_ground_props.contains(id)) out.push_back(id);
+  std::sort(out.begin(), out.end());
+}
+
+bool scene_instances_forget_shown_maps() {
+  if (const auto* world = gameref_get(g_world))
+    for (auto* child : world->children)
+      if (const auto* shell = gameref_get(child))
+        std::erase(g_spawned_maps, static_cast<uint32_t>(shell->type_id));
+  return g_spawned_maps.empty();
+}
+
+void scene_instances_forget_spawned_maps() { g_spawned_maps.clear(); }
+
 // Fewer visible cells than this keep the batch loop on the host thread (#266).
 constexpr size_t kParallelCellMin = 16;
 constexpr size_t kParallelThreadMin = 4;
@@ -3637,6 +3671,27 @@ std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* f
   return collect_scene(frustum, nullptr, false, nullptr, true);
 }
 
+
+void scene_instances_world_map_ids(std::vector<uint32_t>& out) {
+  out.clear();
+  if (g_ground_props.empty()) return;
+  std::vector<SceneInstance> local;
+  WorldFrame local_frame;
+  for (const auto& entry : world_frame(world_instances(local), local_frame).shells)
+    out.push_back(entry.map->render_id);
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
+                                      std::vector<std::shared_ptr<const ScxGeometry>>& out) {
+  out.clear();
+  std::unordered_set<const ScxGeometry*> seen;
+  for (const auto id : maps)
+    if (const auto found = g_ground_props.find(id); found != g_ground_props.end())
+      for (const auto& mesh : found->second.batch_geometry)
+        if (mesh && seen.insert(mesh.get()).second) out.push_back(mesh);
+}
 
 void scene_instances_collect_batches(const SceneFrustum* frustum,
                                      std::vector<SceneBatch>& out,
@@ -4272,6 +4327,7 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
     return;
   part_physics_join();
   auto& props_map = g_ground_props[map.render_id];
+  props_map.render_id = map.render_id;
   auto& cells = props_map.cells;
   std::unordered_map<uint32_t, PartConfig> object_types;
   std::unordered_map<uint32_t, std::shared_ptr<const PartConfig>> dormant_types;

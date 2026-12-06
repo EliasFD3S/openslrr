@@ -101,6 +101,8 @@ void spawn_ground_shell(Jvm& jvm, const RpkIndex& rpk, Object* ground) {
     // Standalone maps carry placements too. Exterior stitching only affects
     // which additional grounds are visited, not whether this ground has props.
     scene_instances_add_ground_props(map);
+    // Its models are made resident while the loading screen is up (#744).
+    scene_instances_note_ground_shell(full);
     Object* node = jvm.new_object("java.util.resource.RenderRef");
     if (!node) return;
     GameRefState* shell = gameref_upsert(node, GameRefKind::RenderRef);
