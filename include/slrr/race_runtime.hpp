@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 namespace slrr {
 class Jvm;
 class RpkIndex;
@@ -40,6 +42,8 @@ void race_set_traffic_mode(const RpkIndex &, Object *);
 bool race_brain_drives(Object *car);
 // The car a brain was given with `controllable`, or nullptr (#748).
 Object *race_brain_car(void *brain);
+// Each live brain's car and the figure `renderinstance` gave it (#748).
+std::vector<std::pair<Object *, Object *>> race_brain_drivers();
 // The map a car drives on: its traffic registration's, else the first parent
 // with a road graph.
 void *race_car_ground(const RpkIndex &, Object *car);

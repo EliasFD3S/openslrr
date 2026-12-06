@@ -636,6 +636,14 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
         // The host drives these itself (#748): the pointer follows the OS
         // mouse in the scene camera's view, picks whatever a cursor listener
         // can hit, and SDL3 assigns the devices (InputDevices).
+        if (cursor && verb == "activate") {
+          // MouseCursor.enableCameraControl: the camera follows the mouse
+          // again after a `deactivate` (#748).
+          int controller_id = 0, camera_id = 0;
+          if (std::sscanf(line.c_str(), "%*s %d %d", &controller_id, &camera_id) == 2)
+            if (GameRefState* cam = gameref_find_live(camera_id)) cam->mouse_released = false;
+          return Value::make_void();
+        }
         if (cursor && (verb == "cursor" || verb == "move" || verb == "enable" ||
                        verb == "disable" || verb == "activate" || verb == "deactivate" ||
                        verb == "sens"))

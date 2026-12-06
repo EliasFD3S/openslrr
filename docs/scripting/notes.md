@@ -587,6 +587,21 @@ Controller's (around 0x0042E000) handle them; these are now ported.
   is set, so the GameRef is also recognised by its type (0x2A, alias
   "Mouse cursor"). `device` on a Controller is accepted: SDL3 assigns the
   devices.
+- `renderinstance <render>`: a brain (0x0047ABC9) or a Controller
+  (0x0042E15A, controller+0x2194) keeps its driver's figure. `pose_driver`
+  seats each live brain's figure in the car it drives (`race_brain_drivers`),
+  as SLRR_rev does, and the player's Controller figure in the controlled car
+  (`player_render`, with `GameLogic.player.render` as the fallback). A
+  script's figure released from a seat leaves the car (`release_driver`), as
+  `corpse 0 0` already did.
+- Camera `deactivate` (0x0043A91C) unlinks the camera from its controller:
+  `mouse_released` stops the mouse turning it, and the MouseCursor's
+  `activate <controller> <camera>` gives it back. MouseCursor sends it when
+  the garage or the dealer closes.
+- `gameref_scene_command` returned false for `render`, `hide`, `look`,
+  `move`, `height`, `nearplane`, `farplane` and part of `zoom`: false once
+  meant "also forward to `garage_camera_command`", which no longer exists.
+  They now return true, so the log no longer names them.
 - The first unhandled use of each verb is now logged once
   (`natives_gameref.cpp`).
 
@@ -601,11 +616,17 @@ Validation (Release build, needle-game copy of the game):
   the class's string.
 - DEMO run (`--auto-cmd demo`, exit 0): every `corpse 0 <id>` resolves its
   render and is followed by `[driver] vin seated`; the MouseCursor verbs are
-  no longer logged. Still logged: the camera verbs `render`, `look`, `move`,
-  `deactivate`, `hide` and `viewport`, `renderinstance` on a Controller,
-  `obs_add`/`obs_rem`.
+  no longer logged. After the camera and `renderinstance` changes, a DEMO
+  run reaching Valo City (exit 0) logs only `viewport` and `obs_add`; the
+  garage, the parts catalog and the chase camera render as before in their
+  screenshots.
+- `viewport` stays dropped: Elias chose to remove it from the scripts, but
+  the shipped `Track.class` does not rebuild from `sources/` (the source has
+  MW_Mod's `Refresher_Start/Stop` and sky test; without them the class is
+  still 24 bytes and two constants short, `changeCam` first used earlier).
 
 Not checked: the night-race and quick-race grids in game (reached only
 through the menus); the speed limiter with the CRUISE CONTROL key; `brake`
 (the DEMO race does not reach its finish within 400 s); the HUD binding of
-`osd`; the cursor lock during a camera drag.
+`osd`; the cursor lock during a camera drag; an AI racer's seated figure on
+screen (the DEMO drives freely in traffic, with no race).

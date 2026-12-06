@@ -2740,7 +2740,11 @@ void play_ignition_key();
 } // namespace
 
 namespace { void settle_coolant(Record &rec); }
-namespace { void seat_occupant_set(Object* chassis, Object* render); }
+namespace {
+void seat_occupant_set(Object* chassis, Object* render);
+// The figure each Controller drives with (`renderinstance`, #748).
+std::unordered_map<Object*, Object*> controller_renders;
+}
 
 namespace {
 // 0 for a warm engine, 1 for a cold one (#553): coolant at 20 C or below.
@@ -2815,6 +2819,18 @@ bool part_command(Object *part, const std::string &command) {
         if (auto *rec = record(as_part(static_cast<Object *>(target->key)))) stop_nitro(*rec);
       controlled_vehicle = 0;
     }
+    return true;
+  }
+  if (part && part->class_name == "java.io.Controller" && verb == "renderinstance") {
+    // Stock 0x0042E15A stores the Controller's figure (controller+0x2194);
+    // the car it controls seats it.
+    int32_t id = 0;
+    if (!(input >> id)) return false;
+    const auto* render = gameref_find_live(id);
+    if (render && render->kind == GameRefKind::RenderRef)
+      controller_renders[part] = static_cast<Object*>(render->key);
+    else
+      controller_renders.erase(part);
     return true;
   }
   if (part && part->class_name == "java.io.Controller" && verb == "camera") {
@@ -10191,8 +10207,16 @@ void* chassis_root(Object* chassis);
 
 void release_driver(DriverSeat& seat) {
   gameref_release_render_mask(seat.duplicate_mask);
-  if (seat.owned && seat.render && gameref_get(seat.render))
+  if (seat.owned && seat.render && gameref_get(seat.render)) {
     gameref_remove(seat.render);
+  } else if (auto* node = seat.render ? gameref_get(seat.render) : nullptr;
+             node && node->occupant) {
+    // A script's figure (corpse, a brain's driver) leaves the car, as the
+    // executable detaches it (0x00449570).
+    node->occupant = false;
+    node->matrix_override = false;
+    gameref_set_parent(seat.render, nullptr);
+  }
   seat.render = nullptr;
   seat.owned = false;
   seat.gear = -1;
@@ -10201,6 +10225,11 @@ void release_driver(DriverSeat& seat) {
 
 Object* player_render() {
   if (!runtime) return nullptr;
+  if (Object* controller = host_input_player_controller(*runtime)) {
+    const auto found = controller_renders.find(controller);
+    const auto* node = found != controller_renders.end() ? gameref_get(found->second) : nullptr;
+    if (node && node->kind == GameRefKind::RenderRef && node->type_id) return found->second;
+  }
   const Value player = runtime->get_static("java.game.GameLogic", "player");
   if (player.tag != ValueTag::Obj || !player.v.o) return nullptr;
   Object* render = part_field(player.v.o, "render");
@@ -10241,8 +10270,15 @@ void pose_driver() {
     if (!gameref_get(it->first) || !gameref_get(it->second)) it = seat_occupants.erase(it);
     else ++it;
   }
+  // Race brains seat their figure (`renderinstance`) in the car they drive.
+  std::unordered_map<Object*, Object*> brain_seats;
+  for (const auto& [car, render] : race_brain_drivers())
+    if (Object* chassis = as_part(car); chassis && chassis != controlled &&
+                                        !seat_occupants.count(chassis))
+      brain_seats[chassis] = render;
   for (auto it = drivers.begin(); it != drivers.end();) {
-    if (it->first != controlled && !seat_occupants.count(it->first)) {
+    if (it->first != controlled && !seat_occupants.count(it->first) &&
+        !brain_seats.count(it->first)) {
       release_driver(it->second);
       it = drivers.erase(it);
     } else {
@@ -10253,6 +10289,7 @@ void pose_driver() {
   if (controlled) pose_seat(controlled, player_render(), true);
   for (const auto& [car, render] : seat_occupants)
     if (car != controlled) pose_seat(car, render, false);
+  for (const auto& [car, render] : brain_seats) pose_seat(car, render, false);
 }
 
 void pose_seat(Object* chassis, Object* scripted, bool default_driver) {

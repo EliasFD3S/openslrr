@@ -44,6 +44,8 @@ struct Brain {
   uint64_t incarnation = 0;
   Object *car = nullptr;
   uint64_t car_incarnation = 0;
+  // The driver's figure (`renderinstance`), seated in the car (#748).
+  Object *driver = nullptr;
   const RpkIndex *resources = nullptr;
   std::string mode;
   RoadRoute route;
@@ -678,6 +680,18 @@ Object *race_brain_car(void *brain) {
   return car && car->incarnation == found->second.car_incarnation ? found->second.car : nullptr;
 }
 
+std::vector<std::pair<Object *, Object *>> race_brain_drivers() {
+  std::vector<std::pair<Object *, Object *>> seated;
+  for (const auto &[key, b] : brains) {
+    const auto *n = gameref_get(key);
+    const auto *car = gameref_get(b.car);
+    if (n && n->incarnation == b.incarnation && b.driver && gameref_get(b.driver) && car &&
+        car->incarnation == b.car_incarnation)
+      seated.emplace_back(b.car, b.driver);
+  }
+  return seated;
+}
+
 bool race_brain_drives(Object *car) {
   auto *n = gameref_get(car);
   if (!n)
@@ -725,8 +739,16 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
     }
     return true;
   }
-  if (verb == "renderinstance")
+  if (verb == "renderinstance") {
+    // Stock 0x0047ABC9: the figure that drives this brain's car. SLRR_rev
+    // seats it with the player's driver IK.
+    int32_t id = 0;
+    if (!(input >> id)) return false;
+    const auto *render = gameref_find_live(id);
+    b.driver = render && render->kind == GameRefKind::RenderRef
+                   ? static_cast<Object *>(render->key) : nullptr;
     return true;
+  }
   if (verb == "AI_level") {
     float level = 1;
     if (input >> level && std::isfinite(level))
