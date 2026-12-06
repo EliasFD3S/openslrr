@@ -226,12 +226,15 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
 4. LOD crossfade (dither, as traffic fade-in already does).
 5. Pedestrians in the lamp, fixture and reflection passes.
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
-   sub-allocation and staging chunks (#717) and parallel recording of
-   offscreen views (#719) are done, and pipeline cache blobs are kept in
-   memory and the pipelines a previous run used are built at load (#737);
-   next are parallel recording of the main view, resource creation on
-   workers and smaller uniform blocks. The plan is in
-   [backend.md](backend.md) #714, #717 and #719.
+   sub-allocation and staging chunks (#717), parallel recording of offscreen
+   views (#719, which covers the world: it is drawn into the HDR scene
+   target, an offscreen view, and about 90 % of the frame's draws are
+   recorded by workers), DXGI presentation on Windows (#729), smaller
+   uniform blocks and a descriptor set cache (#733) and the pipelines built
+   at load (#737) are merged. Left: resource creation on workers, and the
+   render thread helping record the chunks it waits for (about 1 ms a
+   frame). The plan is in [backend.md](backend.md) #714, #717, #719 and
+   #729.
 7. Temporal AO.
 
 ## Delivered increments of the overhaul (#201)

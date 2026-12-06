@@ -26,7 +26,7 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 - **Runs the stock game** — menus, career dialogs, catalog, showrooms and track selection come straight from your SLRR scripts
 - **Drive on the Test Track** — assemble a car in the garage, then drive with keyboard or SDL3 wheels, pedals and shifters, with chase and cockpit cameras, instruments and GPS
 - **Full script VM** — TUFA classes, cooperative fibers, garbage collection and an embedded `compileAll` compiler
-- **Modern renderer** — bgfx/Vulkan with shadow maps, environment reflections, skydomes and sun flares
+- **Modern renderer** — bgfx/Vulkan with shadow maps, environment reflections, skydomes and sun flares; offscreen views are recorded on several threads and, on Windows, frames are presented through DXGI so the Xbox Game Bar and other overlays work
 - **Open audio stack** — effects, music playlists and stock Cinepak FMV mixed with SDL3_mixer; no proprietary SDK needed
 - **Built-in diagnostics** — ImGui debug overlay (**Ctrl+F12**), repeatable benchmark drives and per-frame performance logs
 
@@ -52,7 +52,7 @@ Milestones describe existing functionality, not a percentage of the game complet
 | Script scheduling | ✅ Cooperative Windows fiber stacks; real run/sleep/wait, isAlive, stop, suspend/resume, and frame budgets. GameType callback lists and notification routing. See [scripting/runtime.md](docs/scripting/runtime.md) |
 | VM memory | ✅ Mark/sweep garbage collection, pin/unpin and finalizers; conservative native roots. See [scripting/vm-gc.md](docs/scripting/vm-gc.md) |
 | Resources | ✅ RPK packs, SCX models, DDS mipmaps, PTX textures and CFG configurations. Packs, meshes, map objects and textures load on every CPU core |
-| Rendering | ✅ bgfx/Vulkan, skydomes, sun flares, environment reflections, car shadow maps and multilayer track materials |
+| Rendering | ✅ bgfx/Vulkan (OpenSLRR's bgfx fork: pooled GPU memory, offscreen views recorded on worker threads, DXGI presentation on Windows), skydomes, sun flares, environment reflections, car shadow maps and multilayer track materials. See [rendering/backend.md](docs/rendering/backend.md) |
 | Interface | ✅ Menus, career dialogs, catalog, car showroom, track selection, and paint inventory |
 | Cars | ✅ Assembly from scripts and CFG files; reference Baiern with 76 parts. Showroom camera orbit, vehicle information, powertrain layout, gear ratios and dyno calculations |
 | Workshop | ✅ Point at a part to read its name, hide the body or the engine, open panels with interpolated motion and adjust tunable parts. Remove or fit attached assemblies, and drag inventory parts onto Repair/Sell. Detached suspension parts regain their rest pose in the inventory |
@@ -196,6 +196,8 @@ The game path can also come from `$env:SLRR_GAME_ROOT`; `--root` takes priority.
 | Keyboard / SDL3 peripherals | Drive on the Test Track — connect wheels, pedals and shifters before opening the control options, then bind them there |
 
 Game, advanced game and sound settings are saved to `save/game/options` and restored at startup.
+
+If the window or an overlay misbehaves with your driver, `$env:BGFX_VK_PRESENT = "native"` presents through the Vulkan swap chain instead of DXGI, and `$env:BGFX_VK_RECORD_THREADS = "0"` records every view on bgfx's render thread. The log prints `[bgfx] present: DXGI flip model` when DXGI is used, and nothing about presentation otherwise.
 
 For benchmark drives, performance logging, the debug overlay, wind settings and outline fonts, see [Building and running in detail](docs/platform/build-and-run.md#benchmarks-and-performance).
 

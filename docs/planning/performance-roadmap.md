@@ -152,10 +152,10 @@ in normal play on the full machine.
 | Technique | What it is | Here |
 | --- | --- | --- |
 | Streaming with a per-frame time budget | New objects are integrated a slice per frame (so many milliseconds or megabytes), so loading never shows as one long frame | Done for the depth cells only: `create_depth_cells` hands bgfx 8 MB a frame (#703, `src/render/bgfx_shadows.cpp:create_depth_cells`). The cars' residency uploads and traffic spawns at city entry are not budgeted; the maps' models and prop arrays are made under the loading screen instead (#744). Candidate 2 |
-| Prefetch by anticipation | Load what the player is heading for before it is needed | Partial: the next chained map parses in parallel (`src/natives/natives_resref.cpp:spawn_ground_shell`), mesh-body masses load on two threads as scripts build cars (#707, `src/resources/part_runtime.cpp:MassThreads`), `city.walk` reads while the map loads (#703). the city maps' models and prop arrays are made resident under the loading screen (#744, `src/render/bgfx_lib_backend.cpp:warm_residency`). The first traffic population and the cars' residency are built in the first driving frames |
+| Prefetch by anticipation | Load what the player is heading for before it is needed | Partial: the next chained map parses in parallel (`src/natives/natives_resref.cpp:spawn_ground_shell`), mesh-body masses load on two threads as scripts build cars (#707, `src/resources/part_runtime.cpp:MassThreads`), `city.walk` reads while the map loads (#703), and the city maps' models and prop arrays are made resident under the loading screen (#744, `src/render/bgfx_lib_backend.cpp:warm_residency`). The first traffic population and the cars' residency are built in the first driving frames |
 | Cooked, offline-prepared data | Assets are converted at build time into the engine's runtime layout, so loading is a copy | Not done. OpenSLRR parses the original SCX, CFG and RPK files at every launch and indexes collision at load (#701, #709); a cold mesh-body mass took 1.2 s in #699. A cache of prepared data (collision indexes, depth cells, prop arrays), keyed by the source files and the engine version, could remove that; the original files stay the source of truth |
 | Physics LOD | Full simulation only where it matters | Done. Traffic follows its lanes kinematically with contact bodies (#620); the player, racers and police keep full physics; distant native traffic steps at about 125 Hz, or 60 Hz past 150 m (ENGINE_CONTRACT §6); hidden racers past 300 m wait on rails (#711); crush cages step at 120 Hz |
-| Multithreaded rendering on Direct3D 12 and Vulkan | Command lists recorded on several threads straight into the API | Not reachable inside bgfx: encoders record in parallel (#359), but each backend replays them on bgfx's one render thread. Steady-state rendering is not the limit, so leaving bgfx is not worth it |
+| Multithreaded rendering on Vulkan | Command lists recorded on several threads straight into the API | Partly done in OpenSLRR's bgfx fork: offscreen views (scene, shadows, reflections, HUD target) are recorded into secondary command buffers on up to four workers (#719), with pooled device memory (#717). The window view and resource creation stay on bgfx's render thread; the pipelines a previous run used are built at load on a thread of their own (#737). No frame gain measured yet: the drive is GPU-bound on all cores, and below 8 processors the workers are off ([rendering/backend.md](../rendering/backend.md) #719) |
 | Frame pipelining | Frame N is submitted while frame N+1 updates | Done since #676: one frame of display latency, bench 10.5 to 7.7 ms ([rendering/roadmap.md](../rendering/roadmap.md) "Assumed choices") |
 | Critical threads on performance cores | Engines on hybrid CPUs keep the game, render and audio threads off efficiency cores | Not done. Thread teams size on the process affinity (#691), but nothing chooses which cores the threads use. Candidate 3 |
 
@@ -237,14 +237,15 @@ remains in the entry frames are not split yet. The original plan:
 ### 4. Direct3D 11 removal (done)
 
 Done in #714 ([rendering/backend.md](../rendering/backend.md) "Vulkan only
-(#714)"); the pipeline cache followed in #737. What it changed here:
+(#714)"). The bgfx fork followed: pooled device memory (#717), parallel
+recording of offscreen views (#719), DXGI presentation on Windows (#729),
+smaller uniform blocks (#733) and the pipelines built at load (#737). What
+it changed here:
 
 - one backend to measure and tune;
-- the first-frame pipeline creation (182-234 ms on Vulkan, see "Current
-  state") becomes a hitch every launch sees, so the pipeline cache
-  (`bgfx::CallbackI::cacheRead`/`cacheWrite`), already a next candidate in
-  [rendering/roadmap.md](../rendering/roadmap.md), moves up;
-- items 1 and 3's renderer side start after it lands.
+- the first-frame pipeline creation is gone once warm: the pipelines are
+  built at load (#737, see "Current state");
+- items 1 and 3's renderer side could start (item 1 is done, #744).
 
 ### 5. A frame-locked bench scene fingerprint
 
