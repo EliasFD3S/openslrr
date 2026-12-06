@@ -12506,7 +12506,8 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     }
     // GII_CATEGORY: installed and loose parts, the chassis included, are
     // GIR_CAT_PART (9). Painter, CarMarket and the garage drop test it on
-    // the picked object. GIR_CAT_VEHICLE (5) is not reported yet.
+    // the picked object. Traffic and AI-driven cars returned
+    // GIR_CAT_VEHICLE (5) above.
     if (query == 7)
       return Value::make_int(p ? 9 : 0);
     if (query == 5 || query == 1)
