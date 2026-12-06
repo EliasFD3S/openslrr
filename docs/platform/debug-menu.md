@@ -96,6 +96,13 @@ What is measured:
   wait for the previous frame's submission before it collects; the
   Performance tab reports the frame as submission bound when that wait
   passes 1 ms.
+- `CPU/Submission thread/GPU residency/{Texture decode, Mesh prepare,
+  Create, Release}` (#744): the phases of a residency change (new meshes'
+  textures decoded and CPU halves built on the job pool, their bgfx
+  resources created serially, unused meshes released).
+  `Render/Residency/New meshes` counts the meshes made resident and
+  `Render/Residency/Behind the loading screen` those of a city warmed while
+  the loading screen was up.
 - `Render/Sun casters/{Instances, Instances kept, Prop batches}` (#669):
   the sun cascades' outer-frustum collection (inside `Sun cascades/Caster
   collection`); `Prop batches/{Collect, Far LOD swap}` time the rebuild of
@@ -179,6 +186,8 @@ example at the end of a bench, without opening the menu.
   sleep outside a script thread) runs nested frames through the script pump.
   Each nested frame is measured on its own, so neither the spike log nor
   `[long frame]` reports the outer frame; the perf log's `frame_max_ms`
-  does.
+  does. The loading screen's frames are such nested frames: at a city entry
+  their stats (the warm-up of #744 included) land in the first main-loop
+  frame after the screen.
 - Profiler zones are off until the menu is opened or `--perf-log` is given;
   the registry's own stats always run (a few atomics per update).

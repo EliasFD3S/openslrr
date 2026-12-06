@@ -1,11 +1,12 @@
 # Performance roadmap
 
-State on `main` at `a847cf7a` (4 Dec 2026, after #711), issue #713. This
-document covers the whole engine (rendering, physics, traffic, scripts,
-threads); the renderer's own limitations and choices stay in
-[rendering/roadmap.md](../rendering/roadmap.md), and the measurements behind
-each figure stay in the subsystem notes cited next to it. Nothing here is
-implemented yet: it is the plan to come back to.
+State on `main` at `a847cf7a` (4 Dec 2026, after #711), issue #713, updated
+on 6 Dec 2026 for #714, #737, #740 and #744. This document covers the whole
+engine (rendering, physics, traffic, scripts, threads); the renderer's own
+limitations and choices stay in [rendering/roadmap.md](../rendering/roadmap.md),
+and the measurements behind each figure stay in the subsystem notes cited
+next to it. Item 1 is done (#744) and the Direct3D 11 removal (item 4) has
+landed; the rest is the plan to come back to.
 
 Every figure below comes from a cited note. Unless a row says otherwise, the
 machine is Elias's: i7-13700KF (8 performance and 8 efficiency cores, 24
@@ -55,7 +56,7 @@ spread at launch (#711)"). On `e4` frames of 105-178 ms remain (#705: 141,
 
 | Cost | Where | Measured | Source |
 | --- | --- | --- | --- |
-| Creating the city's new meshes and textures | bgfx render thread, in the `bgfx::frame` after the first city submission | about 60 ms | #705 "Not fixed" |
+| Creating the city's new meshes and textures | submission thread (`GPU residency`, 53 ms) and render thread after the first city submission | about 60 ms | #705 "Not fixed"; since #744 the city maps' models and prop arrays are made under the loading screen, entry frame 75-79 → 45-52 ms (all), 151-158 → 81 ms (e4) |
 | First traffic tick | game thread, `Traffic/Tick` | e4 58-60 ms, all cores 27 ms | #711 |
 | of which the spawns | `Traffic/Tick/Spawns` (not split further) | e4 18-28 ms | #711 "Not fixed" |
 | Physics batch for the new cars | game thread, `src/resources/part_runtime.cpp:prepare_batch` | 20-30 ms | #707, #709 "Not fixed" |
@@ -63,15 +64,15 @@ spread at launch (#711)"). On `e4` frames of 105-178 ms remain (#705: 141,
 
 Other one-off costs, outside the city entry:
 
-- **Garbage collection.** Career collections still pause 40-60 ms, from
-  scripts and events rather than traffic
-  ([world/traffic-races.md](../world/traffic-races.md) #620 "Remaining";
-  [scripting/vm-gc.md](../scripting/vm-gc.md)).
-- **First pipelines on Direct3D 12 and Vulkan.** The first drive frame's
-  `bgfx::frame` takes 182-234 ms on Vulkan and 276-621 ms on Direct3D 12
-  (1-4 ms on Direct3D 11): bgfx creates each pipeline at its first draw and
-  the host supplies no pipeline cache
-  ([rendering/backend.md](../rendering/backend.md)).
+- **Garbage collection.** Done in #740: marking runs once, on the worker
+  pool. Career pauses went from 11.4 ms median (15.6 worst) to 2.7 ms (3.7)
+  on all cores, 19.5 to 6.3 ms on `e4`
+  ([scripting/vm-gc.md](../scripting/vm-gc.md) "Parallel marking (#740)").
+- **First pipelines on Vulkan.** Done in #737: a pipeline cache in memory and
+  the pipelines built at load on a thread of their own; warm, 49 are built
+  there and 2 at their first draw (2.2 ms)
+  ([rendering/backend.md](../rendering/backend.md) "Pipelines built at load
+  (#737)").
 - **The police fine.** A 0.6-1.7 s frame in some bench runs is the game's
   modal dialog (`Object.wait` running nested frames), not a stall (#676,
   step 2d).
@@ -150,8 +151,8 @@ in normal play on the full machine.
 
 | Technique | What it is | Here |
 | --- | --- | --- |
-| Streaming with a per-frame time budget | New objects are integrated a slice per frame (so many milliseconds or megabytes), so loading never shows as one long frame | Done for the depth cells only: `create_depth_cells` hands bgfx 8 MB a frame (#703, `src/render/bgfx_shadows.cpp:create_depth_cells`). The prop arrays, residency uploads and traffic spawns at city entry are not budgeted. Candidates 1 and 2 |
-| Prefetch by anticipation | Load what the player is heading for before it is needed | Partial: the next chained map parses in parallel (`src/natives/natives_resref.cpp:spawn_ground_shell`), mesh-body masses load on two threads as scripts build cars (#707, `src/resources/part_runtime.cpp:MassThreads`), `city.walk` reads while the map loads (#703). The city's first GPU residency and first traffic population are built in the first driving frames, not behind the loading screen |
+| Streaming with a per-frame time budget | New objects are integrated a slice per frame (so many milliseconds or megabytes), so loading never shows as one long frame | Done for the depth cells only: `create_depth_cells` hands bgfx 8 MB a frame (#703, `src/render/bgfx_shadows.cpp:create_depth_cells`). The cars' residency uploads and traffic spawns at city entry are not budgeted; the maps' models and prop arrays are made under the loading screen instead (#744). Candidate 2 |
+| Prefetch by anticipation | Load what the player is heading for before it is needed | Partial: the next chained map parses in parallel (`src/natives/natives_resref.cpp:spawn_ground_shell`), mesh-body masses load on two threads as scripts build cars (#707, `src/resources/part_runtime.cpp:MassThreads`), `city.walk` reads while the map loads (#703). the city maps' models and prop arrays are made resident under the loading screen (#744, `src/render/bgfx_lib_backend.cpp:warm_residency`). The first traffic population and the cars' residency are built in the first driving frames |
 | Cooked, offline-prepared data | Assets are converted at build time into the engine's runtime layout, so loading is a copy | Not done. OpenSLRR parses the original SCX, CFG and RPK files at every launch and indexes collision at load (#701, #709); a cold mesh-body mass took 1.2 s in #699. A cache of prepared data (collision indexes, depth cells, prop arrays), keyed by the source files and the engine version, could remove that; the original files stay the source of truth |
 | Physics LOD | Full simulation only where it matters | Done. Traffic follows its lanes kinematically with contact bodies (#620); the player, racers and police keep full physics; distant native traffic steps at about 125 Hz, or 60 Hz past 150 m (ENGINE_CONTRACT §6); hidden racers past 300 m wait on rails (#711); crush cages step at 120 Hz |
 | Multithreaded rendering on Direct3D 12 and Vulkan | Command lists recorded on several threads straight into the API | Not reachable inside bgfx: encoders record in parallel (#359), but each backend replays them on bgfx's one render thread. Steady-state rendering is not the limit, so leaving bgfx is not worth it |
@@ -164,6 +165,13 @@ In priority order. Each item is its own issue and PR, with Before/After rows
 from the same session, and the frame-locked bench unchanged.
 
 ### 1. City-entry resource creation behind the loading screen, or time-sliced
+
+Done for the city maps' models and the prop texture arrays in #744
+([performance.md](../rendering/performance.md) "City entry behind the
+loading screen (#744)"): the worst entry frame went from 75-79 to 45-52 ms on
+all cores and from 151-158 to 81 ms on `e4`, for 50-80 ms more of loading
+screen. The cars' and pedestrians' meshes, the depth cells and what else
+remains in the entry frames are not split yet. The original plan:
 
 - **Problem.** After the first city submission the render thread creates
   the new meshes and textures in one `bgfx::frame`, about 60 ms (#705).
@@ -226,12 +234,10 @@ from the same session, and the frame-locked bench unchanged.
   maximum over the recorded drive (`scripts/perf_baseline.ps1`, all cores),
   before and after.
 
-### 4. Direct3D 11 removal (in progress)
+### 4. Direct3D 11 removal (done)
 
-The `vulkan-only` session is removing Direct3D 11 now; this roadmap does not
-touch renderer code, and the result will be documented in
-[rendering/backend.md](../rendering/backend.md) by that work. What it changes
-here:
+Done in #714 ([rendering/backend.md](../rendering/backend.md) "Vulkan only
+(#714)"); the pipeline cache followed in #737. What it changed here:
 
 - one backend to measure and tune;
 - the first-frame pipeline creation (182-234 ms on Vulkan, see "Current

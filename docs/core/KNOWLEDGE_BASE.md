@@ -869,7 +869,11 @@ the world. Rules:
   `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::update_residency`, at the
   start of the submission. It reads `SceneInstance::deformed` (set by the
   world list) instead of the node's deformed mesh, and so does
-  `cache_scene_mesh`.
+  `cache_scene_mesh`. Under a loading screen nothing is collected:
+  `src/render/bgfx_lib_backend.cpp:LibBgfxBackend::warm_residency` makes the
+  models of the maps spawned since the last shown world resident instead,
+  and the prop arrays are keyed by map ids, so a city is ready before its
+  world is selected (#744).
 - `draw_prop_batches` allocates one instance buffer per list: bgfx takes its
   resource lock per transient allocation, and a granted count can be smaller
   than asked when another encoder allocates in between.

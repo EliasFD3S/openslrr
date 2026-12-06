@@ -172,7 +172,7 @@ void LibBgfxBackend::destroy_prop_arrays() {
   prop_materials_.clear();
   prop_array_meshes_.clear();
   prop_array_draws_.clear();
-  prop_arrays_world_ = nullptr;
+  prop_arrays_maps_.clear();
   prop_array_bytes_ = 0;
   prop_array_frame_ = -1;
 }
@@ -199,25 +199,20 @@ void LibBgfxBackend::upload_prop_materials() {
                         bgfx::copy(rows.data(), uint32_t(rows.size() * sizeof(float))));
 }
 
-void LibBgfxBackend::ensure_prop_arrays() {
-  void* const world = scene_instances_world();
-  if (world == prop_arrays_world_ && (world == nullptr || bgfx::isValid(prop_array_vbh_))) return;
+void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
+  // Keyed by the maps, not the world (#744): a city built under the loading
+  // screen gets its arrays there, before its world is selected.
+  if (maps == prop_arrays_maps_ && (maps.empty() || bgfx::isValid(prop_array_vbh_))) return;
   destroy_prop_arrays();
-  prop_arrays_world_ = world;
-  if (!world || !bgfx::isValid(prop_array_program_)) return;
-  std::vector<SceneBatch> all;
-  scene_instances_collect_batches(nullptr, all);
-  if (all.empty()) {
-    prop_arrays_world_ = nullptr;  // the world's props may not be loaded yet
+  prop_arrays_maps_ = maps;
+  if (maps.empty() || !bgfx::isValid(prop_array_program_)) return;
+  std::vector<std::shared_ptr<const ScxGeometry>> meshes;
+  scene_instances_map_batch_meshes(maps, meshes);
+  if (meshes.empty()) {
+    prop_arrays_maps_.clear();  // the maps' props may not be loaded yet
     return;
   }
   const auto started = std::chrono::steady_clock::now();
-  std::vector<std::shared_ptr<const ScxGeometry>> meshes;
-  {
-    std::unordered_set<const ScxGeometry*> seen;
-    for (const auto& batch : all)
-      if (batch.geometry && seen.insert(batch.geometry.get()).second) meshes.push_back(batch.geometry);
-  }
   // Every texture a mesh section uses, read once on the job pool.
   std::vector<std::vector<std::string>> mesh_paths(meshes.size());
   std::vector<std::string> files;
@@ -455,9 +450,9 @@ void LibBgfxBackend::ensure_prop_arrays() {
   if (!bgfx::isValid(prop_array_vbh_) || !bgfx::isValid(prop_array_ibh_) || !bgfx::isValid(prop_material_tex_) ||
       !bgfx::isValid(prop_instance_dvb_) || !bgfx::isValid(prop_command_dib_) || !bgfx::isValid(prop_indirect_)) {
     std::printf("[render] prop texture arrays: buffer creation failed\n");
-    void* keep = prop_arrays_world_;
+    auto keep = std::move(prop_arrays_maps_);
     destroy_prop_arrays();
-    prop_arrays_world_ = keep;  // do not retry every frame
+    prop_arrays_maps_ = std::move(keep);  // do not retry every frame
     return;
   }
   prop_material_msaa_ = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
