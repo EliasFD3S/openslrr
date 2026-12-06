@@ -612,27 +612,6 @@ void register_script_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
         }
         return Value::make_float(host_input_physical_axis(device, axis));
       });
-  // Synthetic input queue: boot --auto-cmd pushes AXIS_CANCEL / MENU pulses.
-  jvm.natives().register_method(
-      "java.io.Input", "queueAxis", "(IF)V",
-      [&jvm](Object*, const std::vector<Value>& args) {
-        Object* q = nullptr;
-        Value qv = jvm.get_static("java.io.Input", "_hostAxisQueue");
-        if (qv.tag == ValueTag::Obj) q = qv.v.o;
-        if (!q) {
-          q = jvm.new_object("java.lang.Object");
-          jvm.set_static("java.io.Input", "_hostAxisQueue",
-                         Value::make_obj(q));
-        }
-        const int32_t axis =
-            (!args.empty() && args[0].tag == ValueTag::Int) ? args[0].v.i : 0;
-        float val = 1.f;
-        if (args.size() >= 2 && args[1].tag == ValueTag::Float) val = args[1].v.f;
-        q->fields["axis"] = Value::make_int(axis);
-        q->fields["value"] = Value::make_float(val);
-        std::printf("[native] Input.queueAxis axis=%d val=%.2f\n", axis, val);
-        return Value::make_void();
-      });
 }
 
 }  // namespace slrr
