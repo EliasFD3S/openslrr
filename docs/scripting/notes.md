@@ -646,3 +646,31 @@ through the menus); the speed limiter with the CRUISE CONTROL key; `brake`
 `osd`; the cursor lock during a camera drag; an AI racer's seated figure on
 screen (the DEMO drives freely in traffic, with no race); the race camera
 modes (point, chase, inverse chase) with the patched `Track`.
+
+## Camera and viewport parameters (#748)
+
+Decisions with Elias, per parameter:
+- `cam_pri` was already read: `gameref_cameras` sorts active cameras by it,
+  then by activation order. The issue's audit predates that.
+- `RENDERFLAG_CLEARDEPTH`/`CLEARTARGET`: kept ignored. Every stock preview
+  asks for both; the host clears only their depth and they draw over their
+  OSD panel. Clearing the target would replace that background.
+- `lodBias`/`lodAmp`, `oc`, `pt`: kept ignored. Every stock `new Camera`
+  passes the defaults. `getDetail` (0x00480440) reads the instance's level of
+  detail by render type, not these; no script calls it.
+- `Viewport.unproject` (0x00487A60): projects, despite the name. It finds the
+  camera by id among the viewport's, transforms the point by the camera's
+  4x4 projection (0x00513840), divides by w, applies a screen matrix
+  (camera+0x294) and returns x*0.1, y*-0.1, z*0.1, or null on a miss. The
+  host returns OSD coordinates (-1..1, y down) and the distance in front of
+  the camera, with the pick ray's basis for the world camera and the preview
+  pass's pose for a `setMatrix` camera.
+- `Text.getPos` returns the script's last position (`_script_x`/`_script_y`,
+  set by `create`, `setPos` and `renderinst.setMatrix`); it used to return
+  the mapped position from `create` only.
+
+Validation: a temporary bench hook (Valo City, Baiern, chase camera) passed
+the car's position to `unproject` every 2 s: x 0.00 to -0.02, y 0.47 to 0.54,
+6.99 to 7.69 m; drawn on the same frame's capture, the point sits on the
+car's body. Not checked: a preview camera (`setMatrix` pose), `Text.getPos`
+(no stock caller).

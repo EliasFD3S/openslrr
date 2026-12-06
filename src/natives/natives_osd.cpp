@@ -243,15 +243,74 @@ void register_osd_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
   jvm.natives().register_method(
       "java.render.Viewport", "unproject",
       "(Ljava.lang.Vector3;I)Ljava.lang.Vector3;",
-      [&jvm](Object*, const std::vector<Value>&) {
-        // PE walks the viewport cameras and returns null on a miss.
-        // No camera is bound on the menu, so the call returns the origin.
-        Object* out = jvm.new_object("java.lang.Vector3");
-        if (out) {
-          out->fields["x"] = Value::make_float(0.f);
-          out->fields["y"] = Value::make_float(0.f);
-          out->fields["z"] = Value::make_float(0.f);
+      [&jvm](Object* self, const std::vector<Value>& args) {
+        // Stock 0x00487A60, despite the name, projects a point: it finds the
+        // camera with that id among the viewport's, transforms the point
+        // (0x00513840) and returns a new Vector3, or null on a miss (#748).
+        // The host returns the viewport's OSD coordinates (-1..1, y down)
+        // and the distance in front of the camera; the executable's final
+        // screen matrix (camera+0x294) is not decoded.
+        const GameRefState* viewport = gameref_get(self);
+        if (!viewport || args.size() < 2 || args[0].tag != ValueTag::Obj || !args[0].v.o ||
+            args[1].tag != ValueTag::Int)
+          return Value::make_obj(nullptr);
+        const GameRefState* cam = gameref_find_live(args[1].v.i);
+        if (!cam || cam->kind != GameRefKind::Camera || !cam->viewport ||
+            gameref_get(cam->viewport) != viewport)
+          return Value::make_obj(nullptr);
+        float p[3];
+        for (int i = 0; i < 3; ++i) {
+          const auto f = args[0].v.o->fields.find(i == 0 ? "x" : i == 1 ? "y" : "z");
+          p[i] = f == args[0].v.o->fields.end() ? 0.f
+                 : f->second.tag == ValueTag::Float ? f->second.v.f
+                 : f->second.tag == ValueTag::Int ? float(f->second.v.i) : 0.f;
         }
+        // Camera basis in script space: right, up, forward and the eye.
+        float right[3], up[3], fwd[3], eye[3], fov = cam->half_aov > 1.f ? cam->half_aov : 60.f;
+        const auto aimed = [&](const float* e, const float* at) {
+          float f[3] = {at[0] - e[0], at[1] - e[1], at[2] - e[2]};
+          const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+          if (fl < 1e-4f) return false;
+          for (int i = 0; i < 3; ++i) { fwd[i] = f[i] / fl; eye[i] = e[i]; }
+          // The pick ray's basis (mainloop.cpp part_at).
+          float rx = -fwd[2], rz = fwd[0];
+          const float rl = std::sqrt(rx * rx + rz * rz);
+          if (rl < 1e-4f) { rx = 1.f; rz = 0.f; } else { rx /= rl; rz /= rl; }
+          right[0] = rx; right[1] = 0.f; right[2] = rz;
+          up[0] = -rz * fwd[1]; up[1] = rz * fwd[0] - rx * fwd[2]; up[2] = rx * fwd[1];
+          return true;
+        };
+        float e[3], at[3];
+        if (cam == fullscreen_script_camera()) {
+          if (!gameref_world_camera(e, at, &fov, nullptr, nullptr) || !aimed(e, at))
+            return Value::make_obj(nullptr);
+        } else if (cam->aim_look || cam->aim_move) {
+          if (!aimed(cam->aim_eye, cam->aim_at)) return Value::make_obj(nullptr);
+        } else {
+          // setMatrix pose Ry*Rx*Rz, as the preview pass draws it: the
+          // camera looks down the pose's -Z with its X right and Y up.
+          const float sy = std::sin(cam->ypr[0]), cy = std::cos(cam->ypr[0]);
+          const float sp = std::sin(cam->ypr[1]), cp = std::cos(cam->ypr[1]);
+          const float sr = std::sin(cam->ypr[2]), cr = std::cos(cam->ypr[2]);
+          right[0] = sr * sp * sy + cr * cy; right[1] = sr * cp; right[2] = sr * sp * cy - cr * sy;
+          up[0] = cr * sp * sy - sr * cy;    up[1] = cr * cp;    up[2] = cr * sp * cy + sr * sy;
+          fwd[0] = -cp * sy;                 fwd[1] = sp;        fwd[2] = -cp * cy;
+          for (int i = 0; i < 3; ++i) eye[i] = cam->pos[i];
+        }
+        const float d[3] = {p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]};
+        const float depth = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+        if (!(depth > 1e-4f)) return Value::make_obj(nullptr);
+        const float vp_w = viewport->vp_w > 0.f ? viewport->vp_w : 1.f;
+        const float vp_h = viewport->vp_h > 0.f ? viewport->vp_h : 1.f;
+        const float aspect = osd_framebuffer_aspect() * vp_w / vp_h;
+        const float tany = std::tan(fov * 3.14159265f / 360.f);
+        const float sx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (depth * tany * aspect);
+        const float sy_up = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / (depth * tany);
+        Object* out = jvm.new_object("java.lang.Vector3");
+        if (!out) return Value::make_obj(nullptr);
+        out->fields["x"] = Value::make_float(sx);
+        out->fields["y"] = Value::make_float(-sy_up);
+        out->fields["z"] = Value::make_float(depth);
         return Value::make_obj(out);
       });
   // Camera PE natives — Osd.show() creates a Camera over the OSD viewport.
@@ -463,6 +522,7 @@ void register_osd_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           self->fields["osd"] = Value::make_obj(osd);
           self->fields["_text_x"] = Value::make_float(nx);
           self->fields["_text_y"] = Value::make_float(ny);
+          self->fields["_script_x"] = Value::make_float(x);
           self->fields["_script_y"] = Value::make_float(y);
           // Credits scroll with text.renderinst.setMatrix. The field
           // initializer is a `new RenderRef()` the host often skips (tree
@@ -512,6 +572,11 @@ void register_osd_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
         const float x = native_arg_number(args, 0);
         const float y = native_arg_number(args, 1);
         slrr_text_set_pos(self, x, y);
+        if (self) {
+          // getPos returns what the script last placed (#748).
+          self->fields["_script_x"] = Value::make_float(x);
+          self->fields["_script_y"] = Value::make_float(y);
+        }
         return Value::make_void();
       });
   auto sync_button_label = [](Object* self) {
@@ -670,11 +735,14 @@ void register_osd_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
   jvm.natives().register_method(
       "java.render.Text", "getPos", "()Ljava.lang.Vector3;",
       [&jvm](Object* self, const std::vector<Value>&) {
+        // The position the script last gave: create, setPos or
+        // renderinst.setMatrix, in the script's coordinates (#748).
         Object* v = jvm.new_object("java.lang.Vector3");
+        if (!v) return Value::make_obj(nullptr);
         float x = 0.f, y = 0.f;
         if (self) {
-          auto ix = self->fields.find("_text_x");
-          auto iy = self->fields.find("_text_y");
+          auto ix = self->fields.find("_script_x");
+          auto iy = self->fields.find("_script_y");
           if (ix != self->fields.end() && ix->second.tag == ValueTag::Float)
             x = ix->second.v.f;
           if (iy != self->fields.end() && iy->second.tag == ValueTag::Float)
