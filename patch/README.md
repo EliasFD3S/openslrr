@@ -155,6 +155,22 @@ speed, as in the original game, and our engine then stalls with the ignition
 off. The source token for the police car is written `cars.Misc.Police`, the
 case the shipped class already had.
 
+## Camera modes no longer send `viewport` (#748)
+
+`sl/Scripts/game/Track.class` (the base of `City`) no longer sends
+`viewport` to the car's owner when the race camera changes mode. In the
+original game that command attaches or detaches the controller's own camera
+views; OpenSLRR picks the visible camera from the script camera's `render`
+and `hide`, so it had no effect. `changeCamFollow` still sends `camera`.
+
+`src/Track.java` was rebuilt to give the shipped class byte for byte (apart
+from header bytes 9-11) before the edit: the MWM `sources/` copy has extra
+MW_Mod lines (`Refresher_Start/Stop`, a sky test render) and different
+blank lines. To recompile it, put `sources/sl/Scripts/game/src/MotionBlur.java`
+next to it in the compile root: with it, `MB_Animator.changeCam` compiles to a
+method reference, as in the shipped class; do not ship the `MotionBlur.class`
+it produces.
+
 ## Scripts use the Math functions (#465)
 
 Copy `sl`, `MW_Mod` and `parts` with `system/Scripts/lang/Math.class`: the

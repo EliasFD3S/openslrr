@@ -862,7 +862,6 @@ abstract public class Track extends Scene implements GameState
 		if(MB_Animator) MB_Animator.changeCam(renderer);
 
 		GameRef con = new GameRef(cameraTarget.getInfo(GII_OWNER));
-		con.command( "viewport " + osd.getViewport().id() );
 		con.command( "camera " + cam.id() );
 
 		cameraMode = CAMMODE_FOLLOW;
@@ -872,8 +871,6 @@ abstract public class Track extends Scene implements GameState
 	{
 		makeCamExternal();
 
-		GameRef con = new GameRef(cameraTarget.getInfo(GII_OWNER));
-		con.command( "viewport 0");// + osd.getViewport().id() );
 		ResourceRef bone = new ResourceRef(	cameraTarget.getInfo(GameType.GII_BONE) );
 
 		Vector3 pTemp = cameraTarget.getPos();
@@ -903,8 +900,6 @@ abstract public class Track extends Scene implements GameState
 		{
 			makeCamExternal();
 
-			GameRef con = new GameRef(cameraTarget.getInfo(GII_OWNER));
-			con.command( "viewport 0");// + osd.getViewport().id() );
 			ResourceRef bone = new ResourceRef(	cameraTarget.getInfo(GameType.GII_BONE) );
 			cam.command( "render " + osd.getViewport().id() + " 0 0 1 " + (Viewport.RENDERFLAG_CLEARDEPTH | Viewport.RENDERFLAG_CLEARTARGET) );
 			renderer = cam;
@@ -932,8 +927,6 @@ abstract public class Track extends Scene implements GameState
 		{
 			makeCamExternal();
 
-			GameRef con = new GameRef(cameraTarget.getInfo(GII_OWNER));
-			con.command( "viewport 0");// + osd.getViewport().id() );
 			ResourceRef bone = new ResourceRef(	cameraTarget2.getInfo(GameType.GII_BONE) );
 			cam.command( "render " + osd.getViewport().id() + " 0 0 1 " + (Viewport.RENDERFLAG_CLEARDEPTH | Viewport.RENDERFLAG_CLEARTARGET) );
 			renderer = cam;

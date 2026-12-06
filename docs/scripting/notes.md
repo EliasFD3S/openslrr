@@ -620,13 +620,25 @@ Validation (Release build, needle-game copy of the game):
   run reaching Valo City (exit 0) logs only `viewport` and `obs_add`; the
   garage, the parts catalog and the chase camera render as before in their
   screenshots.
-- `viewport` stays dropped: Elias chose to remove it from the scripts, but
-  the shipped `Track.class` does not rebuild from `sources/` (the source has
-  MW_Mod's `Refresher_Start/Stop` and sky test; without them the class is
-  still 24 bytes and two constants short, `changeCam` first used earlier).
+- `viewport`: Elias chose to remove it from the scripts. The shipped
+  `Track.class` does not rebuild from `sources/`: that source has MW_Mod's
+  `Refresher_Start/Stop` and a sky test render, and other blank lines. The
+  TREE nodes carry source lines, so diffing the shipped and rebuilt trees
+  (op, line) located each extra or missing line; the last difference was
+  `MB_Animator.changeCam`, a method reference (0x1A) in the shipped class
+  but a bare name (0x12) when `MotionBlur.java` is absent from the compile
+  root. `patch/sl/Scripts/game/src/Track.java` gives the shipped class byte
+  for byte apart from header bytes 9-11 (commit d5a61c55); then the four
+  `con.command( "viewport ... )` calls of the camera modes were removed.
+- Bench drive in Valo City with the patched `Track.class` (`--spawn-car
+  cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-drive 15`, exit 0):
+  the chase camera renders, only `obs_add` is logged. The DEMO could not be
+  used: its automatic click on the career dialog no longer fired, with the
+  stock class too.
 
 Not checked: the night-race and quick-race grids in game (reached only
 through the menus); the speed limiter with the CRUISE CONTROL key; `brake`
 (the DEMO race does not reach its finish within 400 s); the HUD binding of
 `osd`; the cursor lock during a camera drag; an AI racer's seated figure on
-screen (the DEMO drives freely in traffic, with no race).
+screen (the DEMO drives freely in traffic, with no race); the race camera
+modes (point, chase, inverse chase) with the patched `Track`.
