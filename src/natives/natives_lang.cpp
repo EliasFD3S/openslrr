@@ -303,26 +303,29 @@ void register_lang_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
             ++i;
             continue;
           }
-          ++i;
-          while (i < fmt.size() &&
-                 (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' ||
-                  fmt[i] == '#' || fmt[i] == '0'))
-            ++i;
-          while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') ++i;
-          int prec = 2;
+          // One conversion, checked, then the CRT formats it as the exe's
+          // sprintf (0x00481DD0) does: flags, width, precision (#748).
+          const size_t start = i++;
+          while (i < fmt.size() && fmt[i] && std::strchr("-+ #0", fmt[i])) ++i;
+          for (int digits = 0; i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9'; ++i)
+            if (++digits > 2) break;
           if (i < fmt.size() && fmt[i] == '.') {
             ++i;
-            prec = 0;
-            while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9')
-              prec = prec * 10 + (fmt[i++] - '0');
+            for (int digits = 0; i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9'; ++i)
+              if (++digits > 2) break;
           }
-          if (i < fmt.size() && (fmt[i] == 'f' || fmt[i] == 'F' ||
-                                 fmt[i] == 'g' || fmt[i] == 'G')) {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "%.*f", prec,
-                          static_cast<double>(v));
-            out += buf;
+          if (i < fmt.size() && fmt[i] && std::strchr("fFeEgGaA", fmt[i])) {
+            char spec[24];
+            const std::string conversion = fmt.substr(start, i - start + 1);
+            if (conversion.size() < sizeof(spec)) {
+              std::memcpy(spec, conversion.c_str(), conversion.size() + 1);
+              char buf[160];
+              std::snprintf(buf, sizeof(buf), spec, static_cast<double>(v));
+              out += buf;
+            }
           }
+          // Any other conversion (an int, a string) is dropped: there is
+          // only one float argument to give it.
         }
         return Value::make_obj(jvm.new_string(out));
       });
