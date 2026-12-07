@@ -674,3 +674,38 @@ the car's position to `unproject` every 2 s: x 0.00 to -0.02, y 0.47 to 0.54,
 6.99 to 7.69 m; drawn on the same frame's capture, the point sits on the
 car's body. Not checked: a preview camera (`setMatrix` pose), `Text.getPos`
 (no stock caller).
+
+## Cursor and input natives (#748)
+
+`MouseCursor.setPointer` stays an OS cursor on purpose. The stock method
+sends `mode 0 <letter> <charset id>` to the cursor GameRef, and the exe draws
+the `Frontend.pointers` glyph. The host uses the game's `.cur` file for the
+letter instead, because an OS pointer follows the mouse without frame lag.
+
+`Input.getAxis(1, a)` with -101 <= a <= -1 sets the mouse sensitivity to
+`(-1 - a) * 0.01` in the exe (0x557767) and clears the axes; every mouse
+delta is then scaled by `sensitivity / 64` (0x556D4E). OptionsDialog and
+`Track` pass `-1 - Config.mouseSensitivity * 100`; the garage screens pass
+plain `-1`, which would set 0. The host now keeps
+`HostInput::mouse_gain = sensitivity / 0.8` (the stock default) for
+`a < -1`, and plain `-1` only resets. The gain scales camera mouse look
+(right-drag and raw input in `bgfx_lib_backend.cpp`), so the default setting
+keeps the tuned camera speed. The pointer is the OS cursor and keeps the
+Windows speed.
+
+`Controller.user_SetAxisForce(vaxis, c, f)` (0x477B20) stores `c` and `f`
+on the virtual axis (0x54D7F0). The input tick (0x54DD1F) sends them to the
+joystick bound to that axis through 0x555AC0, a DirectInput condition
+effect: offset `-c * 10000`, both coefficients `f * 7000`, full saturation,
+no dead band, at most every 20 ms. A non-zero `f` also halves the axis'
+return to centre (0x54D9B0). The host used `f` as an override of the axis
+value (no stock script calls the native). It now keeps
+`ControllerInput::axis_forces`; `apply_axis_forces` in `host_input.cpp`
+gives each bound device with haptics an SDL spring
+(`HostInputDevices::set_springs`), which plays beside the host force
+feedback and stops on focus loss. `test_menu_debounce` used the override to
+press axes; it now sets a smoothing value.
+
+Validation: `slrr_host` builds; the `menu_debounce` and `sdl_input` suites
+pass. The spring is not checked on a wheel, and the sensitivity slider is not
+checked in game.

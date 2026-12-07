@@ -606,6 +606,11 @@ void register_script_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
         const int device = integer(args, 0), axis = integer(args, 1);
         if (device == 1 && axis < 0) {
           auto& input = host_input();
+          // Exe 0x557767: an axis of -1 - sensitivity * 100 sets the mouse
+          // sensitivity (OptionsDialog, Track). Plain -1 (garage screens)
+          // would set 0; it only resets the deltas here.
+          if (axis < -1 && axis >= -101)
+            input.mouse_gain = float(-1 - axis) * .01f / kStockMouseSensitivity;
           input.cursor_x = input.cursor_y = 0.f;
           input.look_yaw = input.look_pitch = input.look_zoom = 0.f;
           input.mouse_dx = input.mouse_dy = 0.f;

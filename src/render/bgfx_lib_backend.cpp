@@ -4170,8 +4170,8 @@ std::string map_texture_key(std::string path) {
                           &raw, &size, sizeof(RAWINPUTHEADER)) == sizeof(raw) &&
           raw.header.dwType == RIM_TYPEMOUSE &&
           (raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
-        in.mouse_dx += static_cast<float>(raw.data.mouse.lLastX);
-        in.mouse_dy += static_cast<float>(raw.data.mouse.lLastY);
+        in.mouse_dx += static_cast<float>(raw.data.mouse.lLastX) * in.mouse_gain;
+        in.mouse_dy += static_cast<float>(raw.data.mouse.lLastY) * in.mouse_gain;
       }
       return DefWindowProcA(hwnd, msg, wp, lp);
     }
@@ -4220,10 +4220,12 @@ std::string map_texture_key(std::string path) {
         const float dx = static_cast<float>(x - self->mouse_x_) / 200.f;
         const float dy = static_cast<float>(y - self->mouse_y_) / 200.f;
         if (in.rmb_down && !self->camera_cursor_clipped_) {
-          in.look_yaw -= dx;
-          in.look_pitch -= dy;
-          in.mouse_dx += static_cast<float>(x - self->mouse_x_);
-          in.mouse_dy += static_cast<float>(y - self->mouse_y_);
+          // The options mouse sensitivity scales camera look only; the
+          // pointer is the OS cursor.
+          in.look_yaw -= dx * in.mouse_gain;
+          in.look_pitch -= dy * in.mouse_gain;
+          in.mouse_dx += static_cast<float>(x - self->mouse_x_) * in.mouse_gain;
+          in.mouse_dy += static_cast<float>(y - self->mouse_y_) * in.mouse_gain;
         } else if (!in.rmb_down) {
           in.cursor_x = dx;
           in.cursor_y = dy;

@@ -1485,13 +1485,15 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
       });
   jvm.natives().register_method(controller, "user_SetAxisForce", "(IFF)V",
       [integer, real, state](Object* self, const std::vector<Value>& args) {
+        // Exe 0x477B20 stores (c, f) on the virtual axis; the input tick
+        // sends them as a force feedback spring to the bound device.
         const int axis = integer(args, 0);
         if (!self || args.size() != 3 || axis <= 0) return Value::make_void();
-        const float force = real(args[2]);
-        if (!std::isfinite(force)) return Value::make_void();
-        auto& forced = state(self).forced_axes;
-        if (force == 0.f) forced.erase(axis);
-        else forced[axis] = std::clamp(force, -1.f, 1.f);
+        const float centre = real(args[1]), strength = real(args[2]);
+        if (!std::isfinite(centre) || !std::isfinite(strength)) return Value::make_void();
+        auto& forces = state(self).axis_forces;
+        if (centre == 0.f && strength == 0.f) forces.erase(axis);
+        else forces[axis] = {std::clamp(centre, -1.f, 1.f), std::clamp(strength, -1.f, 1.f)};
         return Value::make_void();
       });
 }

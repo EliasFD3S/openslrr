@@ -65,6 +65,11 @@ class HostInputDevices {
   void set_force(int device, float level, float damper, float vibration = 0,
                  float vibration_hz = 0);
   void stop_force();
+  // Script springs (Controller.user_SetAxisForce, #748), by ControlSet
+  // device id: centre -1..1 along the steering axis, strength 0..1. A spring
+  // plays beside the host force; a device missing from the map, or losing
+  // focus, stops its spring.
+  void set_springs(const std::map<int, ControllerInput::AxisForce>& springs);
   // A short push one way then the other (Options > Devices > TEST).
   bool test_force(int index);
   // Axis range calibration: while calibrating, the raw minimum and maximum
@@ -84,8 +89,9 @@ class HostInputDevices {
     // one) does not make it a pad: it keeps its raw channels and filters.
     bool pad = false;
     SDL_Haptic* haptic = nullptr;
-    SDL_HapticEffectID constant = -1, damper = -1, sine = -1;
-    bool playing = false, shaking = false;
+    SDL_HapticEffectID constant = -1, damper = -1, sine = -1, spring = -1;
+    bool playing = false, shaking = false, springing = false;
+    float spring_centre = 0, spring_strength = 0;  // last spring sent
     float level = 0, damping = 0, shake = 0, shake_hz = 0;  // last values sent
     std::string name;
     int axes = 0, buttons = 0, hats = 0;

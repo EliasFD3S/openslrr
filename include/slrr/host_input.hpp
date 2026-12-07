@@ -28,10 +28,20 @@ struct InputSmoothing {
 // gamepad) are read as they are.
 enum class InputKind { None = -1, Keyboard = 0, Mouse = 1, Pad = 2, Wheel = 3 };
 
+// Config.mouseSensitivity's stock default: the sensitivity at which camera
+// mouse look keeps the host's tuned speed (HostInput::mouse_gain 1).
+inline constexpr float kStockMouseSensitivity = .8f;
+
 struct ControllerInput {
   std::vector<InputBinding> bindings;
   std::unordered_map<int, InputSmoothing> smoothing;
-  std::unordered_map<int, float> forced_axes;
+  // Controller.user_SetAxisForce (#748): a force feedback spring on the
+  // device bound to the axis, centred at -centre with stiffness strength.
+  // A non-zero strength also halves the axis' return to centre.
+  struct AxisForce {
+    float centre = 0.f, strength = 0.f;
+  };
+  std::unordered_map<int, AxisForce> axis_forces;
 };
 
 // Shared Win32 keyboard/mouse and SDL3 peripherals → script and camera orbit input.
@@ -43,6 +53,9 @@ struct HostInput {
   float mouse_dx = 0.f;
   float mouse_dy = 0.f;
   float look_zoom = 0.f;   // AXIS_LOOK_FWDBACK (10)
+  // Camera mouse-look gain from Input.getAxis(1, -1 - sensitivity * 100)
+  // (#748): the options sensitivity over its stock default, 0.8.
+  float mouse_gain = 1.f;
   float cursor_x = 0.f;
   float cursor_y = 0.f;
   bool rmb_down = false;

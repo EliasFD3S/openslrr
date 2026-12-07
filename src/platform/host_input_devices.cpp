@@ -101,6 +101,13 @@ void HostInputDevices::open_haptic(Device& d) {
     effect.periodic.period = 40;
     d.sine = SDL_CreateHapticEffect(d.haptic, &effect);
   }
+  if (features & SDL_HAPTIC_SPRING) {
+    SDL_HapticEffect effect{};
+    effect.type = SDL_HAPTIC_SPRING;
+    effect.condition.direction.type = SDL_HAPTIC_STEERING_AXIS;
+    effect.condition.length = SDL_HAPTIC_INFINITY;
+    d.spring = SDL_CreateHapticEffect(d.haptic, &effect);
+  }
   if (features & SDL_HAPTIC_GAIN) SDL_SetHapticGain(d.haptic, 100);
   // The game's torque replaces the wheel's own spring.
   if (features & SDL_HAPTIC_AUTOCENTER) SDL_SetHapticAutocenter(d.haptic, 0);
@@ -117,9 +124,11 @@ void HostInputDevices::stop_haptic(Device& d) {
 
 void HostInputDevices::close(Device& device) {
   stop_haptic(device);
+  if (device.haptic && device.springing) SDL_StopHapticEffect(device.haptic, device.spring);
+  device.springing = false;
   if (device.haptic) SDL_CloseHaptic(device.haptic);
   device.haptic = nullptr;
-  device.constant = device.damper = device.sine = -1;
+  device.constant = device.damper = device.sine = device.spring = -1;
   if (device.gamepad) SDL_CloseGamepad(device.gamepad);
   else if (device.joystick) SDL_CloseJoystick(device.joystick);
   device.gamepad = nullptr;
@@ -502,6 +511,39 @@ void HostInputDevices::set_force(int slot, float level, float damper, float vibr
   if (!focused_ || !d || !d->haptic || d->constant < 0 || slot == test_slot_) return;
   force_slot_ = slot;
   send_force(*d, level, damper, vibration, vibration_hz);
+}
+
+void HostInputDevices::set_springs(const std::map<int, ControllerInput::AxisForce>& springs) {
+  for (size_t i = 0; i < devices_.size(); ++i) {
+    Device& d = devices_[i];
+    if (!d.haptic || d.spring < 0) continue;
+    const auto it = springs.find(static_cast<int>(i) + 3);
+    const float centre = it == springs.end() ? 0.f : std::clamp(-it->second.centre, -1.f, 1.f);
+    const float strength = it == springs.end() ? 0.f : std::clamp(it->second.strength, -1.f, 1.f);
+    if (!focused_ || strength == 0.f) {
+      if (d.springing) SDL_StopHapticEffect(d.haptic, d.spring);
+      d.springing = false;
+      continue;
+    }
+    if (!d.springing || std::abs(centre - d.spring_centre) >= 1.f / 256 ||
+        std::abs(strength - d.spring_strength) >= 1.f / 256) {
+      // The exe's DirectInput condition: offset -c, both coefficients
+      // f * 7000 of 10000, full saturation, no dead band.
+      SDL_HapticEffect effect{};
+      effect.type = SDL_HAPTIC_SPRING;
+      effect.condition.direction.type = SDL_HAPTIC_STEERING_AXIS;
+      effect.condition.length = SDL_HAPTIC_INFINITY;
+      effect.condition.right_sat[0] = effect.condition.left_sat[0] = 0xFFFF;
+      effect.condition.center[0] = static_cast<Sint16>(std::lround(centre * 32767.f));
+      const auto coefficient = static_cast<Sint16>(std::lround(strength * .7f * 32767.f));
+      effect.condition.right_coeff[0] = effect.condition.left_coeff[0] = coefficient;
+      SDL_UpdateHapticEffect(d.haptic, d.spring, &effect);
+      d.spring_centre = centre;
+      d.spring_strength = strength;
+    }
+    if (!d.springing) SDL_RunHapticEffect(d.haptic, d.spring, 1);
+    d.springing = true;
+  }
 }
 
 void HostInputDevices::stop_force() {

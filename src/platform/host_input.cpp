@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <unordered_map>
 
 #ifdef _WIN32
@@ -78,6 +79,20 @@ void choose_force_feedback(const ControllerInput* input) {
     ffb_sign = slope > 0 ? 1.f : -1.f;
     return;
   }
+}
+
+// Controller.user_SetAxisForce (#748). The exe sends each axis' spring to
+// the joystick bound to it (exe 0x54DD1F -> DirectInput condition effect at
+// 0x555AC0: offset -centre, coefficients strength * 7000/10000). Here each
+// bound device with haptics gets the spring of the first forced axis on it.
+void apply_axis_forces(const ControllerInput* input) {
+  std::map<int, ControllerInput::AxisForce> springs;
+  if (input)
+    for (const auto& [axis, force] : input->axis_forces)
+      for (const auto& b : input->bindings)
+        if (b.axis == axis && b.device >= 3 && host_input_devices().has_force_feedback(b.device))
+          springs.try_emplace(b.device, force);
+  host_input_devices().set_springs(springs);
 }
 
 double capture_clock() {
@@ -368,8 +383,6 @@ void host_input_cancel_pointer_gestures() {
 float host_input_controller_axis(const Object* controller, int axis) {
   if (!controller || !controller->input) return 0.f;
   const auto& input = *controller->input;
-  if (const auto forced = input.forced_axes.find(axis); forced != input.forced_axes.end())
-    return forced->second;
   auto it = input.smoothing.find(axis);
   if (it != input.smoothing.end()) return it->second.value;
   return mapped_axis(input, axis);
@@ -381,7 +394,11 @@ void host_input_update_controller(Object* controller, float dt) {
     for (auto& [axis, smooth] : input.smoothing) {
       const float raw = std::clamp(mapped_axis(input, axis), -1.f, 1.f);
       const float target = std::copysign(std::pow(std::abs(raw), smooth.power), raw);
-      const float factor = std::abs(target) <= smooth.center ? smooth.toward_center
+      // A user_SetAxisForce strength halves the return to centre (exe 0x54D9B0).
+      const auto force = input.axis_forces.find(axis);
+      const bool held = force != input.axis_forces.end() && force->second.strength != 0.f;
+      const float factor = std::abs(target) <= smooth.center
+          ? smooth.toward_center * (held ? .5f : 1.f)
           : target * smooth.value < 0.f ? smooth.opposite : smooth.same;
       // Stock Config speed values are small rates (throttle defaults to .02).
       const float alpha = 1.f - std::pow(
@@ -394,6 +411,7 @@ void host_input_update_controller(Object* controller, float dt) {
   // Stock AXIS_TURN_LEFTRIGHT is positive to the left, like the chassis yaw.
   in.drive_steer = axis(1);
   choose_force_feedback(controller ? controller->input.get() : nullptr);
+  apply_axis_forces(controller ? controller->input.get() : nullptr);
   if (!controller || !controller->input) {
     in.drive_steer_analog = false;
     in.drive_steer_kind = InputKind::None;
@@ -417,15 +435,12 @@ void host_input_update_controller(Object* controller, float dt) {
     // curve gave a half-turned wheel or stick 35 % of the lock, and its rate
     // (Config.steerSpeed 0.01) lagged about 400 ms behind the input. An analog
     // wheel or stick now steers directly; a key is shaped by steering_filter.
-    // A script-forced steer still wins.
     // The STEERING GAMMA option (the axis' ControlSet power) still shapes it.
     const auto& input = *controller->input;
-    if (input.forced_axes.find(1) == input.forced_axes.end()) {
-      float steer = std::clamp(mapped_axis(input, 1), -1.f, 1.f);
-      if (const auto smooth = input.smoothing.find(1); smooth != input.smoothing.end())
-        steer = std::copysign(std::pow(std::abs(steer), smooth->second.power), steer);
-      in.drive_steer = steer;
-    }
+    float steer = std::clamp(mapped_axis(input, 1), -1.f, 1.f);
+    if (const auto smooth = input.smoothing.find(1); smooth != input.smoothing.end())
+      steer = std::copysign(std::pow(std::abs(steer), smooth->second.power), steer);
+    in.drive_steer = steer;
   }
   in.drive_throttle = axis(28);
   in.drive_brake = axis(29);
