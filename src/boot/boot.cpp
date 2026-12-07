@@ -443,8 +443,6 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
 
   if (opt.auto_cmd != 0 && sections.actual() &&
       sections.actual()->class_name.find("Garage") != std::string::npos) {
-    jvm.invoke("java.io.Input", "queueAxis", "(IF)V",
-               {Value::make_int(35), Value::make_float(1.f)}, true);
     std::printf("[boot] auto-cmd Garage.osdCommand(%d)\n", opt.auto_cmd);
     jvm.invoke("java.game.Garage", "osdCommand", "(I)V",
                {Value::make_obj(sections.actual()),
