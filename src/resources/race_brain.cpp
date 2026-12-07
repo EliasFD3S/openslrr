@@ -44,6 +44,8 @@ struct Brain {
   uint64_t incarnation = 0;
   Object *car = nullptr;
   uint64_t car_incarnation = 0;
+  // The driver's figure (`renderinstance`), seated in the car (#748).
+  Object *driver = nullptr;
   const RpkIndex *resources = nullptr;
   std::string mode;
   RoadRoute route;
@@ -669,6 +671,27 @@ void race_note_impact(Object *car) {
 void *race_car_ground(const RpkIndex &rpk, Object *car) {
   return car_ground(rpk, car);
 }
+Object *race_brain_car(void *brain) {
+  auto *n = gameref_get(brain);
+  if (!n) return nullptr;
+  const auto found = brains.find(n->key);
+  if (found == brains.end() || found->second.incarnation != n->incarnation) return nullptr;
+  auto *car = gameref_get(found->second.car);
+  return car && car->incarnation == found->second.car_incarnation ? found->second.car : nullptr;
+}
+
+std::vector<std::pair<Object *, Object *>> race_brain_drivers() {
+  std::vector<std::pair<Object *, Object *>> seated;
+  for (const auto &[key, b] : brains) {
+    const auto *n = gameref_get(key);
+    const auto *car = gameref_get(b.car);
+    if (n && n->incarnation == b.incarnation && b.driver && gameref_get(b.driver) && car &&
+        car->incarnation == b.car_incarnation)
+      seated.emplace_back(b.car, b.driver);
+  }
+  return seated;
+}
+
 bool race_brain_drives(Object *car) {
   auto *n = gameref_get(car);
   if (!n)
@@ -686,6 +709,7 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   std::string verb;
   input >> verb;
   if (verb != "controllable" && verb != "renderinstance" && verb != "leave" &&
+      verb != "camera" &&
       verb != "AI_level" && verb != "AI_NightRace" && verb != "AI_BeginRace" &&
       verb != "AI_stop" && verb != "AI_suspend" && verb != "AI_race" &&
       verb != "AI_spline" && verb != "AI_follow" && verb != "AI_GoToTraffic" &&
@@ -694,6 +718,14 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   auto *n = gameref_get(key);
   if (!n)
     return false;
+  // Stock 0x0047AC13 binds the brain's camera to its car. Only City sends it,
+  // when GameLogic.klampiPatch >= 2, which stock never sets: accepted and
+  // ignored for a known brain, the host camera follows the controlled car
+  // (#748). Any other GameRef falls through and is logged.
+  if (verb == "camera") {
+    const auto found = brains.find(n->key);
+    return found != brains.end() && found->second.incarnation == n->incarnation;
+  }
   auto &b = brains[n->key];
   if (b.incarnation != n->incarnation) {
     b = {};
@@ -716,8 +748,16 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
     }
     return true;
   }
-  if (verb == "renderinstance")
+  if (verb == "renderinstance") {
+    // Stock 0x0047ABC9: the figure that drives this brain's car. SLRR_rev
+    // seats it with the player's driver IK.
+    int32_t id = 0;
+    if (!(input >> id)) return false;
+    const auto *render = gameref_find_live(id);
+    b.driver = render && render->kind == GameRefKind::RenderRef
+                   ? static_cast<Object *>(render->key) : nullptr;
     return true;
+  }
   if (verb == "AI_level") {
     float level = 1;
     if (input >> level && std::isfinite(level))

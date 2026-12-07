@@ -571,11 +571,15 @@ bool gameref_scene_command(void* key, const std::string& line) {
     if (GameRefState* vp = gameref_find_live(vp_id)) {
       gameref_activate_camera(*st, *vp, pri);
     }
-    return false;
+    return true;
   }
   if (std::strcmp(word, "hide") == 0) {
     st->cam_active = false;
-    return false;
+    return true;
+  }
+  if (std::strcmp(word, "deactivate") == 0) {
+    st->mouse_released = true;
+    return true;
   }
   if (std::strcmp(word, "look") == 0) {
     int id = 0;
@@ -587,7 +591,7 @@ bool gameref_scene_command(void* key, const std::string& line) {
     st->angle_gain = st->angle_rate = 0.f;  // native look clears angle
     st->follow_hold = false;
     refresh_aim(st);
-    return false;
+    return true;
   }
   if (std::strcmp(word, "move") == 0) {
     int id = 0;
@@ -613,12 +617,12 @@ bool gameref_scene_command(void* key, const std::string& line) {
     st->angle_gain = st->angle_rate = 0.f;  // native move clears angle
     st->follow_hold = false;
     refresh_aim(st);
-    return false;
+    return true;
   }
   if (std::strcmp(word, "height") == 0) {
     if (std::sscanf(text, "%*s %f", &st->cam_height) == 1)
       st->cam_height_set = true;
-    return false;
+    return true;
   }
   if (std::strcmp(word, "roll") == 0) {
     std::sscanf(text, "%*s %f", &st->camera_roll);
@@ -657,7 +661,7 @@ bool gameref_scene_command(void* key, const std::string& line) {
     const bool full = !vp || vp->vp_w >= 0.9f || vp->vp_h >= 0.9f;
     // Only the world camera is ticked; other views take the goal at once.
     if (st->aov_rate < 0.f || !full) st->half_aov = st->aov_goal;
-    return full;
+    return true;
   }
   if (std::strcmp(word, "simulate") == 0) {
     int on = 0;
@@ -667,11 +671,11 @@ bool gameref_scene_command(void* key, const std::string& line) {
   }
   if (std::strcmp(word, "nearplane") == 0) {
     std::sscanf(text, "%*s %f", &st->dmin);
-    return false;
+    return true;
   }
   if (std::strcmp(word, "farplane") == 0) {
     std::sscanf(text, "%*s %f", &st->dmax);
-    return false;
+    return true;
   }
   if (std::strcmp(word, "angle") == 0) {
     float a[3] = {};
@@ -1244,8 +1248,9 @@ void gameref_advance_world_camera(float dt, float time_warp) {
 bool gameref_world_camera_can_drag() {
   if (camera_director_posing()) return true;
   const auto* cam = fullscreen_script_camera();
-  return cam && (cam->camera_free || (cam->follow_vehicle && cam->cockpit_index < 0) ||
-                 (cam->aim_move && cam->aim_look && cam->move_dist > .25f));
+  return cam && !cam->mouse_released &&
+         (cam->camera_free || (cam->follow_vehicle && cam->cockpit_index < 0) ||
+          (cam->aim_move && cam->aim_look && cam->move_dist > .25f));
 }
 
 void gameref_orbit_world_camera(float yaw_delta, float pitch_delta, float key_yaw,
@@ -1268,6 +1273,12 @@ void gameref_orbit_world_camera(float yaw_delta, float pitch_delta, float key_ya
     return;
   }
   GameRefState* cam = fullscreen_script_camera();
+  if (cam && cam->mouse_released) {
+    // Taken from the controller (`deactivate`): no turn, but the pose keeps
+    // stepping below.
+    in.mouse_dx = in.mouse_dy = 0.f;
+    ax = ay = yaw_delta = pitch_delta = 0.f;
+  }
   if (cam && (cam->camera_free || (cam->follow_vehicle && cam->cockpit_index < 0))) {
     cam->orbit_yaw = std::remainder(cam->orbit_yaw + in.mouse_dx * .003f, 6.2831853f);
     cam->orbit_pitch = std::clamp(cam->orbit_pitch + in.mouse_dy * .003f, -1.1f, 1.1f);

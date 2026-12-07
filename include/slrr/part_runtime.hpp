@@ -340,6 +340,10 @@ struct VehicleHudState {
 };
 void part_set_hud_preview(const std::string &path);
 bool part_vehicle_hud(VehicleHudState &state);
+// `osd <id>` sent to a Controller or a brain (#748, exe 0x0042E08A): that
+// controller's car feeds the vehicle HUD; `osd 0` from the same sender
+// unbinds it. A brain's car replaces the player's (City's race spectator).
+void part_bind_hud(Object *sender, int osd_id);
 std::vector<InstalledPart> part_installed_tree(Object *root);
 Object *vehicle_spawn_stock(Jvm &jvm, RpkIndex &resources, Object *parent,
                             uint32_t chassis, uint32_t texture = 0);

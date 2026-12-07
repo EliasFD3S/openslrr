@@ -128,6 +128,9 @@ struct GameRefState {
   int cockpit_index = -1;
   int follow_variant = 0;
   bool camera_free = false, camera_autozoom = false, camera_attached = false;
+  // `deactivate` (0x0043A91C) takes the camera from the mouse; the
+  // MouseCursor's `activate <controller> <camera>` gives it back (#748).
+  bool mouse_released = false;
   float camera_roll = 0.f;
   // `angle offset gain rate` (native handler 0x43af6d, update 0x439d3c): goal
   // azimuth around the target, relative to its heading (0 = behind); a gain
@@ -318,7 +321,8 @@ std::vector<void*> gameref_trigger_keys();
 void gameref_set_physics_simulated(void* key, bool simulated);
 std::vector<GameRefState*> gameref_simulated_bodies();
 // render/look/move/zoom/hide on the script camera. A move with no look
-// target slides the pose with Pori; a move plus look orbits.
+// target slides the pose with Pori; a move plus look orbits. Returns true
+// when the camera handled the verb.
 bool gameref_scene_command(void* key, const std::string& line);
 // Fullscreen script camera (dealer, car lot). Eye and look are script
 // metres; the renderer still flips Z to match the uploaded meshes.

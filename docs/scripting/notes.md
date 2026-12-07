@@ -539,3 +539,110 @@ on cores shared with the render, submission and physics threads); finalizer
 calls stay on the host; the allocation rate (84% `Vector3`/`Ypr` returned
 to scripts) and the trigger are unchanged. Raising the GC threads' priority
 was tried and dropped (no gain beyond noise, one 166 ms stall).
+
+## queueEvent verbs (#748)
+
+Cause: `GameRef.queueEvent` dropped every verb no handler knew, without a
+trace. The executable's vehicle command parser (around 0x00459000) and the
+Controller's (around 0x0042E000) handle them; these are now ported.
+
+- `idle` (0x0045A279) copies the engine's idle speed (engine+0xEC) into the
+  car's engine speed (car+0x1E18), which `reset` zeroes (0x00459FC5). It does
+  not touch the ignition, the clutch or the controls: `stop` (flag 0x4 at
+  car+0x70) and `brake` (0x40000) hold the car, `start` clears both. The host
+  sets `engine_omega` to the same idle speed `configure_drive` uses
+  (`engine_rpm_idle`, at least 400, +250 rpm cold, #553). Without the
+  ignition our engine then spins down, so OpenSLRR adds `idle ignition`: the
+  ignition goes on and the engine is running. The patched `City.java` sends
+  it on the quick-race and night-race grids (seven calls); `finishNightRace`
+  and CarSelect keep plain `idle`.
+- `cruise <f>` (0x004598E9) sets flag 0x1000 when f > 0, else clears it. The
+  drive step (0x0044E92A) reads the zone speed limit car+0x2104, the value
+  `Vehicle.hasCrime` returns (0x00440C61): above the limit the throttle is
+  zero, from half the limit it is scaled by `(limit - v) / (0.5 limit)`. It
+  is a speed limiter, not a cruise control. `limit_throttle` applies it to
+  the player's and the AI's throttle; with no zone (off the roads) nothing
+  changes. The stock CRUISE CONTROL key (`Track.CMD_CRUISECONTROL`) toggles it.
+- `brake` (0x00459DD2) sets flag 0x40000; the drive step (0x0044EB24) then
+  cuts the throttle, brakes and selects neutral. SLRR_rev releases it below
+  0.5 m/s, and so does the host (`brake_hold` in `configure_drive`): City and
+  the tracks send it at the finish line. `start` also clears it.
+- `corpse <seat> <render id>` (0x004593F9) seats a RenderRef in a car, 0
+  empties the seat. `pose_driver` now poses, besides the controlled car's
+  driver, every render `corpse` seated in another car (`seat_occupants`,
+  `pose_seat` without the default driver). Bot sends `corpse 0 0` before the
+  car has its state: an empty seat needs none, so it is accepted.
+- `RenderRef.id()` of a render placed in a parent now returns a live id,
+  assigned on first call, as the executable's instances have. Before, it
+  returned the type id, which `corpse` and `renderinstance` cannot resolve.
+  Only those two stock commands use an instance's `id()`.
+- `osd <id>` on a Controller (0x0042E08A) or a brain binds the HUD:
+  `part_vehicle_hud` shows that sender's car (`race_brain_car`) instead of
+  the controlled car, `osd 0` unbinds it.
+- `lock`/`unlock` on the MouseCursor's GameRef clip the OS pointer to its
+  current position (`host_cursor_lock`), as the host's own right-drag does.
+  `cursor`, `move`, `enable`, `disable`, `activate`, `deactivate` and `sens`
+  on that GameRef are accepted: the host already drives the pointer and
+  picking. The constructor sends its first commands before `Input.cursor`
+  is set, so the GameRef is also recognised by its type (0x2A, alias
+  "Mouse cursor"). `device` on a Controller is accepted: SDL3 assigns the
+  devices.
+- `renderinstance <render>`: a brain (0x0047ABC9) or a Controller
+  (0x0042E15A, controller+0x2194) keeps its driver's figure. `pose_driver`
+  seats each live brain's figure in the car it drives (`race_brain_drivers`),
+  as SLRR_rev does, and the player's Controller figure in the controlled car
+  (`player_render`, with `GameLogic.player.render` as the fallback). A
+  script's figure released from a seat leaves the car (`release_driver`), as
+  `corpse 0 0` already did.
+- Camera `deactivate` (0x0043A91C) unlinks the camera from its controller:
+  `mouse_released` stops the mouse turning it, and the MouseCursor's
+  `activate <controller> <camera>` gives it back. MouseCursor sends it when
+  the garage or the dealer closes.
+- `gameref_scene_command` returned false for `render`, `hide`, `look`,
+  `move`, `height`, `nearplane`, `farplane` and part of `zoom`: false once
+  meant "also forward to `garage_camera_command`", which no longer exists.
+  They now return true, so the log no longer names them.
+- `camera <id>` on a brain (0x0047AC13) binds its camera to its car. City
+  sends it only when `GameLogic.klampiPatch` is at least 2, which stock never
+  sets, so `race_brain_command` accepts it for a known brain and ignores it
+  (Elias's choice); it does not create a brain for another GameRef.
+- The first unhandled use of each verb is now logged once
+  (`natives_gameref.cpp`).
+
+Validation (Release build, needle-game copy of the game):
+- `idle ignition` through a temporary hook on a spawned Baiern in Valo City
+  after `reset` and `stop`: 1,250 rpm (1,000 idle + 250 cold) with the
+  ignition on; 2 s later, at `start`, still 1,250 rpm and running.
+- `cruise 1` on a 25 s bench drive at full throttle in a 35 km/h zone: the
+  car settles at 30 km/h.
+- The rebuilt `City.class` is byte-identical to the shipped one before the
+  edit, once the `cars.misc.Police` token is written `cars.Misc.Police` like
+  the class's string.
+- DEMO run (`--auto-cmd demo`, exit 0): every `corpse 0 <id>` resolves its
+  render and is followed by `[driver] vin seated`; the MouseCursor verbs are
+  no longer logged. After the camera and `renderinstance` changes, a DEMO
+  run reaching Valo City (exit 0) logs only `viewport` and `obs_add`; the
+  garage, the parts catalog and the chase camera render as before in their
+  screenshots.
+- `viewport`: Elias chose to remove it from the scripts. The shipped
+  `Track.class` does not rebuild from `sources/`: that source has MW_Mod's
+  `Refresher_Start/Stop` and a sky test render, and other blank lines. The
+  TREE nodes carry source lines, so diffing the shipped and rebuilt trees
+  (op, line) located each extra or missing line; the last difference was
+  `MB_Animator.changeCam`, a method reference (0x1A) in the shipped class
+  but a bare name (0x12) when `MotionBlur.java` is absent from the compile
+  root. `patch/sl/Scripts/game/src/Track.java` gives the shipped class byte
+  for byte apart from header bytes 9-11 (commit d5a61c55); then the four
+  `con.command( "viewport ... )` calls of the camera modes were removed.
+- Bench drive in Valo City with the patched `Track.class` (`--spawn-car
+  cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-drive 15`, exit 0):
+  the chase camera renders, only `obs_add` is logged. The DEMO could not be
+  used: its automatic click on the career dialog no longer fired, with the
+  stock class too.
+
+Not checked: the night-race and quick-race grids in game (reached only
+through the menus); the speed limiter with the CRUISE CONTROL key; `brake`
+(the DEMO race does not reach its finish within 400 s); the HUD binding of
+`osd`; the cursor lock during a camera drag; an AI racer's seated figure on
+screen (the DEMO drives freely in traffic, with no race); the race camera
+modes (point, chase, inverse chase) with the patched `Track`.

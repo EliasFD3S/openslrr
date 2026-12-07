@@ -18,7 +18,7 @@ public class City extends Track
 
 	final static float		TINY_SPEED_SQ	= 9.0;
 
-	final static int		GRI_POLICECAR = cars.misc.Police:0x0006r;
+	final static int		GRI_POLICECAR = cars.Misc.Police:0x0006r;
 	final static GameRef	GRT_POLICECAR = new GameRef( GRI_POLICECAR );
 
 	final static int		RID_BUNTESS = frontend:0x0094r;
@@ -983,7 +983,7 @@ public class City extends Track
 			raceBot.car.setMatrix( Pos_left, startOri );
 			raceBot.car.setParent( map );	//quickrace botokhoz kell
 			raceBot.car.command( "stop" ); 
-			raceBot.car.command( "idle" );
+			raceBot.car.command( "idle ignition" );
 			raceBot.brain.command( "AI_BeginRace 0.5" );
 		}
 
@@ -993,7 +993,7 @@ public class City extends Track
 			demoBot.car.setMatrix( Pos_right, startOri );
 			demoBot.car.setParent( map );	//quickrace botokhoz kell
 			demoBot.car.command( "stop" ); 
-			demoBot.car.command( "idle" );
+			demoBot.car.command( "idle ignition" );
 			demoBot.brain.command( "AI_BeginRace 0.5" );
 		} else
 		if (player.car)
@@ -1001,7 +1001,7 @@ public class City extends Track
 	        player.car.command( "reset" );
 		    player.car.setMatrix( Pos_right, startOri );
 			player.car.command( "stop" ); 
-			player.car.command( "idle" );
+			player.car.command( "idle ignition" );
 		}
 
         setEventMask( EVENT_TIME ); //meg a city.enter() elott vagyunk
@@ -1491,7 +1491,7 @@ public class City extends Track
 			nrBot1.car.setParent( map );
 			nrBot1.car.command( "reload" );
 			nrBot1.car.command( "stop" );
-			nrBot1.car.command( "idle" );
+			nrBot1.car.command( "idle ignition" );
 			mRaceBot = nav.addMarker( nrBot1 );	//add night opponent bot's marker
 		}
 		else
@@ -1509,7 +1509,7 @@ public class City extends Track
 			nrBot1.setDriverObject( GameLogic.HUMAN_OPPONENT );
 			nrBot1.createCar( map, new Vehicle(car1) );
 			nrBot1.car.command( "stop" );
-			nrBot1.car.command( "idle" );
+			nrBot1.car.command( "idle ignition" );
 		}
 
 		//2
@@ -1521,7 +1521,7 @@ public class City extends Track
 			//player.car.command( "reset" );
 			player.car.setMatrix( botPos, oriS );
 			player.car.command( "stop" );
-			player.car.command( "idle" );
+			player.car.command( "idle ignition" );
 			nrPlayerRace = 2;
 		}
 		else
@@ -1540,7 +1540,7 @@ public class City extends Track
 			nrBot2.setDriverObject( GameLogic.HUMAN_OPPONENT );
 			nrBot2.createCar( map, new Vehicle(car2) );
 			nrBot2.car.command( "stop" );
-			nrBot2.car.command( "idle" );
+			nrBot2.car.command( "idle ignition" );
 		}
 
 		nrFinishTrigger = addTrigger( pF, null, Marker.RR_FINISH, "event_handlerNrFinish", 8, "night race finish trigger" );

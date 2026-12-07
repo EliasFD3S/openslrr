@@ -211,6 +211,12 @@ struct Record {
   // accelerator. `starter_command` is the time left of a crank asked by the
   // `engine` command.
   bool ignition = false, ignition_down = false, engine_auto = false;
+  // Speed limiter (#748), the stock `cruise` command: the throttle falls to
+  // zero at the speed limit of the zone the car is in (Vehicle.hasCrime).
+  bool cruise = false;
+  // The stock `brake` command (#748): throttle cut, full brake until the car
+  // stops or Java sends `start`.
+  bool brake_hold = false;
   double starter_command = 0;
   int starter_voice = 0, starter_sfx = 0;
   // The gearbox (#526): the stock box's type (stock_gearbox), the box's
@@ -550,6 +556,8 @@ struct FreeBody {
 std::unordered_map<void *, FreeBody> free_bodies;
 std::unordered_set<uint32_t> invalid_dynamic_types;
 int32_t controlled_vehicle = 0;
+// The Controller or brain that last sent `osd <id>` (#748).
+Object *hud_sender = nullptr;
 
 struct DriverSeat {
   Object* render = nullptr;
@@ -2732,6 +2740,26 @@ void play_ignition_key();
 } // namespace
 
 namespace { void settle_coolant(Record &rec); }
+namespace {
+void seat_occupant_set(Object* chassis, Object* render);
+// The figure each Controller drives with (`renderinstance`, #748).
+std::unordered_map<Object*, Object*> controller_renders;
+}
+
+namespace {
+// 0 for a warm engine, 1 for a cold one (#553): coolant at 20 C or below.
+double engine_coldness(const Record &rec) {
+  const double coolant = rec.dynamics.coolant();
+  return coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 1.0;
+}
+
+// Idle speed in rpm: the engine's engine_rpm_idle, at least 400. A cold
+// engine (#553) idles 250 rpm higher until its coolant is at 70 C.
+double engine_idle_rpm(const Record &rec, Object *chassis) {
+  return std::max(400.f, comp(chassis, "engine_rpm_idle")) + 250 * engine_coldness(rec);
+}
+} // namespace
+
 bool part_command(Object *part, const std::string &command) {
   if (Object* body = as_part(part)) part = body;
   else part = canonical(part);
@@ -2791,6 +2819,18 @@ bool part_command(Object *part, const std::string &command) {
         if (auto *rec = record(as_part(static_cast<Object *>(target->key)))) stop_nitro(*rec);
       controlled_vehicle = 0;
     }
+    return true;
+  }
+  if (part && part->class_name == "java.io.Controller" && verb == "renderinstance") {
+    // Stock 0x0042E15A stores the Controller's figure (controller+0x2194);
+    // the car it controls seats it.
+    int32_t id = 0;
+    if (!(input >> id)) return false;
+    const auto* render = gameref_find_live(id);
+    if (render && render->kind == GameRefKind::RenderRef)
+      controller_renders[part] = static_cast<Object*>(render->key);
+    else
+      controller_renders.erase(part);
     return true;
   }
   if (part && part->class_name == "java.io.Controller" && verb == "camera") {
@@ -2943,6 +2983,14 @@ bool part_command(Object *part, const std::string &command) {
     return true;
   }
   auto *rec = record(part);
+  if (!rec && verb == "corpse") {
+    // Bot.enterCar empties the seat ("corpse 0 0") before the car has its
+    // state; an empty seat needs none (#748).
+    int seat_index = -1, render_id = -1;
+    if (!(input >> seat_index >> render_id) || seat_index != 0 || render_id) return false;
+    seat_occupant_set(part, nullptr);
+    return true;
+  }
   if (!rec)
     return false;
   if (verb == "reload" && rec->config->native_kind == "car") {
@@ -3041,6 +3089,7 @@ bool part_command(Object *part, const std::string &command) {
     return true;
   }
   if (verb == "start" && rec->config->native_kind == "car") {
+    rec->brake_hold = false;
     rec->physics_suspended = false;
     rec->physics_released = true;
     return true;
@@ -3048,6 +3097,61 @@ bool part_command(Object *part, const std::string &command) {
   if (verb == "stop" && rec->config->native_kind == "car") {
     rec->physics_released = false;
     stop_nitro(*rec);
+    return true;
+  }
+  if (verb == "idle" && rec->config->native_kind == "car") {
+    // Stock idle (0x0045A279) sets the engine speed (car+0x1E18) to the
+    // engine's idle speed (engine+0xEC) and does nothing else; City sends it
+    // on a start grid after reset and stop, CarSelect on its show car.
+    // OpenSLRR adds "idle ignition" (#748): the ignition goes on with the
+    // engine running, so the car waits at idle for start. Plain idle leaves
+    // the ignition as it is, so an engine that is off spins down again.
+    std::string flag;
+    input >> flag;
+    const bool ignition = flag == "ignition";
+    if (!flag.empty() && !ignition) return false;
+    if (rec->native_vehicle || comp(part, "maxRPM") <= 0) return true;
+    rec->dynamics.engine_omega = engine_idle_rpm(*rec, part) / 9.54929658551372;
+    if (ignition) {
+      rec->ignition = true;
+      rec->starter_command = 0;
+      rec->dynamics.engine_running = true;
+      rec->engine_running = true;
+    }
+    return true;
+  }
+  if (verb == "corpse" && rec->config->native_kind == "car") {
+    // Stock corpse (0x004593F9, "%*s %d %d"): seat index, then the live id
+    // of a RenderRef to seat there, 0 to empty it. Bot leaves its figure in
+    // a car it gets out of; TestTrack seats a policeman. The cfg has one
+    // seat, the driver's, which is all stock uses.
+    int seat_index = -1, render_id = 0;
+    if (!(input >> seat_index >> render_id) || seat_index != 0) return false;
+    Object* render = nullptr;
+    if (render_id) {
+      const auto* node = gameref_find_live(render_id);
+      if (!node || node->kind != GameRefKind::RenderRef) return false;
+      render = static_cast<Object*>(node->key);
+    }
+    seat_occupant_set(part, render);
+    return true;
+  }
+  if (verb == "brake" && rec->config->native_kind == "car") {
+    // Stock brake (0x00459DD2) sets flag 0x40000; while it is set the drive
+    // step (0x0044EB24) zeroes the throttle, holds the brake and selects
+    // neutral, until start (or a change of driver) clears it. City sends it
+    // at a race finish, and a street race sends no start afterwards, so like
+    // SLRR_rev java-car-brake.ts the hold ends once the car has stopped.
+    rec->brake_hold = true;
+    return true;
+  }
+  if (verb == "cruise") {
+    // Stock cruise (0x004598E9): "cruise <f>" with f > 0 sets the speed
+    // limiter flag (car+0x70 bit 0x1000), otherwise clears it. Vehicle.java
+    // sends 0 or 1 from setCruiseControl. configure_drive applies it.
+    float value = 0;
+    if (!(input >> value)) return false;
+    rec->cruise = value > 0;
     return true;
   }
   if (verb == "suspend" && rec->config->native_kind == "car") {
@@ -4667,6 +4771,39 @@ void play_ignition_key() {
   if (!path.empty()) host_sfx_play_file(path);
 }
 
+// Speed limit in m/s of the zone the car is in, or -1 (Vehicle.hasCrime, PE
+// 0x440BF0 reads car+0x2104). The original zone producers are not
+// recovered; like SLRR_rev vehicle-crime-native.ts, the host zone is the
+// speed band of the road the car is on (RoadRoutes::speed_limit). An
+// explicit crime_speed field takes precedence.
+float zone_speed_limit(Object *chassis) {
+  const auto *node = gameref_get(chassis);
+  if (!node || node->empty) return -1.f;
+  const auto found = chassis->fields.find("crime_speed");
+  if (found != chassis->fields.end()) {
+    const float limit = found->second.tag == ValueTag::Float ? found->second.v.f :
+        found->second.tag == ValueTag::Int ? float(found->second.v.i) : -1.f;
+    return std::isfinite(limit) && limit >= 0.f ? limit : -1.f;
+  }
+  PartMatrix frame;
+  if (!index || !scene_instances_script_matrix(chassis, frame.data())) return -1.f;
+  const auto graph = race_ground_roads(*index, race_car_ground(*index, chassis));
+  return graph ? graph->speed_limit({frame[12], frame[13], frame[14]}) : -1.f;
+}
+
+// Stock speed limiter (0x0044E92A, flag 0x1000 set by `cruise`): below half
+// the zone limit the throttle is untouched; from there it falls linearly to
+// zero at the limit, and stays zero above it. No zone, no limit.
+double limit_throttle(Object *chassis, const Record &rec, double throttle) {
+  if (!rec.cruise || throttle <= 0) return throttle;
+  const double limit = zone_speed_limit(chassis);
+  if (limit <= 0) return throttle;
+  const double speed = rec.dynamics.body.velocity.length();
+  if (speed > limit) return 0;
+  if (speed > .5 * limit) return throttle * (limit - speed) / (.5 * limit);
+  return throttle;
+}
+
 DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   DriveRefresh refresh;
   // Chassis.updatevariables leaves C_drag (fully_stripped_drag less the
@@ -4771,8 +4908,14 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   if (!engine && !rec.engine_lost) return refresh;
   refresh.mode = engine ? DriveRefresh::Mode::Engine : DriveRefresh::Mode::EngineLost;
   const auto &in = host_input();
-  drive.throttle = autonomous ? ai.throttle : controls ? in.drive_throttle : 0.f;
+  drive.throttle = limit_throttle(chassis, rec, autonomous ? ai.throttle : controls ? in.drive_throttle : 0.f);
   drive.brake = autonomous ? ai.brake : controls ? in.drive_brake : 0.f;
+  // `brake` (#748): below 0.5 m/s the car has stopped and the hold ends.
+  if (rec.brake_hold && rec.dynamics.body.velocity.length() < .5) rec.brake_hold = false;
+  if (rec.brake_hold) {
+    drive.throttle = 0;
+    drive.brake = 1;
+  }
   // The handbrake is analog: a lever or axis pulls in proportion, up to the
   // 0.3 a key always gave.
   const double handbrake_pull =
@@ -4844,10 +4987,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
       }
   }
   drive.clutch = autonomous ? (ai.start ? 1.f : 0.f) : controls ? 1.f - std::clamp(in.drive_clutch, 0.f, 1.f) : 0.f;
-  // A cold engine (#553) idles 250 rpm higher until its coolant is at 70 C.
-  const double coolant = rec.dynamics.coolant();
-  const double cold = coolant > -100 ? std::clamp((70 - coolant) / 50, 0.0, 1.0) : 1.0;
-  drive.idle = std::max(400.f, comp(chassis, "engine_rpm_idle")) + 250 * cold;
+  const double cold = engine_coldness(rec);
+  drive.idle = engine_idle_rpm(rec, chassis);
   drive.limit = std::max(drive.idle + 100.0, double(comp(chassis, "RPM_limit")));
   // Crank + flywheel + clutch, kg m^2. Chassis.engine_inertia sums the parts
   // (0.09 per kg, 5.6-7.6 on stock engines). 0.02 x that gives 0.11-0.15,
@@ -10066,8 +10207,16 @@ void* chassis_root(Object* chassis);
 
 void release_driver(DriverSeat& seat) {
   gameref_release_render_mask(seat.duplicate_mask);
-  if (seat.owned && seat.render && gameref_get(seat.render))
+  if (seat.owned && seat.render && gameref_get(seat.render)) {
     gameref_remove(seat.render);
+  } else if (auto* node = seat.render ? gameref_get(seat.render) : nullptr;
+             node && node->occupant) {
+    // A script's figure (corpse, a brain's driver) leaves the car, as the
+    // executable detaches it (0x00449570).
+    node->occupant = false;
+    node->matrix_override = false;
+    gameref_set_parent(seat.render, nullptr);
+  }
   seat.render = nullptr;
   seat.owned = false;
   seat.gear = -1;
@@ -10076,6 +10225,11 @@ void release_driver(DriverSeat& seat) {
 
 Object* player_render() {
   if (!runtime) return nullptr;
+  if (Object* controller = host_input_player_controller(*runtime)) {
+    const auto found = controller_renders.find(controller);
+    const auto* node = found != controller_renders.end() ? gameref_get(found->second) : nullptr;
+    if (node && node->kind == GameRefKind::RenderRef && node->type_id) return found->second;
+  }
   const Value player = runtime->get_static("java.game.GameLogic", "player");
   if (player.tag != ValueTag::Obj || !player.v.o) return nullptr;
   Object* render = part_field(player.v.o, "render");
@@ -10088,21 +10242,60 @@ void hide_duplicate_drivers(Object* chassis, Object* keep, int32_t type, DriverS
   gameref_mask_duplicate_renders(seat.duplicate_mask, chassis_root(chassis), keep, type);
 }
 
+void pose_seat(Object* chassis, Object* scripted, bool default_driver);
+
+// Renders the `corpse` command seats in a car (#748), chassis -> render.
+std::unordered_map<Object*, Object*> seat_occupants;
+
+// `corpse <seat> <render id>` (#748). A render id of 0 empties the seat: its
+// render leaves the car (the exe detaches it, 0x00449570).
+void seat_occupant_set(Object* chassis, Object* render) {
+  const auto found = seat_occupants.find(chassis);
+  if (found != seat_occupants.end() && found->second != render) {
+    if (auto* node = gameref_get(found->second)) {
+      node->occupant = false;
+      node->matrix_override = false;
+      gameref_set_parent(found->second, nullptr);
+    }
+    seat_occupants.erase(found);
+  }
+  if (render) seat_occupants[chassis] = render;
+}
+
+// The controlled car's driver (the player's render, or a host vin), then
+// every render `corpse` seated in another car.
 void pose_driver() {
-  Object* chassis = part_controlled_chassis();
+  Object* controlled = part_controlled_chassis();
+  for (auto it = seat_occupants.begin(); it != seat_occupants.end();) {
+    if (!gameref_get(it->first) || !gameref_get(it->second)) it = seat_occupants.erase(it);
+    else ++it;
+  }
+  // Race brains seat their figure (`renderinstance`) in the car they drive.
+  std::unordered_map<Object*, Object*> brain_seats;
+  for (const auto& [car, render] : race_brain_drivers())
+    if (Object* chassis = as_part(car); chassis && chassis != controlled &&
+                                        !seat_occupants.count(chassis))
+      brain_seats[chassis] = render;
   for (auto it = drivers.begin(); it != drivers.end();) {
-    if (it->first != chassis) {
+    if (it->first != controlled && !seat_occupants.count(it->first) &&
+        !brain_seats.count(it->first)) {
       release_driver(it->second);
       it = drivers.erase(it);
     } else {
       ++it;
     }
   }
-  if (!chassis || !runtime || !index) return;
+  if (!runtime || !index) return;
+  if (controlled) pose_seat(controlled, player_render(), true);
+  for (const auto& [car, render] : seat_occupants)
+    if (car != controlled) pose_seat(car, render, false);
+  for (const auto& [car, render] : brain_seats) pose_seat(car, render, false);
+}
+
+void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
   auto* rec = record(chassis);
   if (!rec || !rec->config || !rec->config->has_seat) return;
   DriverSeat& seat = drivers[chassis];
-  Object* scripted = player_render();
   if (scripted) {
     if (seat.render != scripted) {
       if (seat.owned && seat.render && gameref_get(seat.render))
@@ -10111,7 +10304,7 @@ void pose_driver() {
       seat.owned = false;
       std::fprintf(stderr, "[driver] vin seated\n");
     }
-  } else if (!seat.render) {
+  } else if (!seat.render && default_driver) {
     const RpkPack* pack = index->pack_by_name("humans.rpk");
     if (!pack || !index->model_for_resource(pack->pack_id, 0x000C).ok) return;
     Object* render = runtime->new_object("java.util.resource.RenderRef");
@@ -11931,6 +12124,11 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
 }
 }  // namespace
 
+void part_bind_hud(Object *sender, int osd_id) {
+  if (osd_id) hud_sender = sender;
+  else if (hud_sender == sender) hud_sender = nullptr;
+}
+
 bool part_vehicle_hud(VehicleHudState &state) {
   if (!runtime) return false;
   const Value player = runtime->get_static("java.game.GameLogic", "player");
@@ -11941,6 +12139,8 @@ bool part_vehicle_hud(VehicleHudState &state) {
     return false;
   state.owner = osd;
   const auto *target = gameref_find_live(controlled_vehicle);
+  if (Object *watched = hud_sender ? race_brain_car(hud_sender) : nullptr)
+    target = gameref_get(watched);
   const auto *rec = target ? record(as_part(static_cast<Object *>(target->key))) : nullptr;
   if (!rec) return true; // The GPS frame also belongs to the empty HUD.
   state.layout = hud_preview_directory.empty() ? &rec->config->hud : &hud_preview;
@@ -12457,20 +12657,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       // vehicle-crime-native.ts, the host zone is the speed band of the road
       // the car is on (RoadRoutes::speed_limit). City adds its 10% tolerance.
       // An explicit crime_speed field still takes precedence.
-      Object* chassis = as_part(self);
-      const auto* node = gameref_get(chassis);
-      if (!node || node->empty) return Value::make_float(-1.f);
-      const auto found = chassis->fields.find("crime_speed");
-      if (found != chassis->fields.end()) {
-        const float limit = found->second.tag == ValueTag::Float ? found->second.v.f :
-            found->second.tag == ValueTag::Int ? float(found->second.v.i) : -1.f;
-        return Value::make_float(std::isfinite(limit) && limit >= 0.f ? limit : -1.f);
-      }
-      PartMatrix frame;
-      if (!index || !scene_instances_script_matrix(chassis, frame.data()))
-        return Value::make_float(-1.f);
-      const auto graph = race_ground_roads(*index, race_car_ground(*index, chassis));
-      return Value::make_float(graph ? graph->speed_limit({frame[12], frame[13], frame[14]}) : -1.f);
+      return Value::make_float(zone_speed_limit(as_part(self)));
     });
   const std::string owner = "java.game.parts.Part";
   auto bind = [&](const char *name, const char *signature, NativeFn fn) {

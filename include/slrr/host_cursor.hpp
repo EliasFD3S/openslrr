@@ -27,6 +27,11 @@ void host_cursor_end_camera_drag();
 // client area shows no pointer.
 void host_cursor_set_visible(bool visible);
 bool host_cursor_visible();
+// The MouseCursor `lock` / `unlock` commands (#748): the pointer stays where
+// it is (clipped to its pixel) until unlock. Garage, Mechanic, Painter and
+// CarMarket send them around a right-button camera drag, which the window
+// procedure also locks by itself.
+void host_cursor_lock(bool locked);
 #endif
 
 }  // namespace slrr
