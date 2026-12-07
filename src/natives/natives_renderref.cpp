@@ -359,6 +359,8 @@ void register_renderref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& section
           if (osd)
             osd_map(osd_view(static_cast<Object*>(osd)), px, py, &nx, &ny);
           slrr_text_set_pos(text, nx, ny);
+          text->fields["_script_x"] = Value::make_float(px);
+          text->fields["_script_y"] = Value::make_float(py);
         }
         const bool rect =
             self && self->fields.count("_rect") &&
