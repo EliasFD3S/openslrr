@@ -764,3 +764,41 @@ Decisions with Elias, after reading the exe:
 Validation: `slrr_host` builds; `audio_recovery` passes with new pin cases.
 In game, a 10 s Valo City bench with a temporary log showed every stock
 `cache`/`precache` sound decoded and pinned, with no failure.
+
+## Physics natives (#748)
+
+Decisions with Elias, after reading the exe:
+- `WheelRef.setCPatch(halfwidth, angle, offset)` (0x00441700) stores the
+  half width, the sine of the angle and the offset. The wheel routine
+  (0x004564D6) then moves the contact point along the wheel's x axis by
+  `offset - halfwidth * clamp(lean / sin(angle), -1, 1)`, lean being the road
+  normal's component along that axis: the patch slides from the tread's
+  centre to its edge as the tyre leans, up to `CPatchMaximumAngle`, plus the
+  rim offset (`ET * side`). The host had stored it unused; the tyre's
+  longitudinal and lateral forces now act at that point
+  (`TireParameters::patch_half_width`, `patch_offset`). The support force
+  stays under the hub.
+- `GroundRef.setWater` (0x004867B0 -> 0x0049B440) gives the physics world the
+  plane, density and viscosity; `addWaterLimit` adds half-spaces. Each body
+  (0x004A4198) is skipped when its bounding sphere is above the plane or past
+  a limit; otherwise 0x004B1580 integrates its shape under the plane: the
+  volume times the density times gravity lifts it at the volume's centre,
+  and the viscosity times the integrated velocity drags it. The host does
+  the same on the body's bounds box in 4 x 3 x 6 cells
+  (`physics::water_load`), copied into the physics batch at prepare. Valo
+  City's sea (density 300, viscosity 50) floats a car with about half of
+  its box under water.
+- Kept, documented: `setOppWheel` (rigid-axle path in the exe, no stock
+  caller), `setCooling` (cooling rate, replaced by the #553 coolant model),
+  `setTorque` (torque curve scale, replaced by the dyno), `setBuck` (a part
+  jolt list), `setSteerWheel*` (steering wheel mesh placement),
+  `getWheelDamage`/`setWheelDamage` (a bent wheel's offsets, saved by #579
+  in its own file) and the `calcDyno` return value (ignored by its caller).
+- `setInstantCenter` is copied but not read by the solver; the exe adds the
+  force line's slope to each centre to the vertical load (0x00456929). Left
+  for #747 §6.
+
+Validation: `slrr_host` builds; `tests/test_water_load.cpp` (built by hand)
+passes; a 10 s Valo City bench exits 0. In game, a temporary hook raised the
+water 0.6 m above the Baiern's body: 16.3 kN of buoyancy lifted it from
+10.43 m to 10.78 m. The patch shift was not felt in game.

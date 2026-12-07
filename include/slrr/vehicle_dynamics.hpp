@@ -130,6 +130,21 @@ struct AeroLoad {
   Vec3 force, torque;
 };
 AeroLoad aero_load(const Aerodynamics &aero, const RigidBody &body, double dt);
+// Map water (GroundRef.setWater / addWaterLimit, #748), copied for the
+// physics step: the surface plane (the water lies against the normal), the
+// half-spaces that take it away (the side each normal points to), and the
+// script's density (kg/m^3) and viscosity (N s/m per m^3). The exe
+// (0x004A4198) floats each body by the volume of its shape below the plane
+// and drags it by the viscosity times the velocity integrated over that
+// volume; the host uses the body's bounds box.
+struct Water {
+  bool present = false;
+  Vec3 point, normal{0, 1, 0};
+  double density = 0, viscosity = 0;
+  std::vector<std::pair<Vec3, Vec3>> limits;
+};
+// Buoyancy and drag of a box (body frame minimum/maximum) in `water`.
+AeroLoad water_load(const Water &water, const RigidBody &body);
 struct WheelConfig {
   bool enabled = false;
   // Fixed suspension travel with compliant tyre/bump-stop support.
@@ -540,6 +555,7 @@ public:
   std::array<double, 8> scrape_lift{};
   DriveInput drive;
   Aerodynamics aero;
+  Water water;
   double engine_omega = 0;
   bool engine_running = false;
   // The starter turned the engine in the last step (#504), for its sound.
@@ -625,6 +641,7 @@ private:
   void update_compliance_steer();
   void update_live_axles();
   void apply_aero();
+  void apply_water();
   void step_drive();
   void update_gear(double rpm, double shaft, double road_shaft);
 };

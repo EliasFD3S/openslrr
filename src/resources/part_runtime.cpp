@@ -5208,6 +5208,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
         wheel.relaxation_longitudinal > 0 ? std::clamp(wheel.relaxation_longitudinal, .02f, 1.f) : 0.f;
     // setCPatch stores the sine of the scripted patch angle.
     out.tyre.patch_angle = std::asin(std::clamp(wheel.cpatch_ang, 0.f, 1.f));
+    out.tyre.patch_half_width = std::clamp(wheel.cpatch_hw, 0.f, .5f);
+    out.tyre.patch_offset = std::isfinite(wheel.cpatch_off) ? std::clamp(wheel.cpatch_off, -.2f, .2f) : 0.f;
     // The Tyre's cold pressure and its part's wear (#461).
     out.inflation = 0;
     out.tread_wear = 1;
@@ -8106,6 +8108,7 @@ struct SimBatch {
   int64_t thread_ticks = 0;         // physics-thread time for the frame profiler
   physics::Wind wind;               // world_wind, and wind_clock at the first tick
   double wind_time = 0;
+  physics::Water water;             // the map's water (#748), copied at prepare
   // Slipstream (#549): the moving cars at the batch's start, whose wakes
   // drag the air along behind them.
   struct AirWake {
@@ -8863,6 +8866,9 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
         car.released ? physics::wind_velocity(batch.wind, car.dynamics.body.position, wind_time) +
                            slipstream_air(batch, index)
                      : physics::Vec3{};
+    // Water floats and drags cars out in the world (#748).
+    if (car.released) car.dynamics.water = batch.water;
+    else car.dynamics.water.present = false;
     // One shared solver substep; controls remain on their 60 Hz host tick.
     const auto before_body = car.dynamics.body;
     const auto before = before_body.position;
@@ -9351,6 +9357,17 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   host_tick_clock += ticks;
   batch.wind = world_wind;
   batch.wind_time = wind_clock;  // commit_batch advances wind_clock by the steps run
+  {
+    const auto water = water_state();
+    const auto vec = [](const WaterVec &v) { return physics::Vec3{v[0], v[1], v[2]}; };
+    batch.water.present = water.present;
+    batch.water.point = vec(water.point);
+    batch.water.normal = vec(water.normal);
+    batch.water.density = water.density;
+    batch.water.viscosity = water.viscosity;
+    batch.water.limits.clear();
+    for (const auto &[point, normal] : water.limits) batch.water.limits.emplace_back(vec(point), vec(normal));
+  }
   const auto* target = gameref_find_live(controlled_vehicle);
   Object* controlled = target ? as_part(static_cast<Object*>(target->key)) : nullptr;
   // AI drivers keep their distance from the cars around them as the tick began.

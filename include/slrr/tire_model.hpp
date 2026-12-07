@@ -28,9 +28,12 @@ struct TireParameters {
   // Longitudinal relaxation length (m, #498): WheelRef.setLongitudinalRelaxation;
   // zero takes half the lateral one.
   double longitudinal_relaxation = 0;
-  // Stored setCPatch tolerance in radians. Not consumed by the 8ac2ba9
-  // force law; alignment is supplied separately as a load factor.
-  double patch_angle = 0;
+  // WheelRef.setCPatch (#748): the patch slides across the tread as the
+  // tyre leans to the road, from the centre (no lean) to its edge at
+  // patch_angle (rad), patch_half_width (m) out; patch_offset (m, along the
+  // body's +x, the script's ET * side) moves it with the rim offset. The
+  // exe applies the patch forces there (0x004564D6).
+  double patch_angle = 0, patch_half_width = 0, patch_offset = 0;
   // Loaded radius (m), the scale of the pneumatic trail (#458); zero is
   // 0.31 m, the stock Baiern wheel.
   double radius = 0;
