@@ -24,9 +24,11 @@ struct WaveData {
   // Tracks hold their own reference, so a playing sound outlives eviction.
   ~WaveData() { if (sound) MIX_DestroyAudio(sound); }
 };
-struct CachedWave { std::shared_ptr<const WaveData> data; uint64_t used=0; };
+// A pinned wave (ResourceRef.cache/precache, #748) is never evicted; pins
+// take at most half the cache.
+struct CachedWave { std::shared_ptr<const WaveData> data; uint64_t used=0; bool pinned=false; };
 std::unordered_map<std::string,CachedWave> wave_cache;
-size_t wave_cache_bytes=0;
+size_t wave_cache_bytes=0,pinned_bytes=0;
 uint64_t wave_clock=0,wave_reads=0,wave_hits=0,rejected=0;
 constexpr size_t kVoiceLimit=32,kLoopLimit=24,kWaveCacheBytes=16*1024*1024,kWaveCacheEntries=64;
 // A voice's own effects (#532), run on the mixer thread by the track's cooked
@@ -230,6 +232,13 @@ float finite_pitch(float pitch) {
   // SDL_mixer accepts frequency ratios from 0.01 to 100.
   return std::isfinite(pitch) ? std::clamp(pitch, .01f, 100.f) : 1.f;
 }
+std::string cue_of(const std::string& path) {
+  std::string cue = std::filesystem::path(path).lexically_normal().generic_string();
+  std::transform(cue.begin(), cue.end(), cue.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return cue;
+}
 std::shared_ptr<const WaveData> wave_data(const std::string& path,const std::string& cue) {
   if (auto it=wave_cache.find(cue);it!=wave_cache.end()) {
     it->second.used=++wave_clock;++wave_hits;return it->second.data;
@@ -255,8 +264,11 @@ std::shared_ptr<const WaveData> wave_data(const std::string& path,const std::str
       samples.size() / static_cast<size_t>(channels), rate)) * static_cast<size_t>(channels) * sizeof(float);
   const size_t bytes=data->bytes;
   if (bytes<=kWaveCacheBytes) {
-    while (!wave_cache.empty() && (wave_cache_bytes+bytes>kWaveCacheBytes || wave_cache.size()>=kWaveCacheEntries)) {
-      auto oldest=std::min_element(wave_cache.begin(),wave_cache.end(),[](const auto& a,const auto& b){return a.second.used<b.second.used;});
+    while (wave_cache_bytes+bytes>kWaveCacheBytes || wave_cache.size()>=kWaveCacheEntries) {
+      auto oldest=wave_cache.end();
+      for (auto it=wave_cache.begin();it!=wave_cache.end();++it)
+        if (!it->second.pinned && (oldest==wave_cache.end() || it->second.used<oldest->second.used)) oldest=it;
+      if (oldest==wave_cache.end()) return data;  // only pinned waves left: play uncached
       wave_cache_bytes-=oldest->second.data->bytes;
       wave_cache.erase(oldest);
     }
@@ -271,7 +283,7 @@ void host_sfx_set_game_root(const std::string &path) {
 #ifdef _WIN32
   audio.voices.clear();
   audio.coalesced = 0;
-  wave_cache.clear();wave_cache_bytes=0;wave_clock=wave_reads=wave_hits=rejected=0;
+  wave_cache.clear();wave_cache_bytes=pinned_bytes=0;wave_clock=wave_reads=wave_hits=rejected=0;
 #endif
 }
 void host_sfx_play(HostSfx id) {
@@ -288,10 +300,7 @@ int32_t play(const std::string &path, const HostSfxPlace* place, float pitch, fl
   audio.reap();
   if (instance > 0 && host_sfx_is_playing(instance))
     return instance;
-  std::string cue = std::filesystem::path(path).lexically_normal().generic_string();
-  std::transform(cue.begin(), cue.end(), cue.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
+  const std::string cue = cue_of(path);
   const auto file = cue.substr(cue.find_last_of('/') + 1);
   const int menu = file == "mnumove.wav" ? 1 : file == "mnuselect.wav" ? 2 : file == "mnuback.wav" ? 3 : 0;
   if (!loop && menu > 1) {
@@ -555,11 +564,41 @@ MIX_Track* host_sfx_track(int32_t id) {
 #endif
   return nullptr;
 }
+bool host_sfx_precache(const std::string& path) {
+#ifdef _WIN32
+  if (path.empty()) return false;
+  const std::string cue = cue_of(path);
+  if (!wave_data(path, cue)) return false;
+  const auto it = wave_cache.find(cue);
+  if (it == wave_cache.end()) return true;  // decoded, but too large to keep
+  if (!it->second.pinned && pinned_bytes + it->second.data->bytes <= kWaveCacheBytes / 2) {
+    it->second.pinned = true;
+    pinned_bytes += it->second.data->bytes;
+  }
+  return true;
+#else
+  (void)path;
+  return false;
+#endif
+}
+void host_sfx_release(const std::string& path) {
+#ifdef _WIN32
+  if (path.empty()) return;
+  const auto it = wave_cache.find(cue_of(path));
+  if (it == wave_cache.end() || !it->second.pinned) return;
+  it->second.pinned = false;
+  pinned_bytes -= it->second.data->bytes;
+#else
+  (void)path;
+#endif
+}
 HostSfxStats host_sfx_stats() {
 #ifdef _WIN32
   audio.reap();
   return {static_cast<uint32_t>(audio.voices.size()), audio.coalesced, rejected, wave_reads, wave_hits,
-          static_cast<uint32_t>(wave_cache.size()),wave_cache_bytes};
+          static_cast<uint32_t>(wave_cache.size()),wave_cache_bytes,
+          static_cast<uint32_t>(std::count_if(wave_cache.begin(),wave_cache.end(),[](const auto& w){return w.second.pinned;})),
+          pinned_bytes};
 #else
   return {};
 #endif

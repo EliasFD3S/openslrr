@@ -85,7 +85,16 @@ struct HostSfxStats {
   uint64_t rejected = 0, wave_reads = 0, cache_hits = 0;
   uint32_t cached_waves = 0;
   uint64_t cached_bytes = 0;
+  uint32_t pinned_waves = 0;
+  uint64_t pinned_bytes = 0;
 };
 HostSfxStats host_sfx_stats();
+// ResourceRef.cache/precache on a sound (#748): decode it now and keep it in
+// the effect cache (pinned, never evicted) so its first play does not decode
+// on the game thread. Pins take at most half the 16 MiB cache; past that the
+// sound is decoded and cached unpinned. False if the file cannot be decoded.
+bool host_sfx_precache(const std::string& path);
+// ResourceRef.unload: the sound may be evicted again.
+void host_sfx_release(const std::string& path);
 
 }  // namespace slrr

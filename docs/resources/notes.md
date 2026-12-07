@@ -124,7 +124,10 @@ in a 16 MiB decoded-PCM / 64-entry LRU cache (decoded size counted as 32-bit
 float frames). Each track selects loop (`MIX_PROP_PLAY_LOOPS_NUMBER` -1) or
 one-shot playback independently. Playing tracks hold their own reference to
 the sample, so it survives cache eviction; root reset stops voices and clears
-cached data/counters. `host_audio` owns one SDL3_mixer mixer per group
+cached data/counters. `ResourceRef.cache`/`precache` on a sound decode it
+ahead of play and pin it (`host_sfx_precache`, #748): pinned samples are never
+evicted, pins take at most 8 MiB (half the cache), and `ResourceRef.unload`
+releases the pin (`host_sfx_release`). `host_audio` owns one SDL3_mixer mixer per group
 (effects, music, FMV) with independent gains; SDL mixes on its own thread.
 Sounds above the cache limit can play up to the 64 MiB per-effect bound,
 checked while decoding (32-bit float frames at the mixer rate). `wave_reads`
