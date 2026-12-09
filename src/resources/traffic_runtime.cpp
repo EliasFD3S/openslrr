@@ -26,6 +26,10 @@
 #include <unordered_set>
 namespace slrr {
 namespace {
+// begin/end: addTraffic's lenBegin/lenEnd, the model's length behind and
+// ahead of its origin (#748). The exe sums them as the car's length when it
+// picks a lane at a junction (0x57F5E8); the host spaces lane cars with them.
+// wheelbase is not read: the lane pose takes the wheels' own spacing.
 struct Model {
   uint32_t type = 0;
   float weight = 0;
@@ -205,6 +209,31 @@ uint32_t model_type(Object *object) {
              ? uint32_t(it->second.v.i)
              : 0;
 }
+// A model's length behind and ahead of its origin (#748). Cars no
+// addTraffic call describes (racers, script cars) take the stock car's 2 + 5 m.
+struct Extent {
+  float begin = 2, end = 5;
+};
+Extent extent(const Population &p, uint32_t type) {
+  auto from = [](const Model &m) {
+    Extent e;
+    if (std::isfinite(m.begin) && m.begin > 0)
+      e.begin = std::min(m.begin, 30.f);
+    if (std::isfinite(m.end) && m.end > 0)
+      e.end = std::min(m.end, 30.f);
+    return e;
+  };
+  if (type) {
+    for (const auto &m : p.models)
+      if (m.type == type)
+        return from(m);
+    for (const auto &seed : p.seeds)
+      if (seed.model.type == type)
+        return from(seed.model);
+  }
+  return {};
+}
+float reach(const Extent &e) { return std::max(e.begin, e.end); }
 Population *population(void *key) {
   auto *n = gameref_get(key);
   if (!n)
@@ -557,10 +586,14 @@ bool place(Registration &r, const RoadRoutes &graph, const Population &p,
   const float nearest = far ? kFarSpawnMin : 45, farthest = far ? kFarSpawnMax : 160;
   // The visible cars' positions once per search, not once per try: 96 tries
   // times 100 cars' matrices cost 3 to 6 ms a frame while traffic filled (#620).
-  std::vector<RoadPoint> taken;
+  // Each with its clearance from a new car of r's model: 12 m, or both
+  // models' longer ends and a metre when that is more (a coach, #748).
+  const float own = reach(extent(p, r.type));
+  std::vector<std::pair<RoadPoint, float>> taken;
   for (const auto &entry : registrations)
     if (entry.first != r.id && entry.second.visible)
-      taken.push_back(position(entry.second.car));
+      taken.push_back({position(entry.second.car),
+                       std::max(12.f, own + reach(extent(p, entry.second.type)) + 1)});
   for (int attempt = 0; attempt < 96; ++attempt) {
     size_t edge =
         std::min<size_t>(size_t(random() * graph.traffic_edges().size()),
@@ -612,7 +645,7 @@ bool place(Registration &r, const RoadRoutes &graph, const Population &p,
       }
     }
     if (std::any_of(taken.begin(), taken.end(),
-                    [&](const RoadPoint &at) { return road_distance(candidate, at) < 12; }))
+                    [&](const auto &at) { return road_distance(candidate, at.first) < at.second; }))
       continue;
     r.edge = edge;
     r.along = at;
@@ -1743,6 +1776,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       std::optional<dbg::Timer> following_timer(std::in_place, stats.following);
       // It keeps its distance behind a physical car on its lane (the player,
       // a racer, a learning car), as behind a lane peer.
+      // Spacing from the models' lengths (#748): this car's front, the
+      // leader's rear and a metre; 8 m between two stock cars (2 + 5 m).
+      const Extent own = extent(*p, r.type);
       {
         const auto here = road_at(e.points, r.along);
         const auto ahead = road_at(e.points, std::min(e.length, r.along + 1));
@@ -1754,7 +1790,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
             const float rx = other.position[0] - here[0], rz = other.position[2] - here[2];
             const float along = (rx * dx + rz * dz) / dl, across = std::fabs(rx * dz - rz * dx) / dl;
             if (along > 0 && along < 35 && across < 2.2f)
-              desired = std::min(desired, std::sqrt(8 * std::max(0.f, along - 7)));
+              desired = std::min(desired, std::sqrt(8 * std::max(0.f, along - own.end - 2)));
           }
       }
       // The physical driver's stop rule, on the car's own lane (#620).
@@ -1767,7 +1803,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         if (peer.id != r.id && peer.visible && peer.ground == key &&
             peer.edge == r.edge && peer.along > r.along)
           desired = std::min(
-              desired, std::sqrt(8 * std::max(0.f, peer.along - r.along - 8)));
+              desired, std::sqrt(8 * std::max(0.f, peer.along - r.along - own.end -
+                                                  extent(*p, peer.type).begin - 1)));
       }
       following_timer.reset();
       dbg::Timer pose_timer(stats.pose);
@@ -1869,6 +1906,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       // assembly every frame. Upstream also selects a safe spawn before it
       // creates the traffic vehicle. Keep the same search/safety budget.
       Registration candidate;
+      candidate.type = selected->type;
       if (!place(candidate, *graph, *p, focus, true, unseen)) {
         ++misses;
         continue;
@@ -2018,6 +2056,8 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       p->next_far_spawn = clock_seconds + .5;
       Registration candidate;
       const Model *selected = pick_street_model(*p, police_cap > 0);
+      if (selected)
+        candidate.type = selected->type;
       if (selected && place(candidate, *graph, *p, focus, true, false, true)) {
         auto id = take_pooled(key, selected->type);
         Object *car = id ? registrations.at(id).car

@@ -1102,7 +1102,7 @@ its Java body (#226): without it the boot player had no `parts`, `carlot` or
 Partial bodies that matter for upcoming work: `GameRef.setState` applies to
 cars only, `GroundRef.setFog` tints the fog with its colour but its near and
 far are not read (#612), and `Part.setSfxLoopParams` stores values without
-applying them.
+applying them (no stock caller; kept, #748).
 
 ## 9. Where the documentation disagrees with the code
 

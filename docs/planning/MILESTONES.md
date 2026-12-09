@@ -142,7 +142,7 @@ Goal: a career can buy, tune, paint, repair, race, save and reload a car.
   painted car still needs an end-to-end career save/reload validation.
 - `ParticleSystem` natives (nine signatures: bound in #454), flares,
   `GroundRef.setFog` read by the renderer, and part loop sounds
-  (`Part.setSfxLoopParams`).
+  (`Part.setSfxLoopParams`, no stock caller; kept as stored, #748).
 - End-to-end validation: purchase, installed parts, paint and condition
   survive a career save and reload; the preview car never becomes the
   career car.

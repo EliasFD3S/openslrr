@@ -337,7 +337,8 @@ caches by ground incarnation, resource generation, root and type. A failed query
 clears the cached route; destruction clears it. Alignment returns independent
 position/direction vectors. Route position/distance queries use metres along
 the last route; these contracts are host interpretations. plotRoute creates a
-navigator-owned coloured ribbon, without sampling its texture argument.
+navigator-owned coloured ribbon, without sampling its texture argument; the
+exe samples the route every `step` metres with that texture (kept, #748).
 
 Traffic streaming checks a safe lane position before constructing the Part/CFG
 assembly. Rejected positions allocate no vehicles or Java objects; a population
