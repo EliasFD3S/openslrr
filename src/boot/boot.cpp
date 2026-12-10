@@ -226,7 +226,14 @@ int boot_probe(Jvm& jvm, const BootOptions& opt) {
 
 int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   jvm.set_game_root(opt.game_root);
-  if (!jvm.bootstrap_classpath()) return 2;
+  if (!jvm.bootstrap_classpath()) {
+#ifdef _WIN32
+    // No console for a player: name the duplicate script classes (#763).
+    if (!jvm.classpath_error().empty())
+      MessageBoxA(nullptr, jvm.classpath_error().c_str(), "OpenSLRR", MB_OK | MB_ICONERROR);
+#endif
+    return 2;
+  }
   natives_fix_random_seed(opt.random_seed);
 
   host_sfx_set_game_root(opt.game_root);

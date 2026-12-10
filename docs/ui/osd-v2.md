@@ -114,7 +114,7 @@ OpenSLRR additions, all plain Java on the contract above:
 | `HintBar` | Key legend ("ESC BACK") |
 | `AxisMeter` | Segmented level bar for a live value (pedal, steering; centred mode), tinted rather than rebuilt so it can update every frame |
 
-## The Options screen (`patch/sl/Scripts/game/src/OsdxOptions.java`)
+## The Options screen (`patch/sl/Scripts/menus/src/OsdxOptions.java`)
 
 `OptionsDialog.osdCommand(CMD_OPTIONS)` opens it, so OPTIONS in the main menu
 (`MainMenuDialog`) and in the in-game menu (`IngameMenu`) both reach it. Five

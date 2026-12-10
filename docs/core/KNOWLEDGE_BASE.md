@@ -97,7 +97,7 @@ current gaps to SLRR_rev code are in
   | Layer | Path in the install or source tree |
   | --- | --- |
   | Core library (`java.lang`, `java.util`, `java.render`, `java.sound`, `java.io`) | `system/Scripts/<package>/src/*.java`, compiled TUFA beside it |
-  | Career, garage, menus | `sl/Scripts/game/src/*.java` |
+  | Career, garage, menus | `sl/Scripts/game/src/*.java` (stock); OpenSLRR sorts them into `sl/Scripts/<domain>/src` ([scripting/notes.md](../scripting/notes.md#slscripts-folders-763)) |
   | Part hierarchy | `parts/scripts/src/*.java` |
   | Cars | `cars/racers/*` |
 
@@ -106,8 +106,8 @@ current gaps to SLRR_rev code are in
   The host matches this (`src/platform/host_music.cpp:host_music_change_set`).
   The extra `Misc_Menu` and `Anim_Scene` sets in SLRR_rev belong to build 940.
 - Java changes are allowed only for specific authorized features. Shipped
-  changes live in `patch/` with their source (`patch/sl/Scripts/game/src/OptionsDialog.java`,
-  `patch/sl/Scripts/game/src/Garage.java`, `patch/system/Scripts/render/src/*.java`).
+  changes live in `patch/` with their source (`patch/sl/Scripts/menus/src/OptionsDialog.java`,
+  `patch/sl/Scripts/garage/src/Garage.java`, `patch/system/Scripts/render/src/*.java`).
   A file that exists only in the local game tree is not a patch.
 
 ## 3. Build, run and diagnostics

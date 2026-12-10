@@ -631,7 +631,7 @@ Validation (Release build, needle-game copy of the game):
   (op, line) located each extra or missing line; the last difference was
   `MB_Animator.changeCam`, a method reference (0x1A) in the shipped class
   but a bare name (0x12) when `MotionBlur.java` is absent from the compile
-  root. `patch/sl/Scripts/game/src/Track.java` gives the shipped class byte
+  root. `patch/sl/Scripts/scenes/src/Track.java` gives the shipped class byte
   for byte apart from header bytes 9-11 (commit d5a61c55); then the four
   `con.command( "viewport ... )` calls of the camera modes were removed.
 - Bench drive in Valo City with the patched `Track.class` (`--spawn-car
@@ -857,6 +857,58 @@ chose to keep them all and document them. Docs only, no code change.
   three `Welder` natives are not in the exe's native table at all.
 
 Validation: `check_knowledge_refs.py` and `render_native_coverage.py --check`.
+
+## sl/Scripts folders (#763)
+
+`sl/Scripts` is sorted by domain instead of one `game` folder. The folder is
+only a place on disk: every folder holds package `java.game`, so no class
+name changes and RPKs, car scripts, MWM scripts and saves that name
+`java.game.<Class>` work unchanged.
+
+| Folder | Classes |
+| --- | --- |
+| `game` | Init, GameLogic, GameState, Player, Bot, Vehicle, VehicleDescriptor, VehicleModel, VehicleType |
+| `menus` | SplashScreen, MainMenu, IngameMenu, OptionsDialog, OsdxOptions |
+| `garage` | Garage, Mechanic, Painter, PaintCan, Decal, CarInfo, Inventory, InventoryItem, InventoryItem_Folder, InventoryItem_Paint, InventoryItem_Part, InventoryPanel, VisualInventory |
+| `shops` | Catalog, CarLot, CarMarket |
+| `scenes` | Scene, Track, City, TestTrack, ROCTrack, Valocity, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
+| `racing` | Racer, RaceDialog, RaceSetup, TrackSelect, CarSelect, DriverSelect, Roc, RocInfo, Round, ClubInfo |
+
+Loading (`src/jvm/jvm.cpp:script_folders`, `Jvm::bootstrap_classpath`):
+
+- The six folders above come first, in that order. Any other folder under
+  `sl/Scripts` is a mod's: it loads after them, sorted by name without case.
+  A modder adds classes by creating `sl/Scripts/<name>/` with the classes
+  and, optionally, their sources in `src/`. Only the folders directly under
+  `sl/Scripts` load; a `src` folder there is skipped.
+- A class name (case ignored) may be in one folder only. Two copies stop the
+  game before Init: `[jvm] The same script class is in two sl/Scripts
+  folders` lists each class with both files, and the game shows the same
+  text in a message box. A mod cannot replace a game class by adding a copy;
+  it replaces the file itself.
+- A resource that names a stock path, such as `Test_Track.rpk` naming
+  `sl\Scripts\Game\TestTrack.class`, loads the class from whichever
+  folder holds it now, both to load it and to find the class the file
+  defines (`src/jvm/jvm.cpp:moved_script_path`).
+- The compiler gives a source in any `sl/Scripts/<folder>/src` the package
+  `java.game` when it declares none (`src/jvm/script_compiler.cpp:source_text`),
+  and `compile_game_sources.exe <root> sl/Scripts` compiles every folder.
+
+The stock game and the stock exe keep everything in `sl/Scripts/game`; that
+layout still loads (one folder). The repository's `patch/sl/Scripts` uses the
+sorted folders. Installed games are not migrated: copying the patch onto a
+stock `sl/Scripts/game` leaves two copies of each patched class and stops the
+game, so the distributed game ships with the sorted layout.
+
+Validation: the `class_lifetime` suite (`script_folders`) compiles a
+package-less source in two folders, loads a mod folder, resolves a stock path
+and fails on a duplicate. On a hard-linked game copy sorted this way, with
+`Navigator.class` moved to a `zz_mod` folder, a ValoCity bench drive and the
+stock Test Track (RPK path `sl\Scripts\Game\TestTrack.class`) started and
+exited normally, a copy of `Garage.class` in `zz_mod` stopped the boot with
+both files named, and the patch sources recompiled in the sorted folders gave
+the shipped classes byte for byte except `MainMenu.class`, which the
+unsorted layout does not reproduce either (74,106 bytes instead of 74,127).
 
 ## GPS markers on the map edge
 

@@ -106,13 +106,13 @@ This differs from sources/sl/Scripts/game/src/Garage.java, which already changes
 section first. A save taken before Garage.exit sees player.parts empty because
 the purchased parts still belong to the mechanic's VisualInventory.
 
-The distributed patch/sl/Scripts/game/Garage.class swaps the two standalone
+The distributed patch/sl/Scripts/garage/Garage.class swaps the two standalone
 TREE statements. GameLogic.changeActiveSection now runs Garage.exit and
 Mechanic.flushInventory before autoSaveQuiet snapshots player.parts. The VM,
 natives and save format are unchanged. scripts/patch_garage_save_order.py
 reproduces the binary patch from one SHA-256 verified MWM input and rejects
 other mods; do not apply binary offsets to an unknown Garage container.
-Since #235 the shipped class is compiled from `patch/sl/Scripts/game/src/Garage.java`
+Since #235 the shipped class is compiled from `patch/sl/Scripts/garage/src/Garage.java`
 instead, which keeps this order; the binary builder is kept as the #59 reference.
 
 Validation: inventory_transition executes the actual shipped GameLogic transition,

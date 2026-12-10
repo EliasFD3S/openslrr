@@ -36,7 +36,10 @@ std::string source_text(const slrrc::install::Install& tree,
     for (const auto& prefix : {std::string("system/scripts/"), std::string("sl/scripts/"),
                               std::string("parts/scripts")}) {
       if (path.compare(0, prefix.size(), prefix) != 0) continue;
+      // Every sl/Scripts folder holds java.game (#763): sl/Scripts/scenes
+      // is not a java.scenes package.
       package = prefix == "parts/scripts" ? "java.game.parts" + path.substr(prefix.size())
+                : prefix == "sl/scripts/" ? std::string("java.game")
                                           : "java." + path.substr(prefix.size());
       std::replace(package.begin(), package.end(), '/', '.');
       break;

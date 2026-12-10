@@ -118,6 +118,13 @@ cp $R/system/Scripts/render/{LightSource,PointLight,SpotLight,RectLight}.class p
 cp $R/sl/Scripts/game/Garage.class patch/sl/Scripts/game/
 ```
 
+These steps predate the sorted `sl/Scripts` folders (#763). The patch now
+keeps each class in its domain folder (`patch/sl/Scripts/garage/src/Garage.java`);
+use a compile root with the same sorted layout, copy the source into its
+folder's `src`, and pass `sl/Scripts` (every folder) or that folder. A root
+that still has the stock class in `sl/Scripts/game` beside a copy in its new
+folder resolves names against whichever the class index meets first.
+
 The render package compiles first so Garage resolves `java.render.SpotLight`.
 Moving `OptionsDialog.java` aside keeps the second run to Garage alone; the
 directory argument compiles every `.java` file in the `src` folders below it. Results: 4/4 render

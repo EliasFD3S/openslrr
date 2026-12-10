@@ -26,6 +26,11 @@ outside `GameRoot` so old classes cannot shadow the new ones. A failed deploymen
 stops launch; it may leave a partially applied patch (use the backup to restore).
 Files absent from the new patch are not removed automatically, so use a fresh
 copy of the stock game when switching branches to avoid leftover branch files.
+The patch uses the sorted `sl/Scripts` folders (#763): a stock install keeps
+every class in `sl/Scripts/game`, so first move each stock class into its
+folder ([scripting/notes.md](../scripting/notes.md#slscripts-folders-763));
+otherwise the patched copies duplicate the stock ones and the game stops with
+an error naming both files.
 Do not run multiple helpers against the same game folder concurrently. Pass
 `-Workspace 'D:\OpenSLRR-builds'` to change the checkout location.
 `-ToolsCacheDir` enables the shared shader tool cache. Existing CMake cache

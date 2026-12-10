@@ -1,7 +1,17 @@
 #include "save_io_fixture.hpp"
 #include "slrr/script_compiler.hpp"
 #include "slrr/tree_eval.hpp"
+#include <filesystem>
 using namespace slrr;
+// An installed game class: the stock install keeps every class in
+// sl/Scripts/game, the sorted layout (#763) in its domain folder.
+static std::string game_script(const std::string& name){
+ for(const char* folder:{"game","menus","garage","shops","scenes","racing"}){
+  const auto path=std::string("game/sl/Scripts/")+folder+"/"+name+".class";
+  if(std::filesystem::exists(path))return path;
+ }
+ return "game/sl/Scripts/game/"+name+".class";
+}
 void transition() {
  Fixture f;fs::create_directories(f.root/"probe/src");
  std::ofstream(f.root/"probe/src/Flow.java")<<R"JAVA(package probe;
@@ -61,7 +71,7 @@ struct DispatchProbe : TreeHost {
 };
 void shipped_transition() {
  std::vector<TufaClass> classes;std::string error;
- SLRR_REQUIRE(tufa_load_file("game/sl/Scripts/game/GameLogic.class",&classes,&error));
+ SLRR_REQUIRE(tufa_load_file(game_script("GameLogic"),&classes,&error));
  for(const auto& cls:classes)if(cls.name()=="java.game.GameLogic")
   for(const auto& method:cls.static_methods)if(cls.utf8(method.name)=="changeActiveSection"){
    DispatchProbe host;const auto result=tree_eval(&host,cls,method,nullptr,{Value::make_obj(&host.next)});
@@ -100,7 +110,7 @@ struct InventoryProbe : DispatchProbe {
 };
 void shipped_inventory_flush() {
  std::vector<TufaClass> classes;std::string error;
- SLRR_REQUIRE(tufa_load_file("game/sl/Scripts/game/Mechanic.class",&classes,&error));
+ SLRR_REQUIRE(tufa_load_file(game_script("Mechanic"),&classes,&error));
  for(const auto& cls:classes)if(cls.name()=="java.game.Mechanic")
   for(const auto& method:cls.instance_methods)if(cls.utf8(method.name)=="flushInventory"){
    InventoryProbe host;const auto result=tree_eval(&host,cls,method,&host.mechanic,{});
@@ -121,11 +131,11 @@ struct GarageProbe : InventoryProbe {
  std::vector<std::string> events;
  float hour=12;
  Value problem=Value::make_obj(nullptr);
- GarageProbe(const std::string& garage_path="game/sl/Scripts/game/Garage.class"){
+ GarageProbe(const std::string& garage_path=game_script("Garage")){
   std::string error;
   for(const char* name:{"Garage","GameLogic","Mechanic"}){
    std::vector<TufaClass> values;
-   SLRR_REQUIRE(tufa_load_file(std::string(name)=="Garage"?garage_path:std::string("game/sl/Scripts/game/")+name+".class",&values,&error));
+   SLRR_REQUIRE(tufa_load_file(std::string(name)=="Garage"?garage_path:game_script(name),&values,&error));
    for(auto& cls:values)definitions.push_back(std::move(cls));
   }
   camera.class_name="java.render.Camera";painter.class_name="java.game.Painter";cans.class_name="java.game.PaintCanInventory";
@@ -194,7 +204,7 @@ void shipped_garage_save_order() {
  // The local corpus may already have the distributed patch installed.
  SLRR_REQUIRE(stock.moves==3 && (stock.saved==0 || stock.saved==3));
  std::printf("Local corpus snapshot=%d (0 reproduces stock ordering; 3 is already patched)\n",stock.saved);
- GarageProbe host("patch/sl/Scripts/game/Garage.class");
+ GarageProbe host("patch/sl/Scripts/garage/Garage.class");
  const auto command=host.tree_get_static("java.game.Garage","CMD_MAINMENU");
  SLRR_REQUIRE(command.v.i==101);
  host.run("java.game.Garage","osdCommand",&host.old,{command});
@@ -206,7 +216,7 @@ void shipped_garage_save_order() {
 // CarLot.enter hands the parked car back to the player and empties its slot.
 // The handler flushes the strip itself, so the save still holds every part.
 void shipped_carlot_save_order() {
- GarageProbe host("patch/sl/Scripts/game/Garage.class");
+ GarageProbe host("patch/sl/Scripts/garage/Garage.class");
  Object carlot;carlot.class_name="java.game.CarLot";
  host.player.fields["carlot"]=Value::make_obj(&carlot);
  host.run("java.game.Garage","osdCommand",&host.old,{host.tree_get_static("java.game.Garage","CMD_CARLOT")});
@@ -242,7 +252,7 @@ void garage_rejected_commands_do_not_save() {
  const bool baseline=fs::exists("build/garage-59.class");
  int failures=0;
  for(const auto& c:cases){
-  const auto got=garage_command("patch/sl/Scripts/game/Garage.class",c.command,c.car,c.driveable,c.hour);
+  const auto got=garage_command("patch/sl/Scripts/garage/Garage.class",c.command,c.car,c.driveable,c.hour);
   std::printf("%s car=%d driveable=%d hour=%.0f patch=%s",c.command,c.car,c.driveable,c.hour,got.c_str());
   if(baseline)std::printf(" #59=%s",garage_command("build/garage-59.class",c.command,c.car,c.driveable,c.hour).c_str());
   std::puts("");
@@ -253,14 +263,14 @@ void garage_rejected_commands_do_not_save() {
  // Every other command must save exactly when the #59 class does (where a
  // local copy exists), apart from the order fixed above.
  if(baseline){
-  GarageProbe names("patch/sl/Scripts/game/Garage.class");
+  GarageProbe names("patch/sl/Scripts/garage/Garage.class");
   int compared=0,differ=0;
   for(const auto& cls:names.definitions)if(cls.name()=="java.game.Garage")
    for(const auto& member:cls.static_fields){
     const auto name=cls.utf8(member.name);
     if(name.rfind("CMD_",0)!=0)continue;
     std::string now,old;
-    try{now=garage_command("patch/sl/Scripts/game/Garage.class",name.c_str(),true,true,12);
+    try{now=garage_command("patch/sl/Scripts/garage/Garage.class",name.c_str(),true,true,12);
         old=garage_command("build/garage-59.class",name.c_str(),true,true,12);}
     catch(const std::exception&){continue;}
     ++compared;
