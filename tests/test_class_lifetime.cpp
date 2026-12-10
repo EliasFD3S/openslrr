@@ -134,4 +134,25 @@ void script_folders() {
  SLRR_REQUIRE(f.vm.classpath_error().find("sl/Scripts/game/ModProbe.class and sl/Scripts/amod/ModProbe.class")!=std::string::npos);
  std::puts("PASS sl/Scripts folders: java.game everywhere, mod folder loads, stock path resolves, duplicate stops");
 }
-int main(){const standalone::Test tests[]={class_lifetime,constructors,stock_dummy,script_folders};return standalone::run("class_lifetime",tests);}
+// Maps as scenes (#765): a static declared in a superclass is read and
+// written through a subclass's name, as Java resolves it (TrackScene's
+// CAMMODE_* read as Track.CAMMODE_*), and setting a static of a class that is
+// not loaded does not load it (the host sets statics before the packs open).
+void inherited_statics() {
+ Fixture f;
+ const auto path=compile(f,"Leaf.java",R"JAVA(package probe;
+ public class Leaf extends BaseScene { static int own=4; public static int read(){return mode;} }
+ class BaseScene { static int mode=3; }
+ )JAVA");
+ SLRR_REQUIRE(f.vm.load_class_file(path.string()));
+ SLRR_REQUIRE(f.vm.get_static("probe.Leaf","mode").v.i==3);
+ SLRR_REQUIRE(f.vm.invoke("probe.Leaf","read","()I",{},true).v.i==3);
+ f.vm.set_static("probe.Leaf","mode",Value::make_int(9));
+ SLRR_REQUIRE(f.vm.get_static("probe.BaseScene","mode").v.i==9);
+ SLRR_REQUIRE(f.vm.get_static("probe.Leaf","own").v.i==4);
+ f.vm.set_static("probe.Unloaded","x",Value::make_int(1));
+ SLRR_REQUIRE(!f.vm.find_class("probe.Unloaded"));
+ SLRR_REQUIRE(f.vm.get_static("probe.Unloaded","x").v.i==1);
+ std::puts("PASS inherited statics: read and written through the subclass, unloaded class not loaded by a set");
+}
+int main(){const standalone::Test tests[]={class_lifetime,constructors,stock_dummy,script_folders,inherited_statics};return standalone::run("class_lifetime",tests);}

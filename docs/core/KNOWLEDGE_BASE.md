@@ -148,7 +148,7 @@ current gaps to SLRR_rev code are in
   `--no-vsync` and `--debug-overlay` set the Ctrl+F12 panel at startup.
   The repeatable city run is
   `--spawn-car cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-drive 40 --bench-time 13`:
-  it starts the MapBox track from the garage, settles the car for two
+  it loads the map through `MapRegistry` (docs/world/maps.md), settles the car for two
   simulated seconds, then holds full throttle with the wheel straight at a
   fixed 1/60 s step per frame, so every build covers the same street frame
   by frame and each CSV row is one simulated second. `--bench-shots DIR`

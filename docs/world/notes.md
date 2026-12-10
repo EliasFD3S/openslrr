@@ -417,3 +417,45 @@ Not fixed:
   PRs only proved the frame count; it needs a scene fingerprint (car
   positions, impacts).
 
+## Maps as scenes (#765)
+
+Cause: maps loaded three different ways. `GameLogic` built each add-on's
+track class through `GameRef.create(..., "load Track script")`, which
+allocated it without its constructor and copied its statics into fields;
+`TrackSelect` then called `StartMap()` on that half-built object. Valo City's
+entry was a stub (`ValoCity_Track.StartMap` = `new Valocity()`), the main menu
+built `new Valocity()` and the garage `new TestTrack()` directly, and
+`--bench-map` called `StartMap()` too. Each track class mixed its place
+(ground, objects, camera, lights) with its logic.
+
+Fix: one path, `MapRegistry` (contract and class tree in
+[maps.md](maps.md)). The host gives a `MapInfo` per map from the class's
+statics (`"map info"`) and builds the scene with its constructor
+(`"load scene"`, `src/natives/natives_gameref.cpp:map_scene_for`). The main
+menu, the garage, the track selector and `--bench-map` call
+`MapRegistry.load`. Valo City and Test Track RPKs name the scene classes
+directly (`patch/maps/Addon_Maps/Valo_City.rpk`, `Test_Track.rpk`), so
+`MW_Mod/Scripts/ValoCity_Track.class` is removed. Track, City, TestTrack,
+ROCTrack, Valocity and Garage are split into a scene script
+(`TrackScene`, `CityScene`, `TestTrackScene`, `ROCTrackScene`,
+`ValocityScene`, `GarageScene`) and the logic, which keeps the class name.
+Moving `CAMMODE_*` and other statics to `TrackScene` needed static reads to
+walk the superclasses (`src/jvm/jvm.cpp:static_owner`, ENGINE_CONTRACT §5).
+
+Validation:
+
+- Compile: all patch scripts with `compile_game_sources` (no error). The
+  sources of GameLogic, TrackSelect, Valocity, MainMenu, Garage, Track,
+  City, TestTrack and ROCTrack were first checked to rebuild the installed
+  classes byte for byte. `class_lifetime` suite: 5 passed (new
+  `inherited_statics`).
+- Bench on a copy of the game with the patch: the 13 maps listed;
+  `--bench-map ValoCity`, `TestTrack`, `Drag` and `Flat` load their scene and
+  drive (TestTrack 86 km/h, Drag Track 95 km/h at 8 s); the same Valo City
+  trace before and after the City/Garage split. Career save: the garage's
+  TEST TRACK command enters TestTrack through the registry, the ROC command
+  enters the open-air ROC garage. `--auto-cmd demo` goes through the track
+  selector into Valo City.
+- `main` on a clean MWM (`clean/game`) gives a Valo City drive that also
+  stops against a car within 8 s: not a regression.
+- In game by hand: pending.

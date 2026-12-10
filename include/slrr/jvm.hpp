@@ -74,6 +74,9 @@ class Jvm : public TreeHost {
                        const std::vector<Value>& args, bool prefer_static);
 
   Value get_static(const std::string& class_fqn, const std::string& field);
+  // The class declaring static `field`, from `class_fqn` up its supers (#765).
+  std::string static_owner(const std::string& class_fqn, const std::string& field,
+                           bool may_load);
   void set_static(const std::string& class_fqn, const std::string& field,
                   Value v);
 

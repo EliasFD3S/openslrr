@@ -94,10 +94,11 @@ static void bind_icon_button(const RpkIndex& rpk, Object* icon, Object* group,
   gameref_make_live(icon);
 }
 
-// Resource `script path.class` → instance whose statics (MapName, MapImage)
-// are also instance fields. TrackSelect reads them off the Vector element.
-// The track constructor builds the world; the selector only needs the names.
-Object* script_instance_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id) {
+// The class a resource's `script path.class` defines, loaded. The path's
+// case can differ from the class name (Shutukou.rpk names Shutukou.class,
+// which holds `shutukou`), so the class is the one the file defines.
+static const TufaClass* script_class_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id,
+                                         const char* tag) {
   std::string script = rpk.payload_prop(full_id, "script");
   while (!script.empty() &&
          (script.back() == '\r' || script.back() == '\n' || script.back() == ' '))
@@ -110,35 +111,46 @@ Object* script_instance_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id) {
     root.push_back('\\');
   const std::string disk = root + script;
   if (!jvm.load_class(disk)) {
-    std::printf("[track] class miss %s\n", disk.c_str());
+    std::printf("[%s] class miss %s\n", tag, disk.c_str());
     return nullptr;
   }
-  // The class the file defines: the `script` path's case can differ from
-  // the class name (Shutukou.rpk names Shutukou.class, which holds `shutukou`).
-  // A blank GameRef has no MapName, and TrackSelect then shows its own
-  // static MapName, the last map picked, in that slot.
   const TufaClass* tc = jvm.find_class_in_file(disk);
-  if (!tc) {
-    std::printf("[track] no class in %s\n", disk.c_str());
-    return nullptr;
+  if (!tc) std::printf("[%s] no class in %s\n", tag, disk.c_str());
+  return tc;
+}
+
+// A static of `tc`, evaluating its initializer when class loading did not.
+static Value script_static(Jvm& jvm, const TufaClass& tc, const TufaMember& f,
+                           const std::string& fname) {
+  Value cur = jvm.get_static(tc.name(), fname);
+  if (cur.tag == ValueTag::Void && f.tree != kTufaNone &&
+      f.tree < tc.trees.size() && !tc.trees[f.tree].empty() &&
+      tc.trees[f.tree].size() <= 48) {
+    TufaMember m = f;
+    if (m.locals < 1) m.locals = 1;
+    TreeEvalResult tr = tree_eval(&jvm, tc, m, nullptr, {});
+    if (tr.ok && tr.value.tag != ValueTag::Void) {
+      jvm.set_static(tc.name(), fname, tr.value);
+      cur = tr.value;
+    }
   }
+  return cur;
+}
+
+// Legacy alias "load Track script" (the MWM GameLogic and code written for
+// it): an instance of the track class, NOT constructed, whose statics
+// (MapName, MapImage) are copied into instance fields so that
+// `MapBox.elementData[i].MapName` reads them. OpenSLRR's own scripts use
+// "map info" and "load scene" instead (#765).
+Object* script_instance_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id) {
+  const TufaClass* tc = script_class_for(jvm, rpk, full_id, "track");
+  if (!tc) return nullptr;
   Object* inst = jvm.new_object(tc->name());
   if (!inst) return nullptr;
   for (const auto& f : tc->static_fields) {
     const std::string fname = tc->utf8(f.name);
     if (fname.empty()) continue;
-    Value cur = jvm.get_static(tc->name(), fname);
-    if (cur.tag == ValueTag::Void && f.tree != kTufaNone &&
-        f.tree < tc->trees.size() && !tc->trees[f.tree].empty() &&
-        tc->trees[f.tree].size() <= 48) {
-      TufaMember m = f;
-      if (m.locals < 1) m.locals = 1;
-      TreeEvalResult tr = tree_eval(&jvm, *tc, m, nullptr, {});
-      if (tr.ok && tr.value.tag != ValueTag::Void) {
-        jvm.set_static(tc->name(), fname, tr.value);
-        cur = tr.value;
-      }
-    }
+    const Value cur = script_static(jvm, *tc, f, fname);
     if (cur.tag == ValueTag::Void) continue;
     inst->fields[fname] = cur;
   }
@@ -151,28 +163,50 @@ Object* script_instance_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id) {
   return inst;
 }
 
+// Alias "map info" (#765): a java.game.MapInfo describing the map whose
+// scene class the resource names. Only the class's statics are read
+// (MapName, MapDescription, MapAuthor, MapImage, TS_Version, searched up
+// its superclasses); the scene is not built.
+static Object* map_info_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id) {
+  const TufaClass* tc = script_class_for(jvm, rpk, full_id, "map");
+  if (!tc) return nullptr;
+  for (const auto& f : tc->static_fields) {
+    const std::string fname = tc->utf8(f.name);
+    if (!fname.empty()) script_static(jvm, *tc, f, fname);
+  }
+  Object* info = jvm.new_object("java.game.MapInfo");
+  if (!info) return nullptr;
+  for (const char* name :
+       {"MapName", "MapDescription", "MapAuthor", "MapImage", "TS_Version"}) {
+    const Value v = jvm.get_static(tc->name(), name);
+    if (v.tag != ValueTag::Void) info->fields[name] = v;
+  }
+  info->fields["sceneClass"] = Value::make_obj(jvm.new_string(tc->name()));
+  std::string shown;
+  if (auto it = info->fields.find("MapName");
+      it != info->fields.end() && it->second.tag == ValueTag::Obj && it->second.v.o)
+    shown = it->second.v.o->str;
+  std::printf("[map] %s MapName=%s\n", tc->name().c_str(), shown.c_str());
+  return info;
+}
+
+// Alias "load scene" (#765): the map's scene, constructed as `new X()` would.
+static Object* map_scene_for(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id) {
+  const TufaClass* tc = script_class_for(jvm, rpk, full_id, "map");
+  if (!tc) return nullptr;
+  Object* scene = jvm.new_object(tc->name());
+  if (!scene) return nullptr;
+  std::printf("[map] load scene %s\n", tc->name().c_str());
+  jvm.invoke(tc->name(), "<init>", "()V", {Value::make_obj(scene)}, false);
+  return scene;
+}
+
 // VehicleType resources carry only `script Brand_VT.class`. Stock create
 // builds that class so the constructor fills vtdarr; init() then ORs the
 // set mask. Returning the blank GameRef left every new-dealer slot null.
 Object* script_construct(Jvm& jvm, const RpkIndex& rpk, uint32_t full_id,
                          const std::string& alias = "VehicleType") {
-  std::string script = rpk.payload_prop(full_id, "script");
-  while (!script.empty() && (script.back() == '\r' || script.back() == '\n' ||
-                             script.back() == ' '))
-    script.pop_back();
-  if (script.size() < 7) return nullptr;
-  for (char& c : script)
-    if (c == '/') c = '\\';
-  std::string root = rpk.game_root();
-  if (!root.empty() && root.back() != '\\' && root.back() != '/')
-    root.push_back('\\');
-  const std::string disk = root + script;
-  if (!jvm.load_class(disk)) {
-    std::printf("[vt] class miss %s\n", disk.c_str());
-    return nullptr;
-  }
-  // As in script_instance_for: the class the file defines, whatever the case.
-  const TufaClass* tc = jvm.find_class_in_file(disk);
+  const TufaClass* tc = script_class_for(jvm, rpk, full_id, "vt");
   if (!tc) return nullptr;
   Object* inst = jvm.new_object(tc->name());
   if (!inst) return nullptr;
@@ -771,6 +805,10 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
         // the script-backed factory above, with independent live handles.
         const std::string alias_s =
             (alias && !alias->str.empty()) ? alias->str : std::string{};
+        if (id && alias_s == "map info")
+          return Value::make_obj(map_info_for(jvm, rpk, static_cast<uint32_t>(id)));
+        if (id && alias_s == "load scene")
+          return Value::make_obj(map_scene_for(jvm, rpk, static_cast<uint32_t>(id)));
         if (id && alias_s.find("Track") != std::string::npos) {
           if (Object* inst =
                   script_instance_for(jvm, rpk, static_cast<uint32_t>(id)))

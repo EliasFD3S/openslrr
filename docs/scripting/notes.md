@@ -418,6 +418,10 @@ indexed pack. The addon ships a byte-identical copy of `Shutukou.rpk` under
 added a second Shutokou C1 under `MAPS_ROOT`. A map can still span several
 packs through its dependencies.
 
+Since #765 the selector's entries are `MapInfo` objects built by
+`map_info_for`, and `script_instance_for` serves only the stock
+`"load Track script"` alias; see [world/maps.md](../world/maps.md).
+
 Fix: `RpkIndex` marks the packs the game reaches: `open_lib` (so `openLib` and
 `rpkScan`), `pack_by_name` (script resource names and dependency paths), the
 packs at the game root, and dependencies of reached packs. `children_of`
@@ -869,9 +873,9 @@ name changes and RPKs, car scripts, MWM scripts and saves that name
 | --- | --- |
 | `game` | Init, GameLogic, GameState, Player, Bot, Vehicle, VehicleDescriptor, VehicleModel, VehicleType |
 | `menus` | SplashScreen, MainMenu, IngameMenu, OptionsDialog, OsdxOptions |
-| `garage` | Garage, Mechanic, Painter, PaintCan, Decal, CarInfo, Inventory, InventoryItem, InventoryItem_Folder, InventoryItem_Paint, InventoryItem_Part, InventoryPanel, VisualInventory |
+| `garage` | Garage, GarageScene, Mechanic, Painter, PaintCan, Decal, CarInfo, Inventory, InventoryItem, InventoryItem_Folder, InventoryItem_Paint, InventoryItem_Part, InventoryPanel, VisualInventory |
 | `shops` | Catalog, CarLot, CarMarket |
-| `scenes` | Scene, Track, City, TestTrack, ROCTrack, Valocity, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
+| `scenes` | Scene, TrackScene, Track, CityScene, City, TestTrackScene, TestTrack, ROCTrackScene, ROCTrack, ValocityScene, Valocity, MapInfo, MapRegistry, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
 | `racing` | Racer, RaceDialog, RaceSetup, TrackSelect, CarSelect, DriverSelect, Roc, RocInfo, Round, ClubInfo |
 
 Loading (`src/jvm/jvm.cpp:script_folders`, `Jvm::bootstrap_classpath`):

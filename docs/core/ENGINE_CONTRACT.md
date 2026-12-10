@@ -182,6 +182,11 @@ replace the instruction with a silent success return.
 Statics belong to the VM class state. Do not replace a missing static field
 with a constant local to one screen. Check class loading and initialization,
 inherited access, and resource references stored in those fields.
+A static is read and written through a subclass's name, as in Java: the VM
+walks the superclasses to the class that declares it
+(`src/jvm/jvm.cpp:static_owner`, #765). A read may load a superclass; a
+write never loads a class, because the host sets statics before the packs
+are open.
 
 Every folder under `sl/Scripts` holds package `java.game` (#763): the game's
 `game`, `menus`, `garage`, `shops`, `scenes` and `racing` load in that order,

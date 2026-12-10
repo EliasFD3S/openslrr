@@ -99,6 +99,8 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
   --perf-log city.csv
 ```
 
+`--bench-map NAME` loads the first map whose class name or selector name contains NAME, without case, through `MapRegistry` (#765, docs/world/maps.md).
+
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
 The renderer runs on Vulkan only (#714): bgfx is built without its other backends, shaders are compiled for SPIR-V alone, and the host stops at start when no Vulkan driver is found. `--renderer` and `SLRR_RENDERER` are gone. `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs (docs/rendering/backend.md). Vulkan pipelines are kept in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`, so the second launch does not compile them again; `SLRR_PIPELINE_CACHE=<directory>` moves that cache and `SLRR_PIPELINE_CACHE=0` turns it off (for a cold-start measurement). Deleting the folder is safe.
