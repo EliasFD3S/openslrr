@@ -7,15 +7,12 @@ import java.render.*;	//Text
 import java.render.osd.*;	//Text
 import java.sound.*;
 
-public class CarLot extends GameType implements GameState
+// OpenSLRR (#765): the car lot's logic: the player's cars on the floors,
+// loading and saving them, the OSD. The place is CarLotScene.
+public class CarLot extends CarLotScene implements GameState
 {
-	// resource ID constants
-	final static int  RID_MAP_CARLOT = misc.carlot:0x00000001r;
 
-	final static float	FLOOR_HEIGHT =3.3;
 
-	final static int PARKS = 10;
-	final static int FLOORS =10;
 
 	GameState		parentState;
 	Osd				osd;
@@ -24,10 +21,6 @@ public class CarLot extends GameType implements GameState
 	//owner
 	Player			player;
 
-	// lot
-	GameRef			map;
-	CarLotData		data = new CarLotData();
-	RenderRef		sun, suntype;
 
 	Vehicle[]		cars = new Vehicle[PARKS*FLOORS];	//tobbdimenzios tombok meg nincsenek!
 	int[]			carSlots = new int[PARKS*FLOORS];
@@ -40,35 +33,13 @@ public class CarLot extends GameType implements GameState
 	
 	Text			carName;
 
-	GameRef			cam;
 
 	public CarLot( Player owner )
 	{
-		createNativeInstance();
-
 		player = owner;
-		map = new GroundRef( RID_MAP_CARLOT );
 	}
 
-	public Vector3 getCarPos( int n )
-	{
-		Vector3 pos = new Vector3( data.kocsidummyPos[n%PARKS] );
-		pos.y+=0.0+FLOOR_HEIGHT*(n/PARKS);
-		return pos;
-	}
 
-	public Vector3 getCameraPos( int n )
-	{
-		////Vector3 pos = new Vector3( data.CameraPos[n%PARKS] );
-		Vector3 pos = new Vector3( n%PARKS*2.75-12.25, 1.3, 8.0 );
-		pos.y+=FLOOR_HEIGHT*(n/PARKS);
-		return pos;
-	}
-	public Vector3 getCameraOri( int n )
-	{
-		////return data.CameraOri[n%PARKS];
-		return new Vector3( 0.0, -0.2, 0.0 );
-	}
 
 
 	public void moveCamera()
@@ -108,12 +79,7 @@ public class CarLot extends GameType implements GameState
 
 		cacheSection=0;
 
-		GfxEngine.setGlobalEnvmap( new ResourceRef( MW_Mod:0x0069r ));
-
-		//lighting
-		suntype = new RenderRef();
-		suntype.duplicate( new RenderRef(misc.carlot:0x0025r) );
-		sun = new RenderRef( map, suntype, "carlot light" );
+		createLighting();
 		//
 
 		Style butt2 = new Style( 0.45, 0.12, Frontend.mediumFont, Text.ALIGN_RIGHT, Osd.RRT_TEST );
@@ -153,9 +119,7 @@ public class CarLot extends GameType implements GameState
 
 		lockPlayerCar();
 
-		cam= new GameRef( map, GameRef.RID_CAMERA, getCameraPos(curcar).toString() +","+ getCameraOri(curcar).toString()+", 0x01,1.5,0.0", "s_cam" );
-		cam.command( "zoom 60 5");
-		cam.queueEvent( null, GameType.EVENT_COMMAND, "render " + osd.getViewport().id() + " 0 0 1 " + (Viewport.RENDERFLAG_CLEARDEPTH | Viewport.RENDERFLAG_CLEARTARGET) );
+		createCamera( curcar, osd.getViewport().id() );
 		//cam.queueEvent( null, GameType.EVENT_COMMAND, "look "+ cars[curcar].id() +" 0.0, 0.0, 0.0");
 		//cam.queueEvent( null, GameType.EVENT_COMMAND, "look "+ map.id() +" 0.0, 0.0, -1000.0");
 
@@ -178,9 +142,7 @@ public class CarLot extends GameType implements GameState
 
 		cam.destroy();
 
-		//lighting
-		sun.destroy();
-		suntype.destroy();
+		destroyLighting();
 		//
 
 		releasePlayerCar();

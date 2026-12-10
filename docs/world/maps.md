@@ -22,11 +22,23 @@ Scene                      sky, sun, weather (stock)
          │   └─ TestTrack  the test track's logic (exits, garage return)
          ├─ ROCTrackScene  ground, fences, crowd, start and finish
          │   └─ ROCTrack   the ROC's runs and results
+         ├─ Flat_Test_TrackScene   ground, navigator, start place
+         │   └─ Flat_Test_Track    free driving
          └─ <AddonMap>     an add-on map (one class, or a scene and a logic)
 Scene
- └─ GarageScene            the club and ROC garage rooms, lights, camera, jack
-     └─ Garage             the garage's logic (modes, OSD, commands, jack lift)
+ ├─ GarageScene            the club and ROC garage rooms, lights, camera, jack
+ │   └─ Garage             the garage's logic (modes, OSD, commands, jack lift)
+ └─ CarMarketScene         the new and used dealers' showrooms, places, camera
+     └─ CarMarket          cars for sale, prices, buying and selling
+GameType
+ └─ CarLotScene            the multi-storey car park, its light and camera
+     └─ CarLot             the player's cars on the floors, loading, saving
 ```
+
+Tsukuba Circuit (a third-party add-on) follows the same split:
+`Tsukuba_CircuitScene` (map entry, ground, navigator, start places per mode,
+pit details, drag finish line) and `Tsukuba_Circuit` (mode dialog, opponents,
+lap timer, countdown).
 
 A **scene script** (`<Map>Scene`) holds what the place is: its ground, its
 objects, its camera, its lights and its spawn points. The **logic script**
@@ -48,8 +60,13 @@ The map entry of the track selector is a `MapInfo`
    `GameLogic.MapBox` holds the list for `TrackSelect`.
 2. `MapRegistry.load(info)` (or `load("Valocity")`) asks the host to build the
    scene (`GameRef.create(..., "load scene")`): the class is loaded and its
-   constructor runs (`src/natives/natives_gameref.cpp:map_scene_for`). Then
-   `GameLogic.changeActiveSection` enters it.
+   constructor runs (`src/natives/natives_gameref.cpp:map_scene_for`). Then it
+   calls the scene's `StartMap()`. `TrackScene.StartMap` only sets
+   `startDefault`, and `MapRegistry` enters the scene with
+   `GameLogic.changeActiveSection`. A map that asks for options first
+   overrides `StartMap`: it shows its dialog and, on OK, enters a new scene
+   built with those options (Tsukuba's mode dialog). A scene is never entered
+   from one of its own methods.
 3. `enter()` creates the world, `exit()` removes it (`TrackScene.unloadScene`).
 
 The main menu, the garage's TEST TRACK button, the track selector and
@@ -79,23 +96,28 @@ To add a map:
    or a mod folder `sl\Scripts\<mod>\<Class>.class` (sl/Scripts folders,
    [scripting/notes.md](../scripting/notes.md#slscripts-folders-763)). Put the
    sources beside the class under `src/`.
-5. `StartMap()` is no longer called. An old add-on that has one still loads:
-   its constructor and `enter()` do the work.
+5. `StartMap()` is optional. Leave it out to be entered at once. Override it
+   to show options first, then call
+   `GameLogic.changeActiveSection( new <Map>() )` when the player confirms
+   (do not enter `this`). An old add-on's `StartMap` (`changeActiveSection(
+   new X())`) keeps working.
 
 The class must be found under exactly one `sl/Scripts` folder (a class in two
 folders stops the game). `scripts/gen_flat_map.py` generates a complete
 example (Flat Test), and `scripts/set_map_script.py` rewrites the `script`
 entry of a map RPK.
 
-`--bench-map NAME` starts the first map whose class name or `MapName`
-contains NAME, without case (`ValoCity`, `TestTrack`, `Drag`, `Flat`).
+`--bench-map NAME` enters the first map whose class name or `MapName`
+contains NAME, without case (`ValoCity`, `TestTrack`, `Drag`, `Flat`,
+`Tsukuba`), through `MapRegistry.enter`: without the map's options, so
+Tsukuba starts in its default mode (`RaceOption` 0).
 
 ## Limits
 
 - The ROC track is entered from its career event (`Garage` with
   `testMode`), not from the selector.
-- The MW_Mod maps (dealer, damage, drift, Nevada) and the third-party add-ons
-  stay single classes; the contract allows it.
+- The MW_Mod maps (dealer, damage, drift, Nevada) and the add-ons without
+  sources (Caynon, Dead Island, Physic Lab, Top Gear, Drag Track) stay single
+  classes; the contract allows it.
 - `MultiPlayer` is not shipped with MWM and is unchanged.
-- `CarLot` and `CarMarket` are not split.
 - Not checked against the original executable.

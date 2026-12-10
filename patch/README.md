@@ -11,12 +11,12 @@ Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from 
 Copy `sl` and `maps`, and delete `MW_Mod/Scripts/ValoCity_Track.class`.
 Every map loads through `MapRegistry` (`sl/Scripts/scenes`): the main menu,
 the garage's TEST TRACK button and the track selector. Track, City,
-TestTrack, ROCTrack, Valocity and Garage are split into a scene class
-(`TrackScene`, `CityScene`, `TestTrackScene`, `ROCTrackScene`,
-`ValocityScene`, `GarageScene`) and the logic class; `MapInfo` and
+TestTrack, ROCTrack, Valocity, Garage, CarLot, CarMarket and Flat Test are
+split into a scene class (`TrackScene`, `CityScene`, `TestTrackScene`,
+`ROCTrackScene`, `ValocityScene`, `GarageScene`, `CarLotScene`,
+`CarMarketScene`, `Flat_Test_TrackScene`) and the logic class; `MapInfo` and
 `MapRegistry` are new. `GameLogic` (`sl/Scripts/game`), `TrackSelect`
-(`sl/Scripts/racing`), `MainMenu`, `Catalog` and the Flat Test class are
-replaced. `maps/Addon_Maps/Valo_City.rpk` and `Test_Track.rpk` name the scene
+(`sl/Scripts/racing`), `MainMenu` and `Catalog` are replaced. `maps/Addon_Maps/Valo_City.rpk` and `Test_Track.rpk` name the scene
 classes. Add-on maps: [docs/world/maps.md](../docs/world/maps.md).
 
 ## Generated map trees (#613)

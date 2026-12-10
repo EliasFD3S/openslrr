@@ -99,7 +99,7 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
   --perf-log city.csv
 ```
 
-`--bench-map NAME` loads the first map whose class name or selector name contains NAME, without case, through `MapRegistry` (#765, docs/world/maps.md).
+`--bench-map NAME` enters the first map whose class name or selector name contains NAME, without case, through `MapRegistry.enter`, without the map's own options (#765, docs/world/maps.md).
 
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 

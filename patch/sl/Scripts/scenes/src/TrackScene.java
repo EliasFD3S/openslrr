@@ -605,4 +605,18 @@ abstract public class TrackScene extends Scene
 		map.setPedestrianDensity( 0.0 );
 		map.unload();
 	}
+
+	// How the map starts once MapRegistry has built it. By default it only
+	// says so, and MapRegistry enters the scene. A map that asks for options
+	// first (a mode, a layout) overrides it: it shows its dialog and, when the
+	// player confirms, enters a new scene built with those options. The name
+	// is the MWM Track Selector's, so an old add-on's StartMap still runs.
+	// The scene is never entered from its own method: the game waits for that
+	// method to end before it adopts the section.
+	int		startDefault;
+
+	public void StartMap()
+	{
+		startDefault = 1;
+	}
 }

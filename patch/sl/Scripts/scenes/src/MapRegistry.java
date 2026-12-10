@@ -54,8 +54,24 @@ public class MapRegistry
 		return null;
 	}
 
-	// Builds the map's scene and enters it.
+	// Builds the map's scene and starts it: StartMap() enters it, or first
+	// shows the map's own options.
 	public static void load( MapInfo info )
+	{
+		if( info )
+		{
+			Track scene = info.createScene();
+			if( scene )
+			{
+				scene.StartMap();
+				if( scene.startDefault )
+					GameLogic.changeActiveSection( scene );
+			}
+		}
+	}
+
+	// Builds the map's scene and enters it without its options (--bench-map).
+	public static void enter( MapInfo info )
 	{
 		if( info )
 		{

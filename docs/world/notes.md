@@ -458,4 +458,14 @@ Validation:
   selector into Valo City.
 - `main` on a clean MWM (`clean/game`) gives a Valo City drive that also
   stops against a car within 8 s: not a regression.
+- Second round: CarLot and CarMarket split (`CarLotScene`,
+  `CarMarketScene`), Flat Test and Tsukuba split, `StartMap` restored as the
+  map's start step (Tsukuba shows its mode dialog there). CarMarket's source
+  rebuilds the installed class (only the compile stamp differs). Career save:
+  the car lot (111), new (112) and used (122) dealers open and close; TEST
+  TRACK goes through `load` and `StartMap`. `--bench-map Flat` 93.6 km/h and
+  `Tsukuba` 86.8 km/h at 8 s.
+- Test Track's bench stops on the stock "Go back to the garage?" question
+  at the start, on `main` too. `--auto-cmd demo` misses
+  `MainMenu.osdCommand` with the stock scripts on `main` too.
 - In game by hand: pending.

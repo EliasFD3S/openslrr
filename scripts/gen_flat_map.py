@@ -4,7 +4,7 @@ Usage: python scripts/gen_flat_map.py <output game root>
 
 Writes maps/Addon_Maps/Flat_Test.rpk and maps/Addon_Maps/Flat_Test/
 (Meshes/Ground.SCY, Meshes/Ground.SCM, Textures/*.dds|png, Scripts/src/
-Flat_Test_Track.java). Compile the track class afterwards with
+Flat_Test_Track.java, Flat_Test_TrackScene.java). Compile the track classes afterwards with
 compile_game_sources.exe <root> maps/Addon_Maps/Flat_Test/Scripts (in a
 whole game copy, docs/scripting/compiler.md).
 
@@ -467,7 +467,7 @@ def build_rpk():
     return header + entries + payloads
 
 
-TRACK = r'''package java.game;
+TRACK_SCENE = r'''package java.game;
 
 import java.io.*;
 import java.util.*;
@@ -481,11 +481,10 @@ import java.sound.*;
 // 2 km of flat asphalt with a 10 m grid, cone slaloms, a skidpad, a crash
 // zone, grass / gravel / sand / snow squares and obstacle lanes.
 //
-// An add-on map as OpenSLRR loads it (#765, docs/world/maps.md): the RPK's
-// script entry names this class, MapRegistry lists it from its Map* statics
-// and builds it with the constructor, which only sets data; the world is
-// created in enter(). It needs no StartMap().
-public class Flat_Test_Track extends Track
+// The map's scene (#765, docs/world/maps.md): its map entry (the statics the
+// track selector shows), the ground, the navigator and the start place. The
+// constructor only sets data; the world is created when it is entered.
+public class Flat_Test_TrackScene extends Track
 {
 	final static String MapName = "Flat Test";
 	final static String MapDescription = "A 2 km square of flat asphalt with a 10 m grid. Ahead: cone slaloms, a lane change and a crash zone. Behind: a 40 m skidpad. East: grass, gravel, sand and snow. West: kerbs, speed bumps, a washboard, a jump and a hill.";
@@ -493,13 +492,33 @@ public class Flat_Test_Track extends Track
 	final static ResourceRef MapImage = new ResourceRef(Maps.Addon_Maps.Flat_Test:0x00000005r);
 	final static float TS_Version = 1.0;
 
-	public Flat_Test_Track()
+	public Flat_Test_TrackScene()
 	{
 		posStart = new Vector3( 0.0, 0.5, 0.0 );
 		oriStart = new Ypr( 0.0, 0.0, 0.0 );
 
 		map = new GroundRef( Maps.Addon_Maps.Flat_Test:0x00000001r );
 		nav = new Navigator( -5.317-2.64, -15.996, 2.64, maps.test_track.smallmap:0x00000001r, maps.test_track.smallmap:0x00000002r, maps.test_track.smallmap:0x00000005r, 6, 8, 10 );
+	}
+}
+'''
+
+TRACK = r'''package java.game;
+
+import java.io.*;
+import java.util.*;
+import java.util.resource.*;
+import java.game.*;
+import java.render.*;
+import java.render.osd.*;
+import java.sound.*;
+
+// Flat Test's logic (#765): free driving, nothing more. The place is
+// Flat_Test_TrackScene; the RPK's script entry names this class.
+public class Flat_Test_Track extends Flat_Test_TrackScene
+{
+	public Flat_Test_Track()
+	{
 	}
 
 	public void enter( GameState prev_state )
@@ -529,6 +548,7 @@ def main(root):
         write_dds(os.path.join(folder, "Textures", surface[1] + ".dds"), surface[2]())
     write_png(os.path.join(folder, "Textures", "Flat_Test_Image.png"), image_texture())
     open(os.path.join(folder, "Scripts", "src", "Flat_Test_Track.java"), "w", newline="\r\n").write(TRACK)
+    open(os.path.join(folder, "Scripts", "src", "Flat_Test_TrackScene.java"), "w", newline="\r\n").write(TRACK_SCENE)
     data = build_rpk()
     open(os.path.join(base, NAME + ".rpk"), "wb").write(data)
     print(f"{NAME}.rpk {len(data)} bytes")

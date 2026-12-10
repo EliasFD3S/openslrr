@@ -623,9 +623,10 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         if (opt.bench_traffic >= 0.f)
           jvm.set_static("java.util.Config", "trafficDensity",
                          Value::make_float(opt.bench_traffic));
-        // The path every map takes (#765): MapRegistry.load, as the track
-        // selector's TAKE IT, without the menu. The name matches the scene
-        // class or the map name, case ignored.
+        // The path every map takes (#765), through MapRegistry.enter: the
+        // track selector's path without the menu and without the map's
+        // options (StartMap). The name matches the scene class or the map
+        // name, case ignored.
         bench_map_started = true;
         const Value maps = jvm.get_static("java.game.MapRegistry", "maps");
         Object* box = maps.tag == ValueTag::Obj ? maps.v.o : nullptr;
@@ -663,7 +664,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         }
         if (map) {
           std::printf("[bench] start map %s\n", text_field(map, "sceneClass").c_str());
-          jvm.invoke("java.game.MapRegistry", "load", "(Ljava.game.MapInfo;)V",
+          jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
                      {Value::make_obj(map)}, true);
           mainloop_adopt_section(jvm, sections);
           mainloop_sync_section_render(render, sections);

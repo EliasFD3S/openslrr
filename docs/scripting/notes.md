@@ -874,7 +874,7 @@ name changes and RPKs, car scripts, MWM scripts and saves that name
 | `game` | Init, GameLogic, GameState, Player, Bot, Vehicle, VehicleDescriptor, VehicleModel, VehicleType |
 | `menus` | SplashScreen, MainMenu, IngameMenu, OptionsDialog, OsdxOptions |
 | `garage` | Garage, GarageScene, Mechanic, Painter, PaintCan, Decal, CarInfo, Inventory, InventoryItem, InventoryItem_Folder, InventoryItem_Paint, InventoryItem_Part, InventoryPanel, VisualInventory |
-| `shops` | Catalog, CarLot, CarMarket |
+| `shops` | Catalog, CarLotScene, CarLot, CarMarketScene, CarMarket |
 | `scenes` | Scene, TrackScene, Track, CityScene, City, TestTrackScene, TestTrack, ROCTrackScene, ROCTrack, ValocityScene, Valocity, MapInfo, MapRegistry, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
 | `racing` | Racer, RaceDialog, RaceSetup, TrackSelect, CarSelect, DriverSelect, Roc, RocInfo, Round, ClubInfo |
 
