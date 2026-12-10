@@ -59,6 +59,24 @@ establishes complete compatibility.
   `antomys` must request `EliasFD3S`; PRs created by `EliasFD3S` must request
   `antomys`.
 
+## Game data repository
+
+The game files OpenSLRR is distributed with (SLRR 2.2.1 MWM with `patch/`
+applied, `sl/Scripts` sorted into domain folders, see
+[scripting/notes.md](docs/scripting/notes.md#slscripts-folders-763)) live in
+the private repository `EliasFD3S/openslrr-data`, checked out as `game/`.
+They stay out of this GPL repository.
+
+- A PR that changes shipped files under `patch/` also commits them to
+  `openslrr-data`. Copy each changed file to the same path in `game/`, delete
+  the files the PR deletes, and commit in `game/` with a message naming the
+  OpenSLRR PR (for example `#763 Sort sl/Scripts (openslrr PR #764)`). Push it
+  once the PR is merged.
+- `sl/Scripts` classes go into their domain folder. Never leave a copy in
+  another folder: a class in two folders stops the game.
+- Do not commit `save/`, `screenshots/` or logs (see the repository's
+  `.gitignore`). Its `.gitattributes` keeps every file byte for byte.
+
 ## Build speed and its edge cases
 
 Compile options are described in [README.md](README.md#faster-builds). Known
