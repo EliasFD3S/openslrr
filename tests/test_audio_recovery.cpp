@@ -48,6 +48,24 @@ int main(int argc,char** argv){
  for(int i=0;i<65;++i){auto path=f.root/("cache"+std::to_string(i)+".wav");wave(path,1);SLRR_REQUIRE(host_sfx_play_file(path.string(),1,0,false)>0);}
  stats=host_sfx_stats();SLRR_REQUIRE(stats.cached_waves==64&&stats.cached_bytes<=16*1024*1024&&host_sfx_is_playing(retained));
  std::puts("PASS bounded LRU cache and playing buffer survives eviction");
+ // ResourceRef.cache/precache on a sound (#748): decoded now, pinned against
+ // eviction until unload; pins take at most half the cache.
+ host_sfx_set_game_root(f.root.string());
+ const auto pin=(f.root/"pin.wav").string();wave(pin,1);
+ SLRR_REQUIRE(host_sfx_precache(pin));
+ stats=host_sfx_stats();SLRR_REQUIRE(stats.wave_reads==1&&stats.pinned_waves==1&&stats.pinned_bytes>0);
+ SLRR_REQUIRE(!host_sfx_precache((f.root/"missing.wav").string())&&host_sfx_stats().pinned_waves==1);
+ for(int i=0;i<65;++i)SLRR_REQUIRE(host_sfx_play_file((f.root/("cache"+std::to_string(i)+".wav")).string(),1,0,false)>0);
+ const auto reads=host_sfx_stats().wave_reads;
+ SLRR_REQUIRE(host_sfx_play_file(pin,1,0,false)>0&&host_sfx_stats().wave_reads==reads);
+ host_sfx_release(pin);SLRR_REQUIRE(host_sfx_stats().pinned_waves==0&&host_sfx_stats().pinned_bytes==0);
+ for(int i=0;i<65;++i)SLRR_REQUIRE(host_sfx_play_file((f.root/("cache"+std::to_string(i)+".wav")).string(),1,0,false)>0);
+ SLRR_REQUIRE(host_sfx_play_file(pin,1,0,false)>0&&host_sfx_stats().wave_reads>reads+1);
+ for(int i=0;i<60;++i)host_sfx_precache((f.root/("cache"+std::to_string(i)+".wav")).string());
+ stats=host_sfx_stats();
+ SLRR_REQUIRE(stats.pinned_waves>0&&stats.pinned_waves<60&&stats.pinned_bytes<=8*1024*1024&&stats.cached_bytes<=16*1024*1024);
+ std::printf("  %u pinned waves, %llu bytes\n",stats.pinned_waves,static_cast<unsigned long long>(stats.pinned_bytes));
+ std::puts("PASS precached sounds stay cached until released; pins capped at half the cache");
  host_sfx_set_game_root("");SLRR_REQUIRE(host_sfx_stats().active==0&&host_sfx_stats().cached_waves==0);
  for(const char* name:{"Garage_Shop","Roam_ride","Race_chase","Main_menu"})fs::create_directories(f.root/"music"/name);
  std::ofstream(f.root/"music/Garage_Shop/00bad.wav")<<"not a wave";

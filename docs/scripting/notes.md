@@ -736,3 +736,31 @@ Decisions with Elias, after reading the exe:
 
 Validation: `slrr_host` builds; `script_safety` passes. `getCM` is not
 checked in game (no stock display).
+
+## Resource cache natives (#748)
+
+Decisions with Elias, after reading the exe:
+- The exe has a resource manager with a load level per resource and a load
+  queue (0x00618D48). `ResourceRef.load` (0x0047D0A0) locks the resource and
+  loads it at level 1.0. `cache` (0x0047E8D0) and `precache` (0x0047E950)
+  share 0x0048A920: the same lock with flag 0x20000000 added, a recursive load
+  of the sub-resources for type 0xE, and a first argument of 0 (`cache`) or
+  1.0 (`precache`), probably a priority (not traced). `unload` (0x0047D170 ->
+  0x0048A8F0) releases the lock (vtable +0x1C; type 1 goes through the
+  manager at 0x00636338). SLRR_rev only logs the three calls.
+- Stock scripts cache about 25 sounds when `Track`, `City`, `GameLogic` and
+  `Dialog` load (horn, collision, skid, gears, siren, race countdown). The
+  host decoded each one at its first play on the game thread. `cache` and
+  `precache` now decode a sound at once and pin it in the effect cache
+  (`host_sfx_precache`); `unload` releases the pin. Pins take at most half of
+  the 16 MiB cache, so ordinary sounds keep room.
+- Kept, documented: `cache`/`precache` on other resources (particles, the
+  loading font and texture, race resources) only call `load()`, since the
+  host loads them at first use; `unload` of a map or a decal only clears
+  `loaded`, since the section change or the owner's `destroy` frees it, and a
+  decal the catalog lets go is still owned by the player.
+- Mesh and texture streaming through `System.isLoading` stays in #346.
+
+Validation: `slrr_host` builds; `audio_recovery` passes with new pin cases.
+In game, a 10 s Valo City bench with a temporary log showed every stock
+`cache`/`precache` sound decoded and pinned, with no failure.

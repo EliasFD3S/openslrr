@@ -11,6 +11,7 @@
 #include "slrr/paint_texture.hpp"
 #include "slrr/host_cursor.hpp"
 #include "slrr/host_input.hpp"
+#include "slrr/host_sfx.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/render_backend.hpp"
 #include "slrr/script_cfg.hpp"
@@ -381,27 +382,41 @@ void register_resref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
         }
         return Value::make_void();
       });
+  // The sound file behind a loaded sound resource (makeSound or an RPK
+  // sound entry, typeof 6), or empty.
+  auto sound_path = [&rpk](Object* self) -> std::string {
+    if (!self) return {};
+    if (const auto* sound = gameref_get(self); sound && !sound->sound_file.empty())
+      return sound->sound_file;
+    const auto t = self->fields.find("typeof");
+    if (t == self->fields.end() || t->second.tag != ValueTag::Int || t->second.v.i != 6) return {};
+    const auto file = under_game(rpk.game_root(), rpk.payload_prop(resource_id_of(self), "sourcefile"));
+    return file.empty() ? std::string() : file.string();
+  };
+  // The exe (0x47D170 -> 0x48A8F0) releases the resource's lock so it can
+  // be freed. A sound leaves its cache pin; other resources keep their data
+  // (the host frees them with their owner or the section).
   jvm.natives().register_method(
       kResRef, "unload", "()V",
-      [](Object* self, const std::vector<Value>&) {
-        if (self) self->fields["loaded"] = Value::make_int(0);
+      [sound_path](Object* self, const std::vector<Value>&) {
+        if (!self) return Value::make_void();
+        host_sfx_release(sound_path(self));
+        self->fields["loaded"] = Value::make_int(0);
         return Value::make_void();
       });
-  jvm.natives().register_method(
-      kResRef, "cache", "()V",
-      [&jvm](Object* self, const std::vector<Value>&) {
-        // Soft PE cache → same bind path as load (stand-in).
-        jvm.invoke("java.util.resource.ResourceRef", "load", "()V",
-                   {Value::make_obj(self)}, false);
-        return Value::make_void();
-      });
-  jvm.natives().register_method(
-      kResRef, "precache", "()V",
-      [&jvm](Object* self, const std::vector<Value>&) {
-        jvm.invoke("java.util.resource.ResourceRef", "load", "()V",
-                   {Value::make_obj(self)}, false);
-        return Value::make_void();
-      });
+  // cache (0x47E8D0) and precache (0x47E950) load the resource and its
+  // sub-resources ahead of use (0x48A920). The host loads meshes, textures
+  // and particles at first use anyway; a sound is decoded now and pinned in
+  // the effect cache so its first play does not decode on the game thread.
+  for (const char* method : {"cache", "precache"})
+    jvm.natives().register_method(
+        kResRef, method, "()V",
+        [&jvm, sound_path](Object* self, const std::vector<Value>&) {
+          jvm.invoke("java.util.resource.ResourceRef", "load", "()V",
+                     {Value::make_obj(self)}, false);
+          host_sfx_precache(sound_path(self));
+          return Value::make_void();
+        });
   jvm.natives().register_method(kResRef, "destroy", "()V",
                                 [](Object* self, const std::vector<Value>&) {
                                   // A ParticleSystem's emitters go with it (#454);
