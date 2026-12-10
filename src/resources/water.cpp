@@ -69,4 +69,16 @@ double water_depth(const WaterVec &position) {
 double water_density() { return g_present ? g_density : 0; }
 double water_viscosity() { return g_present ? g_viscosity : 0; }
 
+WaterState water_state() {
+  WaterState state;
+  if (!g_present) return state;
+  state.present = true;
+  state.point = g_surface.point;
+  state.normal = g_surface.normal;
+  state.density = g_density;
+  state.viscosity = g_viscosity;
+  for (const auto &limit : g_limits) state.limits.emplace_back(limit.point, limit.normal);
+  return state;
+}
+
 }  // namespace slrr

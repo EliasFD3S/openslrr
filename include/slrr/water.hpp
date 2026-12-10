@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include <utility>
+#include <vector>
 
 namespace slrr {
 
@@ -25,5 +27,13 @@ double water_depth(const WaterVec &position);
 // The water's density and viscosity as the script set them (0 without).
 double water_density();
 double water_viscosity();
+// The whole water, for the physics batch to copy on the game thread (#748).
+struct WaterState {
+  bool present = false;
+  WaterVec point{}, normal{0, 1, 0};
+  double density = 0, viscosity = 0;
+  std::vector<std::pair<WaterVec, WaterVec>> limits;  // point, normal
+};
+WaterState water_state();
 
 }  // namespace slrr

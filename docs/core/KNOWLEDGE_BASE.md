@@ -989,8 +989,8 @@ Physics:
   stiffness, E -1, peak friction 1.15 × script friction ratio, the original's
   load smoothing), fed a relaxed slip angle
   ([driving model](../vehicles/driving-model.md)).
-  `setCPatch` tolerance and `setInstantCenter` data are copied/stored but have
-  no active solver effect; there is no shared lateral impulse bound. Anti-dive
+  `setCPatch` moves the tyre force's point across the tread (#748);
+  `setInstantCenter` data are copied but have no active solver effect; there is no shared lateral impulse bound. Anti-dive
   and anti-squat use typical shares by suspension type instead
   (`WheelState::jacking`, #469, [notes](../vehicles/notes.md#anti-dive-and-anti-squat-469)). The approved brake fix consumes one impulse budget before tyre
   force and holds the reaction with the unused budget; raised launch take-up

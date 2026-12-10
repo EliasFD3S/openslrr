@@ -128,7 +128,7 @@ natives.
   is bound. Open: pedestrians do not use the road graph.
 - Traffic behaviour, pursuit and contact limitations listed in
   [world/traffic-races.md](../world/traffic-races.md).
-- Water (`setWater`, `addWaterLimit`): still unbound.
+- Water (`setWater`, `addWaterLimit`): bound (#454); buoyancy and drag on car bodies since #748.
 
 Done when: a city race shows a correct route and GPS, traffic follows lanes
 and lights, and pedestrians stay off the roadway.

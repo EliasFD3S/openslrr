@@ -489,6 +489,54 @@ void VehicleDynamics::apply_aero() {
   });
 }
 
+AeroLoad water_load(const Water &water, const RigidBody &body) {
+  AeroLoad load;
+  if (!water.present || !(water.density > 0 || water.viscosity > 0)) return load;
+  const Vec3 size = body.maximum - body.minimum;
+  if (!(size.x > 0 && size.y > 0 && size.z > 0)) return load;
+  const double reach = .5 * size.length();
+  const auto submerged = [&](Vec3 p, double margin) {
+    for (const auto &[point, normal] : water.limits)
+      if ((p - point).dot(normal) >= margin) return false;
+    return (p - water.point).dot(water.normal) < margin;
+  };
+  // Skip a body wholly above the water or past a limit, as the exe does
+  // with its bounding radius.
+  if (!submerged(body_point(body, (body.minimum + body.maximum) * .5), reach)) return load;
+  // The box in cells; each cell's share under the plane, from its depth
+  // against its extent along the normal.
+  constexpr int nx = 4, ny = 3, nz = 6;
+  const Vec3 cell{size.x / nx, size.y / ny, size.z / nz};
+  const double cell_volume = cell.x * cell.y * cell.z;
+  const Vec3 up = body.orientation.inverse_rotate(water.normal);
+  const double extent = std::abs(up.x) * cell.x + std::abs(up.y) * cell.y + std::abs(up.z) * cell.z;
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      for (int k = 0; k < nz; ++k) {
+        const Vec3 local = body.minimum + Vec3{(i + .5) * cell.x, (j + .5) * cell.y, (k + .5) * cell.z};
+        const Vec3 p = body_point(body, local);
+        if (!submerged(p, .5 * extent)) continue;
+        const double depth = -(p - water.point).dot(water.normal);
+        const double share = extent > 1e-9 ? std::clamp(depth / extent + .5, 0.0, 1.0) : 1.0;
+        const double volume = cell_volume * share;
+        if (!(volume > 0)) continue;
+        const Vec3 force = water.normal * (water.density * 9.81 * volume) -
+                           body.point_velocity(p) * (water.viscosity * volume);
+        if (!force.finite()) continue;
+        load.force += force;
+        load.torque += (p - body.position).cross(force);
+      }
+  return load;
+}
+
+void VehicleDynamics::apply_water() {
+  const auto load = water_load(water, body);
+  if (load.force.finite() && load.torque.finite()) {
+    body.add_force(load.force, body.position);
+    body.add_torque(load.torque);
+  }
+}
+
 // A passenger-car tyre's radial stiffness and damping, and how far it may
 // squash before the rim (about half a 55-series sidewall): typical values,
 // not recovered from the original game (#380).
@@ -2033,7 +2081,19 @@ void VehicleDynamics::step_drive() {
                             tyre, camber, lateral, s.slip_speed);
       }
 
-      const Vec3 arm = s.patch - body.position;
+      // The patch across the tread (setCPatch, #748; exe 0x004564D6): the
+      // lean of the road normal along the hub's x axis, against the tyre's
+      // patch angle, slides it from the tread's centre to an edge, plus the
+      // rim offset. The tyre's forces act there.
+      Vec3 contact = s.patch;
+      if (tyre.patch_angle > 0 && (tyre.patch_half_width > 0 || tyre.patch_offset != 0)) {
+        const Vec3 axle = body.orientation.rotate(steered_hub(s, cfg.steer).rotate({1, 0, 0}));
+        const double lean = std::clamp(s.normal.dot(axle) / std::sin(tyre.patch_angle), -1.0, 1.0);
+        const Vec3 across = axle - s.normal * s.normal.dot(axle);
+        if (across.length() > 1e-6)
+          contact = s.patch + across.normalized() * (tyre.patch_offset - tyre.patch_half_width * lean);
+      }
+      const Vec3 arm = contact - body.position;
       const double inverse_mass =
           1 / body.mass +
           forward.dot(
@@ -2058,7 +2118,7 @@ void VehicleDynamics::step_drive() {
       rolling_power = s.force * (rolling_resistance > 0 ? rolling_resistance : .01) *
                       std::abs(road);
       body.add_force(forward * force.longitudinal + side * force.lateral,
-                     s.patch);
+                     contact);
       // The aligning torque (#458) turns the wheel back towards its travel;
       // the steering holds it, so the body takes it about the patch normal.
       body.add_torque(s.normal * force.aligning);
@@ -2404,6 +2464,7 @@ void VehicleDynamics::update_live_axles() {
 
 void VehicleDynamics::step(const Terrain &terrain) {
   apply_aero();
+  apply_water();
   update_jacking();
   update_static_references();
   update_compliance_steer();

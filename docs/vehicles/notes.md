@@ -1947,6 +1947,7 @@ Options screens (Elias: put the density in the Options menu):
 Limitations:
 
 - Water has no physics: no buoyancy or drag from its density and viscosity.
+  (Since #748 it floats and drags car bodies; see the scripting notes.)
 - The tyre's longitudinal scale in σ (wheel+0x218) is taken as 1; its
   source field is not traced. The nominal load of the mark alpha
   (wheel+0x214) is taken as half the tyre's maximum load.

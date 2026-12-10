@@ -149,10 +149,11 @@ Wheel alignment enters as camber (above); the load itself is no longer
 scaled. In strut mode (`setHub` mode 0) the strut fit replaces the hub
 rotation, so `setYpr` camber does not reach a strut wheel: the patched
 stock struts tilt the fit itself to their static camber (#450,
-[notes](notes.md#tyres-and-suspension-geometry-450)). The copied `setCPatch` tolerance (`patch_angle`) is not read by the
-solver. Likewise, `setInstantCenter` values are retained but have no active
-load effect (their frame is unknown and the recovered exe does not use
-them). Anti-dive, anti-lift and anti-squat come from typical shares by
+[notes](notes.md#tyres-and-suspension-geometry-450)). `setCPatch` slides the tyre force's point across the tread as the tyre
+leans to the road (#748, exe 0x004564D6). `setInstantCenter` values are
+retained but have no active load effect; the exe (0x00456929) adds the
+slope from the patch to each centre to the vertical load (left for #747
+§6). Anti-dive, anti-lift and anti-squat come from typical shares by
 suspension type instead (#469, [notes](notes.md#anti-dive-and-anti-squat-469)):
 `WheelState::jacking` pushes body and wheel apart (or together) by the share
 of each wheel's longitudinal load transfer its arms carry.
@@ -726,7 +727,8 @@ particles:2 (asphalt smoke) and particles:0xA (the asphalt mark).
   - A rim on the road and a hit faster than 4 m/s throw the stock sparks:
     emissive streaks, added over the scene.
   - A wheel in the map's water (`water.hpp`, from `GroundRef.setWater`)
-    throws water.cfg spray.
+    throws water.cfg spray. The water also floats and drags the car body
+    (#748, `physics::water_load`).
   - Exhaust backfires (#528) throw flame particles from the exhaust outlets
     and flash an orange light
     ([notes](notes.md#exhaust-backfires-and-flames-528),
