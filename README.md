@@ -19,6 +19,9 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 
 </div>
 
+
+## ME BROKE EVERYTHING. WONT WORK FOR A WHILE BUT ILL FIX THAT ASAP - Elias
+
 ---
 
 ## Features
