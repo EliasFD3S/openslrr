@@ -9,6 +9,10 @@ Copy the `sl`, `system`, `parts`, `cars` and `particles` folders from this patch
 ## Maps as scenes (#765)
 
 Copy `sl` and `maps`, and delete `MW_Mod/Scripts/ValoCity_Track.class`.
+Each map's scripts sit beside its files: `maps/city/Scripts` (Valo City:
+`CityScene`, `City`, `ValocityScene`, `Valocity`), `maps/test_track/Scripts`
+and `maps/ROC_track/Scripts`; delete those classes from `sl/Scripts/scenes`
+(a class in two script folders stops the game).
 The add-on maps are Valo City, the Test Track, Flat Test and Tsukuba
 Circuit: the MWM add-ons without sources (Car Dealer, Caynon, DamageTrack,
 Dead Island, Drag Track, DriftTrack, MP1 Drift, Nevada Desert, Physic Lab,
@@ -169,7 +173,7 @@ is the key turning, named by the patched `sound.rpk` (#526); a mod can replace t
 
 ## Start grids wait with the engine running (#748)
 
-`sl/Scripts/scenes/City.class` sends `idle ignition` instead of `idle` to every
+`maps/city/Scripts/City.class` (`sl/Scripts/scenes` before #765) sends `idle ignition` instead of `idle` to every
 car on the quick-race and night-race grids: the ignition is on and the engine
 idles until the race starts. Plain `idle` only sets the engine to its idle
 speed, as in the original game, and our engine then stalls with the ignition

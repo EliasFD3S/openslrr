@@ -192,6 +192,9 @@ Every folder under `sl/Scripts` holds package `java.game` (#763): the game's
 `game`, `menus`, `garage`, `shops`, `scenes` and `racing` load in that order,
 then any other folder (a mod's) sorted by name. A folder never changes a
 class name, so RPKs, car scripts and saves keep naming `java.game.<Class>`.
+Every `Scripts` folder under `maps/` (a map's scripts beside its files,
+#765) holds `java.game` too and loads after them, sorted by path
+(`src/jvm/jvm.cpp:map_script_folders`).
 A class name found in two folders stops the game with an error naming both
 files (`src/jvm/jvm.cpp:script_folders`). Details and the class-to-folder
 table: [scripting/notes.md](../scripting/notes.md#slscripts-folders-763).

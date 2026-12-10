@@ -473,4 +473,14 @@ Validation:
   without sources, their MW_Mod scripts and `maps/DamageTrack`,
   `maps/DriftTrack` are removed (openslrr-data). Bench: the selector lists
   the four maps; Tsukuba and Valo City load and drive.
+- Fourth round: each map's scripts moved beside its files
+  (`maps/city/Scripts`, `maps/test_track/Scripts`, `maps/ROC_track/Scripts`);
+  every `Scripts` folder under `maps/` is on the classpath from the start.
+  `class_lifetime` 6 passed (new `map_script_folders`). The moved classes
+  rebuild as before (Valocity differs only by the case of a pack path).
+  Bench: Valo City gives the same trace as before the move (4.06 km/h at
+  6 s); Tsukuba 75.4 km/h at 6 s; career: HIT THE STREET, TEST TRACK and the
+  ROC (enters `ROCTrack`) without script errors. The ROC run logs five
+  `GameRef.load(File)` misses while loading parts (`N2o_Rail.cfg`), not
+  checked on `main`.
 - In game by hand: pending.
