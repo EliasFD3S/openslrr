@@ -857,3 +857,20 @@ chose to keep them all and document them. Docs only, no code change.
   three `Welder` natives are not in the exe's native table at all.
 
 Validation: `check_knowledge_refs.py` and `render_native_coverage.py --check`.
+
+## GPS markers on the map edge
+
+Cause: the night race start blip (and the garages) disappeared from the GPS
+when they were farther than the map shows. `Navigator.updateNavigator` placed
+each marker at its map position. The exe (0x482C40, called for both marker
+lists) projects each marker through the navigator camera and, past 90% of the
+half width or 85% of the half height, scales its offset from the centre so it
+sits on that edge. The script relies on it ("the clamper will do it",
+`Navigator.addMarker`).
+
+Fix: `natives_renderref.cpp` `updateNavigator` applies the same edge with the
+camera's height above the marker, its field of view and the viewport aspect.
+
+Validation: night city entry from a career (23 h): the start trigger and its
+marker are created, far markers are scaled back (factors 0.06 to 0.26), and
+Elias saw the garage pins and the start flag on the GPS edge in game.

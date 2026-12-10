@@ -214,6 +214,31 @@ void register_renderref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& section
         if (auto* cam = gameref_get(camera); cam && pose(target ? target : car, x, z, yaw))
           gameref_set_matrix(camera, x * .01f, cam->pos[1], z * .01f,
                              (mode & 1) ? yaw : 0.f, -1.5707963f, 0.f);
+        // Every marker stays on the map (exe 0x482C40): projected through
+        // the navigator camera, a marker past 90% of the half width or 85%
+        // of the half height is pulled back toward the centre along its
+        // ray, so a far race start or garage sits on the map's edge.
+        const auto edge = [&](float& mx, float my, float& mz) {
+          const auto* cam = gameref_get(camera);
+          if (!cam) return;
+          const float depth = cam->pos[1] - my;
+          const float fov = cam->half_aov > 1.f ? cam->half_aov : 90.f;
+          const float tan_y = std::tan(fov * .5f * 3.14159265f / 180.f);
+          float aspect = osd_framebuffer_aspect();
+          if (const auto* vp = gameref_get(cam->viewport); vp && vp->vp_w > 0.f && vp->vp_h > 0.f)
+            aspect *= vp->vp_w / vp->vp_h;
+          if (!(depth > 1e-4f) || !(tan_y > 0.f) || !(aspect > 0.f)) return;
+          const float dx = mx - cam->pos[0], dz = mz - cam->pos[2];
+          const float cy = std::cos(cam->ypr[0]), sy = std::sin(cam->ypr[0]);
+          float sx = (dx * cy - dz * sy) / (depth * tan_y * aspect);
+          float su = (-dx * sy - dz * cy) / (depth * tan_y);
+          float scale = 1.f;
+          if (std::fabs(sx) > .9f) scale = .9f / std::fabs(sx);
+          su *= scale;
+          if (std::fabs(su) > .85f) scale *= .85f / std::fabs(su);
+          mx = cam->pos[0] + dx * scale;
+          mz = cam->pos[2] + dz * scale;
+        };
         for (const char* name : {"marker", "dynamarker"}) {
           const auto* list = object(self, name);
           const auto* entries = object(list, "elementData");
@@ -225,10 +250,14 @@ void register_renderref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& section
             if (entry.tag != ValueTag::Obj) continue;
             auto* symbol = object(entry.v.o, "symbol");
             if (const auto* pos = object(entry.v.o, "pos")) {
-              gameref_set_matrix(symbol, number(pos, "x") * .01f, number(pos, "y"),
-                                 number(pos, "z") * .01f, 0, 0, 0);
+              float mx = number(pos, "x") * .01f, mz = number(pos, "z") * .01f;
+              const float my = number(pos, "y");
+              edge(mx, my, mz);
+              gameref_set_matrix(symbol, mx, my, mz, 0, 0, 0);
             } else if (pose(object(entry.v.o, "mover"), x, z, yaw)) {
-              gameref_set_matrix(symbol, x * .01f, .1f, z * .01f, yaw, 0, 0);
+              float mx = x * .01f, mz = z * .01f;
+              edge(mx, .1f, mz);
+              gameref_set_matrix(symbol, mx, .1f, mz, yaw, 0, 0);
             }
           }
         }
