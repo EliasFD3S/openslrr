@@ -417,3 +417,70 @@ Not fixed:
   PRs only proved the frame count; it needs a scene fingerprint (car
   positions, impacts).
 
+## Maps as scenes (#765)
+
+Cause: maps loaded three different ways. `GameLogic` built each add-on's
+track class through `GameRef.create(..., "load Track script")`, which
+allocated it without its constructor and copied its statics into fields;
+`TrackSelect` then called `StartMap()` on that half-built object. Valo City's
+entry was a stub (`ValoCity_Track.StartMap` = `new Valocity()`), the main menu
+built `new Valocity()` and the garage `new TestTrack()` directly, and
+`--bench-map` called `StartMap()` too. Each track class mixed its place
+(ground, objects, camera, lights) with its logic.
+
+Fix: one path, `MapRegistry` (contract and class tree in
+[maps.md](maps.md)). The host gives a `MapInfo` per map from the class's
+statics (`"map info"`) and builds the scene with its constructor
+(`"load scene"`, `src/natives/natives_gameref.cpp:map_scene_for`). The main
+menu, the garage, the track selector and `--bench-map` call
+`MapRegistry.load`. Valo City and Test Track RPKs name the scene classes
+directly (`patch/maps/Addon_Maps/Valo_City.rpk`, `Test_Track.rpk`), so
+`MW_Mod/Scripts/ValoCity_Track.class` is removed. Track, City, TestTrack,
+ROCTrack, Valocity and Garage are split into a scene script
+(`TrackScene`, `CityScene`, `TestTrackScene`, `ROCTrackScene`,
+`ValocityScene`, `GarageScene`) and the logic, which keeps the class name.
+Moving `CAMMODE_*` and other statics to `TrackScene` needed static reads to
+walk the superclasses (`src/jvm/jvm.cpp:static_owner`, ENGINE_CONTRACT §5).
+
+Validation:
+
+- Compile: all patch scripts with `compile_game_sources` (no error). The
+  sources of GameLogic, TrackSelect, Valocity, MainMenu, Garage, Track,
+  City, TestTrack and ROCTrack were first checked to rebuild the installed
+  classes byte for byte. `class_lifetime` suite: 5 passed (new
+  `inherited_statics`).
+- Bench on a copy of the game with the patch: the 13 maps listed;
+  `--bench-map ValoCity`, `TestTrack`, `Drag` and `Flat` load their scene and
+  drive (TestTrack 86 km/h, Drag Track 95 km/h at 8 s); the same Valo City
+  trace before and after the City/Garage split. Career save: the garage's
+  TEST TRACK command enters TestTrack through the registry, the ROC command
+  enters the open-air ROC garage. `--auto-cmd demo` goes through the track
+  selector into Valo City.
+- `main` on a clean MWM (`clean/game`) gives a Valo City drive that also
+  stops against a car within 8 s: not a regression.
+- Second round: CarLot and CarMarket split (`CarLotScene`,
+  `CarMarketScene`), Flat Test and Tsukuba split, `StartMap` restored as the
+  map's start step (Tsukuba shows its mode dialog there). CarMarket's source
+  rebuilds the installed class (only the compile stamp differs). Career save:
+  the car lot (111), new (112) and used (122) dealers open and close; TEST
+  TRACK goes through `load` and `StartMap`. `--bench-map Flat` 93.6 km/h and
+  `Tsukuba` 86.8 km/h at 8 s.
+- Test Track's bench stops on the stock "Go back to the garage?" question
+  at the start, on `main` too. `--auto-cmd demo` misses
+  `MainMenu.osdCommand` with the stock scripts on `main` too.
+- Third round: the game data keeps four add-on maps (Valo City, Test
+  Track, Flat Test, Tsukuba Circuit, now with its split); the MWM add-ons
+  without sources, their MW_Mod scripts and `maps/DamageTrack`,
+  `maps/DriftTrack` are removed (openslrr-data). Bench: the selector lists
+  the four maps; Tsukuba and Valo City load and drive.
+- Fourth round: each map's scripts moved beside its files
+  (`maps/city/Scripts`, `maps/test_track/Scripts`, `maps/ROC_track/Scripts`);
+  every `Scripts` folder under `maps/` is on the classpath from the start.
+  `class_lifetime` 6 passed (new `map_script_folders`). The moved classes
+  rebuild as before (Valocity differs only by the case of a pack path).
+  Bench: Valo City gives the same trace as before the move (4.06 km/h at
+  6 s); Tsukuba 75.4 km/h at 6 s; career: HIT THE STREET, TEST TRACK and the
+  ROC (enters `ROCTrack`) without script errors. The ROC run logs five
+  `GameRef.load(File)` misses while loading parts (`N2o_Rail.cfg`), not
+  checked on `main`.
+- In game by hand: pending.

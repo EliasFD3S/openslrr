@@ -873,7 +873,7 @@ public class MainMenuDialog extends OptionsDialog
 					player.car = new Vehicle( player, vd.id, vd.colorIndex, vd.optical, vd.power, vd.wear, vd.tear );
 				}
 
-				GameLogic.changeActiveSection ( new Valocity() );
+				MapRegistry.load( "Valocity" );	// OpenSLRR #765
 			}
         } else
         if (command == CMD_FREERIDE)
@@ -891,7 +891,7 @@ public class MainMenuDialog extends OptionsDialog
 					player.car = new Vehicle( player, vd.id, vd.colorIndex, vd.optical, vd.power, vd.wear, vd.tear );
 				}
 
-				GameLogic.changeActiveSection ( new Valocity() );
+				MapRegistry.load( "Valocity" );	// OpenSLRR #765
 			}
         } else
         if (command == CMD_DEMO)
@@ -905,7 +905,7 @@ public class MainMenuDialog extends OptionsDialog
 				GameLogic.gameMode = GameLogic.GM_DEMO;
 				GameLogic.setTime( (Math.random()*24)*3600 );
 
-				GameLogic.changeActiveSection ( new Valocity() );
+				MapRegistry.load( "Valocity" );	// OpenSLRR #765
 			}
 		}else
         if (command == CMD_COMPILEFILES)

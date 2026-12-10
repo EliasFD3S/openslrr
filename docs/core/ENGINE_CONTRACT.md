@@ -182,11 +182,19 @@ replace the instruction with a silent success return.
 Statics belong to the VM class state. Do not replace a missing static field
 with a constant local to one screen. Check class loading and initialization,
 inherited access, and resource references stored in those fields.
+A static is read and written through a subclass's name, as in Java: the VM
+walks the superclasses to the class that declares it
+(`src/jvm/jvm.cpp:static_owner`, #765). A read may load a superclass; a
+write never loads a class, because the host sets statics before the packs
+are open.
 
 Every folder under `sl/Scripts` holds package `java.game` (#763): the game's
 `game`, `menus`, `garage`, `shops`, `scenes` and `racing` load in that order,
 then any other folder (a mod's) sorted by name. A folder never changes a
 class name, so RPKs, car scripts and saves keep naming `java.game.<Class>`.
+Every `Scripts` folder under `maps/` (a map's scripts beside its files,
+#765) holds `java.game` too and loads after them, sorted by path
+(`src/jvm/jvm.cpp:map_script_folders`).
 A class name found in two folders stops the game with an error naming both
 files (`src/jvm/jvm.cpp:script_folders`). Details and the class-to-folder
 table: [scripting/notes.md](../scripting/notes.md#slscripts-folders-763).

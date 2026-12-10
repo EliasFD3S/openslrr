@@ -175,6 +175,35 @@ std::vector<std::string> script_folders(const std::filesystem::path& scripts_roo
   return folders;
 }
 
+// Map script folders (#765): every `Scripts` folder under maps/ holds the
+// java.game classes of the map whose files sit beside it (maps/city/Scripts
+// is Valo City's, maps/Addon_Maps/<Map>/Scripts an add-on's). They load after
+// the sl/Scripts folders, sorted by path without case, so other scripts can
+// name a map's classes before the map is entered.
+std::vector<std::string> map_script_folders(const std::filesystem::path& game_root) {
+  std::vector<std::pair<std::string, std::string>> found;
+  std::error_code error;
+  const auto maps = game_root / "maps";
+  if (!std::filesystem::is_directory(maps, error)) return {};
+  for (auto it = std::filesystem::recursive_directory_iterator(maps, error);
+       !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+    std::error_code type_error;
+    if (!it->is_directory(type_error)) continue;
+    const std::string name = lower_name(it->path().filename().string());
+    if (name == "src") {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (name != "scripts") continue;
+    const std::string rel = it->path().lexically_relative(game_root).generic_string();
+    found.push_back({lower_name(rel), rel});
+  }
+  std::sort(found.begin(), found.end());
+  std::vector<std::string> folders;
+  for (auto& folder : found) folders.push_back(std::move(folder.second));
+  return folders;
+}
+
 }  // namespace
 
 bool Jvm::bootstrap_classpath() {
@@ -194,10 +223,15 @@ bool Jvm::bootstrap_classpath() {
       {"system/Scripts/render/osd/dialog", "java.render.osd.dialog"},
       {"system/Scripts/sound", "java.sound"},
   };
-  // Each sl/Scripts folder in load order; see kScriptDomains.
+  // Each sl/Scripts folder in load order (see kScriptDomains), then each
+  // map's Scripts folder (map_script_folders).
   std::unordered_map<std::string, std::string> script_class_files;
-  for (const auto& folder : script_folders(std::filesystem::path(game_root_) / "sl" / "Scripts")) {
-    const std::string dir = "sl/Scripts/" + folder;
+  std::vector<std::string> script_dirs;
+  for (const auto& folder : script_folders(std::filesystem::path(game_root_) / "sl" / "Scripts"))
+    script_dirs.push_back("sl/Scripts/" + folder);
+  for (auto& folder : map_script_folders(std::filesystem::path(game_root_)))
+    script_dirs.push_back(std::move(folder));
+  for (const auto& dir : script_dirs) {
     classpath_.push_back({dir, "java.game"});
     std::error_code list_error;
     for (const auto& file :
@@ -215,7 +249,7 @@ bool Jvm::bootstrap_classpath() {
   }
   if (!classpath_error_.empty()) {
     classpath_error_ =
-        "The same script class is in two sl/Scripts folders. Keep one copy of each:\n" +
+        "The same script class is in two script folders (sl/Scripts or a map's Scripts). Keep one copy of each:\n" +
         classpath_error_;
     std::fprintf(stderr, "[jvm] %s", classpath_error_.c_str());
     std::fflush(stderr);
@@ -885,10 +919,41 @@ const TufaMember* Jvm::find_method_inherited(const std::string& class_fqn,
   return nullptr;
 }
 
-Value Jvm::get_static(const std::string& class_fqn, const std::string& field) {
+// The class that declares static `field`, searched from `class_fqn` up its
+// superclasses as Java resolves a static field (#765): a class compiled
+// against `Track.CAMMODE_CHASE` still reads it once it moved to TrackScene.
+// A value the host stored under `class_fqn` itself stays there. Only a read
+// may load a superclass: the host sets statics (Config, GameLogic) before the
+// packs are open, and loading the class then would evaluate its resource
+// initializers too early.
+std::string Jvm::static_owner(const std::string& class_fqn, const std::string& field,
+                              bool may_load) {
+  if (class_fqn.empty()) return class_fqn;
+  if (const auto cit = statics_.find(class_fqn);
+      cit != statics_.end() && cit->second.find(field) != cit->second.end())
+    return class_fqn;
+  std::string cur = class_fqn;
+  for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
+    const TufaClass* c = find_class(cur);
+    if (!c && may_load) {
+      load_class(cur);
+      c = find_class(cur);
+    }
+    if (!c) break;
+    for (const auto& sf : c->static_fields)
+      if (c->utf8(sf.name) == field) return cur;
+    std::string next = c->super_name();
+    if (next.empty() || next == cur) break;
+    cur = std::move(next);
+  }
+  return class_fqn;
+}
+
+Value Jvm::get_static(const std::string& class_ref, const std::string& field) {
   // operator[] would insert a Void and hide the real initializer. Racer.RID_FEJ
   // is only seeded when the class loads; the portrait dialog reads it first.
-  if (!class_fqn.empty() && !find_class(class_fqn)) load_class(class_fqn);
+  if (!class_ref.empty() && !find_class(class_ref)) load_class(class_ref);
+  const std::string class_fqn = static_owner(class_ref, field, true);
   auto cit = statics_.find(class_fqn);
   if (cit == statics_.end()) return Value::make_void();
   auto fit = cit->second.find(field);
@@ -908,7 +973,7 @@ Value Jvm::get_static(const std::string& class_fqn, const std::string& field) {
 
 void Jvm::set_static(const std::string& class_fqn, const std::string& field,
                      Value v) {
-  statics_[class_fqn][field] = v;
+  statics_[static_owner(class_fqn, field, false)][field] = v;
 }
 
 Object* Jvm::tree_new(const std::string& class_fqn) {

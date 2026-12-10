@@ -46,8 +46,8 @@ struct BootOptions {
   std::string bench_crash_at;   // wall mode: the start x,z (#574)
   bool physics_batch=false;
   std::string physics_trace;  // --physics-trace FILE (#380)  // --physics-batch: frame-locked physics instead of the free-running thread (#380)
-  // --bench-map: from the garage, start the GameLogic.MapBox track whose
-  // script class name contains this text (ValoCity_Track for the city).
+  // --bench-map: from the garage, load through MapRegistry the map whose
+  // scene class or map name contains this text, case ignored (#765).
   std::string bench_map;
   // --bench-traffic: java.util.Config.trafficDensity for the bench map
   // (0..1; -1 keeps the saved option). Measures physics with traffic (#380).

@@ -27,6 +27,7 @@
 #include "slrr/video_fmv.hpp"
 #include "slrr_version.h"
 
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -622,9 +623,12 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         if (opt.bench_traffic >= 0.f)
           jvm.set_static("java.util.Config", "trafficDensity",
                          Value::make_float(opt.bench_traffic));
-        // Same call TrackSelect makes for TAKE IT, without the menu.
+        // The path every map takes (#765), through MapRegistry.enter: the
+        // track selector's path without the menu and without the map's
+        // options (StartMap). The name matches the scene class or the map
+        // name, case ignored.
         bench_map_started = true;
-        const Value maps = jvm.get_static("java.game.GameLogic", "MapBox");
+        const Value maps = jvm.get_static("java.game.MapRegistry", "maps");
         Object* box = maps.tag == ValueTag::Obj ? maps.v.o : nullptr;
         Object* entries = nullptr;
         int count = 0;
@@ -636,22 +640,36 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           if (size != box->fields.end() && size->second.tag == ValueTag::Int)
             count = size->second.v.i;
         }
-        Object* track = nullptr;
+        const auto lower = [](std::string text) {
+          for (char& c : text)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+          return text;
+        };
+        const auto text_field = [](Object* o, const char* name) {
+          const auto it = o->fields.find(name);
+          return it != o->fields.end() && it->second.tag == ValueTag::Obj && it->second.v.o
+                     ? it->second.v.o->str
+                     : std::string{};
+        };
+        const std::string wanted = lower(opt.bench_map);
+        Object* map = nullptr;
         for (int i = 0; entries && i < count && i < static_cast<int>(entries->slots.size()); ++i) {
           const Value& entry = entries->slots[static_cast<size_t>(i)];
-          if (entry.tag == ValueTag::Obj && entry.v.o &&
-              entry.v.o->class_name.find(opt.bench_map) != std::string::npos) {
-            track = entry.v.o;
+          if (entry.tag != ValueTag::Obj || !entry.v.o) continue;
+          if (lower(text_field(entry.v.o, "sceneClass")).find(wanted) != std::string::npos ||
+              lower(text_field(entry.v.o, "MapName")).find(wanted) != std::string::npos) {
+            map = entry.v.o;
             break;
           }
         }
-        if (track) {
-          std::printf("[bench] start map %s\n", track->class_name.c_str());
-          jvm.invoke(track->class_name, "StartMap", "()V", {Value::make_obj(track)}, false);
+        if (map) {
+          std::printf("[bench] start map %s\n", text_field(map, "sceneClass").c_str());
+          jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
+                     {Value::make_obj(map)}, true);
           mainloop_adopt_section(jvm, sections);
           mainloop_sync_section_render(render, sections);
         } else {
-          std::fprintf(stderr, "[bench] no MapBox track matches %s\n", opt.bench_map.c_str());
+          std::fprintf(stderr, "[bench] no map matches %s\n", opt.bench_map.c_str());
         }
       }
       if (opt.auto_demo && !demo_requested && sections.actual() &&

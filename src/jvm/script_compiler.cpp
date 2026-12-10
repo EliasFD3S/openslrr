@@ -44,6 +44,11 @@ std::string source_text(const slrrc::install::Install& tree,
       std::replace(package.begin(), package.end(), '/', '.');
       break;
     }
+    // A map's Scripts folder (maps/city/Scripts, maps/Addon_Maps/<Map>/
+    // Scripts) holds java.game too (#765).
+    if (package.empty() && path.compare(0, 5, "maps/") == 0 && path.size() >= 8 &&
+        path.compare(path.size() - 8, 8, "/scripts") == 0)
+      package = "java.game";
   }
   if (!package.empty()) {
     if (text.compare(0, 3, "\xef\xbb\xbf") == 0) text.erase(0, 3);

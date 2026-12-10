@@ -381,7 +381,8 @@ them: `TestTrack` (`Math.wrapAngle` for its heading check, `Math.PI` start
 directions), `City`, `CarLot` and `ROCTrack` (half turns and headings),
 `MainMenu` (`Math.randomInt(numId)`: the 60th face can be drawn),
 `MW_Mod/Scripts/DealerTrack` (`Math.randomInt(Car.length)`, and
-`Math.randomRange(-0.5, 0.5)` for the steering its comment describes),
+`Math.randomRange(-0.5, 0.5)` for the steering its comment describes;
+removed with the Car Dealer map in #765),
 `Tyre`, `DiscBrake`, `CylinderHead`, `Block_Inline` and `Block_Vee`.
 `Track` and `CarSelect` rebuild to other sizes (MWM changes) and are left
 alone; `Suspension.DEG2RAD` is the same value. The compiler references
@@ -417,6 +418,10 @@ indexed pack. The addon ships a byte-identical copy of `Shutukou.rpk` under
 `Shutukou/Textures/` that no pack depends on (a modder's leftover), and it
 added a second Shutokou C1 under `MAPS_ROOT`. A map can still span several
 packs through its dependencies.
+
+Since #765 the selector's entries are `MapInfo` objects built by
+`map_info_for`, and `script_instance_for` serves only the stock
+`"load Track script"` alias; see [world/maps.md](../world/maps.md).
 
 Fix: `RpkIndex` marks the packs the game reaches: `open_lib` (so `openLib` and
 `rpkScan`), `pack_by_name` (script resource names and dependency paths), the
@@ -869,10 +874,16 @@ name changes and RPKs, car scripts, MWM scripts and saves that name
 | --- | --- |
 | `game` | Init, GameLogic, GameState, Player, Bot, Vehicle, VehicleDescriptor, VehicleModel, VehicleType |
 | `menus` | SplashScreen, MainMenu, IngameMenu, OptionsDialog, OsdxOptions |
-| `garage` | Garage, Mechanic, Painter, PaintCan, Decal, CarInfo, Inventory, InventoryItem, InventoryItem_Folder, InventoryItem_Paint, InventoryItem_Part, InventoryPanel, VisualInventory |
-| `shops` | Catalog, CarLot, CarMarket |
-| `scenes` | Scene, Track, City, TestTrack, ROCTrack, Valocity, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
+| `garage` | Garage, GarageScene, Mechanic, Painter, PaintCan, Decal, CarInfo, Inventory, InventoryItem, InventoryItem_Folder, InventoryItem_Paint, InventoryItem_Part, InventoryPanel, VisualInventory |
+| `shops` | Catalog, CarLotScene, CarLot, CarMarketScene, CarMarket |
+| `scenes` | Scene, TrackScene, Track, MapInfo, MapRegistry, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
 | `racing` | Racer, RaceDialog, RaceSetup, TrackSelect, CarSelect, DriverSelect, Roc, RocInfo, Round, ClubInfo |
+
+The maps' own scripts sit beside the map's files since #765, in each map's
+`Scripts` folder, also `java.game`: `maps/city/Scripts` (CityScene, City,
+ValocityScene, Valocity), `maps/test_track/Scripts` (TestTrackScene,
+TestTrack), `maps/ROC_track/Scripts` (ROCTrackScene, ROCTrack); see
+[world/maps.md](../world/maps.md#where-a-maps-scripts-live).
 
 Loading (`src/jvm/jvm.cpp:script_folders`, `Jvm::bootstrap_classpath`):
 

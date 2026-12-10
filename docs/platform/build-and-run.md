@@ -99,6 +99,8 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
   --perf-log city.csv
 ```
 
+`--bench-map NAME` enters the first map whose class name or selector name contains NAME, without case, through `MapRegistry.enter`, without the map's own options (#765, docs/world/maps.md).
+
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
 The renderer runs on Vulkan only (#714): bgfx is built without its other backends, shaders are compiled for SPIR-V alone, and the host stops at start when no Vulkan driver is found. `--renderer` and `SLRR_RENDERER` are gone. `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs (docs/rendering/backend.md). Vulkan pipelines are kept in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`, so the second launch does not compile them again; `SLRR_PIPELINE_CACHE=<directory>` moves that cache and `SLRR_PIPELINE_CACHE=0` turns it off (for a cold-start measurement). Deleting the folder is safe.
@@ -174,7 +176,7 @@ Enhanced graphics options as before.
 
 Crash bench (#570): `--bench-crash head|offset|tbone|rear` puts a second car on the map once the drive starts and launches the cars into each other at `--crash-kph` (50): head-on 40 m apart (offset: 0.9 m aside), or the player into the other one parked across its path (tbone) or ahead facing the same way (rear), 30 m ahead. `--crash-car pack:id` picks the other car (else the `--spawn-car` model). `--bench-crash wall` (#574) launches the player alone into Flat Test's container wall from `--crash-at x,z` (default 25 m before its east end). Nobody drives; `[crash]` lines give both cars' speed, wheels on the ground and installed parts every 0.1 s. Use it on Flat Test (`--bench-map Flat`). The run writes `save/game/options` on exit like a normal session.
 The CSV's `interpolation_ms` field measures render-pose publication inside Physics, not downstream pose readers or scene-cache work. Do not add it to the inclusive Physics total.
-During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. On a map without ground props, such as the drag strip (`--bench-map Drag_Track`, about 12 s of straight road), the drive starts once the car has rested on all its wheels for 5 s.
+During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. On a map without ground props, such as an add-on drag strip (Drag_Track, about 12 s of straight road; no longer in the game data, #765), the drive starts once the car has rested on all its wheels for 5 s.
 
 **World** sets the game clock and the weather. Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
 telemetry** to hold a sample. **Tuning** changes tyre parameters and

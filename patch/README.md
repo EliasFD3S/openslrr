@@ -2,9 +2,32 @@
 
 The patch's game scripts use the sorted `sl/Scripts` folders (`game`, `menus`, `garage`, `shops`, `scenes`, `racing`; #763). Before copying it onto a stock game, move each class of `sl/Scripts/game` into its folder (table in `docs/scripting/notes.md`, "sl/Scripts folders"); a class left in `sl/Scripts/game` beside the patched copy stops the game with an error naming both files. The `sl/Scripts` class names below are replaced in their new folder.
 
-Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from this patch into the game root and accept the replacement of `OptionsDialog.class`, `Garage.class`, `Catalog.class`, `TestTrack.class`, `City.class`, `CarLot.class`, `ROCTrack.class`, `MainMenu.class`, `MW_Mod/Scripts/DealerTrack.class` (#465), the `parts` classes (the base `Swaybar.class`, the three port-flow classes, the re-specced stock engine parts (#411), `SuperCharger` and `Pulley` (#415) and the four fuel classes: `AirFuelDeliverySystem`, `FuelInjectorSystem`, `DynoData` and the SL Tuners methanol fuel rail, the 48 stock anti-roll bars (#419), and `Brake`, `DiscBrake` and the 48 stock brakes (#446), the 96 stock suspension corners (#450)), `system/Scripts/lang/Math.class` (#450, #463), 24 racer classes, the 24 racer chassis CFGs (`_main_*.cfg`) and the part CFGs that now carry a mass (tyres, running gear, accessories, exhausts, mufflers, seats, steering wheels, wings). `system` adds four new classes in `system/Scripts/render` (`LightSource`, `PointLight`, `SpotLight`, `RectLight`) and the `system/Scripts/render/osdx` package (the CRC 2005 OSD ported to SLRR, with its `dialog` folder); they replace nothing. `sl/Scripts/menus` also adds `OsdxOptions.class`, and `system/Scripts/io` adds `InputDevices.class` (the SDL3 controller list for the Devices tab). Install the three `parts` port-flow classes together: the block classes call the updated CylinderHead helper. The fuel classes add fuel heat, ethanol blends and knock; install them together. The Java sources are shipped next to their compiled classes, under `src/`. Use the Enhanced v3 Release.
+Copy the `sl`, `system`, `parts`, `cars` and `particles` folders from this patch into the game root and accept the replacement of `OptionsDialog.class`, `Garage.class`, `Catalog.class`, `TestTrack.class`, `City.class`, `CarLot.class`, `ROCTrack.class`, `MainMenu.class`, the `parts` classes (the base `Swaybar.class`, the three port-flow classes, the re-specced stock engine parts (#411), `SuperCharger` and `Pulley` (#415) and the four fuel classes: `AirFuelDeliverySystem`, `FuelInjectorSystem`, `DynoData` and the SL Tuners methanol fuel rail, the 48 stock anti-roll bars (#419), and `Brake`, `DiscBrake` and the 48 stock brakes (#446), the 96 stock suspension corners (#450)), `system/Scripts/lang/Math.class` (#450, #463), 24 racer classes, the 24 racer chassis CFGs (`_main_*.cfg`) and the part CFGs that now carry a mass (tyres, running gear, accessories, exhausts, mufflers, seats, steering wheels, wings). `system` adds four new classes in `system/Scripts/render` (`LightSource`, `PointLight`, `SpotLight`, `RectLight`) and the `system/Scripts/render/osdx` package (the CRC 2005 OSD ported to SLRR, with its `dialog` folder); they replace nothing. `sl/Scripts/menus` also adds `OsdxOptions.class`, and `system/Scripts/io` adds `InputDevices.class` (the SDL3 controller list for the Devices tab). Install the three `parts` port-flow classes together: the block classes call the updated CylinderHead helper. The fuel classes add fuel heat, ethanol blends and knock; install them together. The Java sources are shipped next to their compiled classes, under `src/`. Use the Enhanced v3 Release.
 
 **Options** (main menu and in-game menu) opens a full-screen screen built on `java.render.osdx` ([docs/ui/osd-v2.md](../docs/ui/osd-v2.md)): Video, Graphics, Sound, Controls (live axis meters, gamma, dead zones, steering speed sensitivity, force feedback), Devices (connected controllers, battery, rumble test, axis calibration) and Game tabs, an info panel that explains the setting under the pointer, and a notification when a preset is applied. Key redefinition, axes and the control files open the classic pages. The classic pages below are still in `OptionsDialog`. The **Video Options** menu applies the resolution and the Enhanced settings in game. A **Preset** choice (Low, Medium, High, Ultra) sets them all at once; changing one setting afterwards shows Custom. **Advanced** opens a second page: VSync, prop detail, fog, car lights, headlight shadows, street lamps, view distance (500–3,000 m, 3 km by default), the number of street lamps that cast shadows and the tyre smoke density (0–400 % of the default, also in **Graphics → World**). **Advanced Game Options** has the pedestrian density slider again (0.5–1.5; an old saved value below 0.5 returns to 1.5). The scenery shadow map and the vehicle shadow map each use a resolution of 2048 × 2048. **Ctrl+F12 → Renderer** also sets how many reflection faces are computed per frame.
+
+## Maps as scenes (#765)
+
+Copy `sl` and `maps`, and delete `MW_Mod/Scripts/ValoCity_Track.class`.
+Each map's scripts sit beside its files: `maps/city/Scripts` (Valo City:
+`CityScene`, `City`, `ValocityScene`, `Valocity`), `maps/test_track/Scripts`
+and `maps/ROC_track/Scripts`; delete those classes from `sl/Scripts/scenes`
+(a class in two script folders stops the game).
+The add-on maps are Valo City, the Test Track, Flat Test and Tsukuba
+Circuit: the MWM add-ons without sources (Car Dealer, Caynon, DamageTrack,
+Dead Island, Drag Track, DriftTrack, MP1 Drift, Nevada Desert, Physic Lab,
+Top Gear) are left out of the game data, with their MW_Mod track scripts
+and `maps/DamageTrack`, `maps/DriftTrack`. The patched `DealerTrack` is
+gone with them.
+Every map loads through `MapRegistry` (`sl/Scripts/scenes`): the main menu,
+the garage's TEST TRACK button and the track selector. Track, City,
+TestTrack, ROCTrack, Valocity, Garage, CarLot, CarMarket and Flat Test are
+split into a scene class (`TrackScene`, `CityScene`, `TestTrackScene`,
+`ROCTrackScene`, `ValocityScene`, `GarageScene`, `CarLotScene`,
+`CarMarketScene`, `Flat_Test_TrackScene`) and the logic class; `MapInfo` and
+`MapRegistry` are new. `GameLogic` (`sl/Scripts/game`), `TrackSelect`
+(`sl/Scripts/racing`), `MainMenu` and `Catalog` are replaced. `maps/Addon_Maps/Valo_City.rpk` and `Test_Track.rpk` name the scene
+classes. Add-on maps: [docs/world/maps.md](../docs/world/maps.md).
 
 ## Generated map trees (#613)
 
@@ -150,7 +173,7 @@ is the key turning, named by the patched `sound.rpk` (#526); a mod can replace t
 
 ## Start grids wait with the engine running (#748)
 
-`sl/Scripts/scenes/City.class` sends `idle ignition` instead of `idle` to every
+`maps/city/Scripts/City.class` (`sl/Scripts/scenes` before #765) sends `idle ignition` instead of `idle` to every
 car on the quick-race and night-race grids: the ignition is on and the engine
 idles until the race starts. Plain `idle` only sets the engine to its idle
 speed, as in the original game, and our engine then stalls with the ignition
@@ -175,7 +198,7 @@ it produces.
 
 ## Scripts use the Math functions (#465)
 
-Copy `sl`, `MW_Mod` and `parts` with `system/Scripts/lang/Math.class`: the
+Copy `sl` and `parts` with `system/Scripts/lang/Math.class`: the
 classes below read `Math.PI`, `Math.HALF_PI` or `Math.DEG2RAD` and call
 `Math.wrapAngle`, `Math.clamp`, `Math.randomInt` or `Math.randomRange`
 (#463), so they need the patched `Math` class and do not run in the
@@ -187,10 +210,6 @@ original game.
   through `Math.wrapAngle` instead of a hand-made wrap with the wrong sign.
 - `MainMenu`: the random driver face in the player setup can be the last of
   the 60 (`Math.randomInt`).
-- `MW_Mod/Scripts/DealerTrack`: the car that leaves a full dealer can be
-  the last one, and the parked cars' random steering is -0.5 to 0.5 as its
-  comment says (`Math.randomRange`; the stock expression mixed a string and
-  a number).
 - `Tyre` (degrees to radians, the mirrored tyre's half turn, the
   inflation clamp), `DiscBrake`, `CylinderHead`, `Block_Inline` and
   `Block_Vee` (pi was 3.14159265 or 3.1416).
