@@ -876,8 +876,14 @@ name changes and RPKs, car scripts, MWM scripts and saves that name
 | `menus` | SplashScreen, MainMenu, IngameMenu, OptionsDialog, OsdxOptions |
 | `garage` | Garage, GarageScene, Mechanic, Painter, PaintCan, Decal, CarInfo, Inventory, InventoryItem, InventoryItem_Folder, InventoryItem_Paint, InventoryItem_Part, InventoryPanel, VisualInventory |
 | `shops` | Catalog, CarLotScene, CarLot, CarMarketScene, CarMarket |
-| `scenes` | Scene, TrackScene, Track, CityScene, City, TestTrackScene, TestTrack, ROCTrackScene, ROCTrack, ValocityScene, Valocity, MapInfo, MapRegistry, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
+| `scenes` | Scene, TrackScene, Track, MapInfo, MapRegistry, Weather, Navigator, Marker, DMarker, SMarker, Trigger |
 | `racing` | Racer, RaceDialog, RaceSetup, TrackSelect, CarSelect, DriverSelect, Roc, RocInfo, Round, ClubInfo |
+
+The maps' own scripts sit beside the map's files since #765, in each map's
+`Scripts` folder, also `java.game`: `maps/city/Scripts` (CityScene, City,
+ValocityScene, Valocity), `maps/test_track/Scripts` (TestTrackScene,
+TestTrack), `maps/ROC_track/Scripts` (ROCTrackScene, ROCTrack); see
+[world/maps.md](../world/maps.md#where-a-maps-scripts-live).
 
 Loading (`src/jvm/jvm.cpp:script_folders`, `Jvm::bootstrap_classpath`):
 

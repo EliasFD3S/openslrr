@@ -52,6 +52,34 @@ The map entry of the track selector is a `MapInfo`
 `MapAuthor`, `MapImage`, `TS_Version`, `sceneClass` (the class name) and
 `sceneType` (the map's RPK resource).
 
+## Where a map's scripts live
+
+A map's scripts sit beside its files, in a `Scripts` folder, with their
+sources under `Scripts/src`. Only the engine's map classes stay in
+`sl/Scripts/scenes` (`Scene`, `TrackScene`, `Track`, `MapRegistry`,
+`MapInfo`, the navigator, markers and triggers).
+
+| Map | Files | Scripts |
+| --- | --- | --- |
+| Valo City | `maps/city` | `maps/city/Scripts`: `CityScene`, `City`, `ValocityScene`, `Valocity` |
+| Test Track | `maps/test_track` | `maps/test_track/Scripts`: `TestTrackScene`, `TestTrack` |
+| ROC track | `maps/ROC_track` | `maps/ROC_track/Scripts`: `ROCTrackScene`, `ROCTrack` |
+| Flat Test | `maps/Addon_Maps/Flat_Test` | `maps/Addon_Maps/Flat_Test/Scripts` |
+| Tsukuba Circuit | `maps/Addon_Maps/Tsukuba_Circuit` | `maps/Addon_Maps/Tsukuba_Circuit/Scripts` |
+
+Every `Scripts` folder under `maps/` is a script folder like those of
+`sl/Scripts`: it holds package `java.game` and is on the classpath from the
+start, after the `sl/Scripts` folders (`src/jvm/jvm.cpp:map_script_folders`).
+The career can therefore name `City` or `Valocity` before Valo City is
+loaded. A class name in two script folders (`sl/Scripts` or a map's) stops
+the game with both files. A source there without `package` compiles as
+`java.game` (`src/jvm/script_compiler.cpp`). Class names do not change, so
+saves keep working. The map's data packs stay where they are
+(`maps/city.rpk` is named `maps.city` by compiled resource references).
+
+Compile a map's scripts with
+`compile_game_sources.exe <root> maps/city/Scripts`.
+
 ## Loading
 
 1. `GameLogic` calls `MapRegistry.scan()` at start: it scans
@@ -92,18 +120,19 @@ To add a map:
    `GroundRef`), `nav`, `posStart`/`oriStart`. Create objects, triggers and
    lights in `enter()` (after `super.enter`) and remove them in `exit()`.
    The constructor runs when the map is picked, not at start.
-4. Ship `maps\Addon_Maps\<Map>.rpk` with a `MAP_ROOT` child whose `script`
-   entry names the compiled class: `maps\Addon_Maps\<Map>\Scripts\<Class>.class`,
-   or a mod folder `sl\Scripts\<mod>\<Class>.class` (sl/Scripts folders,
-   [scripting/notes.md](../scripting/notes.md#slscripts-folders-763)). Put the
-   sources beside the class under `src/`.
+4. Put the map in one folder, `maps\Addon_Maps\<Map>\` (meshes,
+   textures, `Scripts\` with the classes and `Scripts\src\` with the
+   sources), and ship `maps\Addon_Maps\<Map>.rpk` with a `MAP_ROOT` child
+   whose `script` entry names the logic class:
+   `maps\Addon_Maps\<Map>\Scripts\<Class>.class`. Valo City follows the
+   same layout (`maps\city\Scripts\Valocity.class`).
 5. `StartMap()` is optional. Leave it out to be entered at once. Override it
    to show options first, then call
    `GameLogic.changeActiveSection( new <Map>() )` when the player confirms
    (do not enter `this`). An old add-on's `StartMap` (`changeActiveSection(
    new X())`) keeps working.
 
-The class must be found under exactly one `sl/Scripts` folder (a class in two
+Each class name must be unique across all script folders (a class in two
 folders stops the game). `scripts/gen_flat_map.py` generates a complete
 example (Flat Test), and `scripts/set_map_script.py` rewrites the `script`
 entry of a map RPK.

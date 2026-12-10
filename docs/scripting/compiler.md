@@ -45,7 +45,8 @@ The host's TUFA reader validates all blobs before the file is published.
 System sources may omit `package`. The adapter recovers their namespace from
 the existing compiled container when possible, or from known engine script
 directories. This avoids emitting an unqualified `System` instead of
-`java.lang.System`, for example. Sources with an explicit package retain it.
+`java.lang.System`, for example. A map's `Scripts` folder under `maps/`
+(#765) gives `java.game`, like the `sl/Scripts` folders. Sources with an explicit package retain it.
 Source-only dependency resolution in unusual mod layouts still needs separate
 validation; successful compilation does not establish runtime equivalence.
 

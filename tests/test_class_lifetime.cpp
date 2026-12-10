@@ -155,4 +155,24 @@ void inherited_statics() {
  SLRR_REQUIRE(f.vm.get_static("probe.Unloaded","x").v.i==1);
  std::puts("PASS inherited statics: read and written through the subclass, unloaded class not loaded by a set");
 }
-int main(){const standalone::Test tests[]={class_lifetime,constructors,stock_dummy,script_folders,inherited_statics};return standalone::run("class_lifetime",tests);}
+// Map script folders (#765): a map's Scripts folder beside its files holds
+// java.game and is on the classpath from the start, so another script can
+// name the map's classes before the map is loaded; a class in it and in an
+// sl/Scripts folder stops the bootstrap with both files.
+void map_script_folders() {
+ Fixture f;
+ const auto map_scripts=f.root/"maps/probe_city/Scripts";
+ fs::create_directories(map_scripts/"src");
+ std::ofstream(map_scripts/"src/ProbeCity.java")<<"public class ProbeCity { static int value=6; }\n";
+ const auto compiled=script_compile_all(f.root.string(),"maps/probe_city/Scripts");
+ SLRR_REQUIRE(compiled.failed==0 && compiled.succeeded==1);
+ SLRR_REQUIRE(f.vm.bootstrap_classpath() && f.vm.classpath_error().empty());
+ SLRR_REQUIRE(f.vm.load_class("java.game.ProbeCity"));
+ SLRR_REQUIRE(f.vm.get_static("java.game.ProbeCity","value").v.i==6);
+ fs::create_directories(f.root/"sl/Scripts/scenes");
+ fs::copy_file(map_scripts/"ProbeCity.class",f.root/"sl/Scripts/scenes/ProbeCity.class");
+ SLRR_REQUIRE(!f.vm.bootstrap_classpath());
+ SLRR_REQUIRE(f.vm.classpath_error().find("sl/Scripts/scenes/ProbeCity.class and maps/probe_city/Scripts/ProbeCity.class")!=std::string::npos);
+ std::puts("PASS map Scripts folders: java.game on the classpath from the start, duplicate with sl/Scripts stops");
+}
+int main(){const standalone::Test tests[]={class_lifetime,constructors,stock_dummy,script_folders,inherited_statics,map_script_folders};return standalone::run("class_lifetime",tests);}
