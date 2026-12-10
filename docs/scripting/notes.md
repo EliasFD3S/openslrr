@@ -802,3 +802,34 @@ Validation: `slrr_host` builds; `tests/test_water_load.cpp` (built by hand)
 passes; a 10 s Valo City bench exits 0. In game, a temporary hook raised the
 water 0.6 m above the Baiern's body: 16.3 kN of buoyancy lifted it from
 10.43 m to 10.78 m. The patch shift was not felt in game.
+
+## Traffic, audio and route natives (#748)
+
+Cause: four natives stored their arguments without using them. Checked
+against the exe one by one; Elias chose what to change.
+
+- `GroundRef.addTrafficN` / `addTrafficP`: the exe (0x484050) keeps
+  `lenBegin` and `lenEnd` on each car and sums them as the car's length when
+  it picks a lane at a junction (0x57F5E8). The host now spaces lane cars
+  with them (`traffic_runtime.cpp`, `extent`): the gap behind a car is the
+  follower's `lenEnd`, the leader's `lenBegin` and 1 m (2 m stands for the
+  rear of a physical car). Stock Valo City models pass 2 + 5 m, so ordinary
+  cars keep the former 8 m and 7 m; coaches and school buses pass 2 + 10 m.
+  A new streamed car keeps 12 m, or both models' longer ends and 1 m, from
+  visible cars. Cars no addTraffic call describes count as 2 + 5 m.
+  `wheelBase` stays unread: the lane pose takes the wheels' own spacing.
+  That `lenBegin` is the rear and `lenEnd` the front is inferred from the
+  stock values, not read in the exe.
+- `GroundRef.setTrafficCarBehaviour`: kept. The exe stores the mode on the car
+  (+0x160) and reads it only in the junction lane choice (0x57F5F0), where
+  mode 1 (`TC_ACTIVE`) prefers lanes with a property not identified; mode 2
+  behaves as the default. The only stock call passes `TC_PASSIVE`.
+- `RenderRef.plotRoute`: kept. The exe builds a `line` object with the
+  `type` texture and a point every `step` metres; the host's solid ribbon
+  shows the same route.
+- `Part.setSfxLoopParams`: kept as stored. No stock caller.
+
+Validation: build; 10 s Valo City drive exits 0. The `traffic_runtime`
+suite passes 9 of 11 with or without this change: tests 6 and 7 fail on the
+base commit as well (random placement; the failing assertion varies). Not
+checked in game: a car queueing behind a coach.
