@@ -23,3 +23,25 @@ distributed under GPL-3.0-only.
   `ebf31a2187bbc31a38331a86b233dfa7e60c52fb`. Copyright 2005-2012 Pierre-Michel
   Ricordel, 2007-2012 Thomas Fischer, and the Rigs of Rods contributors.
   GPL-3.0-only.
+
+## Street Legal Racing: Redline game data
+
+Street Legal Racing: Redline and its game data (scripts, models, textures,
+sounds, music and video) are the property of their rights holders and are
+**not** covered by this project's GPL-3.0-only license. This repository does
+not contain that data.
+
+On 5 December 2026, ImageCode (RAXAT), the developer of SLRR, gave the
+OpenSLRR maintainer permission to share the **SLRR 2.2.1 MWM** game files for
+use with OpenSLRR. This permission:
+
+- covers only the 2.2.1 MWM release, not SLRR 2.3.1 or the Steam release;
+- applies to distributions that ship those files separately from this
+  repository (for example through the OpenSLRR launcher), not to this source
+  tree;
+- grants no license over that data to anyone else: it stays under its rights
+  holders' terms and may not be redistributed under GPL-3.0.
+
+The distribution that ships these files is deliberately incompatible with
+SLRR 2.3.1, so it cannot be used to bypass the copy protection of the
+commercial release.
