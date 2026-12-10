@@ -38,7 +38,8 @@ GameType
 Tsukuba Circuit (a third-party add-on) follows the same split:
 `Tsukuba_CircuitScene` (map entry, ground, navigator, start places per mode,
 pit details, drag finish line) and `Tsukuba_Circuit` (mode dialog, opponents,
-lap timer, countdown).
+lap timer, countdown). Its scripts are kept in the private game data
+(openslrr-data), not in this repository's patch.
 
 A **scene script** (`<Map>Scene`) holds what the place is: its ground, its
 objects, its camera, its lights and its spawn points. The **logic script**
@@ -116,8 +117,12 @@ Tsukuba starts in its default mode (`RaceOption` 0).
 
 - The ROC track is entered from its career event (`Garage` with
   `testMode`), not from the selector.
-- The MW_Mod maps (dealer, damage, drift, Nevada) and the add-ons without
-  sources (Caynon, Dead Island, Physic Lab, Top Gear, Drag Track) stay single
-  classes; the contract allows it.
+- The add-on maps are Valo City, the Test Track, Flat Test and Tsukuba. The
+  MWM add-ons without sources (MW_Mod's dealer, damage, drift, MP1 and Nevada
+  tracks; Caynon, Dead Island, Physic Lab, Top Gear, Drag Track) were left
+  out of the game data rather than split; a third-party add-on that is one
+  class still loads.
+- `test_scene_shadow_gpu`'s Drag Track bounds check now skips: the add-on is
+  no longer in the game data.
 - `MultiPlayer` is not shipped with MWM and is unchanged.
 - Not checked against the original executable.

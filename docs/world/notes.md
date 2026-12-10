@@ -468,4 +468,9 @@ Validation:
 - Test Track's bench stops on the stock "Go back to the garage?" question
   at the start, on `main` too. `--auto-cmd demo` misses
   `MainMenu.osdCommand` with the stock scripts on `main` too.
+- Third round: the game data keeps four add-on maps (Valo City, Test
+  Track, Flat Test, Tsukuba Circuit, now with its split); the MWM add-ons
+  without sources, their MW_Mod scripts and `maps/DamageTrack`,
+  `maps/DriftTrack` are removed (openslrr-data). Bench: the selector lists
+  the four maps; Tsukuba and Valo City load and drive.
 - In game by hand: pending.

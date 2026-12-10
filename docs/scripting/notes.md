@@ -381,7 +381,8 @@ them: `TestTrack` (`Math.wrapAngle` for its heading check, `Math.PI` start
 directions), `City`, `CarLot` and `ROCTrack` (half turns and headings),
 `MainMenu` (`Math.randomInt(numId)`: the 60th face can be drawn),
 `MW_Mod/Scripts/DealerTrack` (`Math.randomInt(Car.length)`, and
-`Math.randomRange(-0.5, 0.5)` for the steering its comment describes),
+`Math.randomRange(-0.5, 0.5)` for the steering its comment describes;
+removed with the Car Dealer map in #765),
 `Tyre`, `DiscBrake`, `CylinderHead`, `Block_Inline` and `Block_Vee`.
 `Track` and `CarSelect` rebuild to other sizes (MWM changes) and are left
 alone; `Suspension.DEG2RAD` is the same value. The compiler references
