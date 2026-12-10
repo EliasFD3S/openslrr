@@ -833,3 +833,27 @@ Validation: build; 10 s Valo City drive exits 0. The `traffic_runtime`
 suite passes 9 of 11 with or without this change: tests 6 and 7 fail on the
 base commit as well (random placement; the failing assertion varies). Not
 checked in game: a car queueing behind a coach.
+
+## Natives kept on purpose (#748)
+
+Lot 8 of #748: each remaining partial body checked against the exe; Elias
+chose to keep them all and document them. Docs only, no code change.
+
+- Camera `torque`: a rotational spring in the exe (stored at 0x43AD44,
+  applied at 0x439770: gain times the angle between the view and the
+  target). The host keeps its `smooth` look lag; porting the spring would
+  change the camera in the garage, on tracks, in the city and at the car
+  lot.
+- `GroundRef.setFog` near/far: the weather's fog density replaces them
+  (#612).
+- `registerCallback`: the exe only fills the type's mode table (0x481C40);
+  stock uses modes 8 and 28, both run.
+- `System.info`: the exe's selectors 0 to 4 are internal VM counts
+  (0x47C0C0); only 5 has a host equivalent. No stock caller.
+- `System.analyze` (no-op), `System.runFinalization` (0) and
+  `Sound.enableDebugDump` (0) match the exe. `has3DHardware`/`hasMixHardware`
+  return 1 in the exe only with DirectSound hardware mixing; 0 is kept.
+- `System.netHost`/`netJoin`/`netLeave`, `LoadingScreen.<init>` and the
+  three `Welder` natives are not in the exe's native table at all.
+
+Validation: `check_knowledge_refs.py` and `render_native_coverage.py --check`.
