@@ -52,6 +52,9 @@ class Jvm : public TreeHost {
   const NativeRegistry& natives() const { return *natives_; }
 
   bool bootstrap_classpath();
+  // Why the last bootstrap_classpath failed, for a player-facing message;
+  // empty after success (#763: a class name in two sl/Scripts folders).
+  const std::string& classpath_error() const { return classpath_error_; }
   bool load_class(const std::string& fqn_or_path);
   bool load_class_file(const std::string& path);
   const TufaClass* find_class(const std::string& fqn) const;
@@ -149,6 +152,8 @@ class Jvm : public TreeHost {
   uint64_t gc_frame_id_=0;
   std::unordered_map<uint64_t,GcRootProvider> gc_frames_;
   std::string resolve_class_path(const std::string& fqn) const;
+  // Where a missing sl/Scripts class file is now (#763), or "".
+  std::string moved_script_path(const std::string& path) const;
   void seed_static_fields(const TufaClass& cls);
   void enrich_static_fields(const TufaClass& cls);
   void apply_field_defaults(Object* obj);
@@ -180,6 +185,7 @@ class Jvm : public TreeHost {
   NativeRegistry* natives_ = nullptr;
   std::string game_root_;
   bool classpath_ready_ = false;
+  std::string classpath_error_;
   std::vector<std::pair<std::string, std::string>> classpath_;
   std::unordered_map<std::string, TufaClass> by_name_;
   // tree_instance_of results by class name, then type (#636). Classes are

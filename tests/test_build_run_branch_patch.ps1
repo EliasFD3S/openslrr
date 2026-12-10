@@ -16,31 +16,31 @@ $fixture = Join-Path ([IO.Path]::GetTempPath()) ('openslrr-patch-test-' + [Guid]
 $repo = Join-Path $fixture 'repo'
 $root = Join-Path $fixture 'game'
 $backups = Join-Path $fixture 'backups'
-foreach ($path in @('repo/patch/sl/Scripts/game', 'repo/patch/system/Scripts/render/osdx', 'repo/patch/frontend', 'game/sl/Scripts/game', 'game/save')) {
+foreach ($path in @('repo/patch/sl/Scripts/menus', 'repo/patch/system/Scripts/render/osdx', 'repo/patch/frontend', 'game/sl/Scripts/menus', 'game/save')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $fixture $path) | Out-Null
 }
 Set-Content (Join-Path $repo 'patch/README.md') 'not game data'
-Set-Content (Join-Path $repo 'patch/sl/Scripts/game/OptionsDialog.class') 'new options'
+Set-Content (Join-Path $repo 'patch/sl/Scripts/menus/OptionsDialog.class') 'new options'
 Set-Content (Join-Path $repo 'patch/system/Scripts/render/osdx/Osd.class') 'new osdx'
 Set-Content (Join-Path $repo 'patch/frontend/ui.bin') 'new asset'
-Set-Content (Join-Path $root 'sl/Scripts/game/OptionsDialog.class') 'old options'
+Set-Content (Join-Path $root 'sl/Scripts/menus/OptionsDialog.class') 'old options'
 Set-Content (Join-Path $root 'save/untouched') 'my save'
 Install-BranchPatch -Repo $repo -Root $root -BackupBase $backups -Commit 'fixture-commit'
-foreach ($relative in @('sl/Scripts/game/OptionsDialog.class', 'system/Scripts/render/osdx/Osd.class', 'frontend/ui.bin')) {
+foreach ($relative in @('sl/Scripts/menus/OptionsDialog.class', 'system/Scripts/render/osdx/Osd.class', 'frontend/ui.bin')) {
     if ((Get-FileHash (Join-Path $repo "patch/$relative")).Hash -ne (Get-FileHash (Join-Path $root $relative)).Hash) {
         throw "Payload mismatch: $relative"
     }
 }
 $backup = @(Get-ChildItem -LiteralPath $backups -Directory)[0].FullName
-if ((Get-Content (Join-Path $backup 'sl/Scripts/game/OptionsDialog.class')) -ne 'old options') { throw 'Original not backed up.' }
+if ((Get-Content (Join-Path $backup 'sl/Scripts/menus/OptionsDialog.class')) -ne 'old options') { throw 'Original not backed up.' }
 $manifest = Get-Content (Join-Path $backup 'manifest.json') -Raw | ConvertFrom-Json
 if ($manifest.Commit -ne 'fixture-commit' -or $manifest.Files.Count -ne 3) { throw 'Incorrect manifest.' }
 if (Test-Path (Join-Path $root 'README.md')) { throw 'Documentation copied into game.' }
 if ((Get-Content (Join-Path $root 'save/untouched')) -ne 'my save') { throw 'Save changed.' }
 # A later invocation must replace the installed scripts, not skip old files.
-Set-Content (Join-Path $repo 'patch/sl/Scripts/game/OptionsDialog.class') 'latest options'
+Set-Content (Join-Path $repo 'patch/sl/Scripts/menus/OptionsDialog.class') 'latest options'
 Install-BranchPatch -Repo $repo -Root $root -BackupBase $backups -Commit 'next-commit'
-if ((Get-Content (Join-Path $root 'sl/Scripts/game/OptionsDialog.class')) -ne 'latest options') { throw 'Update was not applied.' }
+if ((Get-Content (Join-Path $root 'sl/Scripts/menus/OptionsDialog.class')) -ne 'latest options') { throw 'Update was not applied.' }
 $rejected = $false
 try { Install-BranchPatch -Repo $repo -Root $root -BackupBase (Join-Path $root 'backups') -Commit 'bad' } catch { $rejected = $true }
 if (-not $rejected) { throw 'Backup inside GameRoot accepted.' }

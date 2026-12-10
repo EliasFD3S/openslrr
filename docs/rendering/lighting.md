@@ -210,7 +210,7 @@ inventing new Java classes.
   light (g1 120, g2 193, g3 168 pixels), and the brightness above; and that the
   neon point record stays ambient-only when every script light is disabled.
   `tests/test_inventory_transition.cpp` runs the recompiled
-  `patch/sl/Scripts/game/Garage.class` main-menu path (save after exit), and
+  `patch/sl/Scripts/garage/Garage.class` main-menu path (save after exit), and
   `garage_rejected_commands_do_not_save` runs `osdCommand` with a recording
   probe.
 - Refused commands (review of PR #236): the MWM source saved after Choose
@@ -798,7 +798,7 @@ in game, including noon, late afternoon, sunset, night and car reflections.
   lower car body looks lit from below; not investigated, it may be the general
   dusk sun or reflection rather than this change.
 - Rebuild of the shipped class: `build/issue315-compile-root` (a game copy)
-  reproduced the previous `patch/sl/Scripts/game/Garage.class` byte for byte
+  reproduced the previous `patch/sl/Scripts/garage/Garage.class` byte for byte
   before the edit; see scripting/compiler.md "Shipped patch classes (#235)".
 
 ## Detailed tyre debris from sprite atlases (#568)

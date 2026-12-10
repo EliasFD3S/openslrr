@@ -14,7 +14,9 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <iterator>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace slrr {
 namespace {
@@ -138,8 +140,46 @@ void Jvm::set_game_root(std::string root) {
   gc_finalizer_cache_.clear();
 }
 
+namespace {
+
+std::string lower_name(std::string text) {
+  for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
+// sl/Scripts folders (#763). Every folder holds package java.game, so class
+// names, RPK references, car scripts and saves stay as in the stock game. The
+// game's own domains come first in this order; any other folder (a mod's)
+// follows, sorted by name without case. A class name may live in one folder
+// only: two copies stop the game instead of one silently winning.
+const char* const kScriptDomains[] = {"game", "menus", "garage", "shops", "scenes", "racing"};
+
+std::vector<std::string> script_folders(const std::filesystem::path& scripts_root) {
+  std::vector<std::pair<std::pair<size_t, std::string>, std::string>> found;
+  std::error_code error;
+  if (!std::filesystem::is_directory(scripts_root, error)) return {};
+  for (const auto& entry : std::filesystem::directory_iterator(scripts_root, error)) {
+    std::error_code type_error;
+    if (!entry.is_directory(type_error)) continue;
+    const std::string name = entry.path().filename().string();
+    const std::string key = lower_name(name);
+    if (key == "src") continue;
+    size_t rank = std::size(kScriptDomains);
+    for (size_t i = 0; i < std::size(kScriptDomains); ++i)
+      if (key == kScriptDomains[i]) rank = i;
+    found.push_back({{rank, key}, name});
+  }
+  std::sort(found.begin(), found.end());
+  std::vector<std::string> folders;
+  for (auto& folder : found) folders.push_back(std::move(folder.second));
+  return folders;
+}
+
+}  // namespace
+
 bool Jvm::bootstrap_classpath() {
   gc_finalizer_cache_.clear();
+  classpath_error_.clear();
   if (game_root_.empty()) {
     std::fprintf(stderr, "[jvm] bootstrap: empty game_root\n");
     return false;
@@ -153,11 +193,39 @@ bool Jvm::bootstrap_classpath() {
       {"system/Scripts/render/osd", "java.render.osd"},
       {"system/Scripts/render/osd/dialog", "java.render.osd.dialog"},
       {"system/Scripts/sound", "java.sound"},
-      {"sl/Scripts/game", "java.game"},
+  };
+  // Each sl/Scripts folder in load order; see kScriptDomains.
+  std::unordered_map<std::string, std::string> script_class_files;
+  for (const auto& folder : script_folders(std::filesystem::path(game_root_) / "sl" / "Scripts")) {
+    const std::string dir = "sl/Scripts/" + folder;
+    classpath_.push_back({dir, "java.game"});
+    std::error_code list_error;
+    for (const auto& file :
+         std::filesystem::directory_iterator(std::filesystem::path(game_root_) / dir, list_error)) {
+      std::error_code type_error;
+      const auto& path = file.path();
+      if (!file.is_regular_file(type_error) || lower_name(path.extension().string()) != ".class")
+        continue;
+      const std::string rel = dir + "/" + path.filename().string();
+      const auto [first, inserted] =
+          script_class_files.try_emplace(lower_name(path.stem().string()), rel);
+      if (!inserted)
+        classpath_error_ += "java.game." + path.stem().string() + ": " + first->second + " and " + rel + "\n";
+    }
+  }
+  if (!classpath_error_.empty()) {
+    classpath_error_ =
+        "The same script class is in two sl/Scripts folders. Keep one copy of each:\n" +
+        classpath_error_;
+    std::fprintf(stderr, "[jvm] %s", classpath_error_.c_str());
+    std::fflush(stderr);
+    return false;
+  }
+  classpath_.insert(classpath_.end(), {
       {"parts/scripts", "java.game.parts"},
       {"parts/scripts/bodypart", "java.game.parts.bodypart"},
       {"parts/accessories/scripts", "java.game.parts.accessories"},
-  };
+  });
   // Engine/running-gear base classes live below parts/scripts. Resource
   // classes in individual car packs add their own directory when loaded.
   std::error_code directory_error;
@@ -419,6 +487,7 @@ std::string lower_ascii(std::string s) {
 }  // namespace
 
 const TufaClass* Jvm::find_class_in_file(const std::string& path) const {
+  if (const auto moved = moved_script_path(path); !moved.empty()) return find_class_in_file(moved);
   const auto it = file_classes_.find(class_file_key(path));
   if (it == file_classes_.end() || it->second.empty()) return nullptr;
   const std::string stem = lower_ascii(std::filesystem::path(path).stem().string());
@@ -430,7 +499,27 @@ const TufaClass* Jvm::find_class_in_file(const std::string& path) const {
   return find_class(it->second.front());
 }
 
+// A resource that names a stock sl/Scripts path (Test_Track.rpk names
+// sl\Scripts\Game\TestTrack.class) still finds the class after it moved to
+// another sl/Scripts folder (#763): every folder holds java.game.
+std::string Jvm::moved_script_path(const std::string& path) const {
+  if (game_root_.empty() || file_readable(path)) return {};
+  std::error_code error;
+  const auto file = std::filesystem::weakly_canonical(std::filesystem::absolute(path, error), error);
+  const auto scripts = std::filesystem::weakly_canonical(
+      std::filesystem::absolute(std::filesystem::path(game_root_) / "sl" / "Scripts", error), error);
+  const std::string rel = file.lexically_relative(scripts).generic_string();
+  if (rel.empty() || rel.compare(0, 2, "..") == 0) return {};
+  for (const auto& root : classpath_) {
+    if (root.second != "java.game") continue;
+    const auto moved = (std::filesystem::path(game_root_) / root.first / file.filename()).string();
+    if (moved != path && file_readable(moved)) return moved;
+  }
+  return {};
+}
+
 bool Jvm::load_class_file(const std::string& path) {
+  if (const auto moved = moved_script_path(path); !moved.empty()) return load_class_file(moved);
   const std::string path_key = class_file_key(path);
   if (loaded_paths_.contains(path_key)) return true;
   if (!loading_paths_.insert(path_key).second) return true;

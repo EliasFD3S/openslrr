@@ -621,7 +621,7 @@ Limitations:
 Request (Elias): adapt SLRR Reborn's `Catalog.java`, LE2MWM's.
 
 Change:
-- `patch/sl/Scripts/game/src/Catalog.java` is Reborn's, with two changes:
+- `patch/sl/Scripts/shops/src/Catalog.java` is Reborn's, with two changes:
   - Buying a car uses the stock MWM car lot (the current car goes to the lot,
     the new one to the garage); Reborn's `GarageCars` fosse is not ported.
   - Its `CMD_INTERNET` handler (Reborn's `Internet` section, no button calls

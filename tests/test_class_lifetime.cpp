@@ -1,6 +1,7 @@
 #include "save_io_fixture.hpp"
 #include "slrr/script_compiler.hpp"
 #include "slrr/gameref.hpp"
+#include <tuple>
 using namespace slrr;
 fs::path compile(Fixture& f,const char* filename,const char* source) {
  fs::create_directories(f.root/"probe/src");
@@ -108,4 +109,29 @@ void stock_dummy() {
  gameref_clear();rpk_set_active(nullptr);
  std::puts("PASS actual game Dummy.class: all four constructors create native roots and preserve parent/flags");
 }
-int main(){const standalone::Test tests[]={class_lifetime,constructors,stock_dummy};return standalone::run("class_lifetime",tests);}
+// sl/Scripts folders (#763): every folder holds java.game, the game's
+// domains load before mod folders, an old stock path still finds a moved
+// class, and a class in two folders stops the bootstrap with both files.
+void script_folders() {
+ Fixture f;
+ const auto scripts=f.root/"sl/Scripts";
+ for(const auto& [folder,name,value]:{std::tuple{"scenes","Lap","2"},std::tuple{"amod","ModProbe","5"}}){
+  fs::create_directories(scripts/folder/"src");
+  std::ofstream(scripts/folder/"src"/(std::string(name)+".java"))<<"public class "<<name<<" { static int value="<<value<<"; }\n";
+ }
+ const auto compiled=script_compile_all(f.root.string(),"sl/Scripts");
+ SLRR_REQUIRE(compiled.failed==0 && compiled.succeeded==2);
+ SLRR_REQUIRE(f.vm.bootstrap_classpath() && f.vm.classpath_error().empty());
+ SLRR_REQUIRE(f.vm.load_class("java.game.ModProbe"));
+ SLRR_REQUIRE(f.vm.get_static("java.game.ModProbe","value").v.i==5);
+ const auto stock_path=(f.root/"sl"/"Scripts"/"Game"/"Lap.class").string();
+ SLRR_REQUIRE(f.vm.load_class_file(stock_path));
+ SLRR_REQUIRE(f.vm.find_class_in_file(stock_path) && f.vm.find_class_in_file(stock_path)->name()=="java.game.Lap");
+ SLRR_REQUIRE(f.vm.get_static("java.game.Lap","value").v.i==2);
+ fs::create_directories(scripts/"game");
+ fs::copy_file(scripts/"amod/ModProbe.class",scripts/"game/ModProbe.class");
+ SLRR_REQUIRE(!f.vm.bootstrap_classpath());
+ SLRR_REQUIRE(f.vm.classpath_error().find("sl/Scripts/game/ModProbe.class and sl/Scripts/amod/ModProbe.class")!=std::string::npos);
+ std::puts("PASS sl/Scripts folders: java.game everywhere, mod folder loads, stock path resolves, duplicate stops");
+}
+int main(){const standalone::Test tests[]={class_lifetime,constructors,stock_dummy,script_folders};return standalone::run("class_lifetime",tests);}

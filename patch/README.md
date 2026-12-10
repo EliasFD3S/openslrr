@@ -1,6 +1,8 @@
 # OpenSLRR Enhanced
 
-Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from this patch into the game root and accept the replacement of `OptionsDialog.class`, `Garage.class`, `Catalog.class`, `TestTrack.class`, `City.class`, `CarLot.class`, `ROCTrack.class`, `MainMenu.class`, `MW_Mod/Scripts/DealerTrack.class` (#465), the `parts` classes (the base `Swaybar.class`, the three port-flow classes, the re-specced stock engine parts (#411), `SuperCharger` and `Pulley` (#415) and the four fuel classes: `AirFuelDeliverySystem`, `FuelInjectorSystem`, `DynoData` and the SL Tuners methanol fuel rail, the 48 stock anti-roll bars (#419), and `Brake`, `DiscBrake` and the 48 stock brakes (#446), the 96 stock suspension corners (#450)), `system/Scripts/lang/Math.class` (#450, #463), 24 racer classes, the 24 racer chassis CFGs (`_main_*.cfg`) and the part CFGs that now carry a mass (tyres, running gear, accessories, exhausts, mufflers, seats, steering wheels, wings). `system` adds four new classes in `system/Scripts/render` (`LightSource`, `PointLight`, `SpotLight`, `RectLight`) and the `system/Scripts/render/osdx` package (the CRC 2005 OSD ported to SLRR, with its `dialog` folder); they replace nothing. `sl/Scripts/game` also adds `OsdxOptions.class`, and `system/Scripts/io` adds `InputDevices.class` (the SDL3 controller list for the Devices tab). Install the three `parts` port-flow classes together: the block classes call the updated CylinderHead helper. The fuel classes add fuel heat, ethanol blends and knock; install them together. The Java sources are shipped next to their compiled classes, under `src/`. Use the Enhanced v3 Release.
+The patch's game scripts use the sorted `sl/Scripts` folders (`game`, `menus`, `garage`, `shops`, `scenes`, `racing`; #763). Before copying it onto a stock game, move each class of `sl/Scripts/game` into its folder (table in `docs/scripting/notes.md`, "sl/Scripts folders"); a class left in `sl/Scripts/game` beside the patched copy stops the game with an error naming both files. The `sl/Scripts` class names below are replaced in their new folder.
+
+Copy the `sl`, `system`, `parts`, `cars`, `particles` and `MW_Mod` folders from this patch into the game root and accept the replacement of `OptionsDialog.class`, `Garage.class`, `Catalog.class`, `TestTrack.class`, `City.class`, `CarLot.class`, `ROCTrack.class`, `MainMenu.class`, `MW_Mod/Scripts/DealerTrack.class` (#465), the `parts` classes (the base `Swaybar.class`, the three port-flow classes, the re-specced stock engine parts (#411), `SuperCharger` and `Pulley` (#415) and the four fuel classes: `AirFuelDeliverySystem`, `FuelInjectorSystem`, `DynoData` and the SL Tuners methanol fuel rail, the 48 stock anti-roll bars (#419), and `Brake`, `DiscBrake` and the 48 stock brakes (#446), the 96 stock suspension corners (#450)), `system/Scripts/lang/Math.class` (#450, #463), 24 racer classes, the 24 racer chassis CFGs (`_main_*.cfg`) and the part CFGs that now carry a mass (tyres, running gear, accessories, exhausts, mufflers, seats, steering wheels, wings). `system` adds four new classes in `system/Scripts/render` (`LightSource`, `PointLight`, `SpotLight`, `RectLight`) and the `system/Scripts/render/osdx` package (the CRC 2005 OSD ported to SLRR, with its `dialog` folder); they replace nothing. `sl/Scripts/menus` also adds `OsdxOptions.class`, and `system/Scripts/io` adds `InputDevices.class` (the SDL3 controller list for the Devices tab). Install the three `parts` port-flow classes together: the block classes call the updated CylinderHead helper. The fuel classes add fuel heat, ethanol blends and knock; install them together. The Java sources are shipped next to their compiled classes, under `src/`. Use the Enhanced v3 Release.
 
 **Options** (main menu and in-game menu) opens a full-screen screen built on `java.render.osdx` ([docs/ui/osd-v2.md](../docs/ui/osd-v2.md)): Video, Graphics, Sound, Controls (live axis meters, gamma, dead zones, steering speed sensitivity, force feedback), Devices (connected controllers, battery, rumble test, axis calibration) and Game tabs, an info panel that explains the setting under the pointer, and a notification when a preset is applied. Key redefinition, axes and the control files open the classic pages. The classic pages below are still in `OptionsDialog`. The **Video Options** menu applies the resolution and the Enhanced settings in game. A **Preset** choice (Low, Medium, High, Ultra) sets them all at once; changing one setting afterwards shows Custom. **Advanced** opens a second page: VSync, prop detail, fog, car lights, headlight shadows, street lamps, view distance (500–3,000 m, 3 km by default), the number of street lamps that cast shadows and the tyre smoke density (0–400 % of the default, also in **Graphics → World**). **Advanced Game Options** has the pedestrian density slider again (0.5–1.5; an old saved value below 0.5 returns to 1.5). The scenery shadow map and the vehicle shadow map each use a resolution of 2048 × 2048. **Ctrl+F12 → Renderer** also sets how many reflection faces are computed per frame.
 
@@ -36,7 +38,7 @@ SuperDuty) blocks play Elias's EngineSounds loops from
 ## Driving camera rework (#561)
 
 Copy `system/camera.cfg` and the patched `system/Scripts/io/ControlSet.class`,
-`sl/Scripts/game/OptionsDialog.class` and `sl/Scripts/game/OsdxOptions.class`.
+`sl/Scripts/menus/OptionsDialog.class` and `sl/Scripts/menus/OsdxOptions.class`.
 The host poses every driving view from `camera.cfg`:
 - SWITCH CAMERA (V) cycles chase, hood, bumper and interior;
 - LOOK BACK (B) shows the rear view;
@@ -138,7 +140,7 @@ viscous centre.
 Copy `system`, `sl` and `sound`: the patched `system/Scripts/io/ControlSet.class`
 adds two car controls, IGNITION (a toggle, I by default) and STARTER (held,
 E by default), with a primary and a secondary binding per device class, and
-`sl/Scripts/game/OsdxOptions.class` shows them in Options -> Controls -> CAR
+`sl/Scripts/menus/OsdxOptions.class` shows them in Options -> Controls -> CAR
 CONTROLS. A saved control file keeps working and gets the default keys. The
 player's car now starts with the ignition off: turn the ignition on, then hold
 the starter until the engine catches (about a second). Opponents, traffic and
@@ -148,7 +150,7 @@ is the key turning, named by the patched `sound.rpk` (#526); a mod can replace t
 
 ## Start grids wait with the engine running (#748)
 
-`sl/Scripts/game/City.class` sends `idle ignition` instead of `idle` to every
+`sl/Scripts/scenes/City.class` sends `idle ignition` instead of `idle` to every
 car on the quick-race and night-race grids: the ignition is on and the engine
 idles until the race starts. Plain `idle` only sets the engine to its idle
 speed, as in the original game, and our engine then stalls with the ignition
@@ -157,7 +159,7 @@ case the shipped class already had.
 
 ## Camera modes no longer send `viewport` (#748)
 
-`sl/Scripts/game/Track.class` (the base of `City`) no longer sends
+`sl/Scripts/scenes/Track.class` (the base of `City`) no longer sends
 `viewport` to the car's owner when the race camera changes mode. In the
 original game that command attaches or detaches the controller's own camera
 views; OpenSLRR picks the visible camera from the script camera's `render`
@@ -647,13 +649,13 @@ save the career. `Garage.exit` returns the mechanic strip to `player.parts`
 before `GameLogic.save` serializes it. No new native or save-format change is needed.
 
 The shipped MWM binary calls `autoSaveQuiet` before `changeActiveSection`,
-although `sources/sl/Scripts/game/src/Garage.java` already has the correct order.
+although `sources/sl/Scripts/garage/src/Garage.java` already has the correct order.
 The patch changes only those two complete TREE statements, preserving the
 constant pool, source lines, all other methods, jump destinations outside the
 pair, and the additional classes concatenated in the same TUFA container.
 
 Since #235 the shipped `Garage.class` is compiled from
-`sl/Scripts/game/src/Garage.java` in this patch, which keeps this order. The
+`sl/Scripts/garage/src/Garage.java` in this patch, which keeps this order. The
 binary builder `python scripts/patch_garage_save_order.py INPUT_CLASS OUTPUT_CLASS`
 still reproduces the #59-only class from the verified MWM input (it refuses
 other versions), but its output is no longer the file shipped here.
@@ -996,7 +998,7 @@ the host dyno with and without knock, boost and intercooling.
 Copy `parts/scripts` (DynoData, AirCooler, TurboCharger, SuperCharger),
 `parts/engines/Einvagen_Duhen_Ishima_Focer.rpk`, `parts/engines/Baiern_Emer.rpk`
 and both packs' `scripts/`, `meshes/t540/` and `textures/t540/`, and
-`sl/Scripts/game/Catalog.class`.
+`sl/Scripts/shops/Catalog.class`.
 
 - The host heats a charger's charge with its compressor efficiency; an
   intercooler (`AirCooler.efficiency`, a blower's `built_in_intercooler`)
@@ -1024,7 +1026,7 @@ from spawned stock cars. Details: [notes](../docs/vehicles/notes.md#engine-kits-
 
 ## Reborn catalog (#545)
 
-Copy `parts.rpk`, the three engine pack RPKs and `sl/Scripts/game/Catalog.class`.
+Copy `parts.rpk`, the three engine pack RPKs and `sl/Scripts/shops/Catalog.class`.
 The catalog is SLRR Reborn's (LE2MWM): engine parts by engine type (inline 4,
 inline 6, V8...) with a page per part kind. `parts.rpk` gains LE2MWM's
 catalog folders and the engine packs file their parts in them, as Reborn's
@@ -1043,7 +1045,7 @@ menu. Details: [notes](../docs/vehicles/notes.md#fully-adjustable-suspension-on-
 
 ## Radiators (#553)
 
-Copy `cars/racers/*.rpk`, `parts.rpk`, `sl/Scripts/game/Catalog.class`, the car
+Copy `cars/racers/*.rpk`, `parts.rpk`, `sl/Scripts/shops/Catalog.class`, the car
 classes, `parts/scripts/enginepart/Radiator.class` and the cars' new radiator
 classes and meshes. The catalog lists them under ENGINE > RADIATORS. Every car pack has a stock and a
 performance radiator; without one the engine overheats. The HUD shows the
@@ -1061,7 +1063,7 @@ grass, gravel, sand and snow squares; west, kerbs (8, 12 bevelled, 15 and
 
 ## Gamepad steering assist (#564)
 
-Copy the patched `sl/Scripts/game/OptionsDialog.class` and `OsdxOptions.class`.
+Copy the patched `sl/Scripts/menus/OptionsDialog.class` and `OsdxOptions.class`.
 A gamepad stick now steers like a force-feedback wheel: with the stick
 centred the front wheels follow the car's slide (it catches itself), and the
 stick asks the front tyres for up to their best grip. **Options > Controls >

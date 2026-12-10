@@ -366,7 +366,7 @@ OptionsDialog source. References, as they were before the removal:
 
 | Source | Role |
 | --- | --- |
-| [OptionsDialog.java](../../patch/sl/Scripts/game/src/OptionsDialog.java) | Menu labels, command and renderer option 5 |
+| [OptionsDialog.java](../../patch/sl/Scripts/menus/src/OptionsDialog.java) | Menu labels, command and renderer option 5 |
 | [Patch README](../../patch/README.md) | Option table and explanation |
 | [natives_script.cpp](../../src/natives/natives_script.cpp) | Renderer getter/setter case 5 |
 | [host_game_options.hpp](../../include/slrr/host_game_options.hpp), [host_game_options.cpp](../../src/platform/host_game_options.cpp) | Enum, Adaptive default and persisted `framerate_mode=` key |

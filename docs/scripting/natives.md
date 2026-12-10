@@ -411,7 +411,7 @@ anisotropic min/mag filtering. The actual maximum is backend/hardware-defined;
 this is not an API for selecting individual sample counts. Shadow comparison,
 cubemap and UI samplers retain their own filtering contracts. Existing texture
 mip availability still limits the result. Source and compiled TUFA container
-are both shipped in patch/sl/Scripts/game; no new native signature was added.
+are both shipped in patch/sl/Scripts/menus; no new native signature was added.
 
 
 ### AO and shadow controls
@@ -676,7 +676,7 @@ against the shipped `Math.class` that reads `Math.PI` and calls the helpers.
 
 ### Weather (#612)
 
-`java.game.Weather` (`patch/sl/Scripts/game/src/Weather.java`, class
+`java.game.Weather` (`patch/sl/Scripts/scenes/src/Weather.java`, class
 compiled with `compile_game_sources`; natives in
 `src/natives/natives_weather.cpp`) drives the host WeatherController. Every
 setter changes one field of the target weather and blends to it over
