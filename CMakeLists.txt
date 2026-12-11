@@ -608,6 +608,23 @@ if(BUILD_TESTING)
   target_compile_features(tyre_effects PRIVATE cxx_std_20)
   target_compile_options(tyre_effects PRIVATE /W3 /utf-8)
   add_test(NAME tyre_effects COMMAND tyre_effects)
+  # Standalone physics tests (#790): the solver sources compiled once, then
+  # one executable per test. sl2_pacejka is only a boot self-check.
+  add_library(slrr_physics_test_lib STATIC
+    src/physics/brake_system.cpp src/physics/crash_structure.cpp src/physics/deformation_cage.cpp
+    src/physics/dyno_model.cpp src/physics/flap_hinge.cpp src/physics/mass_properties.cpp
+    src/physics/ror_soft_body.cpp src/physics/scene_collision.cpp src/physics/steering_feedback.cpp
+    src/physics/suspension_geometry.cpp src/physics/tire_model.cpp src/physics/tyre_thermal.cpp
+    src/physics/vehicle_contacts.cpp src/physics/vehicle_dynamics.cpp src/physics/wheel_mount.cpp)
+  target_include_directories(slrr_physics_test_lib PUBLIC include tests)
+  target_compile_features(slrr_physics_test_lib PUBLIC cxx_std_20)
+  target_compile_options(slrr_physics_test_lib PUBLIC /utf-8)
+  foreach(physics_test physics_tick_rate vehicle_dynamics vehicle_contacts wheel_mount flap_hinge
+          dynamic_response mass_properties missing_support scene_collision water_load)
+    add_executable(${physics_test}_test tests/test_${physics_test}.cpp)
+    target_link_libraries(${physics_test}_test PRIVATE slrr_physics_test_lib)
+    add_test(NAME ${physics_test} COMMAND ${physics_test}_test)
+  endforeach()
 endif()
 
 install(TARGETS slrr_host RUNTIME DESTINATION bin)

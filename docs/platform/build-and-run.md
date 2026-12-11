@@ -82,9 +82,13 @@ request and push to `main`, without the game files (they live in the private
 openslrr-data repository): `scripts/check_knowledge_refs.py` on Ubuntu, and on
 `windows-2022` the CTest standalone tests (`BUILD_TESTING=ON`; the runners have
 no audio device, so `SDL_AUDIO_DRIVER=dummy`), `physics_lab
---hz 1000` and a build of `compile_game_sources`. The
-`run_save_io_tests.ps1` suites need the full `slrr_host` objects (bgfx and
-`shaderc`) and are not in it yet.
+--hz 1000` and a build of `compile_game_sources`. The CTest tests include
+the standalone physics tests (#790), built against `slrr_physics_test_lib`
+(the `src/physics` sources): `physics_tick_rate`, `vehicle_dynamics`,
+`vehicle_contacts`, `wheel_mount`, `flap_hinge`, `dynamic_response`,
+`mass_properties`, `missing_support`, `scene_collision` and `water_load`. The
+other `run_save_io_tests.ps1` suites need the full `slrr_host` objects (bgfx
+and `shaderc`) or the VM and are not in it yet.
 
 Audio regressions (muted, through the real SDL audio device):
 
