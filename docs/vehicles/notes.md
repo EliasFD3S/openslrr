@@ -5945,13 +5945,24 @@ Validation:
   parked cars are not moved. Flat Test, open left door into the end of the
   container wall at 20 km/h: the door is pushed shut and the car loses
   0.12 m/s.
+- **The objects' `damage 1000` line.** It is the part `damage <strength>`
+  keyword of [EXTERNAL_RESEARCH §4](../research/EXTERNAL_RESEARCH.md)
+  (MWM EXE handler 0x46CF50): the condition a part loses per impact is
+  divided by it, and a part at zero condition breaks off. In objects.rpk,
+  262 objects have 1000, including buildings with massless bodies, and two
+  have 10 (a building facade and the traffic light `trlight`). Car parts
+  have 0.10 (lights), 0.20 (mirrors), 3.0 (rims, tyres), 10.0 (struts,
+  traffic templates). Against a headlight, 1000 is 10,000 times stronger,
+  so map objects are effectively never broken. The impact measure's unit
+  and what "breaks off" means for a map object are not known, and SLRR_rev
+  and slrr-reverse have nothing on it. Damage between props is therefore not
+  added.
 - **Free PhysicsRef bodies play the sound too** when they are a resource
   body (`PhysicsRef.create`): its object's CFG through `configuration`. Boxes
   and spheres have no CFG and stay silent. Crate crash after the
   refactor: 58 sounds played.
 
 Not fixed: body pairs are boxes, not meshes (a bin is its bounding box;
-Elias: not a problem); no damage between loose bodies (the objects' `damage
-1000` line is not decoded); panels do not collide with each other; the
+Elias: not a problem); no damage between loose bodies; panels do not collide with each other; the
 blocked-panel case and the panel's ground and other-car contacts were not
 exercised on the bench; no in-game check yet.
