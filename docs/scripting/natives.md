@@ -598,7 +598,9 @@ wheel rate (#518)
 / k for ratio^2, ratio 0.3 to 1.2) and otherwise treats it as a stock
 corner (travel, stop, dampers). `setMotionRatio` wins when both are called.
 Cleared on every `updatevariables` pass. The patched `Spring` part calls it
-with its `rideFrequency` field when that is above 0; no stock spring sets it
+with its `rideFrequency` field when that is above 0; no stock spring sets it.
+Its `bumpStopLength` (m) and `bumpStopRate` (N/mm at the wheel) fields, both
+above 0, call `setBumpStop` the same way (#780)
 ([notes](../vehicles/notes.md#ride-frequency-for-modded-springs-778-from-747)).
 
 `WheelRef.setDifferential(type, preload, power, coast)` (#506): the

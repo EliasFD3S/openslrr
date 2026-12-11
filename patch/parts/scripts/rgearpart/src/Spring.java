@@ -26,6 +26,15 @@ public class Spring extends RGearPart
 	// parked load to reach it.
 	float	rideFrequency = 0.0;
 
+	// OpenSLRR (#780): this spring's corner bump stop, a progressive rubber
+	// over the last bumpStopLength metres of compression (0 to 0.1),
+	// bumpStopRate N/mm at the wheel as it touches (0 to 1000), three times
+	// that fully squashed. Both 0 (every stock spring): the host's stop,
+	// 25 mm at 1.5 times the wheel rate. Typical: 0.02-0.04 m, about 1-3
+	// times the wheel rate (a 30 N/mm wheel: 30-90).
+	float	bumpStopLength = 0.0;
+	float	bumpStopRate = 0.0;
+
 	final static int	WHL_FRONT = 0;
 	final static int	WHL_REAR = 1;
 
@@ -97,6 +106,8 @@ public class Spring extends RGearPart
 			whl.setForce(force);
 			if (rideFrequency > 0.0)
 				whl.setRideFrequency(rideFrequency);
+			if (bumpStopLength > 0.0 && bumpStopRate > 0.0)
+				whl.setBumpStop(bumpStopLength, bumpStopRate);
 			whl.setRestLen(restlength);
 			whl.setMinLen(minlength);
 			if (restlength>maxlength)
