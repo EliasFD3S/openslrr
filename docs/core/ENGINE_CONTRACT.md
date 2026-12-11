@@ -734,7 +734,7 @@ equal/opposite impulses with both car and static scene. A sleeping loose body
 skips the per-part car test unless its bounding sphere can reach the car's.
 Free `PhysicsRef` bodies (`setStatic(0)`) use the same loose-body contacts.
 Native/mechanical chassis also resolve unique finite-mass OBB pairs on shared
-120 Hz substeps. Dynamic-body reach, wake, contact and map-prop demotion consider
+solver substeps (1000 Hz by default, #380). Dynamic-body reach, wake, contact and map-prop demotion consider
 all active physical cars, not just the controlled car; only a freshly detached
 engine temporarily ignores its original carrier. See the #197 audit for the
 bounded translational sweep, actual-impulse damage and remaining limits.
@@ -750,8 +750,9 @@ a failed loose map prop returns to scenery, and a failed free PhysicsRef stops
 simulation. Native map-body creation is transactional. See the #75 entry in
 [vehicles/notes.md](../vehicles/notes.md#per-body-physics-failure-containment-75) for recovery, retry and testing limits.
 
-The frequency currently declared is **120 Hz**, with an update frequency
-declared at **60 Hz** in `vehicle_dynamics.hpp`. `advance(seconds)` uses an
+The solver frequency defaults to **1000 Hz** (`SLRR_VEHICLE_PHYSICS_HZ`,
+`--physics-hz`, #380), with an update frequency declared at **60 Hz** in
+`vehicle_dynamics.hpp`. `advance(seconds)` uses an
 accumulator. Do not bring back "once per frame" integration, and do not
 assume that an older 700 Hz discussion describes the current code.
 An FPS gain must not speed up simulated time.
@@ -1416,8 +1417,8 @@ use the shared rigid-body/suspension solver. Native CFG wheel renders must use
 the same hub compression, steering and spin as physical contacts; inline wheels
 do not require scripted rim slots. Unsupported chassis retain an external-motion
 fallback. Released bodies keep static-world response without requiring a live
-engine or controller. The 60 Hz host/control tick contains shared 120 Hz vehicle
-substeps; each unordered chassis OBB pair exchanges finite-mass impulses once,
+engine or controller. The 60 Hz host/control tick contains shared vehicle
+solver substeps (1000 Hz by default); each unordered chassis OBB pair exchanges finite-mass impulses once,
 then all corrected bodies/wheels are published. Parked physical cars can wake on
 contact without a driver. Movable map props and free bodies query all active
 physical cars rather than only the controlled one. Pair impacts carry actual

@@ -812,7 +812,9 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
             Object* chassis = other && chassis_field != other->fields.end() && chassis_field->second.tag == ValueTag::Obj
                                   ? chassis_field->second.v.o : nullptr;
             if (!chassis) {
-              std::fprintf(stderr, "[crash] cannot set up %s with %s\n", mode.c_str(), spec.c_str());
+              // wall and roll need no other car: they are set up above.
+              if (!crash_ready)
+                std::fprintf(stderr, "[crash] cannot set up %s with %s\n", mode.c_str(), spec.c_str());
             } else {
               // The player's heading on the ground (its local -Z) and its side.
               float fx = -local[8], fz = -local[10];

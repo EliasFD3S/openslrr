@@ -614,8 +614,8 @@ ones; floor contacts below 8 m/s do not count. Every part on a wheel slot of
 that corner (the rim with its tyre, an outer dually wheel) then breaks off like
 a panel and becomes a loose body of at least 14 kg. The chassis is refreshed,
 so the corner rests on the hardware still on its hub or, with none, on the
-chassis box. The hub hardware stays, and the dented chassis does not move the
-remaining wheels' hardpoints. Fitting a wheel to that corner restores a sound
+chassis box. The hub hardware stays; the remaining wheels' hardpoints follow the dented
+chassis (#574, [notes](notes.md#bent-suspensions-follow-the-dented-body-574)). Fitting a wheel to that corner restores a sound
 mount: a corner that is still dented keeps its current dent as the baseline,
 so the new wheel only falls off after a further 0.3 m of settled crush or 55 kJ
 of new impact energy. Repair clears the dent, the baseline and the mount.

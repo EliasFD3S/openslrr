@@ -5,7 +5,8 @@ on `d60b907`, including #205's shared-world collision changes. The
 [owner's follow-up](https://github.com/EliasFD3S/openslrr/issues/203#issuecomment-7030114967)
 allows changed stock outputs for physically consistent torque/power. This branch
 corrects those units and the driving loss path; **handling/output changes are
-intentional**. The default clock remains 120 Hz; native APIs are unchanged.
+intentional**. The spike kept the 120 Hz clock; #380 (below) made 1000 Hz the
+default. Native APIs are unchanged.
 The included Java patch also corrects port-flow normalization and fuel heat.
 Following the [maintainers' review](https://github.com/EliasFD3S/openslrr/pull/215#issuecomment-7069913565),
 physics now steps on its own thread ([§1](#physics-thread)). The compile-time
@@ -201,7 +202,7 @@ Not done in this phase:
 
 | Goal | Finding | Remaining |
 | --- | --- | --- |
-| Clock decoupling | Fixed 60 Hz host ticks and 120 Hz shared-world substeps now run on a physics thread, in one batch per frame, while the host draws the frame; the host prepares and publishes each batch. Catch-up is bounded, not independent of wall-clock stalls. | The batch overlaps only the frame's drawing, not scripts. A 1000 Hz constant alone loses 4% of simulation time in the current caller. |
+| Clock decoupling | Fixed 60 Hz host ticks and 120 Hz shared-world substeps ran on a physics thread, in one batch per frame, while the host drew the frame; the host prepares and publishes each batch. #380 replaced this with the free-running 1000 Hz solver. | The physics thread overlaps only the frame's drawing, not scripts. The 4% loss at 1000 Hz is fixed by `steps_in_host_tick` (#380). |
 | CPU cost | Compare 120 and 960 Hz in the same Valo City drive below; the new `interpolation_ms` subzone measures actual pose publication. | Pose-reader/scene-cache overhead is not isolated. |
 | Adaptive setting | Only selected render interpolation; it never selected a physics clock. Classic and the option were removed (§2). | None. |
 | Throttle | A spike-only digital/analog shaping, plate/airflow, hysteresis and latched-BOV prototype runs inside the actual solver's high-frequency test loop, retaining the existing crank/idle/clutch. | It is not enabled in production controls; stock TUFA lacks the named telemetry declarations, and boost fraction is not absolute manifold pressure. |
@@ -278,6 +279,10 @@ by a local, uncommitted probe:
   physics in the same scene; this heavy scene is not addressed here.
 
 ### Rate changes are not just a constant
+
+This section describes the caller before #380, kept for its history:
+`steps_in_host_tick` now gives 16 or 17 steps per host tick at 1000 Hz, so
+no time is lost.
 
 `advance_chassis_tick` in [the runtime](../../src/resources/part_runtime.cpp) executes
 `frequency / update_frequency` iterations with integer division, passing exactly

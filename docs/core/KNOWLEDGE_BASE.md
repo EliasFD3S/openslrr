@@ -337,8 +337,9 @@ flare, FMV, OSD and HUD, previews, ImGui, `bgfx::frame`.
 2. Installation goes through `part_install` and `place_child` with slot
    matrices from `src/resources/part_config.cpp:part_slot_matrix`.
 3. Each 60 Hz host tick configures the dynamics and calls
-   `VehicleDynamics::advance` for two 120 Hz substeps
-   (`include/slrr/vehicle_dynamics.hpp:VehicleDynamics`). At most four host
+   `VehicleDynamics::advance` for the solver steps it owes
+   (`steps_in_host_tick`: 16 or 17 at the default 1000 Hz, `--physics-hz`,
+   #380; `include/slrr/vehicle_dynamics.hpp:VehicleDynamics`). At most four host
    ticks run per frame; excess time is dropped. The ticks of a frame form one
    batch on the physics thread: `prepare_batch` configures each car for the
    first tick (`configure_drive`) and copies its body; the later ticks of the
@@ -354,8 +355,9 @@ flare, FMV, OSD and HUD, previews, ImGui, `bgfx::frame`.
    `src/resources/part_runtime.cpp:configure_drive`). On the physics thread
    impacts are only recorded; `commit_batch` applies them with
    `damage_chassis` in solver order, with the chassis as it was when hit.
-5. Impacts feed `damage_chassis` and the XPBD cage
-   (`src/physics/deformation_cage.cpp`). `dynamics_sync` publishes poses.
+5. Impacts feed `damage_chassis` and the dent cage, Rigs of Rods beams
+   since #580 (`src/physics/deformation_cage.cpp`,
+   `src/physics/ror_soft_body.cpp`). `dynamics_sync` publishes poses.
 6. Mass, centre of mass and inertia come from the installed parts' CFG bodies,
    each spread over its own box, sphere or closed phys hull
    (`src/resources/part_runtime.cpp:assembly_mass_properties`,
@@ -988,9 +990,11 @@ Physics:
   frame, so below 15 FPS the simulation slows down.
 - The intended vehicle solver is maintainer revision `8ac2ba9`, not the
   earlier #48 curve, with the #383 tyre: `src/physics/tire_model.cpp:tire_forces`
-  is one combined-slip Magic Formula curve (C from sliction, B from
-  stiffness, E -1, peak friction 1.15 × script friction ratio, the original's
-  load smoothing), fed a relaxed slip angle
+  is a Pacejka Magic Formula after the MF 5.2 structure since #418:
+  separate pure lateral and longitudinal curves combined by normalised slip,
+  load-dependent friction and stiffness, camber thrust (C from sliction,
+  B C D from stiffness, peak friction 1.15 × script friction ratio, the
+  original's load smoothing), fed a relaxed slip angle
   ([driving model](../vehicles/driving-model.md)).
   `setCPatch` moves the tyre force's point across the tread (#748);
   `setInstantCenter` data are copied but have no active solver effect; there is no shared lateral impulse bound. Anti-dive
@@ -1059,7 +1063,7 @@ Process:
 
 | Constant | Value | Where |
 | --- | --- | --- |
-| Physics substep / host tick | 120 Hz / 60 Hz | `include/slrr/vehicle_dynamics.hpp:update_frequency` |
+| Physics solver / host tick | 1000 Hz (`SLRR_VEHICLE_PHYSICS_HZ`, `--physics-hz`) / 60 Hz | `include/slrr/vehicle_dynamics.hpp:update_frequency` |
 | Host ticks per frame | at most 4 | `src/resources/part_runtime.cpp:kMaxPhysicsTicksPerFrame` |
 | Frame delta clamp | 0.1 s for input, callbacks and camera; 0.1 s for physics, then time-warp scaled | `src/boot/mainloop.cpp:kDtClamp`, `src/jvm/jvm.cpp:advance_sim_time` |
 | GC threshold | 8,192 allocations, then grows with the heap | `include/slrr/jvm.hpp:gc_threshold_` |
@@ -1204,11 +1208,10 @@ These are entry points, not fixes. Each needs its own reproduction.
   follow-up overlapped the chained `city2` parse with `city`'s props, indexed
   large collision meshes on the pool and kept the log order serial: the warm
   load is now under 1 s.
-- **#203 physics-clock/engine-math spike.** The default remains 60 Hz host
-  ticks with 120 Hz shared-world substeps and interpolated drawing. Fixed
-  stepping is not independent wall-clock scheduling: excess frame time is
-  discarded. The integer shared-world loop would lose 4% of simulated time
-  with a bare 1000 Hz override. Rate experiments, throttle integration boundaries,
+- **#203 physics-clock/engine-math spike.** It kept 60 Hz host ticks with
+  120 Hz shared-world substeps; #380 then made the solver free-running at
+  1000 Hz by default, with `steps_in_host_tick` keeping exact time at rates
+  60 does not divide (the 4% loss the spike measured is gone). Rate experiments, throttle integration boundaries,
   adaptive-setting references and dyno/Java compression couplings are recorded
   in [vehicles/physics-tick.md](../vehicles/physics-tick.md). The owner permits changed
   engine outputs: cycle torque is now SI net crank Nm, sampled power is T·ω,
@@ -1240,8 +1243,9 @@ Each answer names its evidence.
    partial or unvalidated; check [scripting/natives.md](../scripting/natives.md) (§8).
 5. *Can a native keep an `Object*` across `Thread.sleep`?* Only under
    `Jvm::RootScope` or a registered root provider (§6).
-6. *Does doubling the frame rate double the simulation speed?* No: fixed
-   60 Hz host ticks with two 120 Hz substeps, at most four ticks per frame.
+6. *Does doubling the frame rate double the simulation speed?* No: the
+   solver runs on its own clock (1000 Hz by default, #380) under 60 Hz host
+   ticks; the frame-locked mode runs at most four ticks per frame.
 7. *What caused the missing compiler-tool source error on fresh clones?*
    `af0dc9c` added the target without tracking its ignored source. The source
    is now tracked and the CLI uses the existing compiler adapter (§3).

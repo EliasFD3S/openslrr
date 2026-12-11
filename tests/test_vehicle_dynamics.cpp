@@ -1068,11 +1068,13 @@ SLRR_TEST(anti_roll_moves_load_to_the_compressed_tyre_with_mirrored_equal_opposi
 
 SLRR_TEST(anti_roll_damping_resists_the_roll_rate_through_the_tyres) {
   // The damping reads the corners' travel rates from the last step, which
-  // the linked (unsprung) wheels of player cars carry: it loads the
-  // compressing corner's tyre, unloads the extending one, and takes roll
-  // momentum out of the body without lifting it.
+  // the linked (unsprung) wheels of player cars carry, and since #770 the
+  // massless wheels of traffic too: it loads the compressing corner's tyre,
+  // unloads the extending one, and takes roll momentum out of the body
+  // without lifting it.
+  for (double unsprung : {25.0, 0.0})
   for (double roll_speed : {-.3, .3}) {
-    auto car = settled(loaded_anti_roll_fixture(25));
+    auto car = settled(loaded_anti_roll_fixture(unsprung));
     car.body.set_omega({0, 0, roll_speed});
     car.body.velocity = {3, 0, -12};
     auto baseline = car;
