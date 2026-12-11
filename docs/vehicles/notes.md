@@ -5812,3 +5812,48 @@ physics thread (#380). Checked on main:
 
 Not covered: a stall of the physics thread itself (it then drops the time
 beyond 0.1 s, `PhysicsClock`), native traffic and AI cars, and time warp.
+
+## Props pass through cars (#784, from #747)
+
+Elias, in game: bollards sank into the car and passed through it, with an
+odd, late contact, jerky motion and no damage.
+
+Cause: `collide_loose_with_car` (src/resources/part_runtime.cpp) sweeps only
+the eight corners of a loose body's box, as 3.5 cm spheres, against the
+car's shell meshes; nothing tests the car against the body's faces. That
+suits a car panel, but a tall thin map prop hit mid-face was entered until a
+corner touched a shell, then thrown out: the jerks. The late impact moved the
+car by a few cm/s, far under the 2 m/s damage threshold. And a pair impact's
+severity is the car's own speed change (`body_pair_impact`) and its energy
+|J|^2 / 2M: against a light prop both are a small fraction of the energy the
+hit takes out.
+
+Fix, in `sim_loose_bodies`, for promoted map props (`native_dynamic`) only:
+- They meet the chassis OBB with `resolve_swept_vehicle_contact`, as the
+  script boxes and spheres of `sim_free_bodies` already did. Car panels keep
+  the corner sweep against the shells.
+- The impact carries the hit's energy, half the reduced mass times the
+  closing speed squared, in the new `Impact::crush_energy`, which
+  `damage_chassis` spends instead of the impulse's; its speed is at least the
+  wall speed that spends that energy, the closing speed times
+  sqrt(m / (m + M)). A prop hit loads the 0.3 m band round its line, never
+  the car's whole end. Car-to-car and wall hits are unchanged.
+
+Validation (bench, Duhen, Flat Test, 1000 Hz):
+
+| Case | Before | After |
+| --- | --- | --- |
+| Bench drive through the 18 m cone slalom, overlap of a cone with the chassis box beyond 2 cm | 3,621 steps, up to 0.97 m | none |
+| `--bench-crash wall --crash-at 0,-460` (50 kg bin) at 50 km/h | car speed change 0.52 m/s, no impact | wall speed 2.6 m/s, 3 kJ, bumper dented 13 mm |
+| `--crash-at 10,-490` (70 kg hydrant) at 50 km/h | 0.71 m/s, no impact | 3.1 m/s, 5 kJ, dented 15 mm |
+
+A 4 kg cone stays under the threshold (about 0.8 m/s at 50 km/h). The
+`vehicle_dynamics` suite passes. In the game, the drawn pose of loose bodies
+is not interpolated, but in the free-running mode neither is the cars'
+(`free_running_sync` publishes with alpha 1): a realtime bench logged a
+cone's drawn position changing on every frame, so the jerks came from the
+contact above.
+
+Not fixed: the dents come from the crush members tuned on walls, so a
+heavy prop leaves a small dent; car panels and engine blocks that fall off
+still use the corner sweep; in-game check by Elias pending.
