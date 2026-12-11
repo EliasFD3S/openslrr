@@ -4489,6 +4489,30 @@ The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
 slow pad slalom with the assist: a neutral car with no bars gives up its
 rear in transients whatever the steering does.
 
+## Bump stop fields for modded springs (#780, from #747)
+
+Problem (#747 §2): every stock corner without a scripted stop gets one
+bump stop, 25 mm at 1.5 times the wheel rate (#518). Elias kept it for the
+stock cars (fine in game with #776) and asked for it to be settable in
+Java, as `rideFrequency` (#778).
+
+Change: the patched `Spring` (`patch/parts/scripts/rgearpart/src/Spring.java`)
+gets `bumpStopLength` (m, 0 to 0.1) and `bumpStopRate` (N/mm at the wheel
+as it touches, 0 to 1000, three times that fully squashed); with both above
+0, `updatevariables` calls the existing `WheelRef.setBumpStop`, which the
+host keeps in place of its own stop. Both 0 in every stock spring. No host
+change.
+
+Validation: `Spring` compiled in a full game copy (4,946 bytes). Bench
+(Flat Test, Duhen, frame-locked): a test `Spring` at 0.04 m and 80 N/mm
+gave the four corners that stop (in place of 25 mm and 33.1 kN/m); the
+shipped `Spring` gives `[fingerprint]` lines at 4, 5 and 6 s identical to
+the original class's. Not checked in game with a modded car.
+
+Limitations: the rate is absolute, not a multiple of the wheel rate (the
+native's units), so a modder changing `force` or `rideFrequency` sets the
+stop again.
+
 ## Ride frequency for modded springs (#778, from #747)
 
 Problem (#747 §2): every stock corner gets one installation ratio, 0.71
