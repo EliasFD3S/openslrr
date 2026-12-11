@@ -299,6 +299,10 @@ struct Record {
   // Hinge of this part on its parent's CFG `flap` slot (flap_hinge.hpp).
   // The state belongs to one mount; a part moved or taken off starts latched.
   physics::FlapState flap;
+  // What its open panels' contacts gave the car since the last batch (#336):
+  // linear velocity and angular momentum, added to the body when the next
+  // batch takes it, so the published state stays the batch's.
+  physics::Vec3 panel_velocity, panel_momentum;
   physics::FlapGeometry flap_geometry;
   Object *flap_parent = nullptr;
   int flap_slot = 0;
@@ -552,7 +556,7 @@ struct LoosePanel {
   // Ticks left during which a body released from inside the car (the engine)
   // skips the car contacts while it leaves; see leaving_carrier.
   unsigned exit_ticks = 0;
-  std::chrono::steady_clock::time_point last_sound{};  // see play_loose_sounds
+  std::chrono::steady_clock::time_point last_sound{};  // see play_body_sound
 };
 std::unordered_map<Object *, LoosePanel> loose_panels;
 // Wheel parts whose corner mount failed when a chassis cage settled during
@@ -567,6 +571,7 @@ struct FreeBody {
   unsigned quiet_ticks = 0;
   physics::Vec3 rest_anchor;  // see map_object_quiet_ticks
   float pos[3] = {}, ypr[3] = {};  // last published pose; a change is setMatrix
+  std::chrono::steady_clock::time_point last_sound{};  // see play_body_sound
 };
 std::unordered_map<void *, FreeBody> free_bodies;
 std::unordered_set<uint32_t> invalid_dynamic_types;
@@ -8085,6 +8090,21 @@ struct SimImpact {
   size_t other = SIZE_MAX;  // the batch car it hit, for car pairs
 };
 
+// The CFG `material` collision sound of a loose or free body and its force
+// (#336), and the hardest hit of the batch: mass times the speed change of
+// one step.
+struct SimSound {
+  uint32_t id = 0;
+  double threshold = 0, impulse = 0;
+  physics::Vec3 point;
+  void hit(double mass, const physics::Vec3 &change, const physics::Vec3 &at) {
+    const double speed = change.length();
+    if (!id || speed < kSoundSpeedChange || !(mass * speed > impulse)) return;
+    impulse = mass * speed;
+    point = at;
+  }
+};
+
 struct SimLoose {
   Object* part = nullptr;
   uint32_t resource = 0;
@@ -8106,11 +8126,7 @@ struct SimLoose {
   // body was advanced or touched this step.
   physics::RigidBody step_start;
   bool stepped = false;
-  // The CFG `material` collision sound and its force (#336), and the
-  // hardest hit of the batch: mass times the speed change of one step.
-  uint32_t sound = 0;
-  double sound_impulse = 0, hit_impulse = 0;
-  physics::Vec3 hit_point;
+  SimSound sound;
 };
 
 struct SimFree {
@@ -8127,6 +8143,7 @@ struct SimFree {
   std::string message;
   physics::RigidBody step_start;  // as SimLoose's (#336)
   bool stepped = false;
+  SimSound sound;
 };
 
 struct ContactSphere {
@@ -8523,14 +8540,7 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
             body.velocity.dot(body.velocity) < .0025 && body.omega().dot(body.omega()) < .01;
         loose.quiet_ticks = quiet ? loose.quiet_ticks + 1 : 0;
       }
-      if (loose.sound) {
-        const double change = (body.velocity - free_velocity).length();
-        const double impulse = body.mass * change;
-        if (change >= kSoundSpeedChange && impulse > loose.hit_impulse) {
-          loose.hit_impulse = impulse;
-          loose.hit_point = body.position;
-        }
-      }
+      loose.sound.hit(body.mass, body.velocity - free_velocity, body.position);
       if (loose.quiet_ticks >= rest_ticks) body.velocity = body.momentum = {};
       sim_validate_exchange(batch, body, carrier_backups, impacts);
       const auto local =
@@ -8725,6 +8735,7 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       free.step_start = previous_body;
       free.stepped = true;
       if (!sleeping) body.integrate(physics::VehicleDynamics::timestep);
+      const Vec3 free_velocity = body.velocity;  // before this step's contacts
       bool carrier_contact = false;
       for (size_t vehicle : vehicles) {
         auto& car = batch.cars[vehicle];
@@ -8760,6 +8771,7 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       const auto support = collide_loose_with_scene(body, before, free.key);
       free.quiet_ticks = map_object_quiet_ticks(body, !carrier_contact && support.touching,
                                                 free.quiet_ticks, free.rest_anchor);
+      free.sound.hit(body.mass, body.velocity - free_velocity, body.position);
       if (free.quiet_ticks >= rest_ticks) body.velocity = body.momentum = {};
       const auto frame = body.frame();
       if (!std::all_of(frame.begin(),frame.end(),[](float v){return std::isfinite(v);}))
@@ -8782,21 +8794,31 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
   }
 }
 
-// A loose body's CFG collision sound (#336), once a batch for its hardest
-// hit from the CFG force on, at most every 160 ms like a car's.
-void play_loose_sound(LoosePanel &panel, const SimLoose &loose) {
-  if (!loose.sound || !(loose.hit_impulse >= std::max(loose.sound_impulse, 1e-3))) return;
+// The force read as over a 100 Hz step: 500 is 5 N s, a 4 kg cone hit at
+// 1.25 m/s. Resting contacts stay far under it.
+SimSound body_sound(const PartConfig &config) {
+  SimSound sound;
+  sound.id = config.collision_sound;
+  sound.threshold = std::max(0.f, config.collision_force) * .01;
+  return sound;
+}
+
+// A loose or free body's CFG collision sound (#336), once a batch for its
+// hardest hit from the CFG force on, at most every 160 ms like a car's.
+void play_body_sound(std::chrono::steady_clock::time_point &last, const SimSound &hit,
+                     const physics::Vec3 &velocity) {
+  if (!hit.id || !(hit.impulse >= std::max(hit.threshold, 1e-3))) return;
   const auto now = std::chrono::steady_clock::now();
-  if (now - panel.last_sound < std::chrono::milliseconds(160)) return;
-  if (!(distance_gain(loose.hit_point, 3.f, 70.f) > 0)) return;
-  const auto &sound = sound_resource(loose.sound);
+  if (now - last < std::chrono::milliseconds(160)) return;
+  if (!(distance_gain(hit.point, 3.f, 70.f) > 0)) return;
+  const auto &sound = sound_resource(hit.id);
   if (sound.path.empty()) return;
-  panel.last_sound = now;
+  last = now;
   // Full volume at ten times the threshold.
   const float strength = static_cast<float>(
-      std::clamp(loose.hit_impulse / std::max(loose.sound_impulse * 10, 1e-3), 0., 1.));
-  host_sfx_play_at(sound.path, car_place(loose.hit_point, loose.body.velocity, 3.f, 70.f),
-                   1.f, (.35f + .65f * strength) * sound.volume);
+      std::clamp(hit.impulse / std::max(hit.threshold * 10, 1e-3), 0., 1.));
+  host_sfx_play_at(sound.path, car_place(hit.point, velocity, 3.f, 70.f), 1.f,
+                   (.35f + .65f * strength) * sound.volume);
 }
 
 // Loose bodies against each other (#336): map props, fallen parts and free
@@ -8863,15 +8885,9 @@ void sim_body_pairs(SimBatch& batch) {
       for (auto* entry : {&a, &b}) {
         entry->touched = true;
         if (entry->body->velocity.dot(entry->body->velocity) > .0025) quiet(*entry) = 0;
-        if (auto* loose = entry->loose; loose && loose->sound) {
-          const auto& before = entry == &a ? before_a : before_b;
-          const double change = (loose->body.velocity - before.velocity).length();
-          const double impulse = loose->body.mass * change;
-          if (change >= kSoundSpeedChange && impulse > loose->hit_impulse) {
-            loose->hit_impulse = impulse;
-            loose->hit_point = pair->point;
-          }
-        }
+        const auto& before = entry == &a ? before_a : before_b;
+        auto& sound = entry->loose ? entry->loose->sound : entry->free->sound;
+        sound.hit(entry->body->mass, entry->body->velocity - before.velocity, pair->point);
       }
     }
   }
@@ -9840,6 +9856,9 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     car.parent = parent;
     car.world = frame;
     car.dynamics = rec.dynamics;
+    car.dynamics.body.velocity += rec.panel_velocity;
+    car.dynamics.body.momentum += rec.panel_momentum;
+    rec.panel_velocity = rec.panel_momentum = {};
     car.floor_patch = rec.floor_patch;
     car.ready = rec.physics_ready;
     car.released = rec.physics_released;
@@ -9949,12 +9968,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     sim.part = part;
     sim.resource = rec ? rec->state.resource : 0;
     sim.native_dynamic = native_dynamic;
-    if (rec && rec->config) {
-      sim.sound = rec->config->collision_sound;
-      // The force read as over a 100 Hz step: 500 is 5 N s, a 4 kg cone hit
-      // at 1.25 m/s. Resting contacts stay far under it.
-      sim.sound_impulse = std::max(0.f, rec->config->collision_force) * .01;
-    }
+    if (rec && rec->config) sim.sound = body_sound(*rec->config);
     sim.parent_frame = parent_frame;
     sim.body = loose.body;
     sim.vehicle = loose.vehicle;
@@ -10036,6 +10050,9 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     sim.key = key;
     sim.live_id = state->live_id;
     sim.shape = state->physics_shape;
+    // A resource body has its object's CFG; a box or sphere has none.
+    if (state->physics_shape == PhysicsShape::Resource && state->type_id > 0)
+      sim.sound = body_sound(*configuration(static_cast<uint32_t>(state->type_id)));
     sim.parent_frame = parent_frame;
     sim.body = free.body;
     sim.quiet_ticks = free.quiet_ticks;
@@ -10308,7 +10325,7 @@ void commit_batch(SimBatch& batch) {
     const auto found = loose_panels.find(loose.part);
     if (found == loose_panels.end()) continue;
     auto& panel = found->second;
-    play_loose_sound(panel, loose);
+    play_body_sound(panel.last_sound, loose.sound, loose.body.velocity);
     panel.body = loose.body;
     panel.quiet_ticks = loose.quiet_ticks;
     panel.far_awake_ticks = loose.far_awake_ticks;
@@ -10348,6 +10365,7 @@ void commit_batch(SimBatch& batch) {
       continue;
     }
     auto& body = found->second;
+    play_body_sound(body.last_sound, free.sound, free.body.velocity);
     body.body = free.body;
     body.quiet_ticks = free.quiet_ticks;
     body.rest_anchor = free.rest_anchor;
@@ -11420,7 +11438,7 @@ bool body_bounds_box(const physics::RigidBody &body, collision::Box &box) {
 }
 
 bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &geometry,
-                        const PartMatrix &parent_world, physics::RigidBody &body,
+                        const PartMatrix &parent_world, const physics::RigidBody &body,
                         physics::FlapContact &outcome) {
   using physics::Vec3;
   const auto world = part_matrix_multiply(parent_world, node_local(part));
@@ -11458,6 +11476,7 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
   // against the car; another car does not feel the panel, as a wall.
   physics::RigidBody *struck = nullptr;
   const physics::RigidBody *obstacle = nullptr;
+  Record *obstacle_car = nullptr;
   unsigned *struck_quiet = nullptr;
   {
     collision::Box panel;
@@ -11468,7 +11487,7 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
     const double reach = panel.half_extents.length();
     const auto consider = [&](const Vec3 &normal, const Vec3 &point, double penetration,
                               const physics::RigidBody *other, physics::RigidBody *pushed,
-                              unsigned *quiet) {
+                              unsigned *quiet, Record *other_car = nullptr) {
       if (found && penetration <= hit.penetration) return;
       for (int i = 0; i < 3; ++i) {
         hit.normal[i] = float(i == 0 ? normal.x : i == 1 ? normal.y : normal.z);
@@ -11477,6 +11496,7 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
       hit.penetration = float(penetration);
       found = true;
       obstacle = other;
+      obstacle_car = other_car;
       struck = pushed;
       struck_quiet = quiet;
     };
@@ -11491,13 +11511,15 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
       consider({floor.normal[0], floor.normal[1], floor.normal[2]}, {p.x, floor.height, p.z},
                floor.height - p.y, nullptr, nullptr, nullptr);
     }
-    const auto against = [&](physics::RigidBody &other, unsigned *quiet, bool push) {
+    const auto against = [&](physics::RigidBody &other, unsigned *quiet, bool push,
+                             Record *other_car = nullptr) {
       collision::Box box;
       if (!body_bounds_box(other, box) ||
           (box.center - centre).length() > reach + box.half_extents.length())
         return;
       if (const auto c = collision::overlap_boxes(panel, box))
-        consider(c->normal, c->point, c->penetration, &other, push ? &other : nullptr, quiet);
+        consider(c->normal, c->point, c->penetration, &other, push ? &other : nullptr, quiet,
+                 other_car);
     };
     Object *chassis = car(part);
     const auto *owner = chassis ? gameref_get(chassis) : nullptr;
@@ -11515,7 +11537,7 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
       if (free.configured) against(free.body, &free.quiet_ticks, true);
     for (const auto &[object, other] : *car_records())
       if (object != chassis && other->physics_ready && !other->state.parent)
-        against(other->dynamics.body, nullptr, false);
+        against(other->dynamics.body, nullptr, false, other);
   }
   if (!found) return false;
   // Into the parent frame.
@@ -11544,13 +11566,42 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
   const double yield = struck ? struck->mass / (struck->mass + std::max(geometry.mass, 1.0)) : 1.0;
   outcome = physics::flap_contact(rec.flap, geometry, p, n, -velocity.dot(local_normal) * yield,
                                   hit.penetration * yield);
+  const Vec3 normal{hit.normal[0], hit.normal[1], hit.normal[2]};
+  // The car's share is kept on its record for the next batch (panel_velocity).
+  auto car_after = body;
+  Record *carrier = nullptr;
+  if (Object *chassis = car(part)) carrier = record(chassis);
+  const auto keep = [](Record *owner, const physics::RigidBody &before,
+                       const physics::RigidBody &after) {
+    // Lane traffic keeps its owner's motion; a parked car is not moved.
+    if (!owner || owner->external_motion || !owner->physics_released) return;
+    owner->panel_velocity += after.velocity - before.velocity;
+    owner->panel_momentum += after.momentum - before.momentum;
+  };
   if (struck) {
     // The body feels the car through the panel: a door swung into a cone
     // throws it. It wakes for its next step.
-    const Vec3 normal{hit.normal[0], hit.normal[1], hit.normal[2]};
-    struck->contact(world_point, normal * -1.0, .08, .6, &body);
+    struck->contact(world_point, normal * -1.0, .08, .6, &car_after);
     if (struck_quiet) *struck_quiet = 0;
+  } else if (outcome == physics::FlapContact::Blocked) {
+    // On its stop or pushed along its hinge the panel is part of the car: a
+    // door open against a post stops the car there, and another car takes
+    // the opposite impulse.
+    auto other_after = obstacle ? *obstacle : physics::RigidBody{};
+    car_after.contact(world_point, normal, .12, .6, obstacle ? &other_after : nullptr);
+    if (obstacle) keep(obstacle_car, *obstacle, other_after);
+  } else {
+    // A panel that swings away or tears off takes the momentum of its own
+    // mass at that point, the hinge's effective mass: the car gets it back.
+    const double approach = -velocity.dot(local_normal);
+    const double r = std::max(arm.length(), .1);
+    const double effective = geometry.mass * std::min(1.0, geometry.inertia / (r * r));
+    if (approach > 0 && std::isfinite(effective))
+      car_after.impulse(
+          normal * (effective * approach * (1 + physics::FlapTuning::contact_restitution)),
+          world_point);
   }
+  keep(carrier, body, car_after);
   return true;
 }
 

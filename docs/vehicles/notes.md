@@ -5934,9 +5934,24 @@ Validation:
   throws the cone at 4.4 m/s, 50 km/h at 10.3 m/s, the door stays on; a
   70 kg hydrant at 20 km/h moves at 0.9 m/s and turns the door.
 
+- **The car feels its open panels.** A panel that swings away or tears off
+  gives the car the momentum of the hinge's effective mass
+  (mass × inertia / r², at most the panel mass) at the approach speed, with
+  the hinge restitution; a blocked panel is a rigid point of the car
+  (`RigidBody::contact`, the other car taking the opposite impulse). Applied
+  on the host, the change broke `vehicle_contacts_runtime`'s side hit (the
+  published yaw rate no longer matched the body), so it waits on the record
+  (`panel_velocity`, `panel_momentum`) and `prepare_batch` adds it; lane and
+  parked cars are not moved. Flat Test, open left door into the end of the
+  container wall at 20 km/h: the door is pushed shut and the car loses
+  0.12 m/s.
+- **Free PhysicsRef bodies play the sound too** when they are a resource
+  body (`PhysicsRef.create`): its object's CFG through `configuration`. Boxes
+  and spheres have no CFG and stay silent. Crate crash after the
+  refactor: 58 sounds played.
+
 Not fixed: body pairs are boxes, not meshes (a bin is its bounding box;
-Elias: not a problem); no damage between loose bodies; free PhysicsRef
-bodies have no collision sound; panels do not collide with each other and
-the car does not feel its panels' wall and ground contacts; the panel
-ground and other-car contacts were not exercised on the bench; no in-game
-check yet.
+Elias: not a problem); no damage between loose bodies (the objects' `damage
+1000` line is not decoded); panels do not collide with each other; the
+blocked-panel case and the panel's ground and other-car contacts were not
+exercised on the bench; no in-game check yet.

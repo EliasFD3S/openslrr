@@ -703,9 +703,13 @@ floor), loose and free bodies and other cars' chassis boxes, the deepest
 contact first. A loose or free body is pushed through the panel against the
 car (`RigidBody::contact` with the car's body), and the panel takes only the
 body's share m / (m + panel mass) of the approach speed and overlap, so a
-cone throws instead of tearing a door off. The car does not feel wall and
-ground contacts of its panels, another car does not feel them either, and
-panels do not collide with each other. In the garage, where the car is
+cone throws instead of tearing a door off. The car feels its panels'
+contacts: a panel that swings away or tears off gives it back the momentum
+of the hinge's effective mass at that point; a blocked panel (on its stop,
+or pushed along its hinge) is a rigid point of the car, and another car
+takes the opposite impulse. These changes wait on the record
+(`panel_velocity`, `panel_momentum`) for the next batch, so the published
+state stays the batch's. Panels do not collide with each other. In the garage, where the car is
 suspended, a panel opens without world contacts. The script spring's gain and
 95% target are build 606's (flap solver 0x0043F850); its light damping and
 the other constants are an OpenSLRR design, and SLRR_rev has no `flap`
