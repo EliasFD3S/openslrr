@@ -692,8 +692,9 @@ std::string power_oversteer(const std::string& csv) {
 }
 
 // The host's pad_steering (#564, #774) for the lab car: one step of the
-// wheel angle (rad) towards what the stick asks. PAD_OLD=1 gives the #564
-// assist (the wheels follow the whole front axle travel, return at 8 rad/s).
+// wheel angle (rad) towards what the stick asks. PAD_ASSIST_PCT (0) is the
+// countersteer assist; PAD_OLD=1 gives the #564 steering (the centre on the
+// whole front axle travel, slip range around it, return at 8 rad/s).
 double pad_assist(const Run& run, double stick, double wheel) {
   const auto env = [](const char* name, double fallback) {
     const char* v = std::getenv(name);
@@ -711,16 +712,25 @@ double pad_assist(const Run& run, double stick, double wheel) {
     travel = -std::atan2(front.x, -front.z);
     slide = -std::atan2(rear.x, -rear.z);
   }
-  const double share = old ? 1 : std::clamp((std::abs(slide) - .14) / .17, 0., 1.);
-  const double fade = std::clamp((v - 3) / 5, 0., 1.);
-  const double centre =
-      std::clamp((travel - slide + slide * share) * fade * env("PAD_COUNTER", 1), -lock, lock);
-  const double reach = std::lerp(std::min(lock, std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .12),
-                                 env("PAD_SLIP", .122), fade);
-  const double target = std::clamp(centre + stick * std::min(lock, reach), -lock, lock);
+  const double fade = std::clamp((v - 3) / 5, 0., 1.), slip = env("PAD_SLIP", old ? .122 : .052);
+  double target = 0, centre = 0;
+  if (old) {
+    centre = std::clamp(travel, -lock, lock) * fade;
+    const double reach = std::lerp(std::min(lock, std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .12), slip, fade);
+    target = std::clamp(centre + stick * std::min(lock, reach), -lock, lock);
+  } else {
+    travel = std::clamp(travel, -lock, lock) * fade;
+    slide *= fade;
+    const double limit = v > 1 ? std::min(lock, std::atan(wheelbase * 1.2 * 9.81 / (v * v)) + slip) : lock;
+    const double high = std::min(lock, std::max(limit, travel + slip));
+    const double low = std::min(lock, std::max(limit, -travel + slip));
+    const double share = std::clamp((std::abs(slide) - .14) / .17, 0., 1.);
+    centre = std::clamp((travel - slide + slide * share) * env("PAD_ASSIST_PCT", 0) / 100, -lock, lock);
+    target = stick > 0 ? std::lerp(centre, high, stick) : std::lerp(centre, -low, -stick);
+  }
   const bool returning = std::abs(target - centre) < std::abs(wheel - centre);
   const double n = v / 20;
-  const double r = returning ? (old ? 8. : 4.) : std::max(2., 6. / (1 + n * n));
+  const double r = returning ? (old ? 8. : 6.) : std::max(2., 6. / (1 + n * n));
   const double step = r * VehicleDynamics::timestep;
   return wheel + std::clamp(target - wheel, -step, step);
 }
@@ -776,8 +786,11 @@ std::string pad_turn(const std::string& csv) {
 
 // A slide (#774): at PD_KPH (70) the body gets PD_KICK rad/s of yaw (1.2),
 // as a lift-off or a bump would start one, with the stick PD_STICK (0:
-// hands off; a positive value steers into the turn). Reports the rear slip
-// 0.25, 0.5 and 1 s after and how long it stays over 5 degrees.
+// hands off; a positive value steers into the turn). With PD_HOLD (deg) a
+// driver works the stick instead, PD_GAIN (0.1) of stick per degree of
+// rear slip off that angle, to hold a drift. Reports the rear slip 0.25,
+// 0.5 and 1 s after, how long it stays over 5 degrees, and with PD_HOLD the
+// mean slip over the last 2 s.
 std::string pad_drift(const std::string& csv) {
   Run run("pad_drift");
   const auto env = [](const char* name, double fallback) {
@@ -790,12 +803,22 @@ std::string pad_drift(const std::string& csv) {
   auto& body = run.car.dynamics.body;
   body.set_omega(body.omega() + Vec3{0, env("PD_KICK", 1.2), 0});
   const double t0 = run.t;
-  double wheel = 0, over = 0, at[3] = {0, 0, 0}, peak = 0;
+  double wheel = 0, over = 0, at[3] = {0, 0, 0}, peak = 0, held = 0, held_n = 0;
+  const double hold_deg = env("PD_HOLD", 0), gain = env("PD_GAIN", .1);
   SpeedHold control{kph / kKph};
+  double signed_slip = 0;
   while (run.t < t0 + 3) {
-    wheel = pad_assist(run, env("PD_STICK", 0), wheel);
+    // The kick turns the car left (positive steer); a held drift has the
+    // rear out to the right and the stick towards it.
+    const double stick =
+        hold_deg > 0 ? std::clamp(gain * (std::abs(signed_slip) - hold_deg), -1., 1.) *
+                           (signed_slip > 0 ? -1 : 1)
+                     : env("PD_STICK", 0);
+    wheel = pad_assist(run, stick, wheel);
     run.step(control(run.speed(), wheel));
-    const double slip = std::abs(rear_slip_deg(run)), dt = run.t - t0;
+    signed_slip = rear_slip_deg(run);
+    const double slip = std::abs(signed_slip), dt = run.t - t0;
+    if (dt > 1) held += slip, ++held_n;
     peak = std::max(peak, slip);
     if (slip > 5) over += VehicleDynamics::timestep;
     for (int k = 0; k < 3; ++k)
@@ -803,9 +826,9 @@ std::string pad_drift(const std::string& csv) {
   }
   run.write_csv(csv, VehicleDynamics::frequency);
   char out[240];
-  std::snprintf(out, sizeof out, "%.0f km/h kick %.1f rad/s stick %.2f: rear slip peak %.1f, %.1f/%.1f/%.1f deg at 0.25/0.5/1 s, over 5 deg for %.2f s%s",
-                kph, env("PD_KICK", 1.2), env("PD_STICK", 0), peak, at[0], at[1], at[2], over,
-                peak > 60 ? " (SPUN)" : "");
+  std::snprintf(out, sizeof out, "%.0f km/h kick %.1f rad/s stick %.2f hold %.0f: rear slip peak %.1f, %.1f/%.1f/%.1f deg at 0.25/0.5/1 s, over 5 deg for %.2f s, last 2 s mean %.1f deg%s",
+                kph, env("PD_KICK", 1.2), env("PD_STICK", 0), hold_deg, peak, at[0], at[1], at[2], over,
+                held / std::max(1., held_n), peak > 60 ? " (SPUN)" : "");
   return out;
 }
 

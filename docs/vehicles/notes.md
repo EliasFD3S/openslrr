@@ -4478,7 +4478,7 @@ Controls > Response set the assist (host options 36 and 37, saved with the
 others): PAD COUNTERSTEER (0-100 %, default 100: the share of the front
 axle's travel the wheels follow; 0 is the raw stick inside the plain window)
 and PAD STEERING RANGE (4-12 degrees of front slip at full stick, default
-7). STEERING HELP still shapes the keyboard (the curvature limit) and, for
+7). #774 replaced both: see "Pad steering geared like a road wheel". STEERING HELP still shapes the keyboard (the curvature limit) and, for
 keys and wheels, the slide correction; STEERING SPEED SENS. now narrows only
 a steering wheel's lock. Their descriptions say so.
 
@@ -4489,47 +4489,66 @@ The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
 slow pad slalom with the assist: a neutral car with no bars gives up its
 rear in transients whatever the steering does.
 
-## Pad assist lets slides through (#774, from #747)
+## Pad steering geared like a road wheel (#774, from #747)
 
 Problem (feedback on a gameplay video, reported by Elias): with a gamepad
 the car snapped straight back and allowed no slide at all, too violently,
-and at high speed it barely turned. A viewer also found the cars a little
-understeery and suggested an assist that sets the front slip angle from the
-stick, which `pad_steering` already does.
+and at high speed it barely turned. Elias's direction: the pad assist must
+not be a stability control but fold a road car's gearing (about 900
+degrees lock to lock) into the stick so it does not turn too hard; any
+countersteer help is an option. A viewer also found the cars a little
+understeery.
 
 Cause: with the stick centred the wheels followed the front axle's whole
 travel (PAD COUNTERSTEER 100 %, the default) and returned there at 8 rad/s.
 Every rotation of the rear was countersteered at once: no drift, and an
 understeering car could not be turned from the rear at speed, which left
-only the front's 7 degrees of slip.
+only the front's 7 degrees of slip around that travel.
 
-Fix (`pad_steering`, `src/resources/part_runtime.cpp`): the centre is the
-turn's geometry (front axle travel minus the rear's slip) plus the rear's
-slip weighted by a catch share, 0 under 8 degrees of rear slip and 1 from
-18 degrees; the return is 4 rad/s. PAD COUNTERSTEER still scales the whole
-centre, PAD STEERING RANGE is unchanged. Saved options keep their values
-(every value is saved), so the defaults were not changed: 100 % now means
-the full catch of a large slide.
+Fix (`pad_steering`, `src/resources/part_runtime.cpp`):
+- the stick sets the wheel angle, centred is straight ahead; full stick
+  reaches what a 1.2 g turn needs plus PAD STEERING RANGE (option 37, now
+  1-8 degrees, default 3): full lock at low speed, 5.3 degrees at
+  100 km/h, 3.9 at 160. Towards a slide the end opens to the front axle's
+  travel plus that margin, so full opposite stick holds a drift;
+- the wheels follow at 6 rad/s towards the centre, and away from it at
+  6 rad/s at rest falling to 2.3 at 90 km/h, as a hand turns a geared
+  wheel; STEERING GAMMA (the axis power) still shapes the stick;
+- PAD COUNTERSTEER ASSIST (option 36, off by default) moves the centre
+  towards a slide: the turn's geometry (front minus rear axle travel), and
+  the rear's slip past 8 degrees, fully from 18.
+Both options are saved under new keys (`input.pad_countersteer_assist`,
+`input.pad_steering_margin`), so the #564 values every save holds (100 %
+and 7 degrees of slip) are not carried over. The two descriptions in
+`patch/sl/Scripts/menus/src/OsdxOptions.java` were rewritten; the class was
+rebuilt in a compile root copied from `game/` (sorted layout, other
+`sl/Scripts` sources set aside) after it rebuilt the committed class byte
+for byte.
 
-physics_lab (`pad_assist` mirrors the host; `PAD_OLD=1` gives the #564
-assist), neutral lab car, 1000 Hz:
-- `pad_drift` (70 km/h, 1.2 rad/s yaw kick): hands off, rear slip 7.3 deg
-  peak and over 5 deg for 0.27 s before, 18.2 deg and 0.99 s after; stick
-  0.3 into the turn, 8.5 deg and 0.45 s before, 21.1 deg and 2.18 s after.
-- `pad_turn` (stick held 3 s, speed held): stick 0.3 at 160 km/h, 21.6 deg
-  of heading at 0.51 g before, 40.5 deg at 0.84 g after (rear slip 3.2 and
-  18.8 deg); at 100 km/h 32.7 deg / 0.50 g before, 58.2 deg / 0.86 g after.
-  Full stick spins the lab car before and after.
-- `pad_slalom` (90 km/h): rear slip max 28.8 deg before, 13.9 after: the
-  8 rad/s snap overcorrected.
+A first version (same PR) kept the assist at 100 % and only let slides
+under 8 degrees through: better, but a large drift still could not be
+held. Then the #564 margin of 7 degrees, with the centre no longer on the
+travel, spun the physics_lab car at a third of the stick at 160 km/h,
+hence 3.
 
-Not fixed: not felt in game. The lab car is neutral with no bars and lets
-its rear go further than the game's cars; how far a game car slides before
-the catch, and whether 8 / 18 degrees and 4 rad/s suit the stock cars, needs
-a pad in game. The PAD COUNTERSTEER description ("100 catches a slide by
-itself") is still true for large slides and was left as it is (patch Java).
-The general understeer the viewer noticed is the §2 roll and suspension
-work, not this assist.
+physics_lab (`pad_assist` mirrors the host: `PAD_OLD=1` the #564 steering,
+`PAD_ASSIST_PCT` the option, `PAD_SLIP` the margin), neutral lab car,
+1000 Hz, before → after:
+- `pad_turn` (stick held 3 s, speed held), half stick: 100 km/h 47.7 deg
+  of heading at 0.72 g → 57.8 deg at 0.86 g; 160 km/h 31.7 deg at 0.73 g →
+  48.1 deg at 0.86 g (rear slip 14.7 deg). Full stick goes past grip and
+  spins the lab car, before and after.
+- `pad_drift` (70 km/h, 1.2 rad/s yaw kick, stick 0.3 into the turn): rear
+  slip back under 2 deg within 1 s → a drift held at 18 deg mean over the
+  last 2 s, no spin. `PD_HOLD` (a crude driver holding an angle) is there
+  for later tuning; it is not a human.
+- `pad_slalom` (90 km/h, full stick thrown each way): rear slip max 28.8
+  → 16.2 deg.
+
+Not fixed: not felt in game. The lab car is neutral with no bars; the
+3-degree margin, the rates and the assist thresholds need a pad on the
+stock cars. The general understeer the viewer noticed is the §2 roll and
+suspension work.
 
 ## SLRR_rev soft-body solver imported, project relicensed to GPL-3.0-only (#571)
 

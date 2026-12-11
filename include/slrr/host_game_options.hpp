@@ -54,12 +54,13 @@ struct InputTuning {
   // angle a 1.2 g turn needs plus the tyre's peak slip). A gamepad steers
   // through its own assist (#564) and ignores it.
   int steer_speed_sensitivity = 50;
-  // Gamepad steering assist (#564, pad_steering): how far the wheels follow
-  // the front axle's travel when the stick is centred (option 36, percent:
-  // 100 countersteers a slide by itself, 0 is the raw stick), and the front
-  // slip angle at full stick (option 37, degrees, 4-12).
-  int pad_countersteer = 100;
-  int pad_range = 7;
+  // Gamepad steering (#564, #774, pad_steering): the countersteer assist,
+  // how far the centred stick follows a slide (option 36, percent, off by
+  // default), and how far full stick goes past what a 1.2 g turn needs
+  // (option 37, degrees, 1-8). Both are saved under keys new in #774, so
+  // the #564 values (100 % and 7 degrees of slip) are not carried over.
+  int pad_countersteer_assist = 0;
+  int pad_steering_margin = 3;
   // Force feedback direction flip (option 25), for a wheel whose driver
   // reports its force axis the other way round.
   bool ffb_invert = false;
