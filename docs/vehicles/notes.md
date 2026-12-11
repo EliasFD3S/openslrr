@@ -5867,3 +5867,22 @@ issues above). Elias chose to keep it a solver tool rather than give it a
 scripted car. [physics-tick](physics-tick.md) now lists what it measures,
 what it does not see, and the Flat Test bench to use instead; the header of
 `tools/physics_lab.cpp` says the same.
+
+## Physics standalone tests in CI (#790, from #747)
+
+Ten physics tests were built only by hand (each file's header gave a `cl`
+line) or through `run_save_io_tests.ps1 -Suite vehicle_dynamics`, although
+they need nothing but the `src/physics` sources. `CMakeLists.txt` now
+compiles those sources once into `slrr_physics_test_lib` (under
+`BUILD_TESTING`) and registers `physics_tick_rate`, `vehicle_dynamics`,
+`vehicle_contacts`, `wheel_mount`, `flap_hinge`, `dynamic_response`,
+`mass_properties`, `missing_support`, `scene_collision` and `water_load` in
+CTest; the CI builds and runs them. Locally all ten pass in 23 s
+(`missing_support` 14 s, `vehicle_dynamics` 7 s). The `vehicle_dynamics`
+suite of `run_save_io_tests.ps1` still works.
+
+Not in CI: `swaybars` and `nitrous` (they run scripts in the VM), `port_flow`
+(VM and the shipped parts; also its intercooler `printf` at
+`tests/test_port_flow.cpp:240` has a raw line break in a string literal and
+does not compile), `physicsref`, `vehicle_contacts_runtime` and the other
+suites that link the full `slrr_host` objects.

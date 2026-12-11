@@ -44,6 +44,9 @@ jobs:
           cmake --build build --config Release --parallel --target
           vehicle_hud_damage scx_smooth_normals_test audio_recovery camera_config save_json
           float_literal_mode crash_structure ground_surface tyre_effects
+          physics_tick_rate_test vehicle_dynamics_test vehicle_contacts_test wheel_mount_test
+          flap_hinge_test dynamic_response_test mass_properties_test missing_support_test
+          scene_collision_test water_load_test
           physics_lab compile_game_sources
       - name: Tests
         # The runners have no audio device: audio_recovery uses SDL's dummy
