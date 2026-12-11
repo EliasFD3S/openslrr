@@ -588,10 +588,18 @@ tyre takes a bottomed wheel, as before).
 travel per unit of wheel travel (0.3 to 1.2); the wheel feels `setForce`
 and `setDamping` times its square. Cleared on every `updatevariables` pass.
 Without it every stock corner uses 0.71 (ratio^2 0.5) and gets at least 65
-mm of bump and 55 mm of droop from its parked length, dampers at 0.7 of
-their rate and, without `setBumpStop`, a 25 mm stop at 1.5 times its wheel
-rate (#518)
+mm of bump and 55 mm of droop from its parked length, dampers at their
+whole rate (#776) and, without `setBumpStop`, a 25 mm stop at 1.5 times its
+wheel rate (#518)
 ([notes](../vehicles/notes.md#suspension-wheel-rates-and-travel-512)).
+
+`WheelRef.setRideFrequency(hz)` (#778): the corner's body frequency (0.5 to
+6 Hz). The host picks the ratio from the corner's parked load ((2 pi f)^2 m
+/ k for ratio^2, ratio 0.3 to 1.2) and otherwise treats it as a stock
+corner (travel, stop, dampers). `setMotionRatio` wins when both are called.
+Cleared on every `updatevariables` pass. The patched `Spring` part calls it
+with its `rideFrequency` field when that is above 0; no stock spring sets it
+([notes](../vehicles/notes.md#ride-frequency-for-modded-springs-778-from-747)).
 
 `WheelRef.setDifferential(type, preload, power, coast)` (#506): the
 differential of the wheel's axle (either wheel; the left one wins). Type 0
