@@ -200,6 +200,7 @@ int main(int argc, char** argv) {
     if(std::strcmp(a,"--bench-realtime")==0){opt.bench_realtime=true;continue;}
     if(std::strcmp(a,"--bench-crash")==0&&i+1<argc){opt.bench_crash=argv[++i];continue;}
     if(std::strcmp(a,"--crash-kph")==0&&i+1<argc){opt.bench_crash_kph=static_cast<float>(std::atof(argv[++i]));continue;}
+    if(std::strcmp(a,"--crash-aside")==0&&i+1<argc){opt.bench_crash_aside=static_cast<float>(std::atof(argv[++i]));continue;}
     if(std::strcmp(a,"--crash-car")==0&&i+1<argc){opt.bench_crash_car=argv[++i];continue;}
     if(std::strcmp(a,"--crash-at")==0&&i+1<argc){opt.bench_crash_at=argv[++i];continue;}
     if(std::strcmp(a,"--bench-shot-every")==0&&i+1<argc){opt.bench_shot_every=static_cast<float>(std::max(0.05,std::atof(argv[++i])));continue;}

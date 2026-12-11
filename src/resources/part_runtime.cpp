@@ -7330,6 +7330,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     int own_slot;
     bool hood, door, rigid;
     bool radiator = false;
+    bool trinket = false;
   };
   std::vector<PanelPart> panels;
   std::vector<std::pair<Vec3, Vec3>> seats;
@@ -7383,8 +7384,25 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
                              file.find("taillight") != std::string::npos ||
                              file.find("window") != std::string::npos ||
                              file.find("windshield") != std::string::npos;
-    if (!panel && !rigid_shell) continue;
+    // A small exterior part its CFG makes fragile (#793: a mirror, a number
+    // plate, a neon, a work light; `damage` below the exe's default 1)
+    // breaks off as a light does. One inside the body (a speaker, dice)
+    // stays: its shell must reach within 8 cm of the body's bounds.
+    bool trinket = false;
+    if (!panel && !rigid_shell && part->config->damage > 0 && part->config->damage < 1) {
+      const auto shell = panel_contact(*part, {});
+      if (shell.maximum.x >= shell.minimum.x) {
+        Vec3 part_lo, part_hi;
+        box_of(m, shell.minimum, shell.maximum, part_lo, part_hi);
+        constexpr double edge = .08;
+        trinket = part_lo.x < body.minimum.x + edge || part_hi.x > body.maximum.x - edge ||
+                  part_lo.y < body.minimum.y + edge || part_hi.y > body.maximum.y - edge ||
+                  part_lo.z < body.minimum.z + edge || part_hi.z > body.maximum.z - edge;
+      }
+    }
+    if (!panel && !rigid_shell && !trinket) continue;
     panels.push_back({installed.object, part, m, installed.own_slot, hood, door, !panel});
+    panels.back().trinket = trinket;
     if (!panel) continue;
     const auto shell = panel_contact(*part, {});
     if (!(shell.maximum.x >= shell.minimum.x)) continue;
@@ -7549,7 +7567,12 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       // lens is gone past about 6 m/s, a window past 8; hits add up. A
       // windscreen is laminated: it crazes but never falls out.
       const double speed = hit.speed * std::clamp(1 - contact.distance / .65, 0., 1.);
-      double take = speed > 2 ? (speed - 2) / (lens ? 4.0 : 6.0) * internal : 0.0;
+      // Its CFG `damage` (#793) divides the loss, against a stock lens's
+      // 0.10: a rally lamp (0.33) takes 3.3 times the hit, a mirror (0.20)
+      // twice. Without the line (windows) the host's rate stands.
+      const double strength = part->config->damage > 0 ? part->config->damage / .10 : 1.0;
+      double take = speed > 2 ? (speed - 2) / (lens || p.trinket ? 4.0 : 6.0) * internal / strength : 0.0;
+      const double struck = take;
       // A pane also breaks when the body round it is bent out of shape: the
       // dent's spread across its corners (its own move taken out), from 1.5
       // cm; 9 cm is all of it. The crack starts at the most bent corner.
@@ -7587,6 +7610,23 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       if (!lens) {
         const double cabin = std::clamp((path.cabin - 15e3) / 200e3, 0.0, 1.0) * internal * (windscreen ? 1.0 : .6);
         if (cabin > 1 - part->state.tear) take = std::max(take, cabin - (1 - part->state.tear));
+      }
+      // A fragile exterior part has no glass: the hit near it takes its
+      // condition, and it comes off at zero or with the body it sits on, as
+      // a light.
+      if (p.trinket) {
+        if (part->state.tear <= 0) continue;
+        part->state.tear = float(std::max(0.0, part->state.tear - struck));
+        p.object->fields["tear"] = Value::make_float(part->state.tear);
+        if (part->state.tear <= 0 || pushed > .2) {
+          part->state.tear = 0;
+          released.push_back(p.object);
+        }
+        if (std::getenv("SLRR_CRASH_LOG") && struck > 0)
+          std::fprintf(stderr, "[fragile] %s condition %.2f (damage %.2f, hit %.1f m/s)%s\n", file.c_str(),
+                       part->state.tear, part->config->damage, speed,
+                       part->state.tear <= 0 ? ", torn off" : "");
+        continue;
       }
       // A light comes off with the body it sits in: when that is pushed in
       // past 20 cm, or the light itself is struck past 14 m/s. Its glass

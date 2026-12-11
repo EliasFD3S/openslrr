@@ -120,6 +120,18 @@ SLRR_TEST(part_config_recovers_wing_faces_and_areas_like_the_calculator) {
   }
 }
 
+SLRR_TEST(part_config_reads_the_damage_strength) {
+  // #793: `damage <strength>` (EXE handler 0x46CF50); 0 when absent or not
+  // a positive number, and a bad value does not lose the part.
+  const auto mirror = slrr::parse_part_config("category 2\ndamage\t\t0.20\nrender 0x1\n");
+  SLRR_REQUIRE(mirror.errors.empty());
+  SLRR_REQUIRE(std::fabs(mirror.damage - .2f) < 1e-6f);
+  SLRR_REQUIRE(slrr::parse_part_config("category 2\n").damage == 0.f);
+  const auto bad = slrr::parse_part_config("category 2\ndamage x\nrender 0x1\n");
+  SLRR_REQUIRE(bad.damage == 0.f);
+  SLRR_REQUIRE(bad.category == 2);
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       part_config_reads_native_box_sphere_and_mesh_bodies,
@@ -127,6 +139,7 @@ int main() {
       part_config_keeps_unknown_body_shapes_compatible,
       part_config_reads_wing_panels_like_the_exe,
       part_config_recovers_wing_faces_and_areas_like_the_calculator,
+      part_config_reads_the_damage_strength,
   };
   return slrr::standalone::run("part_config", tests);
 }
