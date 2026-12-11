@@ -21,7 +21,7 @@ named scenario.
 | # | Milestone | Main issues and gaps | Depends on |
 | --- | --- | --- | --- |
 | M0 | Reproducible build and verification baseline | Untracked build input, coverage tooling, stale docs | — |
-| M1 | Playable Test Track drive | #15 (PR #20, merged), driving validation, telemetry comparison | M0 |
+| M1 | Playable Test Track drive | #15 (PR #20, merged), driving validation | M0 |
 | M2 | World collision and repair | #16, #17 (closed); `GameRef.setState` for generic objects | M0 |
 | M3 | City performance | #18 | M0; before M4 adds traffic |
 | M4 | Navigation, traffic and pedestrians | #19 (closed); water natives, pedestrian graph | M2, M3 |
@@ -61,19 +61,15 @@ plausible acceleration.
 - Steering, brake, clutch, shifting and the input profile validated through
   a relaunch, on keyboard and a physical pad (scripting/natives.md roadmap step 1).
 - Nitro activation and consumption connected to driving.
-- Compare acceleration, braking and shifts with the original-game telemetry
-  corpus (Baiern, Nonus, Einvagen, Duhen) at two or more frame rates.
 - Settle the dyno disagreement (final table endpoint, nitro argument)
   against the MWM binary, not against SLRR_rev.
-- Wall collision, impact damage and mileage currently run only for the
-  player-controlled car with an engine
-  (`src/resources/part_runtime.cpp:sim_step_car`); uncontrolled or
-  engineless cars never hit walls. This also matters for M2 and M4.
+- Wall collision, impact damage and mileage run for every released car,
+  not only the player's (KNOWLEDGE_BASE §5.5); damage options still
+  distinguish the player.
 
-Done when: the Baiern drives a lap on keyboard and pad, its 0–100 km/h time
-is within an agreed tolerance of the original game's at 60 and 144 FPS, and
-the HUD matches the reviewed screenshots. The published 6.1 s figure comes
-from Steam build 940; an MWM capture should confirm it first.
+Done when: the Baiern drives a lap on keyboard and pad and the HUD matches
+the reviewed screenshots. Comparison with original-game telemetry is not a
+criterion (#747).
 
 ## M2 — World collision and repair
 

@@ -77,6 +77,16 @@ struct SwaybarFixture : Fixture {
     SLRR_REQUIRE(fs::is_directory(game));
     return game;
   }
+  // The stock cases need the unpatched 2.2.1 MWM: `game/` (openslrr-data)
+  // already carries the patch, whose car scripts install the listed bars
+  // (#770). SLRR_STOCK_GAME_ROOT names it, else `clean/game`.
+  static fs::path stock_game() {
+    const char *env = std::getenv("SLRR_STOCK_GAME_ROOT");
+    const auto game = fs::absolute(env && *env ? fs::path(env) : fs::path("clean/game"));
+    if (!fs::is_directory(game / "cars"))
+      throw std::runtime_error("needs the unpatched MWM: set SLRR_STOCK_GAME_ROOT or copy it to clean/game");
+    return game;
+  }
   fs::path patched_game() {
     const auto game = installed_game(), patch = fs::absolute("patch");
     SLRR_REQUIRE(fs::is_directory(patch));
@@ -99,7 +109,7 @@ struct SwaybarFixture : Fixture {
     return overlay;
   }
   explicit SwaybarFixture(bool with_patch = false) : patched(with_patch) {
-    const auto game = patched ? patched_game() : installed_game();
+    const auto game = patched ? patched_game() : stock_game();
     // Same stock bootstrap as test_nitrous: native file writes still use the
     // temporary VM root; RPK/CFG/SCX reads use the private installed game.
     for (const auto &entry : fs::recursive_directory_iterator(game))

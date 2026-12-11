@@ -1066,9 +1066,12 @@ void solve_linked(RigidBody &body, const WheelConfig &w, WheelState &s,
   // (0.24 mm at 1000 Hz against 1.7 cm at 120 Hz), so ground falling away a
   // little faster, as on a kerb, made the wheel leave and retouch it every
   // other step.
+  // A massless wheel never predicts from it, but its travel rate is what an
+  // anti-roll bar's damping reads (#770). Only once it was already on the
+  // ground, so the landing from full extension is not read as a rate.
   double travel = 0;
   if (contact) {
-    if (w.unsprung > 0) travel = std::clamp((length - s.length) / dt, -10.0, 10.0);
+    if (w.unsprung > 0 || s.contact) travel = std::clamp((length - s.length) / dt, -10.0, 10.0);
     speed = 0;
   }
   const auto pose = state_pose(w, s, length, steer);
@@ -2554,6 +2557,7 @@ void VehicleDynamics::step(const Terrain &terrain) {
       continue;
     }
     s.length = w.maximum;
+    s.speed = 0;
     Vec3 down = body.orientation.rotate(w.down.normalized());
     Vec3 hard =
         body.position +
@@ -2572,7 +2576,11 @@ void VehicleDynamics::step(const Terrain &terrain) {
       continue;
     s.normal = hit.normal.normalized();
     s.surface = hit.surface;
-    double force = suspension_force(length, body.point_velocity(hard).dot(s.normal), w);
+    // The damper's rate, kept as the travel rate an anti-roll bar's damping
+    // reads (#770): the hard point moving off the ground extends the corner.
+    const double rate = body.point_velocity(hard).dot(s.normal);
+    s.speed = rate;
+    double force = suspension_force(length, rate, w);
     force += std::max(0.0, w.minimum - length) * w.spring * 8 + s.jacking;
     s.force = std::clamp(force, 0.0, body.mass * 9.81 * 3);
     body.add_force(s.normal * s.force, hard);

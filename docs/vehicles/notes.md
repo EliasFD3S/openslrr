@@ -1338,10 +1338,7 @@ measured cars. The `race_vehicle` and `race_brain` suites need the game
 folder and were not run; the race AI also coasts with these rules. Not
 validated in game.
 
-build 606 is not traced. Unchanged and outside this issue: braking hard with
-the automatic gearbox, it shifts down to first at about 44 km/h with the
-auto clutch closed, and the engine's reflected inertia then pushes the rear
-wheels (the rear force fell from 1.8 to 0.5 kN in the Lab).
+build 606 is not traced.
 
 ## Tyres and suspension geometry (#450)
 
@@ -4899,7 +4896,7 @@ Validation: `vehicle_dynamics` 99/99 and `swaybars` 9/9
 
 Not fixed: massless wheels (`unsprung` 0, traffic's inline wheels) never
 store a travel rate in `WheelState::speed`, so since #564 a bar's damping
-does nothing on them; its stiffness still acts.
+does nothing on them; its stiffness still acts. Fixed by #770.
 
 ## Dent cages on Rigs of Rods beams (#580)
 
@@ -5258,7 +5255,8 @@ Validation:
   `physics_recovery`, `vm_lookup`, `class_lifetime`, `race_vehicle` and
   `physics_position` pass. `swaybars` fails 8 of 9 cases at
   `tests/test_swaybars.cpp:183` both before and after the change; that
-  failure is pre-existing.
+  failure is pre-existing (fixed by #770: the stock cases read a patched
+  game).
 - **In game, first build (19 active cars, 100 streamed, 2560x1440):**
   - traffic 2.8 to 1.04 ms;
   - the part walk of the active cars still cost 0.77 ms, which led to
@@ -5449,7 +5447,8 @@ Validation:
 
 Not fixed:
 
-- The crash bench's launch no longer moves the cars.
+- The crash bench's launch no longer moved the cars (works again on main,
+  checked in #770).
 - The cage's beams still cost about 0.7 ms per 120 Hz cage step on one
   thread: RoR's explicit sub-steps.
 - The cage scan still visits every record each frame (0.1 ms).
@@ -5546,3 +5545,91 @@ Not fixed:
 - Walkers' animation time is no longer advanced by a pursuer's pick (the
   palette is not built); it advances from the next render or pick as before.
 - `race_traffic_halted` occasionally takes 0.5 to 0.9 ms for one car.
+
+## Physics tools and stale docs (#770, from #747)
+
+Checked on main `e6ade02e` for #747 §1 and §13.
+
+- **Crash bench.** It launches the cars again: the launch had been fixed by
+  later work, not here. Re-run on Flat Test with the Duhen
+  (`--game --root game --spawn-car cars/racers/Duhen.rpk:0x6 --bench-map Flat
+  --bench-drive 4`, `SLRR_CRASH_LOG=1`); the #576/#582 numbers hold:
+
+  | Hit | Then | Now |
+  | --- | --- | --- |
+  | Wall at 60 km/h | 26 cm | 101 kJ, 27 cm, radiator crushed 120 mm |
+  | Wall at 85 km/h | 70 cm | 212 kJ, 66 cm, radiator torn off |
+  | Head-on at 60 km/h | 139-174 kJ, 43-53 cm | 139 / 174 kJ, 38 / 50 cm |
+
+  `wall` and `roll` no longer print `[crash] cannot set up` (they need no
+  other car; `src/boot/boot.cpp`).
+- **`swaybars` suite** (1 of 9 since #636). Cause: its stock cases read
+  `game/`, which carries the patch (openslrr-data), so the "stock" cars
+  install the patched bar lists and fail the no-bar check
+  (`tests/test_swaybars.cpp`). Fix: the stock cases read the unpatched MWM
+  from `SLRR_STOCK_GAME_ROOT`, else `clean/game`, and fail with that message
+  when it is missing. The patched case keeps `game/` plus `patch/`.
+- **Bar damping on massless wheels.** Wheels with `unsprung` 0 never stored a
+  travel rate in `WheelState::speed`, so a bar's damping (#564) read 0 there.
+  Now the unlinked ray path keeps the damper's rate (the hard point's
+  velocity along the contact normal), and the massless linked path keeps
+  its step's travel once it was already on the ground
+  (`src/physics/vehicle_dynamics.cpp`). Player cars (linked, with unsprung
+  mass) are unchanged.
+- **`tests/test_vehicle_dynamics.cpp`** is built and run by
+  `scripts/run_save_io_tests.ps1 -Suite vehicle_dynamics`; the "stale, not
+  built" entry in #747 was out of date.
+- **Docs.** The 120 Hz / 60 Hz substep statements (KNOWLEDGE_BASE,
+  ENGINE_CONTRACT, physics-tick), "XPBD cage", "one combined-slip curve",
+  the leftover #448 paragraph, driving-model's hardpoint sentence and
+  MILESTONES M1 (wall collision player-only, telemetry comparison) now match
+  the code. Comparison with original-game telemetry is not a criterion
+  (Elias, 2026-12-11).
+
+Validation:
+
+- Compilation: `slrr_host` Release builds.
+- Tests: `swaybars` 9/9; `vehicle_dynamics` 99/99, and against main
+  (`-BaselineRef HEAD`) the extended
+  `anti_roll_damping_resists_the_roll_rate_through_the_tyres` fails on the
+  massless cases (closing rate 0) and now passes (868 N of bar damping).
+- Bench: the three crash runs above.
+- In game: the massless-wheel damping (traffic) is not felt in game.
+
+Re-checks of the other #747 §1 items:
+
+- **#383 wheelspin runaway at 120 Hz: no longer reproduced.**
+  `physics_lab --scenario power_oversteer` (40 km/h turn, then full
+  throttle): rear slip angle 26.9° at 120 Hz, 25.4° at 1000 Hz, no spin (a
+  `physics_lab.exe` built before #770 still spun at 120 Hz, 90°). Burnout
+  and skidpad match within 15 %. The GT III (`--gt3`) is rate sensitive:
+  20.2° at 120 Hz against 6.5° at 1000 Hz, without spinning. The adaptive
+  rate never goes below 250 Hz; 120 Hz is only reached with `--physics-hz`.
+  The Lab cars have no scripts (no struts or bars), and the car was not
+  driven at 120 Hz in game.
+- **"non-finite vehicle contact result": not reproduced.** Four 40 s Valo
+  City drives at full traffic density (`--bench-traffic 1`, seeds 1 and 2),
+  with kinematic traffic and with `SLRR_TRAFFIC_FULL_PHYSICS=1`: no
+  suspended chassis. The message also covers a non-numeric case:
+  `pair_overlap` (`src/physics/vehicle_contacts.cpp`) throws it when the
+  box test finds an overlap one way and not the other, or when the contact
+  point of either order is not finite; which check failed is not printed.
+- **Test Track start: the car rolls, as it should.** `Track.enter()` only
+  places the player's car (`setMatrix`, `reset`); `controllable` then
+  releases it, engine off and in neutral, with no brake. The start
+  (189.2, -3.8, -1417) is on a slope of about 0.75 %, steeper than the stock
+  tyres' rolling resistance (0.002 to 0.0055 in `Tyre.java`): every car
+  rolls at about 0.04 m/s², about 8 m during `TestTrack.enter()`'s 14 s of
+  intro texts, into `Exit_Trigger` (193, -4.5, -1427, 3 m). The script then
+  opens its modal "Go back to the garage?" dialog, and everything waits for
+  an answer. Kept as it is (Elias, 2026-12-11): the rolling is physical and
+  the dialog is the map's script. A chassis sleep was tried and dropped as
+  unrealistic. The SuperDuty stood on two wheels at that start, not looked
+  into.
+- **The bench during a map's `enter()`.** While `enter()` sleeps, the
+  script pumps the frames (`Thread.sleep`, `Object.wait`) and the bench's
+  loop does not run, so a bench on Test Track starts after the intro texts
+  whatever its start condition. An earlier commit of this PR changed that
+  condition; it had no effect and was reverted.
+
+Not fixed: the non-finite contact's cause.
