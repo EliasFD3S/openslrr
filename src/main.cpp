@@ -45,6 +45,7 @@ void usage() {
       "\n"
       "Default --game: FMV intros → Init(int) (Soft splash / menu).\n"
       "--auto-new skips to Garage (smoke). ESC skips boot intros.\n"
+      "No arguments: same as --game --window.\n"
       "Game data: data/game, or SLRR_GAME_ROOT / --root.\n"
       "Reference only: open-SL/repos (do not edit as product code).\n");
 }
@@ -239,6 +240,13 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  // No arguments (a double-click in Explorer or a plain shortcut): start the
+  // game, as `--game --window` would.
+  if (argc <= 1) {
+    want_game = true;
+    opt.window = true;
+  }
+
   if (!want_probe && !want_game && !want_pacejka && !want_dyno && !want_gc) {
     usage();
     return 1;
@@ -264,7 +272,7 @@ int main(int argc, char** argv) {
     if (!root_arg) root_arg = env;
   }
 
-  opt.game_root = find_game_root(root_arg);
+  opt.game_root = find_game_root(root_arg, argc > 0 ? argv[0] : nullptr);
   if (opt.game_root.empty()) {
     std::fprintf(stderr,
                  "FAIL: game root not found (need system/Scripts/lang/System.class)\n"
