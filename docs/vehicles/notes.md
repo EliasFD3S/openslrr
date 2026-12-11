@@ -5614,17 +5614,22 @@ Re-checks of the other #747 §1 items:
   `pair_overlap` (`src/physics/vehicle_contacts.cpp`) throws it when the
   box test finds an overlap one way and not the other, or when the contact
   point of either order is not finite; which check failed is not printed.
-- **Test Track start: the MC still does not rest on its wheels.** With
-  `--bench-map TestTrack` the Baiern and the Duhen stand on four wheels;
-  the MC stays on two or three and slides back (about 0.6 m/s after a few
-  seconds), so a bench waiting for the car to rest never starts with it.
-  Not fixed here.
-- **Test Track bench start.** The bench waited for the scene transition to
-  end, that is for `TestTrack.enter()` to return, which shows the
-  "Miran's Destruction Tools" texts for 14 s after loading. It now waits
-  only until the world is presentable (`scene_transition_blocks_input`,
-  as pointer input since #589; `src/boot/boot.cpp`): the Baiern's drive
-  starts one frame after the car appears, on four wheels, and reaches
-  32 km/h in 3 s. `[bench] drive start` prints the frames waited.
+- **Test Track start: the car rolls, as it should.** `Track.enter()` only
+  places the player's car (`setMatrix`, `reset`); `controllable` then
+  releases it, engine off and in neutral, with no brake. The start
+  (189.2, -3.8, -1417) is on a slope of about 0.75 %, steeper than the stock
+  tyres' rolling resistance (0.002 to 0.0055 in `Tyre.java`): every car
+  rolls at about 0.04 m/s², about 8 m during `TestTrack.enter()`'s 14 s of
+  intro texts, into `Exit_Trigger` (193, -4.5, -1427, 3 m). The script then
+  opens its modal "Go back to the garage?" dialog, and everything waits for
+  an answer. Kept as it is (Elias, 2026-12-11): the rolling is physical and
+  the dialog is the map's script. A chassis sleep was tried and dropped as
+  unrealistic. The SuperDuty stood on two wheels at that start, not looked
+  into.
+- **The bench during a map's `enter()`.** While `enter()` sleeps, the
+  script pumps the frames (`Thread.sleep`, `Object.wait`) and the bench's
+  loop does not run, so a bench on Test Track starts after the intro texts
+  whatever its start condition. An earlier commit of this PR changed that
+  condition; it had no effect and was reverted.
 
-Not fixed: the MC's Test Track start; the non-finite contact's cause.
+Not fixed: the non-finite contact's cause.

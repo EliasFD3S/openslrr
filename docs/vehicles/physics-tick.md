@@ -190,8 +190,9 @@ Not done in this phase:
   Overlapping the sync with stepping, or preparing distant traffic less
   often, would give the time back.
 - The Test Track bench sometimes spawns the car astride the track edge with
-  its rear wheels in the air (#770: the MC still slides back on two or three
-  wheels there; the Baiern and the Duhen stand on four).
+  its rear wheels in the air (#770: every car, engine off in neutral, rolls
+  down the start's 0.75 % slope into the exit trigger; kept, see
+  [notes](notes.md#physics-tools-and-stale-docs-770-from-747)).
 - The kerb a player could not climb in game is not reproduced in the Lab,
   where the car climbs at every rate; the footprint contact may change it.
 - Unlinked wheels (no unsprung mass and no arm) and rigid-contact wheels
