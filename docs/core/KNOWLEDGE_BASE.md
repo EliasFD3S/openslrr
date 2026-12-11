@@ -79,7 +79,10 @@ current gaps to SLRR_rev code are in
   An explicit `--root`, else `SLRR_GAME_ROOT`, is used as given, with no
   fallback when it is invalid. Without either, the host tries `.`,
   `data/game`, `game`, `../game`, `../../game`,
-  `Street Legal Racing - Redline` and `../Street Legal Racing - Redline`
+  `Street Legal Racing - Redline` and `../Street Legal Racing - Redline`,
+  first from the working directory and then from the executable's folder
+  (`argv[0]`). With no arguments at all (a double-click), `main` runs as
+  `--game --window`
   (`src/main.cpp:main`, `src/platform/game_root.cpp:find_game_root`).
 - `data/` is gitignored and holds the local install and reference sources.
   Never commit game data.

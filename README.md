@@ -187,7 +187,7 @@ Offline builds, custom dependency locations, VLC setup and the regression test s
 .\build\Release\slrr_host.exe --game --spawn-car cars/racers/Baiern.rpk:0x6 --root data\game --window
 ```
 
-The game path can also come from `$env:SLRR_GAME_ROOT`; `--root` takes priority. Without either, the host looks for `data/game`, then `game` and `../game`. Run `slrr_host.exe --help` for all options.
+The game path can also come from `$env:SLRR_GAME_ROOT`; `--root` takes priority. Without either, the host looks for `data/game`, then `game`, `../game` and `../../game`, first from the working directory and then from the executable's folder. Started with no arguments (a double-click on `slrr_host.exe` or a plain shortcut), it runs as `--game --window`. Run `slrr_host.exe --help` for all options.
 
 ### Controls
 

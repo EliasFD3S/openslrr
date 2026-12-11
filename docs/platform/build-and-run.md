@@ -189,7 +189,7 @@ Use **Game Options** for transmission, distance units, GPS mode, damage difficul
 
 In the garage, **right-click and drag**, the **arrow keys**, and the **scroll wheel** control the camera. From the garage, enter the **Test Track** to drive with your keyboard or SDL3 peripherals. Connect wheels, separate pedals and shifters before opening the control options, then bind each device's axes/buttons there. Reopen the options after adding a new device. The primary gamepad retains the existing default driving controls and saved `XInput Gamepad` profile name; it is now polled through SDL3. **Escape** skips the intros.
 
-You can also set the game path with `$env:SLRR_GAME_ROOT`. The `--root` option takes priority. Without either, the host looks for `data/game`, then `game` and `../game`. Run `slrr_host.exe --help` for all options.
+You can also set the game path with `$env:SLRR_GAME_ROOT`. The `--root` option takes priority. Without either, the host looks for `data/game`, then `game`, `../game` and `../../game`, first from the working directory and then from the executable's folder. Started with no arguments (a double-click on `slrr_host.exe` or a plain shortcut), it runs as `--game --window`. Run `slrr_host.exe --help` for all options.
 
 Every Java VM collection prints a `[gc]` line with its pause split into roots and trace (both marking passes), finalizer discovery, finalizer calls and sweep milliseconds. Set `$env:SLRR_GC_STATS = "1"` to add `[gc-stats]` lines (finalizer time per class, the most freed classes and strings) and `[gc-roots]` lines (time per root provider). Set `$env:SLRR_THREAD_STATS = "1"` to log every script thread slice over 2 ms with the thread's name and priority. See [scripting/vm-gc.md](../scripting/vm-gc.md).
 
