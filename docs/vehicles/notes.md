@@ -5785,3 +5785,30 @@ Re-checks of the other #747 §1 items:
   condition; it had no effect and was reverted.
 
 Not fixed: the non-finite contact's cause.
+
+## Stage A revalidated at 1000 Hz (#782, from #747)
+
+[dynamics-plan](dynamics-plan.md) stage A (brake hold, two frequencies,
+long-frame catch-up) predates the 1000 Hz solver and the free-running
+physics thread (#380). Checked on main:
+
+- Brake hold: `preapplied_brakes_hold_against_drive_in_both_directions`
+  (6 kNm and 1 MNm brakes, forward and reverse, ABS off and on) is in the
+  `vehicle_dynamics` suite, which passes 99/99 at 1000 Hz.
+- Long frames: realtime benches (`--bench-realtime`, Flat Test, Duhen, full
+  throttle 14 s) with a temporary hook (not committed) that slept the main
+  loop after a frame. The physics thread keeps stepping the open batch while
+  the host stalls, so game time stays on wall time:
+
+  | Injected stall | 100 km/h at | Solver steps/s | Dropped |
+  | --- | --- | --- | --- |
+  | none | 11.4 s | 1012-1018 | 0 |
+  | 40 ms every 10 frames | 11.4 s | 988-1063 | 0 |
+  | 90 ms every 30 frames | 11.3 s | 992-1033 | 0 |
+  | 250 ms every 60 frames | 11.5 s | 978-1026 | 0 |
+
+  The differences are within the `[bench]` lines' spacing (0.1-0.3 s with
+  stalls). Inputs stay those of the last host tick during a stall.
+
+Not covered: a stall of the physics thread itself (it then drops the time
+beyond 0.1 s, `PhysicsClock`), native traffic and AI cars, and time warp.

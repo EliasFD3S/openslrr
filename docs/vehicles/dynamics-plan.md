@@ -86,6 +86,17 @@ Owners: the existing tyre/vehicle modules and their standalone tests. No
 new module is needed for interface/test reconciliation or brake coupling.
 Complete this gate before interpreting changed crash thresholds.
 
+**Status (#782, 2026-12-11, 1000 Hz solver):** the brake-hold regression
+exists (`preapplied_brakes_hold_against_drive_in_both_directions`: weak and
+strong drive, forward and reverse, ABS off and on) and the `vehicle_dynamics`
+suite passes 99/99. The two-frequency item now means the free-running
+1000 Hz physics thread under a 60 Hz host: frame-locked benches repeat
+(#772), and realtime benches with injected long frames keep game time on
+wall time ([notes](notes.md#stage-a-revalidated-at-1000-hz-782-from-747)).
+The launch, braking and handling measurements were redone by the later
+stages (#418-#594), not against `8ac2ba9`. Native traffic and AI were not
+re-measured here.
+
 ### B. Three-wheel road pose and garage support (original items 1 and 3)
 
 **Still applicable:** `dynamics_wheels` retains hardware radius when a rim is
