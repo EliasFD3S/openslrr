@@ -1,0 +1,43 @@
+# Continuous integration (#788): what runs without the game files, which live
+# in the private openslrr-data repository. See docs/platform/build-and-run.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: Documentation references
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/check_knowledge_refs.py
+
+  windows:
+    name: Windows tests and Physics Lab
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+      - name: Build
+        run: >
+          cmake --build build --config Release --parallel --target
+          vehicle_hud_damage scx_smooth_normals_test audio_recovery camera_config save_json
+          float_literal_mode crash_structure ground_surface tyre_effects
+          physics_lab compile_game_sources
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Physics Lab
+        run: build/Release/physics_lab.exe --hz 1000
