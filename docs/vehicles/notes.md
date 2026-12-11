@@ -3497,7 +3497,7 @@ dampers were halved with the springs, the damping ratio falling to about
 0.22 on the MC GT.
 
 Fix (OpenSLRR, `apply_wheel_rates`, stock corners only, without a scripted
-motion ratio): the dampers keep 0.7 of their scripted rate
+motion ratio): the dampers keep 0.7 of their scripted rate (1.0 since #776)
 (`kStockDamperShare`; the damping ratio is then about 0.84 of the
 original's, the MC GT's front 0.26); a corner without a scripted stop gets
 a progressive one over its last 25 mm of bump, 1.5 times the wheel rate as
@@ -4452,7 +4452,7 @@ Not fixed: roll damping is low. The dampers were softened for Mark's
 feedback (#512 x0.5, #518 x0.7): the Duhen's roll damping ratio is about
 0.2 (real cars 0.3-0.5), so in a fast slalom the body overshoots in roll and
 the inner wheels still unload. Whether to firm the dampers back up is left
-to Elias.
+to Elias. Done in #776: see "Stock dampers back to full rate".
 
 ## Gamepad steering assist (#564)
 
@@ -4488,6 +4488,36 @@ speed creeping up; front and rear slip angles at each 0.1 g) were added.
 The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
 slow pad slalom with the assist: a neutral car with no bars gives up its
 rear in transients whatever the steering does.
+
+## Stock dampers back to full rate (#776, from #747)
+
+Problem (#747 §2): the stock dampers were cut with the springs for Mark's
+"the suspension knocks" (#512 x0.5, then #518 back to 0.7 of the scripted
+rate, `kStockDamperShare`). The Duhen's roll damping was about 0.2 of
+critical (road cars 0.3-0.5): in a fast slalom the body overshot in roll.
+The knocks themselves came from the end of travel, which the #518 bump
+stops now take.
+
+Fix (Elias's choice, 2026-12-11): `kStockDamperShare` 0.7 -> 1.0
+(`src/resources/part_runtime.cpp`). Stock dampers keep their whole scripted
+rate while the springs act at half theirs: the damping ratios rise by
+1 / 0.7 (Duhen roll about 0.29, MC GT front about 0.37). Corners with a
+scripted motion ratio (#551 race parts) are unchanged.
+
+Measured on Flat Test (Duhen SunStrip, `--bench-map Flat`, a temporary
+hook held 76 km/h and threw the wheel left and right for six half-periods,
+not committed), before -> after:
+- half-period 0.8 s, 0.1 of lock: steady roll 4.30 -> 4.35 deg, peak 4.52
+  -> 4.48 deg (overshoot 5 % -> 3 %), swing past zero after the last
+  reversal 0.36 -> 0.31 deg.
+- half-period 0.4 s, 0.15 of lock: peak 5.41 -> 5.05 deg (overshoot 8 % ->
+  none), swing past zero 0.57 -> 0.41 deg. The inner rear still unloads to
+  zero at each reversal, before and after: that is roll stiffness and load
+  transfer (bars, springs), not damping.
+
+Not fixed: not felt in game. Firmer dampers pass more of a bump to the body
+and may bring back some of the harshness Mark reported; the stops only
+cover the end of travel. One share for every stock car.
 
 ## Pad steering geared like a road wheel (#774, from #747)
 
