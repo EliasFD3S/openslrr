@@ -77,6 +77,14 @@ fork's `openslrr` branch, push it, and update `SLRR_BGFX_COMMIT`.
 
 ## Regression tests
 
+Continuous integration (#788, `.github/workflows/ci.yml`) runs on every pull
+request and push to `main`, without the game files (they live in the private
+openslrr-data repository): `scripts/check_knowledge_refs.py` on Ubuntu, and on
+`windows-2022` the CTest standalone tests (`BUILD_TESTING=ON`), `physics_lab
+--hz 1000` and a build of `compile_game_sources`. The
+`run_save_io_tests.ps1` suites need the full `slrr_host` objects (bgfx and
+`shaderc`) and are not in it yet.
+
 Audio regressions (muted, through the real SDL audio device):
 
 ```powershell
