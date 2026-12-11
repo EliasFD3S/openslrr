@@ -1,3 +1,4 @@
+#include "slrr/host_clock.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/frame_profiler.hpp"
@@ -510,6 +511,7 @@ static void dispatch_world_pointer(Jvm& jvm) {
 
 MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
                                    SectionMachine& sections, double dt) {
+  host_clock_advance(dt);  // a frame-locked benchmark's clock (#772)
   if (render.quit_requested()) {
     MainLoopFrameResult out{};
     out.quit = true;
@@ -811,7 +813,11 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
         osd_ensure_loading_plate(losd, pic);
         osd_set_loading_overlay(pic);
       }
-      const auto now = std::chrono::steady_clock::now();
+      // The simulation's clock (#772): a frame-locked benchmark's loading
+      // waits end on the same frame in every run.
+      const auto now = std::chrono::steady_clock::time_point(
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::duration<double>(host_clock_seconds())));
       auto as_float = [&](const char* name) -> float {
         if (!screen) return 0.f;
         auto it = screen->fields.find(name);
@@ -832,10 +838,11 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
       bool skip = false;
 #ifdef _WIN32
       {
-        const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
+        const bool down = !host_clock_frame_locked() &&  // no player in a benchmark (#772)
+                          ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
                           (GetAsyncKeyState(VK_RETURN) & 0x8000) ||
                           (GetAsyncKeyState(VK_SPACE) & 0x8000) ||
-                          (GetAsyncKeyState(VK_ESCAPE) & 0x8000);
+                          (GetAsyncKeyState(VK_ESCAPE) & 0x8000));
         // The click that opened the dealer is still down. Wait until it
         // is released before a new press can skip the plate.
         static bool armed = false;

@@ -5,8 +5,8 @@ on 6 Dec 2026 for #714, #737, #740 and #744. This document covers the whole
 engine (rendering, physics, traffic, scripts, threads); the renderer's own
 limitations and choices stay in [rendering/roadmap.md](../rendering/roadmap.md),
 and the measurements behind each figure stay in the subsystem notes cited
-next to it. Item 1 is done (#744) and the Direct3D 11 removal (item 4) has
-landed; the rest is the plan to come back to.
+next to it. Item 1 is done (#744), the Direct3D 11 removal (item 4) has
+landed and item 5 is done (#772); the rest is the plan to come back to.
 
 Every figure below comes from a cited note. Unless a row says otherwise, the
 machine is Elias's: i7-13700KF (8 performance and 8 efficiency cores, 24
@@ -249,6 +249,11 @@ it changed here:
 
 ### 5. A frame-locked bench scene fingerprint
 
+Done in #772: the bench prints a `[fingerprint]` line every simulated second,
+and the frame-locked bench now replays the same scene from run to run
+([platform/build-and-run.md](../platform/build-and-run.md), notes in
+[world/notes.md](../world/notes.md) "Bench fingerprint (#772)"). What it took:
+
 - **Problem.** With `--replay-path` the bench car is kinematic, so its
   `[bench] t=` lines (`src/boot/boot.cpp`) report speed 0. The "0 of 301
   lines" comparisons of #699-#711 only proved the frame count, not that the
@@ -264,6 +269,10 @@ it changed here:
 - **Cost.** Low.
 - **Measure.** Two runs of the same build give identical fingerprints; a run
   with another `--seed` gives different ones.
+- **Result.** The traffic was not repeatable: two runs with `--seed 1` drifted
+  apart from the second second. The script clock, the scheduler's time
+  slices, the car list's hash order and the player's mouse all fed the
+  simulation; see the notes.
 
 ### Not planned
 
@@ -280,7 +289,7 @@ it changed here:
   alternated, with the long-frame threshold (`kLongFrameMs` in
   `src/platform/debug_stats.cpp`, 250 ms) lowered to 60-100 ms in a local
   build, as in #699-#711. `--debug-report FILE` writes every stat at the end.
-- Correctness: the frame-locked bench must stay identical; until item 5
-  lands it only proves the frame count.
+- Correctness: the frame-locked bench's `[fingerprint]` lines must stay
+  identical with the same `--seed` (#772).
 - Report `all` and `e4` (and `p4` when threads move), in-game checks
   separately from the bench.

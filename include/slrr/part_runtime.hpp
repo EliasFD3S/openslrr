@@ -288,6 +288,14 @@ struct PartVehiclePosition {
   float position[3] = {0.f, 0.f, 0.f};
 };
 std::vector<PartVehiclePosition> part_vehicle_positions();
+// The frame-locked bench's scene fingerprint (#772): every top-level car
+// (streamed traffic included), how many are hidden, the impacts committed
+// since start, and a hash of the cars' rounded poses and the impact count.
+struct PartSceneFingerprint {
+  size_t cars = 0, hidden = 0;
+  uint64_t impacts = 0, hash = 0;
+};
+PartSceneFingerprint part_scene_fingerprint();
 // Impacts committed since the last call, one per pair and batch: (chassis,
 // the other chassis), both still alive, or (chassis, null) for a hit on the
 // world above 4 m/s. The main loop forwards them to scripts as

@@ -1,3 +1,4 @@
+#include "slrr/host_clock.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/render_backend.hpp"
 #include "slrr/scene_presentation.hpp"
@@ -3988,6 +3989,13 @@ std::string map_texture_key(std::string path) {
       }
       return msg == WM_SETCURSOR ? TRUE : 0;
     }
+    // A frame-locked benchmark (#772) replays without the player: a key or
+    // a mouse moved over its window would turn its camera and change which
+    // traffic it sees. Windows still handles them (Alt+F4 closes it).
+    if (host_clock_frame_locked() &&
+        ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
+         msg == WM_INPUT))
+      return DefWindowProcA(hwnd, msg, wp, lp);
     const auto end_camera_drag = [&] {
       if (!in.rmb_down) return;
       in.rmb_down = false;

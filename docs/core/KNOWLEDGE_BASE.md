@@ -177,7 +177,10 @@ current gaps to SLRR_rev code are in
   external motion. Comparing those lines between builds therefore proves
   only the frame count, not the drive or the traffic (found in #711; every
   "frame-locked bench identical" result of the replay-path PRs is limited
-  to that).
+  to that). Since #772 the `[fingerprint]` lines cover the scene, and a
+  frame-locked bench replays the same scene with the same `--seed`: its
+  clock is locked to the frames (`include/slrr/host_clock.hpp`) and it takes
+  no player input ([world/notes.md](../world/notes.md#bench-fingerprint-772)).
 - Runtime environment variables: `SLRR_GAME_ROOT` (`src/main.cpp`),
   `SLRR_VLC_DIR` (`src/platform/video_fmv_vlc.cpp`) and `SLRR_AMBIENCE_LOG`
   (`src/resources/scene_ambience.cpp`, debug logging of random ambience

@@ -1,3 +1,4 @@
+#include "slrr/host_clock.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/scene_instances.hpp"
@@ -4990,7 +4991,7 @@ bool pick_surface_in(const std::vector<SceneInstance> &list, const float origin[
 struct StaticPickList {
   void *world = nullptr;
   uint64_t static_revision = UINT64_MAX, floor_revision = UINT64_MAX;
-  std::chrono::steady_clock::time_point collected{};
+  double collected = -1e9;  // host_clock_seconds() (#772)
   std::vector<SceneInstance> list;
 } g_static_pick;
 }  // namespace
@@ -5016,10 +5017,10 @@ void *ScenePicker::pick(const float origin[3], const float direction[3], float m
 }
 
 void *scene_instances_pick_static(const float origin[3], const float direction[3], float *point) {
-  const auto now = std::chrono::steady_clock::now();
+  const double now = host_clock_seconds();
   if (g_static_pick.world != g_world || g_static_pick.static_revision != g_static_revision ||
       (g_static_pick.floor_revision != g_floor_revision &&
-       now - g_static_pick.collected >= std::chrono::seconds(2))) {
+       now - g_static_pick.collected >= 2)) {
     g_static_pick.list = scene_instances_collect_root(g_world);
     std::erase_if(g_static_pick.list, [](const SceneInstance &instance) {
       if (instance.vehicle_material || instance.occupant || instance.gpu_skin || instance.sky || !instance.geometry)

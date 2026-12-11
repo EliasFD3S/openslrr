@@ -1,3 +1,4 @@
+#include "slrr/host_clock.hpp"
 #include "host_input_capture.hpp"
 #include "host_input_mapping.hpp"
 #include "host_input_devices.hpp"
@@ -209,7 +210,8 @@ void host_input_poll_keys() {
   auto& in = g_input;
   DWORD owner = 0;
   GetWindowThreadProcessId(GetForegroundWindow(), &owner);
-  const bool focused = owner == GetCurrentProcessId();
+  // A frame-locked benchmark (#772) takes no player input, as if unfocused.
+  const bool focused = owner == GetCurrentProcessId() && !host_clock_frame_locked();
   if (!focused) host_input_clear_keys();
   frame_pressed = pressed;
   pressed.fill(false);
@@ -328,7 +330,8 @@ float host_input_physical_axis(int device, int axis) {
   const auto i = static_cast<size_t>(axis);
   if (device == 0 && i < keys.size()) return keys[i] || frame_pressed[i] ? 1.f : 0.f;
   if (device == 1 && i < mouse.size()) return mouse[i];
-  if (device >= kPad) return host_input_devices().axis(device, axis);
+  // Pads and wheels read even unfocused; not in a frame-locked benchmark (#772).
+  if (device >= kPad) return host_clock_frame_locked() ? 0.f : host_input_devices().axis(device, axis);
   return 0.f;
 }
 

@@ -166,6 +166,9 @@ struct SfxItem {
 struct Record {
   // This car's own tree revision (#658), on a chassis record.
   uint64_t tree_revision = 1;
+  // Creation order (#772): lists built from the records keep it, so the
+  // physics batch and the AI's peers do not follow the heap's addresses.
+  uint64_t created = 0;
   bool external_motion = false;
   // A car on its traffic lane was hit as a kinematic contact body (#620);
   // traffic reads and clears it (part_take_lane_hit).
@@ -481,6 +484,7 @@ std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
 // SfxTable.setReverb / setEcho (#532), by table.
 std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
+uint64_t records_created = 0;  // Record::created (#772)
 // At least the number of live backfire jets in `records` (#676): with none,
 // part_flame_jets skips walking every part record (0.1 ms a frame). A
 // record erased with live jets leaves it high until the next walk recounts.
@@ -508,6 +512,10 @@ std::shared_ptr<const CarList> car_records() {
     auto list = std::make_shared<CarList>();
     for (auto& [part, rec] : records)
       if (rec.config && rec.config->native_kind == "car") list->emplace_back(part, &rec);
+    // In creation order, not the hash map's (#772): the AI reads its peers
+    // in this order, which made two runs with the same --seed drift apart.
+    std::sort(list->begin(), list->end(),
+              [](const auto& a, const auto& b) { return a.second->created < b.second->created; });
     car_list = std::move(list);
     car_list_dirty = false;
   }
@@ -515,6 +523,7 @@ std::shared_ptr<const CarList> car_records() {
 }
 // What a park result depends on changed somewhere (#636).
 uint64_t tree_revision = 1;
+uint64_t committed_impacts = 0;  // impacts committed since start (#772)
 // Pedal travel above which brake lamps light (#279).
 constexpr float kBrakeLampMin = .05f;
 // drive.handbrake at full pull: what a handbrake key has always given.
@@ -2588,6 +2597,7 @@ Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
       rec.colour_index = colour;
     }
   }
+  rec.created = ++records_created;
   records.emplace(part, std::move(rec));
   car_list_dirty = light_list_dirty = true;
   auto *node = gameref_upsert(part, GameRefKind::GameType);
@@ -7841,6 +7851,7 @@ Object* part_add_dynamic_native(const PartConfig& config,
   auto* node = runtime->new_object("java.util.resource.RenderRef");
   if (!node) return nullptr;
   auto& rec = records[node];
+  rec.created = ++records_created;
   car_list_dirty = light_list_dirty = true;
   auto dynamic_config = std::make_shared<PartConfig>(config);
   dynamic_config->native_kind = "native_dynamic";
@@ -11691,6 +11702,7 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
   if (committed) {
     if (perf::enabled()) perf::add(perf::Zone::Vehicles, physics_batch.thread_ticks);
     stats.impacts.add(double(physics_batch.impacts.size()));
+    committed_impacts += physics_batch.impacts.size();
     commit_batch(physics_batch);
     lap(stats.commit);
     // Traffic slide loops (#454): at most two, within 40 m, so the mixer's
@@ -12453,6 +12465,41 @@ std::vector<PartVehiclePosition> part_vehicle_positions() {
     }
     out.push_back(vehicle);
   }
+  return out;
+}
+
+PartSceneFingerprint part_scene_fingerprint() {
+  // Every top-level car, streamed traffic hidden or not: its published
+  // pose rounded to a centimetre and its heading to 0.01 rad, sorted so the
+  // records' order does not matter (#772).
+  PartSceneFingerprint out;
+  out.impacts = committed_impacts;
+  std::vector<std::array<int64_t, 4>> poses;
+  const auto cars = car_records();
+  for (const auto& [object, rec_ptr] : *cars) {
+    if (rec_ptr->state.parent) continue;
+    PartMatrix frame;
+    if (!scene_instances_script_matrix(object, frame.data()) || !finite_frame(frame)) continue;
+    const auto* state = gameref_get(object);
+    if (!state) continue;
+    ++out.cars;
+    if (state->streamed_hidden) ++out.hidden;
+    const auto round = [](double value, double step) { return int64_t(std::llround(value / step)); };
+    poses.push_back({round(frame[12], .01), round(frame[13], .01), round(frame[14], .01),
+                     round(std::atan2(-frame[8], -frame[10]), .01)});
+  }
+  std::sort(poses.begin(), poses.end());
+  uint64_t hash = 1469598103934665603ull;  // FNV-1a
+  const auto mix = [&](int64_t value) {
+    for (int byte = 0; byte < 8; ++byte) {
+      hash ^= uint64_t(value >> (8 * byte)) & 0xFF;
+      hash *= 1099511628211ull;
+    }
+  };
+  for (const auto& pose : poses)
+    for (int64_t value : pose) mix(value);
+  mix(int64_t(out.impacts));
+  out.hash = hash;
   return out;
 }
 

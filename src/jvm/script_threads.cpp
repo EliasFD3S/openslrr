@@ -2,9 +2,11 @@
 #include "slrr/jvm.hpp"
 #include "slrr/natives_boot.hpp"
 #include "slrr/debug_stats.hpp"
+#include "slrr/host_clock.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -18,18 +20,25 @@
 namespace slrr {
 namespace {
 using Clock=std::chrono::steady_clock;
-double now(){return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();}
+// Wake times use the simulation's clock (#772).
+double now(){return host_clock_seconds();}
+// A frame-locked benchmark (#772) measures slices and the frame's script
+// budget in checkpoints (one every 2048 interpreter steps) instead of
+// milliseconds, so a thread yields at the same instruction in every run.
+constexpr int kCheckpointsPerMs=8;
 struct Cancelled {};
 struct Scheduler;
 struct Thread {
   Scheduler* scheduler=nullptr; Object* object=nullptr;
   void* fiber=nullptr; bool alive=false, suspended=false, stopping=false;
   double wake=0; Jvm::ExecutionState execution;
+  uint64_t order=0;  // start order: ties run in it, not by address (#772)
 };
 struct Scheduler {
   Jvm* vm=nullptr;void* host=nullptr;bool converted=false, ticking=false;
   Thread* current=nullptr;Clock::time_point deadline;
-  size_t next=0;
+  int slice_checkpoints=0, slice_budget=0;  // frame-locked slices (#772)
+  size_t next=0;uint64_t started=0;
   Jvm::ExecutionState host_execution;
   std::unordered_map<Object*,std::unique_ptr<Thread>> threads;
 };
@@ -63,6 +72,7 @@ void resume(Scheduler& s,Thread& t){
   const int priority=std::max(0,script_thread_priority(t.object));
   const int slice=1+(priority*15)/10;
   s.current=&t;s.deadline=Clock::now()+std::chrono::milliseconds(slice);
+  s.slice_checkpoints=s.slice_budget=slice*kCheckpointsPerMs;
   s.vm->exchange_execution_state(s.host_execution);
   s.vm->exchange_execution_state(t.execution);
   const auto started=Clock::now();
@@ -107,6 +117,7 @@ void script_thread_start(Jvm& vm,Object* object){
   t=Thread{};
   t.scheduler=&s;
   t.object=object;
+  t.order=++s.started;
 #ifdef _WIN32
   t.fiber=CreateFiberEx(64*1024,1024*1024,FIBER_FLAG_FLOAT_SWITCH,entry,&t);
   t.alive=t.fiber!=nullptr;
@@ -151,7 +162,7 @@ bool script_thread_checkpoint(Jvm& vm){
   auto& s=*i->second;
 #ifdef _WIN32
   if(s.current->stopping)throw Cancelled{};
-  if(Clock::now()>=s.deadline){yield(s);return true;}
+  if(host_clock_frame_locked()?--s.slice_checkpoints<=0:Clock::now()>=s.deadline){yield(s);return true;}
 #endif
   return false;
 }
@@ -163,15 +174,24 @@ void script_threads_tick(Jvm& vm){
   struct Guard{bool& b;~Guard(){b=false;}} guard{s.ticking};
   std::vector<Thread*> ready;
   for(auto& p:s.threads)if(p.second->alive&&!p.second->suspended&&p.second->wake<=now())ready.push_back(p.second.get());
-  std::stable_sort(ready.begin(),ready.end(),[](const Thread* a,const Thread* b){return script_thread_priority(a->object)>script_thread_priority(b->object);});
+  std::sort(ready.begin(),ready.end(),[](const Thread* a,const Thread* b){
+    const int pa=script_thread_priority(a->object),pb=script_thread_priority(b->object);
+    return pa!=pb?pa>pb:a->order<b->order;
+  });
   const bool urgent=!ready.empty()&&script_thread_priority(ready.front()->object)==10;
   const auto frame_deadline=Clock::now()+std::chrono::milliseconds(urgent?16:8);
+  // Frame-locked: the frame's budget in checkpoints the threads used.
+  int frame_checkpoints=(urgent?16:8)*kCheckpointsPerMs;
   if(!ready.empty()) {
     const size_t start=s.next%ready.size();size_t ran=0;
     while(ran<ready.size()){
       auto* t=ready[(start+ran)%ready.size()];++ran;
-      if(t->alive&&!t->suspended&&t->wake<=now())resume(s,*t);
-      if(Clock::now()>=frame_deadline)break;
+      if(t->alive&&!t->suspended&&t->wake<=now()){
+        resume(s,*t);
+        // What the slice used; a thread that yields at once still costs one.
+        frame_checkpoints-=std::max(1,s.slice_budget-std::max(0,s.slice_checkpoints));
+      }
+      if(host_clock_frame_locked()?frame_checkpoints<=0:Clock::now()>=frame_deadline)break;
     }
     s.next=(start+ran)%ready.size();
   }
