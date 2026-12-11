@@ -557,6 +557,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     // A track without ground props (Test Track, drag strip) never reports
     // them; there the car resting on all its wheels for 5 s is the cue.
     int bench_supported_frames = 0;
+    int bench_wait_frames = 0;  // frames with a car before the drive starts
     // --auto-cmd demo: MainMenu.CMD_DEMO once the main menu is up; the race
     // is then measured like the benchmark drive (#358).
     constexpr int kMainMenuDemo = 59;
@@ -682,7 +683,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       if (demo_requested && !bench_running && bench_seconds > 0.f && sections.actual() &&
           sections.actual()->class_name.find("Valocity") != std::string::npos &&
-          !scene_transition_active() && !osd_loading_dialog() &&
+          !scene_transition_blocks_input() && !osd_loading_dialog() &&
           osd_loading_overlay().empty()) {
         // The demo picks a random hour; --bench-time replaces it.
         bench_running = true;
@@ -703,9 +704,12 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                          part_physics_state(bench_car, resting) && resting.active;
         for (bool contact : resting.contact) supported = supported && contact;
         bench_supported_frames = supported ? bench_supported_frames + 1 : 0;
+        if (!bench_running && bench_car) ++bench_wait_frames;
+        // Once the world is presentable, as pointer input (#589): TestTrack's
+        // enter() keeps showing its intro texts for 14 s after loading.
         if (!bench_running && bench_car &&
             (scene_instances_has_ground_props() || bench_supported_frames >= 5 * kBenchRate) &&
-            !scene_transition_active() && !osd_loading_dialog() &&
+            !scene_transition_blocks_input() && !osd_loading_dialog() &&
             osd_loading_overlay().empty()) {
           bench_running = true;
           bench_frames = -kBenchSettle;
@@ -716,8 +720,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                        {Value::make_float(seconds)}, true);
             scene_sun_set_time(seconds);
           }
-          std::printf("[bench] drive start: %.1f s full throttle\n",
-                      bench_seconds);
+          std::printf("[bench] drive start: %.1f s full throttle, %d frames after the car\n",
+                      bench_seconds, bench_wait_frames);
         }
         if(bench_running&&bench_frames>=0&&!bench_profile_started&&opt.perf_log){perf::restart(opt.bench_realtime?0:kBenchRate);bench_profile_started=true;}
         input.bench_throttle = !bench_running ? -1.f : bench_frames >= 0 ? 1.f : 0.f;

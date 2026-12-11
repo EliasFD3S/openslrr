@@ -5596,5 +5596,35 @@ Validation:
 - Bench: the three crash runs above.
 - In game: the massless-wheel damping (traffic) is not felt in game.
 
-Not fixed: the other #747 §1 items (#383 at 120 Hz, non-finite vehicle
-contact, Test Track start) were not re-checked here.
+Re-checks of the other #747 §1 items:
+
+- **#383 wheelspin runaway at 120 Hz: no longer reproduced.**
+  `physics_lab --scenario power_oversteer` (40 km/h turn, then full
+  throttle): rear slip angle 26.9° at 120 Hz, 25.4° at 1000 Hz, no spin (a
+  `physics_lab.exe` built before #770 still spun at 120 Hz, 90°). Burnout
+  and skidpad match within 15 %. The GT III (`--gt3`) is rate sensitive:
+  20.2° at 120 Hz against 6.5° at 1000 Hz, without spinning. The adaptive
+  rate never goes below 250 Hz; 120 Hz is only reached with `--physics-hz`.
+  The Lab cars have no scripts (no struts or bars), and the car was not
+  driven at 120 Hz in game.
+- **"non-finite vehicle contact result": not reproduced.** Four 40 s Valo
+  City drives at full traffic density (`--bench-traffic 1`, seeds 1 and 2),
+  with kinematic traffic and with `SLRR_TRAFFIC_FULL_PHYSICS=1`: no
+  suspended chassis. The message also covers a non-numeric case:
+  `pair_overlap` (`src/physics/vehicle_contacts.cpp`) throws it when the
+  box test finds an overlap one way and not the other, or when the contact
+  point of either order is not finite; which check failed is not printed.
+- **Test Track start: the MC still does not rest on its wheels.** With
+  `--bench-map TestTrack` the Baiern and the Duhen stand on four wheels;
+  the MC stays on two or three and slides back (about 0.6 m/s after a few
+  seconds), so a bench waiting for the car to rest never starts with it.
+  Not fixed here.
+- **Test Track bench start.** The bench waited for the scene transition to
+  end, that is for `TestTrack.enter()` to return, which shows the
+  "Miran's Destruction Tools" texts for 14 s after loading. It now waits
+  only until the world is presentable (`scene_transition_blocks_input`,
+  as pointer input since #589; `src/boot/boot.cpp`): the Baiern's drive
+  starts one frame after the car appears, on four wheels, and reaches
+  32 km/h in 3 s. `[bench] drive start` prints the frames waited.
+
+Not fixed: the MC's Test Track start; the non-finite contact's cause.

@@ -190,13 +190,15 @@ Not done in this phase:
   Overlapping the sync with stepping, or preparing distant traffic less
   often, would give the time back.
 - The Test Track bench sometimes spawns the car astride the track edge with
-  its rear wheels in the air.
+  its rear wheels in the air (#770: the MC still slides back on two or three
+  wheels there; the Baiern and the Duhen stand on four).
 - The kerb a player could not climb in game is not reproduced in the Lab,
   where the car climbs at every rate; the footprint contact may change it.
 - Unlinked wheels (no unsprung mass and no arm) and rigid-contact wheels
   still sample one point under the hub.
 - A traffic model (type 0x160006) is sometimes suspended with "non-finite
-  vehicle contact result" in dense traffic; the cause is not known.
+  vehicle contact result" in dense traffic; the cause is not known (not
+  reproduced in #770's dense-traffic drives).
 
 ## Findings and remaining work
 
