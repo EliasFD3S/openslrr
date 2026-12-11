@@ -9,6 +9,13 @@
 //
 // The car is the 1300 kg rear-drive saloon of tests/test_vehicle_dynamics.cpp
 // (Baiern-like geometry, sport 205 tyres, 235 N m engine).
+//
+// A solver-only tool (#786): its cars are filled in here, not assembled from
+// a car's parts and scripts, so it does not see the wheel-rate assembly
+// (motion ratio, damper share, bump stops, ride frequency), the strut hinges,
+// the anti shares, script anti-roll bars (only --bars), the host's pad
+// steering (pad_assist copies it), collisions, damage or the physics thread.
+// See docs/vehicles/physics-tick.md for when to use the Flat Test bench.
 #include "slrr/tire_model.hpp"
 #include "slrr/vehicle_dynamics.hpp"
 #include "slrr/ror_soft_body.hpp"
