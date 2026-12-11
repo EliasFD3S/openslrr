@@ -264,8 +264,13 @@ All little-endian. Each item notes OpenSLRR's status.
   0x46CF50) divides the condition it loses per impact, scaled by the
   `external_damage` option (0x474E09, 0x458AE4); at zero condition the part
   breaks off. `slotdmgmode` (680 lines) and `slotdeform` (54) set per-slot
-  behaviour; `damagedef` is an empty handler. OpenSLRR reads none of these
-  yet; its condition and detachment use the host cage and SLRR_rev
+  behaviour; `damagedef` is an empty handler. The value lives at part
+  +0x11d8; the part constructor (0x46E320) sets 1.0, a derived class
+  (0x446180) 10.0. The loss is impact × `external_damage` (0x611358) /
+  `damage`. OpenSLRR reads `damage` as a strength relative to a stock lens
+  for glass and small exterior parts (#793,
+  [vehicles/notes.md](../vehicles/notes.md#cfg-damage-as-part-strength-793-from-747));
+  the rest of its condition and detachment use the host cage and SLRR_rev
   thresholds. The impact measure's units are not established. **exe**
 - **Aerodynamics in the MWM EXE.** `Chassis.C_drag` quadratic drag and the
   CFG `wing` panels (529 stock lines, all type 4, suction ±0.25, exponent

@@ -5886,3 +5886,46 @@ Not in CI: `swaybars` and `nitrous` (they run scripts in the VM), `port_flow`
 `tests/test_port_flow.cpp:240` has a raw line break in a string literal and
 does not compile), `physicsref`, `vehicle_contacts_runtime` and the other
 suites that link the full `slrr_host` objects.
+
+## CFG damage as part strength (#793, from #747)
+
+346 stock part CFGs carry `damage <strength>`: lights 0.10 (taillights of
+one car 0.15, rally lamps 0.33), mirrors, neons, number plates and
+speakers 0.20, rims and tyres 3.0, suspension and engine parts 10.0. The
+MWM EXE (StreetLegal_Redline.exe) stores it at part +0x11d8 (handler
+0x46CF50). Without the line the part constructor (0x46E320) gives 1.0. Each
+impact takes impact × `external_damage` / `damage` from the part's
+condition (0x474E09, 0x458AE4). The impact's unit is still unknown.
+
+The host keeps its own impact measures and reads the value as a strength
+against a stock lens's 0.10 (`PartConfig::damage`, 0 when absent):
+
+- Lights and windows lose glass condition by the hit's speed near them, as
+  before, divided by that strength. A stock lens is unchanged and a rally
+  lamp takes 3.3 times the hit. Windows have no line and keep the host's
+  rate.
+- A small exterior part with `damage` below the exe's 1.0 is fragile: its
+  shell must reach within 8 cm of the body's bounds (mirrors, plates,
+  neons, work lights; a speaker or dice inside stay). It loses condition
+  like a lens, with no glass, and comes off at zero or when the body under
+  it is pushed in past 20 cm, as a light.
+- Rims, tyres, suspension and engine parts are not scaled. Every stock rim
+  and tyre has 3.0 and the few suspension and engine templates 10.0, so
+  that scale would change nothing on stock cars; struts and engine mounts
+  keep the SLRR_rev energies (55 kJ, 240 kJ).
+
+Validation, Flat Test, Duhen, `--bench-crash tbone --crash-aside 1.2`
+(the new option moves the parked car along its length, so the bullet car
+strikes its side at the mirror, at z −0.65):
+
+- The mirrors are taken as fragile; nothing inside the car is.
+- 50 km/h: the hit is 7.8 m/s, 3.6 m/s at the mirror (it sits above the
+  load point), and the mirror drops to 0.80.
+- 80 km/h: the side is pushed in 23 cm, and the mirror drops to 0.49. Two
+  such hits take it off.
+- Head-on and offset runs are unchanged: lenses crack and shatter as before.
+
+Not fixed: body contacts are boxes, so a mirror never scrapes another car
+or a post by itself; it only feels hits on the body near it. The wheel and
+engine values are not used. The `external_damage` option is not mapped.
+No in-game check yet.

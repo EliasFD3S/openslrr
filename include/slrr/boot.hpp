@@ -41,6 +41,9 @@ struct BootOptions {
   // tbone (the other parked across the path), rear (parked ahead, same way).
   std::string bench_crash;
   float bench_crash_kph=50.f;   // each moving car's speed
+  // Lateral shift of the other car, m: offset's gap between the centres
+  // (0.9 when negative), tbone's shift along the parked car (0 when negative).
+  float bench_crash_aside=-1.f;
   std::string bench_crash_car;  // the other car (pack:id), else --spawn-car's
   float bench_shot_every=10.f;  // --bench-shots interval (s)
   std::string bench_crash_at;   // wall mode: the start x,z (#574)

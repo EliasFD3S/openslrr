@@ -135,6 +135,10 @@ struct PartConfig {
   std::string name;
   int category = 0;
   float mass = 0;
+  // `damage <strength>` (#793; MWM EXE handler 0x46CF50, part +0x11d8): the
+  // condition a part loses per impact is divided by it. The exe's default
+  // is 1.0; 0 here means the line is absent.
+  float damage = 0;
   std::vector<PartBody> bodies;
   // The main body (#555): the first `body`, or the body before a `bone` line
   // (EXE handlers 0x46BB80 and 0x46C280, [part+0xFF0]). -1 without bodies.

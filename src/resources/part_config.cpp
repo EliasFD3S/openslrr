@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -424,6 +425,12 @@ PartConfig parse_part_config(const std::string &source,
       } else if (command == "category") {
         open_wheel = -1;
         out.category = integer(t, 1);
+      } else if (command == "damage" && t.size() >= 2) {
+        open_wheel = -1;
+        // Read leniently: a stray value must not lose the whole part.
+        char *end = nullptr;
+        const float value = std::strtof(t[1].c_str(), &end);
+        if (end && !*end && std::isfinite(value) && value > 0) out.damage = value;
       } else if (command == "body" && t.size() >= 8) {
         open_wheel = -1;
         PartBody body;

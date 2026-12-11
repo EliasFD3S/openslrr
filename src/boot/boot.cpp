@@ -836,9 +836,13 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
               const float yaw = me->ypr[0];
               float ahead = 30.f, aside = 0.f, turn = 3.14159265f;
               bool other_moves = true;
-              if (mode == "offset") { ahead = 40.f; aside = .9f; }
+              if (mode == "offset") { ahead = 40.f; aside = opt.bench_crash_aside >= 0 ? opt.bench_crash_aside : .9f; }
               else if (mode == "head") ahead = 40.f;
-              else if (mode == "tbone") { turn = 1.5707963f; other_moves = false; }
+              else if (mode == "tbone") {
+                turn = 1.5707963f;
+                other_moves = false;
+                aside = (std::max)(0.f, opt.bench_crash_aside);
+              }
               else if (mode == "rear") { turn = 0.f; other_moves = false; }
               const float x = me->pos[0] + fx * ahead + sx * aside, z = me->pos[2] + fz * ahead + sz * aside;
               gameref_set_parent(chassis, map);
