@@ -4599,16 +4599,21 @@ SteeringInput steering_input(bool controls) {
 // force-feedback wheel. A stick is a few centimetres of travel: sent to the
 // wheels as is, a flick put 23 degrees on at 90 km/h within 0.1 s and the
 // rear let go (physics_lab pad slalom: 22 degrees of rear slip). Here:
-// - the centred stick lets the wheels align with the direction the front
-//   axle travels in, as the aligning torque turns a wheel the driver lets
-//   go of: in a slide they countersteer by themselves, and straight on they
-//   stay straight;
+// - the centred stick lets the wheels follow the turn's geometry (the angle
+//   between the front and rear axles' travel) and, for a large slide, the
+//   rear's slip too, as the aligning torque turns a wheel the driver lets
+//   go of. Under 8 degrees of rear slip the slide is the driver's: the
+//   wheels do not countersteer it, so the car can rotate on lift-off and
+//   hold a drift; the catch fades in up to 18 degrees (#774: following
+//   the whole slip at once snapped the car straight and stopped it turning
+//   at speed);
 // - the stick turns the wheels from there by up to what a 1.2 g turn needs
 //   plus 7 degrees of tyre slip, about the tyre's peak (full lock below
 //   about 25 km/h);
-// - the column follows at 8 rad/s back towards the travel direction and
-//   more slowly away from it as speed rises (6 rad/s at rest, 2.3 at
-//   90 km/h), so a flick builds the slip angle instead of snapping it on.
+// - the column follows at 4 rad/s back towards that centre and more slowly
+//   away from it as speed rises (6 rad/s at rest, 2.3 at 90 km/h), so a
+//   flick builds the slip angle instead of snapping it on, and a caught
+//   slide does not snap back (8 rad/s before #774).
 // The handbrake keeps the assist: the wheels still follow the slide.
 void pad_steering(const SteeringGeometry &geometry, float steer, const physics::RigidBody &body,
                   bool grounded, float wheelbase, float &steering_input, double dt) {
@@ -4618,18 +4623,27 @@ void pad_steering(const SteeringGeometry &geometry, float steer, const physics::
   const auto local_velocity = body.orientation.inverse_rotate(velocity);
   const auto local_spin = body.orientation.inverse_rotate(body.omega());
   const double length = wheelbase > 0 ? wheelbase : 2.6;
-  const physics::Vec3 front_axle{0, 0, -.5 * length};
+  const physics::Vec3 front_axle{0, 0, -.5 * length}, rear_axle{0, 0, .5 * length};
   const auto front = local_velocity + local_spin.cross(front_axle);
+  const auto rear = local_velocity + local_spin.cross(rear_axle);
   // Positive steer points towards local -X; forward is local -Z. Reversing
   // or parked, the wheels have no travel to follow.
-  double travel = 0;
-  if (grounded && -front.z > 1)
-    travel = std::clamp(-std::atan2(front.x, -front.z), -double(max_steer), double(max_steer));
+  double travel = 0, slide = 0;
+  if (grounded && -front.z > 1 && -rear.z > 1) {
+    travel = -std::atan2(front.x, -front.z);
+    slide = -std::atan2(rear.x, -rear.z);
+  }
+  // The turn's geometry is followed whole; the rear's slip only past the
+  // driver's 8 degrees, fully from 18 (#774).
+  constexpr double kFreeSlide = .14, kCatchRamp = .17;
+  const double catch_share = std::clamp((std::abs(slide) - kFreeSlide) / kCatchRamp, 0., 1.);
   // Faded in from 3 to 8 m/s: at walking pace the travel direction wobbles.
   // PAD COUNTERSTEER (option 36) scales it: at 0 the stick steers from
   // straight ahead.
-  const double centre =
-      travel * std::clamp((speed - 3) / 5, 0., 1.) * double(geometry.pad_countersteer);
+  const double centre = std::clamp(
+      (travel - slide + slide * catch_share) * std::clamp((speed - 3) / 5, 0., 1.) *
+          double(geometry.pad_countersteer),
+      -double(max_steer), double(max_steer));
   // The stick sets the front tyres' slip angle against that travel, as a
   // driver's hand balances the aligning torque: full stick is about the
   // tyre's peak (PAD STEERING RANGE, option 37, 7 degrees by default). Below
@@ -4648,7 +4662,7 @@ void pad_steering(const SteeringGeometry &geometry, float steer, const physics::
   const bool returning = std::abs(target - centre_n) < std::abs(steering_input - centre_n);
   const double normalized_speed = speed / 20;
   const double rate =
-      returning ? 8. : std::max(2., 6. / (1 + normalized_speed * normalized_speed));
+      returning ? 4. : std::max(2., 6. / (1 + normalized_speed * normalized_speed));
   const float max_delta = static_cast<float>(rate * dt / max_steer);
   steering_input += std::clamp(target - steering_input, -max_delta, max_delta);
 }

@@ -691,6 +691,124 @@ std::string power_oversteer(const std::string& csv) {
   return out;
 }
 
+// The host's pad_steering (#564, #774) for the lab car: one step of the
+// wheel angle (rad) towards what the stick asks. PAD_OLD=1 gives the #564
+// assist (the wheels follow the whole front axle travel, return at 8 rad/s).
+double pad_assist(const Run& run, double stick, double wheel) {
+  const auto env = [](const char* name, double fallback) {
+    const char* v = std::getenv(name);
+    return v ? std::atof(v) : fallback;
+  };
+  const bool old = env("PAD_OLD", 0) > 0;
+  const double lock = .6, wheelbase = 2.6, v = run.speed();
+  const auto& b = run.car.dynamics.body;
+  const Vec3 lv = b.orientation.inverse_rotate(b.velocity);
+  const Vec3 ls = b.orientation.inverse_rotate(b.omega());
+  const Vec3 front = lv + ls.cross(Vec3{0, 0, -.5 * wheelbase});
+  const Vec3 rear = lv + ls.cross(Vec3{0, 0, .5 * wheelbase});
+  double travel = 0, slide = 0;
+  if (-front.z > 1 && -rear.z > 1) {
+    travel = -std::atan2(front.x, -front.z);
+    slide = -std::atan2(rear.x, -rear.z);
+  }
+  const double share = old ? 1 : std::clamp((std::abs(slide) - .14) / .17, 0., 1.);
+  const double fade = std::clamp((v - 3) / 5, 0., 1.);
+  const double centre =
+      std::clamp((travel - slide + slide * share) * fade * env("PAD_COUNTER", 1), -lock, lock);
+  const double reach = std::lerp(std::min(lock, std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .12),
+                                 env("PAD_SLIP", .122), fade);
+  const double target = std::clamp(centre + stick * std::min(lock, reach), -lock, lock);
+  const bool returning = std::abs(target - centre) < std::abs(wheel - centre);
+  const double n = v / 20;
+  const double r = returning ? (old ? 8. : 4.) : std::max(2., 6. / (1 + n * n));
+  const double step = r * VehicleDynamics::timestep;
+  return wheel + std::clamp(target - wheel, -step, step);
+}
+
+double rear_slip_deg(const Run& run) {
+  const auto& d = run.car.dynamics;
+  double rear = 0;
+  for (int i : {2, 3}) {
+    const Vec3 pv = d.body.point_velocity(d.state[i].patch);
+    const Vec3 fwd = d.body.orientation.rotate({0, 0, -1});
+    const Vec3 right = d.body.orientation.rotate({1, 0, 0});
+    rear += std::atan2(pv.dot(right), std::abs(pv.dot(fwd))) * 57.29578 / 2;
+  }
+  return rear;
+}
+
+// Full stick held at speed (#774): PT_KPH (130) held, then the stick full
+// left (PT_STICK, 1) for PT_TIME s (3) with the speed held. Reports the heading change,
+// the mean lateral acceleration and the largest rear slip.
+std::string pad_turn(const std::string& csv) {
+  Run run("pad_turn");
+  const double kph = std::getenv("PT_KPH") ? std::atof(std::getenv("PT_KPH")) : 130;
+  const double time = std::getenv("PT_TIME") ? std::atof(std::getenv("PT_TIME")) : 3;
+  const double stick = std::getenv("PT_STICK") ? std::atof(std::getenv("PT_STICK")) : 1;
+  reach(run, kph);
+  hold(run, kph, 2);
+  const auto heading = [&] {
+    const Vec3 f = run.car.dynamics.body.orientation.rotate({0, 0, -1});
+    return std::atan2(-f.x, -f.z);
+  };
+  const double yaw0 = heading(), t0 = run.t;
+  double wheel = 0, rear = 0, lateral = 0, travelled = 0, last = yaw0, turned = 0;
+  SpeedHold control{kph / kKph};
+  size_t n = 0;
+  while (run.t < t0 + time) {
+    wheel = pad_assist(run, stick, wheel);
+    run.step(control(run.speed(), wheel));
+    rear = std::max(rear, std::abs(rear_slip_deg(run)));
+    lateral += std::abs(run.samples.back().lateral_g);
+    ++n;
+    const double h = heading();
+    turned += std::remainder(h - last, 2 * 3.14159265358979);
+    last = h;
+    travelled += run.speed() * VehicleDynamics::timestep;
+  }
+  (void)yaw0;
+  run.write_csv(csv, VehicleDynamics::frequency);
+  char out[240];
+  std::snprintf(out, sizeof out, "%.0f km/h stick %.2f for %.1f s: turned %.1f deg, mean %.2f g, rear slip max %.1f deg, wheel %.1f deg",
+                kph, stick, time, std::abs(turned) * 57.29578, lateral / std::max<size_t>(1, n), rear, wheel * 57.29578);
+  return out;
+}
+
+// A slide (#774): at PD_KPH (70) the body gets PD_KICK rad/s of yaw (1.2),
+// as a lift-off or a bump would start one, with the stick PD_STICK (0:
+// hands off; a positive value steers into the turn). Reports the rear slip
+// 0.25, 0.5 and 1 s after and how long it stays over 5 degrees.
+std::string pad_drift(const std::string& csv) {
+  Run run("pad_drift");
+  const auto env = [](const char* name, double fallback) {
+    const char* v = std::getenv(name);
+    return v ? std::atof(v) : fallback;
+  };
+  const double kph = env("PD_KPH", 70);
+  reach(run, kph);
+  hold(run, kph, 2);
+  auto& body = run.car.dynamics.body;
+  body.set_omega(body.omega() + Vec3{0, env("PD_KICK", 1.2), 0});
+  const double t0 = run.t;
+  double wheel = 0, over = 0, at[3] = {0, 0, 0}, peak = 0;
+  SpeedHold control{kph / kKph};
+  while (run.t < t0 + 3) {
+    wheel = pad_assist(run, env("PD_STICK", 0), wheel);
+    run.step(control(run.speed(), wheel));
+    const double slip = std::abs(rear_slip_deg(run)), dt = run.t - t0;
+    peak = std::max(peak, slip);
+    if (slip > 5) over += VehicleDynamics::timestep;
+    for (int k = 0; k < 3; ++k)
+      if (at[k] == 0 && dt >= .25 * (1 << k)) at[k] = slip;
+  }
+  run.write_csv(csv, VehicleDynamics::frequency);
+  char out[240];
+  std::snprintf(out, sizeof out, "%.0f km/h kick %.1f rad/s stick %.2f: rear slip peak %.1f, %.1f/%.1f/%.1f deg at 0.25/0.5/1 s, over 5 deg for %.2f s%s",
+                kph, env("PD_KICK", 1.2), env("PD_STICK", 0), peak, at[0], at[1], at[2], over,
+                peak > 60 ? " (SPUN)" : "");
+  return out;
+}
+
 // A gamepad slalom (#565): the stick thrown full left and right every
 // PAD_HALF seconds (0.6) at PAD_KPH (90), through the host's analog
 // steering: the lock window lerped by PAD_SENS (0.5, the default option)
@@ -716,21 +834,8 @@ std::string pad_slalom(const std::string& csv) {
     const double limit = std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .14;
     const double window = std::lerp(lock, std::min(lock, limit), sens);
     if (env("PAD_ASSIST", 1) > 0) {
-      // The host's pad_steering (#564): centred on the front axle's travel.
-      const auto& b = run.car.dynamics.body;
-      const Vec3 lv = b.orientation.inverse_rotate(b.velocity);
-      const Vec3 ls = b.orientation.inverse_rotate(b.omega());
-      const Vec3 front = lv + ls.cross(Vec3{0, 0, -.5 * wheelbase});
-      const double travel = -front.z > 1 ? std::clamp(-std::atan2(front.x, -front.z), -lock, lock) : 0;
-      const double centre = travel * std::clamp((v - 3) / 5, 0., 1.);
-      const double fade = std::clamp((v - 3) / 5, 0., 1.);
-      const double reach = std::lerp(std::min(lock, std::atan(wheelbase * 1.2 * 9.81 / std::max(1.0, v * v)) + .12), env("PAD_SLIP", .13), fade);
-      const double target = std::clamp(centre + stick * std::min(lock, reach), -lock, lock);
-      const bool returning = std::abs(target - centre) < std::abs(wheel - centre);
-      const double n = v / 20;
-      const double r = returning ? 8. : std::max(2., 6. / (1 + n * n));
-      const double step = r * VehicleDynamics::timestep;
-      wheel += std::clamp(target - wheel, -step, step);
+      // The host's pad_steering (#564, #774).
+      wheel = pad_assist(run, stick, wheel);
     } else {
       const double target = stick * window;
       const double step = rate * VehicleDynamics::timestep;
@@ -994,7 +1099,7 @@ int main(int argc, char** argv) {
                                 {"curb_angle", curb_angle}, {"curb_side", curb_side}, {"curb_slant", curb_slant}, {"curb_graze", curb_graze}, {"curb_chamfer", curb_chamfer}, {"curb_creep", curb_creep}, {"curb_creep_full", curb_creep_full},
                                 {"tyre_curve", tyre_curve},
                                 {"power_oversteer", power_oversteer}, {"fade", fade},
-                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}, {"pad_slalom", pad_slalom}, {"balance", balance}, {"ror_panel", ror_panel}};
+                                {"split_mu", split_mu}, {"cruise", cruise}, {"grass_hoon", grass_hoon}, {"pad_slalom", pad_slalom}, {"pad_turn", pad_turn}, {"pad_drift", pad_drift}, {"balance", balance}, {"ror_panel", ror_panel}};
   for (const auto& s : scenarios) {
     if (only != "all" && only != s.name) continue;
     for (unsigned hz : rates) {

@@ -4489,6 +4489,48 @@ The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
 slow pad slalom with the assist: a neutral car with no bars gives up its
 rear in transients whatever the steering does.
 
+## Pad assist lets slides through (#774, from #747)
+
+Problem (feedback on a gameplay video, reported by Elias): with a gamepad
+the car snapped straight back and allowed no slide at all, too violently,
+and at high speed it barely turned. A viewer also found the cars a little
+understeery and suggested an assist that sets the front slip angle from the
+stick, which `pad_steering` already does.
+
+Cause: with the stick centred the wheels followed the front axle's whole
+travel (PAD COUNTERSTEER 100 %, the default) and returned there at 8 rad/s.
+Every rotation of the rear was countersteered at once: no drift, and an
+understeering car could not be turned from the rear at speed, which left
+only the front's 7 degrees of slip.
+
+Fix (`pad_steering`, `src/resources/part_runtime.cpp`): the centre is the
+turn's geometry (front axle travel minus the rear's slip) plus the rear's
+slip weighted by a catch share, 0 under 8 degrees of rear slip and 1 from
+18 degrees; the return is 4 rad/s. PAD COUNTERSTEER still scales the whole
+centre, PAD STEERING RANGE is unchanged. Saved options keep their values
+(every value is saved), so the defaults were not changed: 100 % now means
+the full catch of a large slide.
+
+physics_lab (`pad_assist` mirrors the host; `PAD_OLD=1` gives the #564
+assist), neutral lab car, 1000 Hz:
+- `pad_drift` (70 km/h, 1.2 rad/s yaw kick): hands off, rear slip 7.3 deg
+  peak and over 5 deg for 0.27 s before, 18.2 deg and 0.99 s after; stick
+  0.3 into the turn, 8.5 deg and 0.45 s before, 21.1 deg and 2.18 s after.
+- `pad_turn` (stick held 3 s, speed held): stick 0.3 at 160 km/h, 21.6 deg
+  of heading at 0.51 g before, 40.5 deg at 0.84 g after (rear slip 3.2 and
+  18.8 deg); at 100 km/h 32.7 deg / 0.50 g before, 58.2 deg / 0.86 g after.
+  Full stick spins the lab car before and after.
+- `pad_slalom` (90 km/h): rear slip max 28.8 deg before, 13.9 after: the
+  8 rad/s snap overcorrected.
+
+Not fixed: not felt in game. The lab car is neutral with no bars and lets
+its rear go further than the game's cars; how far a game car slides before
+the catch, and whether 8 / 18 degrees and 4 rad/s suit the stock cars, needs
+a pad in game. The PAD COUNTERSTEER description ("100 catches a slide by
+itself") is still true for large slides and was left as it is (patch Java).
+The general understeer the viewer noticed is the §2 roll and suspension
+work, not this assist.
+
 ## SLRR_rev soft-body solver imported, project relicensed to GPL-3.0-only (#571)
 
 Decision (Elias): port SLRR_rev's damage solver, whose Rigs of Rods path is
