@@ -5903,7 +5903,40 @@ Validation:
 | Flat Test, Duhen at 50 km/h into the stacked crates (`--crash-at -19.2,-492`) | the front crates push the row behind at 9 m/s and the two levels touch (contacts at 0.92 m); 66 impacts, settled after 2 s, no fault |
 | Valo City bench drive, 15 s | 14 loose props against 4 (traffic wakes them); no lane car hit a prop in 30 s; physics 2.59 ms a frame against 2.46 with the change off (one run each) |
 
-Not fixed: body pairs are boxes, not meshes (a bin is its bounding box);
-no sound or damage between loose bodies; open hinged panels still collide
-with walls only; props woken by traffic stay loose while traffic passes
-near them; no in-game check yet.
+### Limits worked after the first pass
+
+- **Props woken by traffic settle again.** A loose prop goes back to
+  scenery once it sleeps and no car can reach it; every lane car counted
+  with the 40 m settle distance, and in Valo City the props it woke stayed
+  loose (14 after 15 s and rising). A lane car now counts with its reach
+  plus half a second of travel, twice the time it wakes props ahead:
+  4 to 9 loose props over a 30 s drive.
+- **Collision sounds.** The map objects' CFG line `material 0 0 <sound>
+  500` (Hungarian comment: "sound on collision, from a force of 500") is
+  read into `PartConfig::collision_sound` / `collision_force`; cars give the
+  same field with three ids and no force (their collision sound). A loose
+  prop plays it once a batch for its hardest hit, mass times the speed
+  change of one step, from the car, another body or the ground, at most
+  every 160 ms. The force is read as over a 100 Hz step (500 is 5 N s, a
+  4 kg cone hit at 1.25 m/s): an assumption, the original's unit is not
+  known. A speed change under 0.5 m/s is no hit, so the 0.1-0.3 m/s jitter
+  of a resting body stays silent. Flat Test at 50 km/h: 114 crate hits,
+  7 bin hits, 2 hydrant hits; nothing at rest.
+- **Open panels meet the ground, loose and free bodies and other cars.**
+  `flap_world_contact` adds the floor under the panel box's corners, the
+  boxes of loose and free bodies (map props even when the car woke them;
+  parts fallen off the same car are skipped) and other cars' chassis boxes,
+  the deepest contact first. A struck body is pushed through
+  `RigidBody::contact` against the car's body and woken, and the panel takes
+  only its share m / (m + panel mass) of the approach speed and overlap: an
+  8 kg cone met by an open Duhen door at 30 km/h tore the door off as a wall
+  would. Flat Test, door opened by a temporary switch, cone at x 0: 30 km/h
+  throws the cone at 4.4 m/s, 50 km/h at 10.3 m/s, the door stays on; a
+  70 kg hydrant at 20 km/h moves at 0.9 m/s and turns the door.
+
+Not fixed: body pairs are boxes, not meshes (a bin is its bounding box;
+Elias: not a problem); no damage between loose bodies; free PhysicsRef
+bodies have no collision sound; panels do not collide with each other and
+the car does not feel its panels' wall and ground contacts; the panel
+ground and other-car contacts were not exercised on the bench; no in-game
+check yet.

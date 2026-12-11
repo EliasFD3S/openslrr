@@ -181,6 +181,11 @@ struct PartConfig {
   std::vector<uint32_t> stock;
   // `sfx_loop <sound>` of a native car: the sound resource of its radio loop.
   uint32_t sfx_loop = 0;
+  // `material <?> <?> <sound> [force]` (#336): the sound a collision plays,
+  // from that force on (map objects give 500). The first two fields are not
+  // decoded.
+  uint32_t collision_sound = 0;
+  float collision_force = 0;
   std::vector<PartRender> renders;
   // `lods N s0 s1 ...` (map objects): the size ratios at which the object
   // switches to LOD level 1, 2, ... (ascending). Renders choose their levels

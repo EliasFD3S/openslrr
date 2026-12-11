@@ -552,6 +552,7 @@ struct LoosePanel {
   // Ticks left during which a body released from inside the car (the engine)
   // skips the car contacts while it leaves; see leaving_carrier.
   unsigned exit_ticks = 0;
+  std::chrono::steady_clock::time_point last_sound{};  // see play_loose_sounds
 };
 std::unordered_map<Object *, LoosePanel> loose_panels;
 // Wheel parts whose corner mount failed when a chassis cage settled during
@@ -7978,6 +7979,9 @@ Object* part_add_dynamic_native(const PartConfig& config,
 namespace {
 // A promoted map prop at rest this far beyond car reach becomes scenery again.
 constexpr double kSettleDistance = 40.0;
+// A resting body's corner contacts jitter its speed by 0.1-0.3 m/s a step
+// (see map_object_quiet_ticks): that is no collision to hear.
+constexpr double kSoundSpeedChange = .5;
 // One that is still moving out there after this long (fell off the map, keeps
 // rolling) goes back to where the map placed it, and so does one below this.
 unsigned lost_ticks_limit() { return physics::VehicleDynamics::frequency * 10; }
@@ -8102,6 +8106,11 @@ struct SimLoose {
   // body was advanced or touched this step.
   physics::RigidBody step_start;
   bool stepped = false;
+  // The CFG `material` collision sound and its force (#336), and the
+  // hardest hit of the batch: mass times the speed change of one step.
+  uint32_t sound = 0;
+  double sound_impulse = 0, hit_impulse = 0;
+  physics::Vec3 hit_point;
 };
 
 struct SimFree {
@@ -8140,7 +8149,7 @@ struct SimPairBody {
 struct SimReach {
   physics::Vec3 position;
   double extent = 0, speed = 0;
-  bool live = false;
+  bool live = false, kinematic = false;
 };
 
 struct SimBatch {
@@ -8273,7 +8282,7 @@ bool sim_near(const physics::RigidBody& body, const SimCar& vehicle, double padd
 SimReach sim_reach(const SimCar& car) {
   const auto& body = car.dynamics.body;
   return {body.position, (body.maximum - body.minimum).length(), body.velocity.length(),
-          sim_live(car)};
+          sim_live(car), car.kinematic};
 }
 bool sim_near(const physics::RigidBody& body, double extent, double speed, const SimReach& car,
               double padding = 0) {
@@ -8423,7 +8432,11 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
           const auto& car = reach[vehicle];
           if (!car.live) continue;
           near |= sim_near(body, extent, speed, car);
-          far &= !sim_near(body, extent, speed, car, kSettleDistance);
+          // Lane traffic keeps a prop loose only while it can reach it within
+          // twice the time it wakes props ahead (#336): in a city some lane
+          // car is always within 40 m, and the props it woke stayed loose.
+          far &= !sim_near(body, extent, speed, car,
+                           car.kinematic ? car.speed * .5 : kSettleDistance);
           if (near && !far) break;  // both settled
         }
       }
@@ -8445,6 +8458,7 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       loose.step_start = previous_body;
       loose.stepped = true;
       if (!sleeping) body.integrate(physics::VehicleDynamics::timestep);
+      const Vec3 free_velocity = body.velocity;  // before this step's contacts
       if (loose.exit_ticks) {
         const physics::RigidBody* carrier =
             loose.carrier >= 0 ? &batch.cars[static_cast<size_t>(loose.carrier)].dynamics.body
@@ -8508,6 +8522,14 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
         const bool quiet = !carrier_contact && support.penetrating &&
             body.velocity.dot(body.velocity) < .0025 && body.omega().dot(body.omega()) < .01;
         loose.quiet_ticks = quiet ? loose.quiet_ticks + 1 : 0;
+      }
+      if (loose.sound) {
+        const double change = (body.velocity - free_velocity).length();
+        const double impulse = body.mass * change;
+        if (change >= kSoundSpeedChange && impulse > loose.hit_impulse) {
+          loose.hit_impulse = impulse;
+          loose.hit_point = body.position;
+        }
       }
       if (loose.quiet_ticks >= rest_ticks) body.velocity = body.momentum = {};
       sim_validate_exchange(batch, body, carrier_backups, impacts);
@@ -8760,6 +8782,23 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
   }
 }
 
+// A loose body's CFG collision sound (#336), once a batch for its hardest
+// hit from the CFG force on, at most every 160 ms like a car's.
+void play_loose_sound(LoosePanel &panel, const SimLoose &loose) {
+  if (!loose.sound || !(loose.hit_impulse >= std::max(loose.sound_impulse, 1e-3))) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - panel.last_sound < std::chrono::milliseconds(160)) return;
+  if (!(distance_gain(loose.hit_point, 3.f, 70.f) > 0)) return;
+  const auto &sound = sound_resource(loose.sound);
+  if (sound.path.empty()) return;
+  panel.last_sound = now;
+  // Full volume at ten times the threshold.
+  const float strength = static_cast<float>(
+      std::clamp(loose.hit_impulse / std::max(loose.sound_impulse * 10, 1e-3), 0., 1.));
+  host_sfx_play_at(sound.path, car_place(loose.hit_point, loose.body.velocity, 3.f, 70.f),
+                   1.f, (.35f + .65f * strength) * sound.volume);
+}
+
 // Loose bodies against each other (#336): map props, fallen parts and free
 // PhysicsRef bodies, with the swept box contact of the car pairs. Each pair
 // runs once a solver step, after the car and scene contacts; a pair needs one
@@ -8807,8 +8846,9 @@ void sim_body_pairs(SimBatch& batch) {
       if ((!a.awake && !b.awake) || same_car(a, b)) continue;
       if ((a.center - b.center).length() > a.radius + b.radius) continue;
       const auto before_a = *a.body, before_b = *b.body;
+      std::optional<physics::VehicleContact> pair;
       try {
-        const auto pair = physics::resolve_swept_vehicle_contact(*a.body, *b.body, *a.start, *b.start);
+        pair = physics::resolve_swept_vehicle_contact(*a.body, *b.body, *a.start, *b.start);
         if (!pair) continue;
         if (!finite_frame(a.body->frame()) || !finite_frame(b.body->frame()))
           throw std::runtime_error("non-finite body pair frame");
@@ -8823,6 +8863,15 @@ void sim_body_pairs(SimBatch& batch) {
       for (auto* entry : {&a, &b}) {
         entry->touched = true;
         if (entry->body->velocity.dot(entry->body->velocity) > .0025) quiet(*entry) = 0;
+        if (auto* loose = entry->loose; loose && loose->sound) {
+          const auto& before = entry == &a ? before_a : before_b;
+          const double change = (loose->body.velocity - before.velocity).length();
+          const double impulse = loose->body.mass * change;
+          if (change >= kSoundSpeedChange && impulse > loose->hit_impulse) {
+            loose->hit_impulse = impulse;
+            loose->hit_point = pair->point;
+          }
+        }
       }
     }
   }
@@ -9900,6 +9949,12 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     sim.part = part;
     sim.resource = rec ? rec->state.resource : 0;
     sim.native_dynamic = native_dynamic;
+    if (rec && rec->config) {
+      sim.sound = rec->config->collision_sound;
+      // The force read as over a 100 Hz step: 500 is 5 N s, a 4 kg cone hit
+      // at 1.25 m/s. Resting contacts stay far under it.
+      sim.sound_impulse = std::max(0.f, rec->config->collision_force) * .01;
+    }
     sim.parent_frame = parent_frame;
     sim.body = loose.body;
     sim.vehicle = loose.vehicle;
@@ -10253,6 +10308,7 @@ void commit_batch(SimBatch& batch) {
     const auto found = loose_panels.find(loose.part);
     if (found == loose_panels.end()) continue;
     auto& panel = found->second;
+    play_loose_sound(panel, loose);
     panel.body = loose.body;
     panel.quiet_ticks = loose.quiet_ticks;
     panel.far_awake_ticks = loose.far_awake_ticks;
@@ -11353,8 +11409,18 @@ double flap_elapsed = 0;
 // turns the panel out of the obstacle, swings it shut or tears it off
 // (flap_contact); the car itself does not feel the panel's contacts.
 // Returns false without a contact.
+// A rigid body's bounds as a collision box; false for an unusable body.
+bool body_bounds_box(const physics::RigidBody &body, collision::Box &box) {
+  const auto &q = body.orientation;
+  box.half_extents = (body.maximum - body.minimum) * .5;
+  box.center = body.position + q.rotate((body.minimum + body.maximum) * .5 - body.center);
+  box.axes = {q.rotate({1, 0, 0}), q.rotate({0, 1, 0}), q.rotate({0, 0, 1})};
+  return box.center.finite() && box.half_extents.finite() && box.half_extents.x > 0 &&
+         box.half_extents.y > 0 && box.half_extents.z > 0;
+}
+
 bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &geometry,
-                        const PartMatrix &parent_world, const physics::RigidBody &body,
+                        const PartMatrix &parent_world, physics::RigidBody &body,
                         physics::FlapContact &outcome) {
   using physics::Vec3;
   const auto world = part_matrix_multiply(parent_world, node_local(part));
@@ -11387,6 +11453,70 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
     hit = shape_hit && (!wall_hit || shape.penetration >= wall.penetration) ? shape : wall;
     found = true;
   }
+  // The ground, loose and free bodies and other cars (#336), in the drawn
+  // pose; the deepest contact wins. A loose or free body is pushed back
+  // against the car; another car does not feel the panel, as a wall.
+  physics::RigidBody *struck = nullptr;
+  const physics::RigidBody *obstacle = nullptr;
+  unsigned *struck_quiet = nullptr;
+  {
+    collision::Box panel;
+    panel.center = centre;
+    panel.axes = {Vec3{world[0], world[1], world[2]}, Vec3{world[4], world[5], world[6]},
+                  Vec3{world[8], world[9], world[10]}};
+    panel.half_extents = {half[0], half[1], half[2]};
+    const double reach = panel.half_extents.length();
+    const auto consider = [&](const Vec3 &normal, const Vec3 &point, double penetration,
+                              const physics::RigidBody *other, physics::RigidBody *pushed,
+                              unsigned *quiet) {
+      if (found && penetration <= hit.penetration) return;
+      for (int i = 0; i < 3; ++i) {
+        hit.normal[i] = float(i == 0 ? normal.x : i == 1 ? normal.y : normal.z);
+        hit.point[i] = float(i == 0 ? point.x : i == 1 ? point.y : point.z);
+      }
+      hit.penetration = float(penetration);
+      found = true;
+      obstacle = other;
+      struck = pushed;
+      struck_quiet = quiet;
+    };
+    for (int corner = 0; corner < 8; ++corner) {
+      const Vec3 p = centre + panel.axes[0] * (corner & 1 ? half[0] : -half[0]) +
+                     panel.axes[1] * (corner & 2 ? half[1] : -half[1]) +
+                     panel.axes[2] * (corner & 4 ? half[2] : -half[2]);
+      SceneFloorHit floor;
+      if (!scene_instances_sample_floor(float(p.x), float(p.z), float(p.y + .25), part, floor) ||
+          !(floor.height > p.y))
+        continue;
+      consider({floor.normal[0], floor.normal[1], floor.normal[2]}, {p.x, floor.height, p.z},
+               floor.height - p.y, nullptr, nullptr, nullptr);
+    }
+    const auto against = [&](physics::RigidBody &other, unsigned *quiet, bool push) {
+      collision::Box box;
+      if (!body_bounds_box(other, box) ||
+          (box.center - centre).length() > reach + box.half_extents.length())
+        return;
+      if (const auto c = collision::overlap_boxes(panel, box))
+        consider(c->normal, c->point, c->penetration, &other, push ? &other : nullptr, quiet);
+    };
+    Object *chassis = car(part);
+    const auto *owner = chassis ? gameref_get(chassis) : nullptr;
+    for (auto &[object, loose] : loose_panels) {
+      if (object == part) continue;
+      // Parts fallen off this car start inside it. A map prop's `vehicle`
+      // is only the car that woke it.
+      const auto *loose_rec = record(object);
+      const bool prop = loose_rec && loose_rec->config &&
+                        loose_rec->config->native_kind == "native_dynamic";
+      if (!prop && owner && loose.vehicle == owner->live_id) continue;
+      against(loose.body, &loose.quiet_ticks, true);
+    }
+    for (auto &[key, free] : free_bodies)
+      if (free.configured) against(free.body, &free.quiet_ticks, true);
+    for (const auto &[object, other] : *car_records())
+      if (object != chassis && other->physics_ready && !other->state.parent)
+        against(other->dynamics.body, nullptr, false);
+  }
   if (!found) return false;
   // Into the parent frame.
   const Vec3 point{hit.point[0] - parent_world[12], hit.point[1] - parent_world[13],
@@ -11402,12 +11532,25 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
   const Vec3 axis{geometry.axis[0], geometry.axis[1], geometry.axis[2]};
   const Vec3 arm = local_point - Vec3{geometry.pivot[0], geometry.pivot[1], geometry.pivot[2]};
   const Vec3 swing = axis.cross(arm - axis * arm.dot(axis)) * rec.flap.rate;
-  const Vec3 velocity =
-      inward(body.point_velocity({hit.point[0], hit.point[1], hit.point[2]})) + swing;
+  const Vec3 world_point{hit.point[0], hit.point[1], hit.point[2]};
+  const Vec3 velocity = inward(body.point_velocity(world_point) -
+                               (obstacle ? obstacle->point_velocity(world_point) : Vec3{})) +
+                        swing;
   const double p[3] = {local_point.x, local_point.y, local_point.z};
   const double n[3] = {local_normal.x, local_normal.y, local_normal.z};
-  outcome = physics::flap_contact(rec.flap, geometry, p, n, -velocity.dot(local_normal),
-                                  hit.penetration);
+  // A loose or free body gives way: the panel takes the body's share of the
+  // approach speed and overlap, m / (m + panel). An 8 kg cone met at 30 km/h
+  // tore a door off as a wall does.
+  const double yield = struck ? struck->mass / (struck->mass + std::max(geometry.mass, 1.0)) : 1.0;
+  outcome = physics::flap_contact(rec.flap, geometry, p, n, -velocity.dot(local_normal) * yield,
+                                  hit.penetration * yield);
+  if (struck) {
+    // The body feels the car through the panel: a door swung into a cone
+    // throws it. It wakes for its next step.
+    const Vec3 normal{hit.normal[0], hit.normal[1], hit.normal[2]};
+    struck->contact(world_point, normal * -1.0, .08, .6, &body);
+    if (struck_quiet) *struck_quiet = 0;
+  }
   return true;
 }
 

@@ -698,9 +698,14 @@ such a slot is a one-degree-of-freedom hinged plate
   `detach_panel` and becomes a loose body. Driving forward also blows an open
   door shut through the wind and the car's acceleration.
 
-The car does not feel its panels' contacts, and the panels do not collide
-with each other, loose bodies, other cars or the ground (floor triangles are
-left out, as for the chassis walls). In the garage, where the car is
+Since #336 an open panel also meets the ground (its box corners against the
+floor), loose and free bodies and other cars' chassis boxes, the deepest
+contact first. A loose or free body is pushed through the panel against the
+car (`RigidBody::contact` with the car's body), and the panel takes only the
+body's share m / (m + panel mass) of the approach speed and overlap, so a
+cone throws instead of tearing a door off. The car does not feel wall and
+ground contacts of its panels, another car does not feel them either, and
+panels do not collide with each other. In the garage, where the car is
 suspended, a panel opens without world contacts. The script spring's gain and
 95% target are build 606's (flap solver 0x0043F850); its light damping and
 the other constants are an OpenSLRR design, and SLRR_rev has no `flap`
