@@ -4489,6 +4489,43 @@ The lab car is neutral (equal slip angles to 0.9 g) and still spins in a
 slow pad slalom with the assist: a neutral car with no bars gives up its
 rear in transients whatever the steering does.
 
+## Ride frequency for modded springs (#778, from #747)
+
+Problem (#747 §2): every stock corner gets one installation ratio, 0.71
+(#512), where real struts are about 0.9-1. It is a calibration: the stock
+springs' rates, taken at the wheel, gave 2.3-3.3 Hz of body frequency
+(race-car values) where road cars run 1.2-1.8 Hz. Elias kept 0.71 for the
+stock cars and asked for the setting to live in Java for modders.
+
+Change:
+- `Spring` (patched, `patch/parts/scripts/rgearpart/src/Spring.java`, from
+  `sources/`): a `rideFrequency` field in Hz, 0 by default; above 0,
+  `updatevariables` passes it to the wheel. A modded spring sets it in its
+  constructor or `calcStuffs`. Typical values: road 1.3-1.6, sporty
+  1.8-2.2, race car 2.5-3, heavy downforce 3.5 and up.
+- `WheelRef.setRideFrequency(hz)` (patched `WheelRef.java`, host
+  `apply_wheel_rates`): the corner's ratio^2 is (2 pi f)^2 m / k for its
+  parked share m of the car's mass, between 0.09 and 1.44; travel, stop
+  and dampers as a stock corner. Kept per corner when the car is parked
+  (`Record::rate_share`). `setMotionRatio` wins.
+- No stock spring sets it: stock cars keep 0.71.
+
+Validation:
+- Compilation: `slrr_host` Release. The stock `Spring` from `sources/`
+  recompiled to the MWM class byte for byte (header bytes 9-11 aside); the
+  committed `WheelRef.java` rebuilt its class at the same size; then both
+  patched sources compiled (4,604 and 2,964 bytes) in a full game copy.
+- Bench (Flat Test, Duhen, frame-locked, full game copy): with a test
+  `Spring` at 2.0 Hz the host gave the four corners ratio^2 1.34, 1.36,
+  0.84 and 0.85 (375 / 379 / 236 / 239 kg on 44.1 kN/m): 2.00 Hz each. With
+  the shipped `Spring` (0) the `[fingerprint]` lines at 4, 5 and 6 s are
+  identical to the original classes'.
+- In game: not checked by a modded car.
+
+Limitations: the frequency uses the corner's whole parked share of the
+mass, unsprung included (a few percent low on the sprung frequency); one
+frequency per spring part, front and rear springs being separate parts.
+
 ## Stock dampers back to full rate (#776, from #747)
 
 Problem (#747 §2): the stock dampers were cut with the springs for Mark's

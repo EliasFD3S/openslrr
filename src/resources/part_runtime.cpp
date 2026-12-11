@@ -109,6 +109,9 @@ struct WheelPhys {
   // setMotionRatio (patched WheelRef, #512): the wheel's travel per unit of
   // spring and damper travel, inverted; -1 when not set.
   float motion_ratio = -1;
+  // setRideFrequency (patched WheelRef, #778): the corner's body frequency
+  // in Hz, the host picking its ratio; -1 when not set.
+  float ride_frequency = -1;
   // setDifferential / setCenterDifferential (patched WheelRef, #506): the
   // axle's and the centre's differential; type -1 when not set (the host
   // then uses the stock diff_lock).
@@ -236,6 +239,8 @@ struct Record {
   // The corners' parked spring lengths at the scripts' rates (#512,
   // apply_wheel_rates); 0 until the car is parked.
   std::array<float, 4> rate_parked{};
+  // The ratio^2 a setRideFrequency corner got when parked (#778); 0 if none.
+  std::array<float, 4> rate_share{};
   // The stock transmission's and centre extension's differentials (#506,
   // stock_diff), found by dynamics_wheels; null for other parts.
   const struct StockDiff *stock_axle_diff = nullptr, *stock_center_diff = nullptr;
@@ -2313,6 +2318,7 @@ void refresh_chassis(Object *chassis) {
     wheel.bump_stop_length = wheel.bump_stop_rate = 0.f;
     wheel.diff = wheel.center_diff = {};
     wheel.motion_ratio = -1;
+    wheel.ride_frequency = -1;
   }
   runtime->invoke_by_name(chassis->class_name, "updatevariables",
                           {Value::make_obj(chassis)}, false);
@@ -4241,6 +4247,12 @@ float parked_wheel_load(const Record& rec, size_t i, float mass, const float (&c
 // car keeps its parked ride height. Without a scripted ratio the corner also
 // gets at least 65 mm of bump and 55 mm of droop travel from that height
 // (the stock springs gave as little as 24 mm of bump).
+// A spring part may ask for a body frequency instead (Spring.rideFrequency,
+// WheelRef.setRideFrequency, #778): the corner's ratio^2 is then
+// (2 pi f)^2 m / k for its parked share m of the car's mass, between 0.09
+// and 1.44 (ratios 0.3 to 1.2), with the stock corner's treatment
+// otherwise. The stock springs do not set it: 0.71 is a calibration of
+// their rates, not a measured geometry (#747).
 constexpr float kStockMotionRatio2 = .5f;
 constexpr double kMinimumBump = .065, kMinimumDroop = .055;
 // Stock corners (#518, Mark: the suspension knocked): as none has a bump
@@ -4259,21 +4271,28 @@ void apply_wheel_rates(Record &rec, float mass, const float (*com)[3], int count
   for (size_t i = 0; i < 4 && i < rec.wheels.size(); ++i) {
     auto &cfg = rec.dynamics.wheels[i];
     if (!cfg.enabled || !(cfg.spring > 0)) continue;
-    const float ratio = rec.wheels[i].motion_ratio;
+    const float ratio = rec.wheels[i].motion_ratio, frequency = rec.wheels[i].ride_frequency;
     const bool scripted = ratio > 0;
-    const double share = scripted ? double(ratio) * ratio : kStockMotionRatio2;
+    double share = scripted ? double(ratio) * ratio : kStockMotionRatio2;
     float parked = static_cast<float>(cfg.rest);
     if (com) {
+      const float load = parked_wheel_load(rec, i, mass, *com, count);
       if (!part_parked_spring_length(static_cast<float>(cfg.rest), static_cast<float>(cfg.minimum),
                                      static_cast<float>(cfg.maximum), static_cast<float>(cfg.spring),
-                                     parked_wheel_load(rec, i, mass, *com, count), parked))
+                                     load, parked))
         parked = static_cast<float>(cfg.rest);
       rec.rate_parked[i] = parked;
+      rec.rate_share[i] = 0;
+      if (!scripted && frequency > 0 && load > 0) {
+        const double omega = 2 * 3.14159265358979 * frequency;
+        rec.rate_share[i] = static_cast<float>(std::clamp(omega * omega * load / cfg.spring, .09, 1.44));
+      }
     } else if (rec.rate_parked[i] > 0) {
       parked = rec.rate_parked[i];
     } else {
       continue;  // not parked yet: the stock rates until it is
     }
+    if (!scripted && frequency > 0 && rec.rate_share[i] > 0) share = rec.rate_share[i];
     cfg.rest = parked + (cfg.rest - parked) / share;
     cfg.spring *= share;
     const double damper_share = scripted ? share : kStockDamperShare;
@@ -13882,6 +13901,15 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     return put(s, [&](WheelPhys &w) {
       const float ratio = scalar(a, 0, 0);
       if (std::isfinite(ratio) && ratio > 0) w.motion_ratio = std::clamp(ratio, .3f, 1.2f);
+    });
+  });
+  // OpenSLRR native declared by the patched WheelRef (#778): the corner's
+  // body frequency in Hz (0.5 to 6); the host picks the motion ratio from
+  // its parked load. setMotionRatio, when also called, wins.
+  wheel("setRideFrequency", "(F)V", [put](Object *s, const std::vector<Value> &a) {
+    return put(s, [&](WheelPhys &w) {
+      const float hz = scalar(a, 0, 0);
+      if (std::isfinite(hz) && hz > 0) w.ride_frequency = std::clamp(hz, .5f, 6.f);
     });
   });
   wheel("setBumpStop", "(FF)V", [put](Object *s, const std::vector<Value> &a) {

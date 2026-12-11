@@ -176,4 +176,11 @@ public class WheelRef extends Native
 	// 55 mm of droop travel from its parked height.
 	public native void setMotionRatio( float ratio );
 
+	// OpenSLRR (#778): the corner's body frequency in Hz (0.5 to 6), set by
+	// Spring.rideFrequency. The host picks the motion ratio from the
+	// corner's parked load, (2 pi f)^2 m / k for the ratio squared (ratio
+	// 0.3 to 1.2), with the 0.71 corner's travel, stop and dampers.
+	// setMotionRatio, when also called, wins.
+	public native void setRideFrequency( float hz );
+
 }

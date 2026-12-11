@@ -502,7 +502,8 @@ coast half) with an open centre
 
 The stock springs' and dampers' rates are their own: the wheel feels them
 times a motion ratio squared (`WheelRef.setMotionRatio`, 0.71 for stock
-corners), the free length growing so the parked ride height stays; without
+corners, or picked for a body frequency a spring part asks for with
+`Spring.rideFrequency`, #778), the free length growing so the parked ride height stays; without
 a scripted ratio each corner gets at least 65 mm of bump and 55 mm of droop
 from its parked length ([notes](notes.md#suspension-wheel-rates-and-travel-512)); its
 dampers keep their whole rate (0.7 of it from #518 to #776,
