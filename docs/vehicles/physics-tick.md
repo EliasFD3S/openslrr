@@ -176,6 +176,32 @@ which the fixed-step benchmark, `--physics-batch` and the tests still use.
   results from 250 to 1000 Hz (0-100 km/h 7.32 s, 100-0 km/h 30.5-30.7 m,
   skidpad 1.115 g, yaw peak 0.33 rad/s at 0.6 s); 120 Hz differs
   (7.48 s, 31.1 m).
+
+  It is a solver-only tool (#786): its cars are filled in by hand in
+  `tools/physics_lab.cpp`, not assembled by `part_runtime.cpp` from a car's
+  parts and Java scripts. It measures what `VehicleDynamics` does with a given
+  set of numbers: the tyre model, the integrator and its rate, the wheel and
+  kerb contact, the drivetrain, the brakes, ABS and ASR, and the instant
+  centres it is given. It does not see:
+  - the wheel-rate assembly (`apply_wheel_rates`: the stock 0.71 motion
+    ratio, the damper share, the stock bump stops, `setMotionRatio`,
+    `setRideFrequency`, `setBumpStop`);
+  - the strut hinges and camber curves (#450), the anti shares (#469) and
+    the scripts' anti-roll bars (only `--bars K,D` puts the same bar on
+    both axles);
+  - real engine curves, gearboxes, tyres and aero of the game's parts
+    (`--sport` and `--gt3` copy two cars' numbers by hand);
+  - the host's pad steering (`pad_assist` is a copy, kept in step with
+    `pad_steering` by hand), inputs sampled per frame, and the free-running
+    physics thread with its sync;
+  - walls, props, other cars, loose bodies, damage and the crush cage.
+
+  A change to any of those prints unchanged in the Lab. Use the Flat Test
+  bench instead (`slrr_host --game --bench-map Flat --spawn-car ...
+  --bench-drive N`, with `--bench-crash` for impacts and `--bench-realtime`
+  for the thread; [notes](notes.md#crash-bench-two-cars-into-each-other-570)),
+  which runs a real car through the game, and the `[fingerprint]` lines to
+  show a change leaves a drive alone (#772).
 - **Tests.** Tests that counted "two substeps per host tick" now ask
   `part_physics_steps_ahead`. At 1000 Hz, extreme braking with a 1.6x grip
   tyre lifts the rear wheels for one sample (the 120 Hz step damped it), and

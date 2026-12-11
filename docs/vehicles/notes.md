@@ -5857,3 +5857,13 @@ contact above.
 Not fixed: the dents come from the crush members tuned on walls, so a
 heavy prop leaves a small dent; car panels and engine blocks that fall off
 still use the corner sweep; in-game check by Elias pending.
+
+## Physics Lab as a solver-only tool (#786, from #747)
+
+The Lab's cars are filled in by hand and use no game data or scripts, so
+the strut hinges (#450), anti shares (#469), anti-roll bars (#564) and the
+wheel-rate assembly printed unchanged there (see the validations of those
+issues above). Elias chose to keep it a solver tool rather than give it a
+scripted car. [physics-tick](physics-tick.md) now lists what it measures,
+what it does not see, and the Flat Test bench to use instead; the header of
+`tools/physics_lab.cpp` says the same.
