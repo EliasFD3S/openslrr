@@ -441,9 +441,9 @@ public class OsdxOptions extends GameType implements EventReceiver, Animated
 		}
 		sl = m.addItem( "STEERING SPEED SENS.", OptionsDialog.CMD_STEER_SPEED, OptionsDialog.getRendererOption(21), 0.0, 100.0, 21, "Steering wheel and keyboard: how much the full lock narrows with speed (percent). 0 keeps full lock at any speed. A gamepad uses its own assist below." );
 		sl.printValue( "%.0f" );
-		sl = m.addItem( "PAD COUNTERSTEER", OptionsDialog.CMD_PAD_COUNTERSTEER, OptionsDialog.getRendererOption(36), 0.0, 100.0, 21, "Gamepad: how far the wheels follow the car's slide with the stick centred, as a force feedback wheel does (percent). 100 catches a slide by itself, 0 is the raw stick." );
+		sl = m.addItem( "PAD COUNTERSTEER ASSIST", OptionsDialog.CMD_PAD_COUNTERSTEER, OptionsDialog.getRendererOption(36), 0.0, 100.0, 21, "Gamepad assist: with the stick centred the wheels follow a large slide by themselves (percent). 0 (default) leaves every slide to you." );
 		sl.printValue( "%.0f" );
-		sl = m.addItem( "PAD STEERING RANGE", OptionsDialog.CMD_PAD_RANGE, OptionsDialog.getRendererOption(37), 4.0, 12.0, 9, "Gamepad: how hard the front tyres work at full stick (degrees of slip). Around 7 is their best grip; more turns in harder but scrubs." );
+		sl = m.addItem( "PAD STEERING RANGE", OptionsDialog.CMD_PAD_RANGE, OptionsDialog.getRendererOption(37), 1.0, 8.0, 8, "Gamepad: the stick is geared like a road car's wheel, its full lock shrinking with speed. Degrees full stick goes past a hard turn; more turns in harder but scrubs." );
 		sl.printValue( "%.0f" );
 	}
 
