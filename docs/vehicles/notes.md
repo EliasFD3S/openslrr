@@ -5867,3 +5867,43 @@ issues above). Elias chose to keep it a solver tool rather than give it a
 scripted car. [physics-tick](physics-tick.md) now lists what it measures,
 what it does not see, and the Flat Test bench to use instead; the header of
 `tools/physics_lab.cpp` says the same.
+
+## Loose bodies collide with each other (#336, from #747)
+
+Map props promoted to loose bodies, parts fallen off a car and free
+`PhysicsRef` bodies collided with the cars and the scene only: a car
+pushing one crate of a stack passed it through the others, a top crate
+fell into the bottom one once both were loose, and two thrown boxes went
+through each other.
+
+- `sim_body_pairs` (`src/resources/part_runtime.cpp`) runs after the car and
+  scene contacts of each solver step. Bodies are sorted along x by their
+  swept bounding spheres; a pair whose spheres meet, and of which the step
+  advanced at least one, goes through `resolve_swept_vehicle_contact` (the
+  chassis OBB contact, 64-sample sweep). A push that leaves a body over
+  5 cm/s wakes it; a resting contact keeps its sleep count. Touched bodies
+  are published again. Parts fallen off the same car start inside each
+  other and skip each other.
+- Lane traffic (kinematic, #620) now wakes map props: `prepare_batch` adds a
+  wake box of the car's box and where it is a quarter second on, plus
+  0.5 m. Against loose and free bodies a lane car answers as a body a
+  thousand times heavier and keeps its motion, as in the car pairs; until
+  now it was kicked inside the batch like a normal car.
+- `GameRef.setState` on a free `PhysicsRef` body gives it the velocities
+  (parent frame, as `getVel` returns them); before, the body restarted at
+  rest at the new pose. `GameRefState::state_velocity` carries it to the
+  next `prepare_batch`.
+
+Validation:
+
+| Check | Result |
+| --- | --- |
+| `physics_recovery` suite, new case: a 1 m box thrown at 12 m/s at another | the thrown box stays on its side and the momentum is shared (-5.5 and -6.5 m/s); 10/10 pass |
+| `vehicle_contacts_runtime`, `vehicle_dynamics` suites | pass |
+| Flat Test, Duhen at 50 km/h into the stacked crates (`--crash-at -19.2,-492`) | the front crates push the row behind at 9 m/s and the two levels touch (contacts at 0.92 m); 66 impacts, settled after 2 s, no fault |
+| Valo City bench drive, 15 s | 14 loose props against 4 (traffic wakes them); no lane car hit a prop in 30 s; physics 2.59 ms a frame against 2.46 with the change off (one run each) |
+
+Not fixed: body pairs are boxes, not meshes (a bin is its bounding box);
+no sound or damage between loose bodies; open hinged panels still collide
+with walls only; props woken by traffic stay loose while traffic passes
+near them; no in-game check yet.

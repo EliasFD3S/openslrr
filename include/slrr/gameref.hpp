@@ -88,6 +88,9 @@ struct GameRefState {
   float ypr[3] = {0, 0, 0};
   float vel[3] = {0, 0, 0};
   float angular_vel[3] = {0, 0, 0};
+  // setState gave vel and angular_vel with its pose: a free PhysicsRef body
+  // starts with them instead of at rest (#336).
+  bool state_velocity = false;
   // Script-created PhysicsRef primitive. Box uses half extents; sphere uses
   // physics_size[0] as its radius. Resource uses type_id's CFG collision bodies.
   PhysicsShape physics_shape = PhysicsShape::None;

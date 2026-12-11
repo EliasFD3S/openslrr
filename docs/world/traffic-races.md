@@ -92,8 +92,9 @@ silently replacing it with a collision-filter toggle.
   native-prop demotion consider all cars. Damage/wake events commit only after
   the loose/free body's finite step succeeds; numerical faults remain local.
 - Chassis contacts use conservative chassis OBBs, not individual body-panel
-  meshes. Loose bodies keep their existing authored-mesh-versus-car path and do
-  not collide with one another. Unsupported non-four-wheel traffic still uses
+  meshes. Loose bodies keep their existing authored-mesh-versus-car path; since
+  #336 they collide with one another as boxes (`sim_body_pairs`), and lane
+  traffic wakes and pushes props. Unsupported non-four-wheel traffic still uses
   external motion. The full upstream impact/recovery/queue policy is not added
   by this contact change.
 

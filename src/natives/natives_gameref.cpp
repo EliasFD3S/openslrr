@@ -475,6 +475,7 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
         if (auto* state = gameref_get(self)) {
           std::copy(values + 6, values + 9, state->vel);
           std::copy(values + 9, values + 12, state->angular_vel);
+          state->state_velocity = true;
         }
         part_apply_state(self, values + 6, values + 9);
         return Value::make_void();

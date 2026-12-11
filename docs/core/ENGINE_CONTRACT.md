@@ -742,9 +742,14 @@ solver substeps (1000 Hz by default, #380). Dynamic-body reach, wake, contact an
 all active physical cars, not just the controlled car; only a freshly detached
 engine temporarily ignores its original carrier. See the #197 audit for the
 bounded translational sweep, actual-impulse damage and remaining limits.
-This is a host loose-body approximation, not a general dynamic triangle-mesh
-engine: loose bodies collide with the car and the static scene, not with
-each other.
+Loose bodies and free bodies also collide with each other (#336): after the
+car and scene contacts of each solver step, `sim_body_pairs` resolves every
+pair whose swept spheres meet with the chassis OBB contact, if the step
+advanced one of the two; parts fallen off the same car skip each other. Lane
+traffic (kinematic, #620) wakes the props on its path and answers them as a
+body a thousand times heavier, as in the car pairs. This is a host
+loose-body approximation, not a general dynamic triangle-mesh engine: body
+pairs are boxes, not meshes.
 
 Rigid-body validation exceptions are contained by the owning body runtime.
 Keep strict kernel checks; do not catch a whole frame and silently skip the

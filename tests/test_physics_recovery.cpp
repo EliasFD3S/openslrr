@@ -152,4 +152,19 @@ void malformed_dynamic_native_creation_is_transactional(){
  SLRR_REQUIRE(gameref_get(&f.world)->children.size()==before);
  std::puts("PASS invalid dynamic-native creation cleans its partial state and suppresses repeated retries");
 }
-int main(){const standalone::Test tests[]={matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}
+// #336: free bodies collide with each other; setState starts one moving.
+void free_bodies_collide_and_set_state_gives_velocity(){
+ WorldFixture f;Object resting,thrown;f.body(resting);f.body(thrown);
+ gameref_set_matrix(&thrown,4,10,0,0,0,0);
+ auto* state=gameref_get(&thrown);state->vel[0]=-12;state->state_velocity=true;
+ part_physics_advance(1./60.);
+ SLRR_REQUIRE(!state->state_velocity && state->pos[0]<4 && state->vel[0]<-11);
+ for(int i=0;i<30;++i)part_physics_advance(1./60.);
+ const auto* hit=gameref_get(&resting);
+ // The thrown 1 m box stays on its side and shares its momentum.
+ SLRR_REQUIRE(state->pos[0]>hit->pos[0]+.95f);
+ SLRR_REQUIRE(std::fabs(state->vel[0]+hit->vel[0]+12)<.5f);
+ SLRR_REQUIRE(hit->pos[0]<-1 && hit->vel[0]<-3);
+ std::printf("PASS free bodies collide: thrown x %.2f, hit x %.2f vx %.2f\n",state->pos[0],hit->pos[0],hit->vel[0]);
+}
+int main(){const standalone::Test tests[]={free_bodies_collide_and_set_state_gives_velocity,matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}
