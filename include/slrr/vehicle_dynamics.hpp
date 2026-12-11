@@ -522,6 +522,10 @@ public:
     // Pair contacts supply the actual impulse and pre-impact rigid motion.
     // Negative retains the historical immovable-wall reconstruction.
     double normal_impulse = -1;
+    // The energy the hit takes out when the contact knows it (a loose map
+    // prop, #784: half the reduced mass times the closing speed squared).
+    // Negative: the crush takes it from the impulse or the wall speed.
+    double crush_energy = -1;
     Vec3 pre_velocity{}, pre_omega{};
     bool has_pre_motion = false;
   } ground_impact;

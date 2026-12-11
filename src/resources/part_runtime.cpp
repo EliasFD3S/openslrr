@@ -7454,14 +7454,15 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
   // of the car's own kinetic energy along the push (#582): the reconstructed
   // impulse put 40 to 74 % of it into the crush depending on where the
   // contact fell, so cars of the same speed crushed 34 to 81 cm.
-  const double energy = deformation * (hit.normal_impulse >= 0
+  const double energy = deformation * (hit.crush_energy >= 0 ? hit.crush_energy
+      : hit.normal_impulse >= 0
       ? hit.normal_impulse * hit.normal_impulse / (2 * body.mass)
       : kWallCrushShare * .5 * body.mass * hit.speed * hit.speed);
   // A push along the car (a wall, another car's front or back) loads its
   // whole end, so the path takes in every member across that face (both
   // rails, both fenders, both wheels); any other push a band 0.3 m round its
-  // line.
-  const bool lengthwise = std::abs(normal.normalized().z) > .8;
+  // line. A loose prop (#784) is narrower than the car: always the band.
+  const bool lengthwise = hit.crush_energy < 0 && std::abs(normal.normalized().z) > .8;
   // The ground pressing the car's top down (a roll, a landing on the roof)
   // goes through the roof and its pillars into the cabin; the rails and the
   // crush zones carry pushes along the car and from its sides, not this
@@ -8420,6 +8421,7 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       }
       if (sleeping && !near) continue;
       const Vec3 before = body.position;
+      const auto previous_body = body;
       const auto previous = body.corners();
       if (!sleeping) body.integrate(physics::VehicleDynamics::timestep);
       if (loose.exit_ticks) {
@@ -8438,7 +8440,32 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
         if (loose.exit_ticks && car.live_id == loose.vehicle) continue;
         carrier_backups.emplace_back(&car, car.dynamics.body);
         physics::VehicleDynamics::Impact hit;
-        if (collide_loose_with_car(body, previous, before, car, car.previous.frame(), hit)) {
+        bool contact = false;
+        if (loose.native_dynamic) {
+          // A map prop against the chassis OBB, as sim_free_bodies' boxes
+          // (#784): the corner sweep below only tests the prop's eight
+          // corners against the shells, so a cone or bollard hit mid-face
+          // went up to a metre into the car with no impact.
+          const auto car_before = car.dynamics.body;
+          if (const auto pair = physics::resolve_swept_vehicle_contact(
+                  body, car.dynamics.body, previous_body, car.previous)) {
+            hit = body_pair_impact(car_before, car.dynamics.body, pair->point, -pair->normal,
+                                   pair->normal_impulse, pair->speed);
+            // Damage from the energy the hit takes out, half the reduced
+            // mass times the closing speed squared, and the wall speed that
+            // spends it on the car, the closing speed times sqrt(m / (m + M)).
+            // The car's own speed change and impulse are a fraction of it
+            // against a light prop: a 70 kg hydrant at 50 km/h changed the
+            // car's speed by 0.7 m/s, under the 2 m/s damage threshold.
+            const double share = body.mass / (body.mass + car_before.mass);
+            hit.crush_energy = .5 * car_before.mass * share * pair->speed * pair->speed;
+            hit.speed = std::max(hit.speed, pair->speed * std::sqrt(share));
+            contact = true;
+          }
+        } else {
+          contact = collide_loose_with_car(body, previous, before, car, car.previous.frame(), hit);
+        }
+        if (contact) {
           carrier_contact = true;
           impacts.emplace_back(vehicle, hit);
           speed = body.velocity.length();
