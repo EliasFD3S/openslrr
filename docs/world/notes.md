@@ -415,7 +415,70 @@ Not fixed:
 - The bench's `[bench] t=` lines carry no motion (the replayed car is
   kinematic: speed 0), so the frame-locked comparison of the #699-#709
   PRs only proved the frame count; it needs a scene fingerprint (car
-  positions, impacts).
+  positions, impacts). Done in #772, below.
+
+## Bench fingerprint (#772)
+
+Issue #772 (from #747 §3, performance roadmap item 5).
+
+- **Fingerprint.** `part_scene_fingerprint` (`src/resources/part_runtime.cpp`)
+  counts the top-level cars and the hidden ones, takes the impacts committed
+  since start, and hashes the cars' poses (centimetre, 0.01 rad, sorted) with
+  that count. The bench prints it as `[fingerprint]` every simulated second
+  (`src/boot/boot.cpp`).
+- **Cause: the traffic was not repeatable.** Valo City replay
+  (`drive.path`, Baiern, `--bench-traffic 1 --seed 1`): two runs of one
+  build differed on 29 of 31 lines, from t=2 s. Without traffic, and on Flat
+  Test at full throttle, they were identical. At the drive's first frame the
+  traffic cars were already a millimetre apart, and the AI made that a lane
+  change or another spawn. Four inputs varied from run to run:
+  - the wall clock: script `Thread.sleep`, GameType timers,
+    `System.currentTime`, loading-plate waits and the traffic's occlusion
+    refresh read it, and the frames before the drive (loading, script pumps)
+    stepped real time;
+  - the script scheduler: slices and the frame's budget in milliseconds, and
+    ready threads in the order of their addresses;
+  - the car list (`car_records`), in the hash map's order: the race AI reads
+    its peers in that order, and the same peers in another order gave
+    another throttle (0.483 against 0.513 at 10.2 s, same car state);
+  - the player's input: the mouse over the bench window turns the camera,
+    which decides what traffic is seen.
+- **Fix.** A frame-locked benchmark locks the host clock
+  (`include/slrr/host_clock.hpp`) to 1/60 s a frame from the first script,
+  every frame steps 1/60 s, those clock readers use it
+  (`gameref_now`, `now_seconds`, `host_script_sleep`, script threads, the
+  loading plate, `scene_instances_pick_static`); the scheduler counts
+  checkpoints and runs ties in start order (`src/jvm/script_threads.cpp`);
+  `car_records` sorts by `Record::created`; the window, `host_input_poll_keys`
+  and pads ignore the player (`src/render/bgfx_lib_backend.cpp`,
+  `src/platform/host_input.cpp`). Outside the bench the clock is the steady
+  clock as before; the thread and car orders are the new ones everywhere.
+- **Ruled out.** The car steps on the physics team: recomputing every car
+  serially after the parallel step gave the same bits; the threads'
+  floating-point control word is the same (0x1fa0) on all of them.
+
+Validation:
+
+- Valo City replay, 30 s, `--seed 1`: eight runs with the input ignored,
+  0 of 31 lines different from the reference run; `--seed 2`: 31 of 31
+  different. 2 s windows with every car dumped each frame: 21 runs
+  identical, 6 of them with 14-16 busy processes beside the game.
+- Flat Test full throttle, 10 s: two runs identical, `[bench]` and
+  `[fingerprint]` lines. Its trace moves slightly, as the frames before the
+  drive now step 1/60 s: 105.42 km/h at 10 s against 105.35.
+- Suites: `splash_boot`, `script_safety`, `race_vehicle`,
+  `vehicle_contacts_runtime`, `sdl_input` pass. `traffic_runtime` 9 passed,
+  2 failed (test 6 `local == total` or `days >= 6`, test 7 a hidden car):
+  the same without the car sort, and with `-BaselineRef origin/main`
+  (main's traffic files); not checked on a clean `main` build.
+
+Not fixed:
+
+- Before the input was ignored, 3 of about 15 runs still drifted at
+  t=2 s; the mouse over the window is the likely cause, not proven.
+- Other `records` walks keep the hash map's order (11 loops); none showed
+  in these runs.
+- `traffic_runtime` tests 6 and 7 fail (above).
 
 ## Maps as scenes (#765)
 

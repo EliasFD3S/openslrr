@@ -1,3 +1,4 @@
+#include "slrr/host_clock.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/natives_boot.hpp"
 #include "slrr/script_threads.hpp"
@@ -140,12 +141,7 @@ bool file_push(Object* self, const void* data, size_t n) {
   return true;
 }
 
-float now_seconds() {
-  using clock = std::chrono::steady_clock;
-  static const auto t0 = clock::now();
-  const auto dt = clock::now() - t0;
-  return std::chrono::duration<float>(dt).count();
-}
+float now_seconds() { return static_cast<float>(host_clock_seconds()); }
 
 bool findfile_glob_at(const std::string& name, const std::string& mask,
                       size_t ni, size_t mi) {
@@ -483,8 +479,11 @@ bool host_wait_pending(Object* signal) {
 }
 void host_script_sleep(float milliseconds) {
   if(!std::isfinite(milliseconds)||milliseconds<=0)return;
-  const auto start=std::chrono::steady_clock::now();
-  while(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<milliseconds) {
+  // The simulation's clock (#772): pumped frames advance it.
+  const double until=host_clock_seconds()+milliseconds*.001;
+  while(host_clock_seconds()<until) {
+    // Without a pump nothing advances a frame-locked clock.
+    if(!g_script_pump && host_clock_frame_locked())break;
     if(g_script_pump && !g_script_pump())break;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }

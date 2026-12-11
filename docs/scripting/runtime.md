@@ -14,8 +14,9 @@ thread; there are no concurrent Java worker threads.
 - `start` queues `target.run()` for a host frame. It does not execute it inline.
 - `isAlive` covers runnable, sleeping, waiting and suspended threads. It becomes
   false on completion or a stop request.
-- `sleep` uses milliseconds and a steady-clock deadline. Zero yields until a
-  later scheduling pass. Outside a script thread it waits through the existing
+- `sleep` uses milliseconds and a deadline on the host clock
+  (`host_clock_seconds`: the steady clock, or a frame-locked benchmark's frame
+  clock, #772). Zero yields until a later scheduling pass. Outside a script thread it waits through the existing
   host pump when available.
 - `suspend` prevents scheduling without losing the stack; `resume` restores
   eligibility without overriding an outstanding sleep deadline.
@@ -24,8 +25,11 @@ thread; there are no concurrent Java worker threads.
 - TREE checks its time slice every 2,048 operations. Each resumption gets about
   1-16 ms according to `Thread.setPriority` (-10 to 10; nonpositive priorities
   retain a 1 ms slice). The scheduling pass has an 8 ms soft budget, raised
-  to 16 ms while a MAX_PRIORITY thread is ready, and rotates eligible threads.
-  `Scripts/Threads/Run time` in the debug menu times the slices (#670).
+  to 16 ms while a MAX_PRIORITY thread is ready, and rotates eligible threads,
+  higher priority first and then in start order. A frame-locked benchmark
+  (#772) counts eight checkpoints per millisecond of slice and of budget
+  instead of reading the clock, so its threads yield at the same operation in
+  every run. `Scripts/Threads/Run time` in the debug menu times the slices (#670).
   Ordinary native C++ work cannot be preempted mid-call.
 
 `Object.wait` yields within a script fiber and uses the existing modal pump on
@@ -149,7 +153,8 @@ host without invoking enter again. Replaying enter replaces the OSD reference
 and schedules a second timer; adoption preserves the existing presentation.
 
 Windowed startup still removes/re-arms only the splash timer after startup
-work. GameRef timers use steady wall-clock deadlines, so loading may otherwise
+work. GameRef timers use host-clock deadlines (the steady clock outside a
+frame-locked benchmark, #772), so loading may otherwise
 consume the three-second display interval even with one enter. The initial
 splash frame is still presented immediately after adoption; FMV/loading-frame
 handling is unchanged. No Java or native-signature change is required.

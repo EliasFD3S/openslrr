@@ -1,3 +1,4 @@
+#include "slrr/host_clock.hpp"
 #include "slrr/camera_director.hpp"
 #include "slrr/boot.hpp"
 #include "slrr/drive_path.hpp"
@@ -236,6 +237,15 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     return 2;
   }
   natives_fix_random_seed(opt.random_seed);
+  // Free-running physics thread (#380), except for the benchmark, which
+  // steps fixed 1/60 s frames: there the frame-locked batches keep its
+  // results independent of the wall clock. --physics-batch also turns it off.
+  // Its clock (#772) is locked to those frames from the first script on, so
+  // script sleeps and timers fall on the same frames in every run.
+  const bool fixed_step_bench =
+      (opt.bench_drive_seconds > 0 || !opt.replay_path.empty() || !opt.bench_map.empty() ||
+       opt.auto_demo) && !opt.bench_realtime;
+  if (fixed_step_bench) host_clock_lock_to_frames();
 
   host_sfx_set_game_root(opt.game_root);
   camera_director_set_root(opt.game_root);
@@ -483,7 +493,12 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     last_frame = now;
     return seconds;
   };
-  host_set_script_pump([&jvm, &render, &sections, &elapsed]() -> bool {
+  // A frame-locked benchmark steps every frame 1/60 s, the script pumps' too.
+  const auto frame_step = [&elapsed, fixed_step_bench] {
+    const double real = elapsed();
+    return fixed_step_bench ? 1.0 / 60 : real;
+  };
+  host_set_script_pump([&jvm, &render, &sections, &frame_step]() -> bool {
     render.pump(16);
     if (render.quit_requested()) {
       std::printf("[boot] script pump stop window\n");
@@ -491,7 +506,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     }
     mainloop_sync_section_render(render, sections);
     const MainLoopFrameResult fr =
-        mainloop_frame(jvm, render, sections, elapsed());
+        mainloop_frame(jvm, render, sections, frame_step());
 #ifdef _WIN32
     Sleep(1);
 #endif
@@ -536,12 +551,6 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     if (until_quit)
       std::printf("[boot] Soft MainLoop until window close\n");
     if (opt.perf_log) perf::enable(opt.perf_log_path);
-    // Free-running physics thread (#380), except for the benchmark, which
-    // steps fixed 1/60 s frames: there the frame-locked batches keep its
-    // results independent of the wall clock. --physics-batch also turns it off.
-    const bool fixed_step_bench =
-        (opt.bench_drive_seconds > 0 || !opt.replay_path.empty() || !opt.bench_map.empty() ||
-         opt.auto_demo) && !opt.bench_realtime;
     if (!fixed_step_bench && !opt.physics_batch) part_physics_set_free_running(true);
     if (!opt.physics_trace.empty()) part_physics_trace(opt.physics_trace);
     // Development benchmark: a straight full-throttle run from the spot
@@ -595,7 +604,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         mainloop_sync_section_render(render, sections);
       }
       const double real_dt = elapsed();
-      const double frame_dt = bench_running && !opt.bench_realtime ? 1.0 / kBenchRate : real_dt;
+      const double frame_dt = fixed_step_bench ? 1.0 / kBenchRate : real_dt;
       MainLoopFrameResult fr = mainloop_frame(jvm, render, sections, frame_dt);
       if (path_writer.is_open() && !bench_running) {
         float local[16];
@@ -716,8 +725,9 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                        {Value::make_float(seconds)}, true);
             scene_sun_set_time(seconds);
           }
-          std::printf("[bench] drive start: %.1f s full throttle\n",
-                      bench_seconds);
+          // The frame clock (#772): two runs to compare start at the same time.
+          std::printf("[bench] drive start: %.1f s full throttle, clock %.3f s\n",
+                      bench_seconds, host_clock_seconds());
         }
         if(bench_running&&bench_frames>=0&&!bench_profile_started&&opt.perf_log){perf::restart(opt.bench_realtime?0:kBenchRate);bench_profile_started=true;}
         input.bench_throttle = !bench_running ? -1.f : bench_frames >= 0 ? 1.f : 0.f;
@@ -864,6 +874,16 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           std::printf("[bench] t=%.1f speed=%.2f km/h rpm=%.0f gear=%d\n",
                       bench_frames / double(kBenchRate), trace.speed_kph, trace.rpm,
                       trace.gear);
+        // Once a second, the scene's fingerprint (#772): with --replay-path
+        // the bench car is kinematic and its speed reads 0, so the [bench]
+        // lines alone prove only the frame count.
+        if (bench_running && bench_frames >= 0 && bench_frames % kBenchRate == 0) {
+          const auto print = part_scene_fingerprint();
+          std::printf("[fingerprint] t=%.1f cars=%zu hidden=%zu impacts=%llu hash=%016llx\n",
+                      bench_frames / double(kBenchRate), print.cars, print.hidden,
+                      static_cast<unsigned long long>(print.impacts),
+                      static_cast<unsigned long long>(print.hash));
+        }
         if (bench_running && !opt.bench_shots.empty() && bench_frames >= 0 &&
             bench_frames >= opt.bench_shot_every * kBenchRate * bench_shot) {
           char name[32];

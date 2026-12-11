@@ -293,7 +293,11 @@ calls `part_physics_join()` first: the scene collision mutators,
 `part_destroy` and the debug overlay's tyre tuning do. In free-running mode
 the join pauses the thread until the next sync. `--physics-inline` runs the
 frame-locked batch on the host thread; from the same starting state the
-fixed-step benchmark gives the same states either way.
+fixed-step benchmark gives the same states either way. The fixed-step
+benchmark is also repeatable from run to run (#772): code that the
+simulation depends on reads time from `host_clock_seconds()`
+(`include/slrr/host_clock.hpp`), not from the steady clock, and walks the
+cars in `car_records()` order, not in the `records` map's.
 
 Loading work that only reads files goes to the shared worker pool in
 `src/platform/job_system.cpp`: one worker per logical processor besides

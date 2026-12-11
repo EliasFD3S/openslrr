@@ -1,3 +1,4 @@
+#include "slrr/host_clock.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/camera_director.hpp"
 #include "slrr/gc_roots.hpp"
@@ -63,11 +64,7 @@ void unlink_from_parent(GameRefState* n) {
 
 }  // namespace
 
-float gameref_now() {
-  using clock = std::chrono::steady_clock;
-  static const auto t0 = clock::now();
-  return std::chrono::duration<float>(clock::now() - t0).count();
-}
+float gameref_now() { return static_cast<float>(host_clock_seconds()); }
 
 const float* gameref_render_matrix(const GameRefState& node) {
   return node.render_pose && node.matrix_override &&
