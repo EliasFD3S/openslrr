@@ -46,6 +46,10 @@ jobs:
           float_literal_mode crash_structure ground_surface tyre_effects
           physics_lab compile_game_sources
       - name: Tests
+        # The runners have no audio device: audio_recovery uses SDL's dummy
+        # driver, which still opens the mixer and plays the test sounds.
+        env:
+          SDL_AUDIO_DRIVER: dummy
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Physics Lab
         run: build/Release/physics_lab.exe --hz 1000
