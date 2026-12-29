@@ -102,6 +102,39 @@ void many_packs(Fixture& f) {
   std::puts("PASS native scan/open above 286 and save remount after pack renumbering");
 }
 
+void switched_root_and_order(Fixture& f) {
+  // A reused index must forget which nested packs were live in the first
+  // installation, even when their numeric slots are recycled.
+  RpkIndex index;
+  const auto original = f.root / "original";
+  fs::create_directories(original);
+  index.set_root(original.string());
+  for (int i = 1; i <= 4; ++i) {
+    auto name = std::to_string(i) + ".rpk";
+    pack(original / name, "flags 1");
+    SLRR_REQUIRE(index.open_lib(name) == i);
+  }
+  const auto root = f.root / "new install";
+  fs::create_directories(root / "Cars");
+  pack(root / "Zebra.RPK", "flags 1");
+  pack(root / "Cars/z.RPK", "flags 1", 0x1004c, "base.rpk");
+  pack(root / "Cars/a.Rpk", "flags 1", 0x1004c, "base.rpk");
+  pack(root / "Base.rpk", "flags 1");
+  index.set_root(root.string());
+  SLRR_REQUIRE(index.open_all() == 4);
+  const auto *base = index.pack_by_path("base.rpk");
+  SLRR_REQUIRE(base);
+  const auto parent = RpkIndex::make_full_id(base->pack_id, 0x4c);
+  SLRR_REQUIRE(index.children_of(parent).empty());
+  SLRR_REQUIRE(index.pack_by_name("missing/BASE.RPK") == base);
+  SLRR_REQUIRE(base->pack_id == 1 && index.open_lib("zebra.rpk") == 4);
+  SLRR_REQUIRE(index.open_lib("cars/z.rpk") == 3 && index.open_lib("cars/a.rpk") == 2);
+  const std::vector<uint32_t> children{
+      RpkIndex::make_full_id(2, 0x4c), RpkIndex::make_full_id(3, 0x4c)};
+  SLRR_REQUIRE(index.children_of(parent) == children);
+  std::puts("PASS root switch clears reachability and pack order ignores filesystem enumeration");
+}
+
 void late_dependency(Fixture& f) {
   const auto root=f.root/"dependency";fs::create_directories(root);
   pack(root/"owner.rpk","flags 8\n",0x1004c,"base.rpk");
@@ -183,6 +216,7 @@ int main() try {
   std::puts("PASS repeated property order, local IDs and misses");
   std::puts("PASS root switch invalidates RPK, frontend CFG and shadow metadata");
   std::puts("PASS active index does not dangle after destruction");
+  switched_root_and_order(f);
   many_packs(f);
   late_dependency(f);
   pack_capacity(f);

@@ -43,12 +43,63 @@ namespace {
 // StreetLegal can hold save/temp/CopyCar open. The selector's back-to-first
 // page saves, destroys, then loads that path; a failed disk write must still
 // be what the following read sees.
-std::unordered_map<std::string, std::vector<uint8_t>> g_unflushed_saves;
+struct PendingSave {
+  std::vector<uint8_t> bytes;
+  std::vector<std::string> damage;
+};
+std::unordered_map<std::string, PendingSave> g_unflushed_saves;
+
+std::filesystem::path damage_path(std::filesystem::path path) {
+  path += ".damage";
+  return game_path(std::move(path));
+}
+
+void load_damage(HostFile& file) {
+  namespace fs = std::filesystem;
+  const auto side = damage_path(file.path);
+  std::error_code ec;
+  if (!fs::is_regular_file(fs::symlink_status(side, ec))) return;
+  std::ifstream in(side, std::ios::binary);
+  for (std::string line; std::getline(in, line);) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    file.damage.push_back(std::move(line));
+  }
+}
+
+// A repaired car removes the old file. A failed primary save must leave
+// both parts of the previous disk version untouched.
+bool save_damage(const std::filesystem::path& path, const std::vector<std::string>& lines,
+                 unsigned long& error) {
+  namespace fs = std::filesystem;
+  const auto side = damage_path(path);
+  std::error_code ec;
+  const auto status = fs::symlink_status(side, ec);
+  if (ec && ec != std::errc::no_such_file_or_directory) {
+    error = static_cast<unsigned long>(ec.value());
+    return false;
+  }
+  if (fs::exists(status) && !fs::is_regular_file(status)) {
+    error = static_cast<unsigned long>(std::errc::invalid_argument);
+    return false;
+  }
+  if (std::none_of(lines.begin(), lines.end(), [](const auto& line) { return !line.empty(); })) {
+    if (!fs::exists(status)) return true;
+    fs::remove(side, ec);
+    error = static_cast<unsigned long>(ec.value());
+    return !ec;
+  }
+  std::vector<uint8_t> data;
+  for (const auto& line : lines) {
+    data.insert(data.end(), line.begin(), line.end());
+    data.push_back('\n');
+  }
+  return write_file_atomic(side, data, error);
+}
 
 std::string save_key(const std::filesystem::path& path) {
   std::error_code ec;
   const auto canon = std::filesystem::weakly_canonical(path, ec);
-  return (ec ? path : canon).lexically_normal().string();
+  return game_lower((ec ? path : canon).lexically_normal().string());
 }
 // The newest in-memory save wins over an older disk copy after publication
 // failed (for example while the original game holds CopyCar without sharing
@@ -61,12 +112,17 @@ int transfer_pending_save(const std::filesystem::path& src,
   if (pending == g_unflushed_saves.end()) return 1; // use the normal disk path
   if (source_key == destination_key) return move ? 0 : -1;
   unsigned long error = 0;
-  if (!write_file_atomic(dst, pending->second, error)) return -1;
+  if (!write_file_atomic(dst, pending->second.bytes, error)) return -1;
+  if (!save_damage(dst, pending->second.damage, error)) {
+    g_unflushed_saves.insert_or_assign(destination_key, pending->second);
+    return -1;
+  }
   g_unflushed_saves.erase(destination_key);
   if (move) {
     std::error_code ec;
     fs::remove(src, ec);
     if (ec) return -1; // destination is valid; preserve source and its buffer
+    if (!save_damage(src, {}, error)) return -1;
     g_unflushed_saves.erase(source_key);
   }
   return 0;
@@ -1054,7 +1110,7 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           const auto kept = g_unflushed_saves.find(save_key(p));
           const bool pending = kept != g_unflushed_saves.end();
           if (pending)
-            hf.bytes = kept->second;
+            hf.bytes = kept->second.bytes;
           else if (in)
             hf.bytes.assign(std::istreambuf_iterator<char>(in),
                             std::istreambuf_iterator<char>());
@@ -1072,12 +1128,9 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           }
           if (shaped < 0) return Value::make_int(0);
           hf.sdat = shaped > 0;
-          // The car's crash damage beside it (#576).
-          std::ifstream damage(std::filesystem::path(p.string() + ".damage"), std::ios::in | std::ios::binary);
-          for (std::string line; damage && std::getline(damage, line);) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            hf.damage.push_back(line);
-          }
+          // A failed save keeps the matching damage records in memory.
+          if (pending) hf.damage = kept->second.damage;
+          else load_damage(hf);
           hf.convert = legacy && !pending && under_save_dir(jvm.game_root(), p);
         }
         g_host_files[self] = std::move(hf);
@@ -1094,24 +1147,13 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           const std::vector<uint8_t> framed =
               it->second.sdat ? json_frame(it->second, &kind) : it->second.bytes;
           unsigned long publish_error = 0;
-          const bool wrote = write_file_atomic(it->second.path, framed, publish_error);
+          const bool wrote = write_file_atomic(it->second.path, framed, publish_error) &&
+                             save_damage(it->second.path, it->second.damage, publish_error);
           const std::string key = save_key(it->second.path);
           if (wrote)
             g_unflushed_saves.erase(key);
           else
-            g_unflushed_saves[key] = framed;
-          // The crash damage of the parts it saved (#576); none removes an
-          // older file, so a repaired car loads clean.
-          const std::filesystem::path damage_path(it->second.path.string() + ".damage");
-          const bool damaged = std::any_of(it->second.damage.begin(), it->second.damage.end(),
-                                           [](const std::string& line) { return !line.empty(); });
-          std::error_code ignored;
-          if (damaged) {
-            std::ofstream out(damage_path, std::ios::out | std::ios::binary | std::ios::trunc);
-            for (const auto& line : it->second.damage) out << line << '\n';
-          } else {
-            std::filesystem::remove(damage_path, ignored);
-          }
+            g_unflushed_saves[key] = PendingSave{framed, it->second.damage};
           std::printf(
               "[native] File.close %s %zu bytes ok=%d kept=%d json=%s packs=%zu degraded_resources=%u error=%lu\n",
               it->second.path.string().c_str(), framed.size(),

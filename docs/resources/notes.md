@@ -3,6 +3,25 @@
 Verified notes on SCX/RPK/RPAK parsing, resource caches, audio voices and
 video playback, moved from the knowledge base.
 
+## Resource discovery on different filesystems (#55)
+
+The pack index used directory enumeration order to assign IDs. On Linux
+and macOS that order depended on the volume. A reused index could also
+expose unrequested add-ons after a game-root change because the reachability
+flags still referred to the old numeric pack IDs.
+
+`RpkIndex::open_all` sorts by case-insensitive path components before assigning
+IDs and keeps the original path for disk reads. Basename lookup accepts
+mixed-case RPK extensions. `set_root` clears the previous reachability flags,
+and the child cache uses the epoch from before its snapshot so a concurrent
+name lookup can invalidate it. `resource_cache` exercises two installations,
+mixed-case names, nested packs, late dependencies and 1,024 pack streams.
+
+The shared Cinepak path decodes AVI frames and mixes PCM audio on every
+desktop. `video_safety` constructs silent RIFF fixtures with stereo 16-bit
+and odd-length mono 8-bit PCM. The suite checks cancellation, looping,
+malformed frames, end-of-stream handling and mixer cleanup.
+
 ## Asset bounds checks (#91, #92)
 
 SCX v3 validates all three face indices against the current material group's

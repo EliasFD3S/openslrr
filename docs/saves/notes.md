@@ -4,6 +4,25 @@ File-system confinement, SDAT/JSON save fixes, save ordering in the
 garage scripts and the options save policy. The save format is in
 [json-schema.md](json-schema.md).
 
+## Car damage after a failed save (#55, #576)
+
+A failed primary file replacement still replaced or removed the previous
+car's `.damage` file. The in-memory version only kept the main stream.
+Case-sensitive volumes also missed a sibling such as `Car.Damage`.
+
+Pending saves keep their damage records with the stream. Opening, copying
+or moving a pending save uses both. Damage publication starts only after
+the main file is written. Each file uses a unique temporary sibling and
+atomic replacement. These are separate file operations, so an interruption
+between the two replacements can still leave different versions on disk.
+A repaired car clears the existing sibling with its actual on-disk spelling.
+
+`save_persistence` tests a replacement refused by Win32 file sharing or
+a Unix directory occupying the target name, the previous on-disk version,
+pending reads, copy and move, and mixed-case repairs. `options_retry` now
+round-trips an actual change for every option, including the 1–8 gamepad
+steering margin whose lower limit invalidated its previous check.
+
 ## Options save failure policy (#109)
 
 `host_game_options_update` keeps failed options dirty but suspends automatic

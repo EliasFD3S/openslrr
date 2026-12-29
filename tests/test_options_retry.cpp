@@ -120,13 +120,18 @@ int main() {
    int before=0;
    if(!host_option_get(key,before))continue;
    ++known;
-   int target=before==0?1:0;
-   set_graphics(key,target);
+   // Exercise a different value even for options with a positive lower
+   // bound (steering margin is 1..8, view distance is 500..3000).
+   set_graphics(key,0);
+   int target=-1;SLRR_REQUIRE(host_option_get(key,target));
+   if(target==before) {
+     set_graphics(key,target+1);
+     SLRR_REQUIRE(host_option_get(key,target));
+   }
+   SLRR_REQUIRE(target!=before);
    host_game_options_load(f.vm);
    int after=-1;SLRR_REQUIRE(host_option_get(key,after));
-   // Options whose minimum is above 1 (AO radius, view distance, field of
-   // view...) clamp 0/1 up to that minimum.
-   SLRR_REQUIRE(after==target || after>1);
+   SLRR_REQUIRE(after==target);
  }
  SLRR_REQUIRE(known>=35);
  int unknown=0;

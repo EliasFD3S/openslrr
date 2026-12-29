@@ -12,6 +12,7 @@
 #include <functional>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace slrr {
@@ -82,6 +83,12 @@ void RpkIndex::set_root(std::string root) {
   // Root/index mutation is quiescent: stop preload readers before rebinding.
   std::scoped_lock lock(payload_mutex_,rsd_mutex_,children_mutex_);
   root_ = std::move(root);
+  // Pack IDs start at one again. A new, unreferenced add-on must not
+  // inherit the previous installation's reachability for that ID.
+  for (size_t i = 1; i < packs_.size(); ++i)
+    reached_[i].store(0, std::memory_order_relaxed);
+  reach_epoch_.store(0);
+  children_reach_epoch_ = 0;
   packs_.clear();by_path_.clear();by_basename_.clear();next_id_=1;
   payload_cache_.clear();rsd_cache_.clear();pack_streams_.clear();
   children_.clear();children_generation_=0;
@@ -219,7 +226,7 @@ int32_t RpkIndex::open_all() {
   std::error_code ec;
   if (root_.empty() || !fs::exists(root_, ec)) return 0;
   int32_t n = 0;
-  std::vector<std::string> paths;
+  std::vector<std::pair<fs::path, std::string>> paths;
   const fs::directory_options opt =
       fs::directory_options::skip_permission_denied;
   for (fs::recursive_directory_iterator it(fs::path(root_), opt, ec), end;
@@ -235,14 +242,18 @@ int32_t RpkIndex::open_all() {
     if (ext != ".rpk") continue;
     std::error_code rel_ec;
     fs::path rel = fs::relative(it->path(), fs::path(root_), rel_ec);
-    paths.push_back(rel_ec ? it->path().string() : rel.string());
+    const auto path = rel_ec ? it->path().string() : rel.string();
+    paths.emplace_back(game_lower(path), path);
     ++n;
   }
-  // Read pack metadata on the job pool, then number the results in directory
-  // order as open_lib would. Payloads stay on disk until first use.
+  // Filesystems enumerate in different orders. Keep IDs, basename fallback
+  // and child lists stable by sorting case-insensitively by path component
+  // before numbering. The original spelling breaks ties and opens the file.
+  std::sort(paths.begin(), paths.end());
   std::vector<std::string> fresh;
   std::unordered_set<std::string> keys;
-  for (const auto& path : paths) {
+  for (const auto& item : paths) {
+    const auto& path = item.second;
     const std::string key = norm_key(path);
     if (!by_path_.contains(key) && keys.insert(key).second) fresh.push_back(path);
   }
@@ -363,7 +374,7 @@ const RpkPack* RpkIndex::pack_by_name(const std::string& pack) const {
   if (const RpkPack* p = pack_by_path(pack)) return reached(p);
   std::string with_ext = pack;
   if (with_ext.size() < 4 ||
-      with_ext.substr(with_ext.size() - 4) != ".rpk")
+      game_lower(with_ext.substr(with_ext.size() - 4)) != ".rpk")
     with_ext += ".rpk";
   if (const RpkPack* p = pack_by_path(with_ext)) return reached(p);
   const std::string want = norm_key(with_ext);
@@ -859,12 +870,13 @@ std::vector<uint32_t> RpkIndex::garage_render_ids(int32_t pack_id,
 std::vector<uint32_t> RpkIndex::children_of(uint32_t parent) const {
   if (!resolve(parent)) return {};
   std::lock_guard lock(children_mutex_);
-  uint64_t epoch = reach_epoch_.load();
+  const uint64_t epoch = reach_epoch_.load();
   if (children_generation_!=generation_ || children_reach_epoch_!=epoch) {
     // A newly opened dependency can change parents in already indexed packs.
     // Rebuild once per generation, preserving canonical pack/TOC order.
+    // Keep the epoch observed *before* taking the snapshot. A concurrent
+    // name lookup (or discovery of a dependency) must invalidate it again.
     const auto live = reachable_packs();
-    epoch = reach_epoch_.load();  // reachable_packs marks the dependencies it finds
     std::unordered_map<uint32_t,std::vector<uint32_t>> children;
     for (int32_t pi = 1; pi < pack_count(); ++pi) {
       const auto* pack = pack_by_id(pi);
