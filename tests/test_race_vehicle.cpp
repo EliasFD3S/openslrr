@@ -4,6 +4,7 @@
 #include "slrr/race_runtime.hpp"
 #include "slrr/scene_instances.hpp"
 #include <cmath>
+#include <sstream>
 namespace slrr {
 void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 }
@@ -101,7 +102,7 @@ void physical_stock_opponent(const char *pack_name) {
               "displacement=%.3f height=%.3f ticks=%llu\n",
               type, part_installed_tree(car).size(), state.speed_kph, state.rpm,
               state.gear, std::hypot(m[12] - start[0], m[14] - start[2]),
-              state.height, state.ticks);
+              state.height, static_cast<unsigned long long>(state.ticks));
   SceneFloorHit city_floor;
   SLRR_REQUIRE(
       scene_instances_sample_floor(m[12], m[14], m[13] + 4, car, city_floor) &&

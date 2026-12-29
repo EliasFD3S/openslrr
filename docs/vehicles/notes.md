@@ -840,6 +840,13 @@ Left: the charge heating is bypassed (no intercooler part, #417); the leak speed
 efficiencies and belt rating are handbook values, not measurements; the
 blower pulley is not a player tuning (no save-format change).
 
+The portable `port_flow_test --synthetic` runs the dyno checks without
+loading game data. The old comparison at 2,000 rpm predated #540. With the
+test's 1.5 drive ratio, the turbo reaches its cap at (900 + 2,025) / 1.5 =
+1,950 rpm. The blower reaches 70% of its gauge maximum at 2,000 rpm and
+leads the turbo at 1,000 rpm. The tests now check both regimes, along with
+knock, belt slip, cooling and efficiency.
+
 ## Hauler's SuperDuty engine re-spec (#417)
 
 Cause: the owner found the Haulers far too weak (246 / 300 PS after #411) and

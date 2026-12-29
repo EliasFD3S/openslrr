@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <numbers>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace {
@@ -238,9 +239,8 @@ SLRR_TEST(knock_retards_above_the_fuel_limit_with_boost) {
   auto efficient = turbo;
   efficient["charger_efficiency"] = .78f;
   SLRR_REQUIRE(peak(efficient) > boost_clean);
-  std::printf("[port_flow] intercooler: 0.8 bar %.2f Nm, intercooled %.2f Nm
-", boost_clean,
-              ic_clean);
+  std::printf("[port_flow] intercooler: 0.8 bar %.2f Nm, intercooled %.2f Nm\n",
+              boost_clean, ic_clean);
   std::printf("[port_flow] knock: N/A %.2f Nm, limit 8.5 %.2f, limit 4 %.2f; "
               "0.8 bar %.2f, limit 10.6 %.2f\n",
               clean, knocking, severe, boost_clean, boost_knock);
@@ -248,7 +248,7 @@ SLRR_TEST(knock_retards_above_the_fuel_limit_with_boost) {
 
 SLRR_TEST(positive_displacement_blower_boosts_from_low_rpm_and_costs_drive_power) {
   // Synthetic DynoData defaults with an E750-like blower: drive ratio 1.5,
-  // 0.5 bar at full speed, the stock turbo-law window kept for comparison.
+  // 0.5 bar at full speed, the same working band for the turbo comparison.
   using Fields = std::unordered_map<std::string, float>;
   struct Row { double torque[8]; float boost[8]; };
   const float rpms[8] = {1000, 1500, 2000, 3000, 4000, 5000, 6000, 6750};
@@ -276,9 +276,12 @@ SLRR_TEST(positive_displacement_blower_boosts_from_low_rpm_and_costs_drive_power
     SLRR_REQUIRE(pd.boost[i] >= pd.boost[i - 1]);
     SLRR_REQUIRE(pd.torque[i] > na.torque[i]);
   }
-  // Already most of its boost at 2,000 rpm, where the turbo law has little.
-  SLRR_REQUIRE(pd.boost[2] > .6f && pd.boost[2] > legacy.boost[2]);
+  // At 1,000 rpm the blower leads. At 2,000 the #540 turbo map has
+  // already spooled (1,950 rpm). The blower delivers 1.5 * (1 - 300 /
+  // 3,000) = 1.35 bar absolute, or 70% of its 0.5 bar gauge maximum.
   SLRR_REQUIRE(pd.boost[0] > legacy.boost[0]);
+  SLRR_REQUIRE(std::abs(pd.boost[2] - .7f) < 1e-5f);
+  SLRR_REQUIRE(std::abs(legacy.boost[2] - 1.f) < 1e-5f);
   // A less efficient blower heats the charge more and takes more drive power.
   auto hot = roots;
   hot["charger_efficiency"] = .35f;
@@ -301,7 +304,14 @@ SLRR_TEST(positive_displacement_blower_boosts_from_low_rpm_and_costs_drive_power
               pd.torque[4], pd.torque[6], slipping.torque[6]);
 }
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const slrr::standalone::Test tests[] = {
+        knock_retards_above_the_fuel_limit_with_boost,
+        positive_displacement_blower_boosts_from_low_rpm_and_costs_drive_power,
+    };
+    return slrr::standalone::run("port_flow", tests);
+  }
   const slrr::standalone::Test tests[] = {
       curtain_geometry_has_linear_lift_and_a_throat_limit,
       reference_exchange_volume_agrees_in_si_and_script_units,

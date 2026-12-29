@@ -704,9 +704,16 @@ if(BUILD_TESTING)
   if(Python3_Interpreter_FOUND)
     add_test(NAME prepare_game COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_prepare_game.py")
   endif()
+  function(slrr_test_program suite)
+    add_executable(${suite}_test ${ARGN} "tests/test_${suite}.cpp")
+    target_include_directories(${suite}_test PRIVATE src/natives)
+    target_compile_options(${suite}_test PRIVATE ${SLRR_TEST_FLAGS})
+    target_link_libraries(${suite}_test PRIVATE slrr_runtime)
+  endfunction()
+
   # The same programs retain their full stock-data suites when run directly.
   set(_slrr_synthetic_suites class_lifetime ui_lifetime inventory_transition
-                             trigger_markers road_routes race_brain cockpit_needles)
+                             trigger_markers road_routes race_brain cockpit_needles port_flow)
   foreach(suite IN ITEMS save_io save_persistence options_retry findfile_paths gc_runtime
                          vm_lookup sdl_input job_system
                          rpk_validation resource_cache asset_bounds
@@ -716,10 +723,7 @@ if(BUILD_TESTING)
                          physicsref scx_skin sun_cycle time_format trigger_volume weather_natives
                          car_select_view menu_debounce driver_mask script_lights script_safety
                          static_increment ${_slrr_synthetic_suites})
-    add_executable(${suite}_test "tests/test_${suite}.cpp")
-    target_include_directories(${suite}_test PRIVATE src/natives)
-    target_compile_options(${suite}_test PRIVATE ${SLRR_TEST_FLAGS})
-    target_link_libraries(${suite}_test PRIVATE slrr_runtime)
+    slrr_test_program(${suite})
     if(suite IN_LIST _slrr_synthetic_suites)
       add_test(NAME ${suite} COMMAND ${suite}_test --synthetic)
     elseif(suite STREQUAL "video_safety")
@@ -729,6 +733,17 @@ if(BUILD_TESTING)
     endif()
   endforeach()
   set_tests_properties(video_safety PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+  # Build additional integration programs on any desktop on request. They
+  # access a private installation, so CTest must never launch them implicitly.
+  add_custom_target(game_test_programs)
+  foreach(suite IN ITEMS car_lights driver_selector garage_shell map_alpha map_props
+                         night_props nitrous outline_font ped_crossing prop_lod
+                         race_vehicle scenery_lights splash_boot swaybars tooltip_render
+                         traffic_runtime vehicle_contacts_runtime)
+    slrr_test_program(${suite} EXCLUDE_FROM_ALL)
+    add_dependencies(game_test_programs ${suite}_test)
+  endforeach()
+  target_include_directories(outline_font_test PRIVATE "${BGFX_DIR}/3rdparty")
   # These compiler and lighting checks exercise the bundled patch classes.
   # Stage only their inputs so tests also run with a read-only source tree.
   foreach(script IN ITEMS lang/Math render/LightSource render/PointLight render/SpotLight render/RectLight)
