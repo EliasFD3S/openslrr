@@ -88,6 +88,14 @@ target architecture. Use a matching Vulkan driver for rendering.
 The test workflow checks the loader and driver architectures before
 enabling SwiftShader because Windows on Arm can have x64 apps installed.
 
+Windows 11 ARM64 with Visual Studio 2026 and Windows x64 with Visual Studio
+2022 both passed 77 engine tests using SwiftShader, the separate save test
+and the installed engine check. The incremental build fixtures run with
+Ninja, NMake and Visual Studio. They query the installed CMake generators
+because Visual Studio 2026 reports its product line as `18`. Converting
+that field directly into a year produced an invalid generator name.
+Windowed play on a physical ARM64 device still needs testing.
+
 ### Windows patch installation
 
 The Windows branch helper copied only folders. It could report success
