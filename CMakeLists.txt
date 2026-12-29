@@ -84,6 +84,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 # Compile the production VM, platform and renderer once. Integration tests
 # link the very same objects as the executable, without a second main().
 add_executable(slrr_host src/main.cpp)
+if(WIN32)
+  # The host, compiler and load/save code pass UTF-8 paths through the
+  # narrow Windows runtime as well as std::filesystem.
+  target_sources(slrr_host PRIVATE src/platform/openslrr.manifest)
+  target_sources(compile_game_sources PRIVATE src/platform/openslrr.manifest)
+endif()
 add_library(slrr_runtime OBJECT
   src/jvm/script_compiler.cpp
   src/platform/game_root.cpp

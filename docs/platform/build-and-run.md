@@ -22,6 +22,20 @@ in another folder would recreate a duplicate class on the next compilation.
 Conflicting scripts, ambiguous filenames and links inside either tree produce
 diagnostics before copying. Use a fresh game copy for each patch revision.
 
+The host checks the working directory first. If you start `slrr_host`
+through `PATH` from a different directory, SDL supplies the executable
+directory for the next search. An explicit `--root` or `SLRR_GAME_ROOT`
+overrides both locations. A bad override stops startup so the engine
+cannot accidentally write to another installation.
+
+The Windows host and script compiler request a
+[UTF-8 process code page](https://learn.microsoft.com/en-us/windows/apps/design/globalizing/use-utf8-code-page)
+for paths on Windows 10 version 1903 and later. On older Windows builds,
+use a game folder name representable in the system code page. The setup
+helper escapes characters when reporting a path to a legacy console.
+The synthetic startup test uses a directory with spaces and non-ASCII
+characters for compilation, setup, launch and save reload.
+
 ## Branch helper
 
 `scripts/build-run-branch.ps1 -Branch <name> -GameRoot <path>` builds and

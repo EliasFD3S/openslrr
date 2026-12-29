@@ -68,7 +68,7 @@ commands for SDL and the engine across two configurations.
 The Ubuntu 24.04 binaries required glibc 2.38 and GLIBCXX_3.4.31. On Ubuntu
 22.04 and Debian 12 they failed before entering the host. The Ubuntu 22.04
 build uses glibc 2.35. Its ARM64 package completed the Vulkan startup and
-save checks as an unprivileged user on Debian 12. On cold Mesa 23 caches
+save checks as an unprivileged user on Debian 12 and Fedora 43. On cold Mesa 23 caches
 the shadow suite spent 139 seconds compiling and running shaders. The
 Linux timeout for that suite includes extra time for slower machines.
 

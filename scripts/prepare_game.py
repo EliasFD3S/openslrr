@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import sys
 import tempfile
 
 
@@ -133,4 +134,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # A redirected Windows console can have a legacy encoding. Printing
+    # the installed path must not turn a successful copy into a failure.
+    sys.stdout.reconfigure(errors="backslashreplace")
     main()

@@ -1,4 +1,5 @@
 """Exercise the setup CLI with generated files only."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -38,9 +39,9 @@ class PrepareGame(unittest.TestCase):
         put(self.patch, "parts.rpk", b"parts")
         put(self.patch, "README.md")
 
-    def invoke(self, *args, error=None):
+    def invoke(self, *args, error=None, env=None):
         cmd = [sys.executable, TOOL, self.source, self.target, "--patch", self.patch, *args]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
         if error is None:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
@@ -48,6 +49,13 @@ class PrepareGame(unittest.TestCase):
             self.assertIn(error, result.stderr)
             self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(self.before.read_bytes(), b"stock")
+
+    def test_unicode_directory_with_legacy_output(self):
+        # A redirected Windows console can use a narrower code page than
+        # the file system. A completed copy must still report success.
+        self.target = self.target.parent / "Ω 車"
+        self.invoke(env=dict(os.environ, PYTHONIOENCODING="ascii:strict"))
+        self.assertEqual((self.target / "parts.rpk").read_bytes(), b"parts")
 
     def test_isolated_copy(self):
         self.invoke("--check")
