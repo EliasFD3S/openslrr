@@ -45,8 +45,11 @@ wakes idle or timed waits before joining. The job-system suite exercises
 shutdown after worker-vector growth, including repeated stop requests.
 
 Linux with libc++ 18 lacks floating-point `std::from_chars` and
-`std::atomic_ref`. CMake tests the parser overload and selects Boost.Charconv
-when needed. [AtomicRef](../../include/slrr/atomic_ref.hpp) uses the C++20
+`std::atomic_ref`. macOS targets before 13.3 lack floating-point `std::to_chars`.
+CMake checks both conversions on Linux and selects Boost.Charconv when
+needed. The macOS build uses Boost.Charconv for both. The save writer checks
+the fixed spelling when Boost would emit an exponent. A round-trip test
+covers 2,560 bit patterns across all float exponents. [AtomicRef](../../include/slrr/atomic_ref.hpp) uses the C++20
 implementation where available and compiler atomics on the same integer
 fields otherwise. The fallback keeps the GC and scene worker memory orders
 and has been exercised on ARM64 with Clang 18.

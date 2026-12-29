@@ -5,7 +5,19 @@ using namespace slrr;
 uint32_t get(const std::vector<uint8_t>& b,size_t p){return uint32_t(b[p])|(uint32_t(b[p+1])<<8)|(uint32_t(b[p+2])<<16)|(uint32_t(b[p+3])<<24);}
 void put(std::vector<uint8_t>& b,size_t p,uint32_t v){for(int i=0;i<4;++i)b[p+i]=uint8_t(v>>(8*i));}
 void save(const fs::path& p,const std::vector<uint8_t>& b){std::ofstream o(p,std::ios::binary);o.write(reinterpret_cast<const char*>(b.data()),b.size());}
-std::vector<uint8_t> pack(const std::vector<uint8_t>& data,uint8_t kind=14){std::vector<uint8_t>b(55+data.size());std::memcpy(b.data(),"RPAK",4);put(b,4,0x200);put(b,16,23);put(b,20,1);put(b,36,1);b[40]=kind;put(b,46,55);put(b,50,uint32_t(data.size()));std::copy(data.begin(),data.end(),b.begin()+55);return b;}
+std::vector<uint8_t> pack(const std::vector<uint8_t>& data, uint8_t kind = 14) {
+  std::vector<uint8_t> b(55);
+  std::memcpy(b.data(), "RPAK", 4);
+  put(b, 4, 0x200);
+  put(b, 16, 23);
+  put(b, 20, 1);
+  put(b, 36, 1);
+  b[40] = kind;
+  put(b, 46, 55);
+  put(b, 50, uint32_t(data.size()));
+  for (uint8_t byte : data) b.push_back(byte);
+  return b;
+}
 std::vector<uint8_t> node(const std::string& text,int kids){std::vector<uint8_t>b(8+kids*23+8+text.size());put(b,4,kids);put(b,8+kids*23,0x00445352);put(b,12+kids*23,uint32_t(text.size()));std::memcpy(b.data()+16+kids*23,text.data(),text.size());return b;}
 int main(int argc,char** argv) try {
  if(argc>1&&std::string(argv[1])=="--corpus"){

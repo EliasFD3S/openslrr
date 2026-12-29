@@ -2,6 +2,7 @@
 Pass --build-dir for a configured build. Uses its dependency sources read-only.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,13 @@ def link_directory(destination, source):
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
         raise AssertionError(result.stdout)
+
+
+def compiler_commands(database):
+    # SDL_mixer used to turn on -fPIC after configuring SDL and the host.
+    # Catch a flag change that would rebuild both on the next configure.
+    return sorted(entry['command'] for entry in json.loads(database.read_text(encoding='utf-8'))
+                  if Path(entry['file']).name in ('game_path.cpp', 'SDL.c'))
 
 
 def main():
@@ -137,6 +145,12 @@ def main():
             bimg = expected['bimg'].as_posix()
             ok = all(path in project for path in (
                 bgfx + '/3rdparty/dear-imgui/imgui.cpp', bgfx + '/src', bimg + '/3rdparty'))
+        if ok and case == 'default-cache' and os.name != 'nt':
+            database = binary / 'compile_commands.json'
+            first = compiler_commands(database)
+            result = run([cmake, '-S', str(source), '-B', str(binary)], root / 'reconfigure.log')
+            ok = result.returncode == 0 and len(first) >= 2 and first == compiler_commands(database)
+            print(('PASS' if ok else 'FAIL'), 'stable compiler commands on reconfigure')
         failures += not ok
         print(('PASS' if ok else 'FAIL'), 'configure/generated paths', case)
     print(f'{14 - failures}/14 passed; fixtures: {root}')

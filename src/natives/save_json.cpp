@@ -301,7 +301,7 @@ Json float_json(uint32_t bits) {
     return o;
   }
   char buffer[64];
-  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), v);
+  const auto result = float_chars::to_chars(buffer, buffer + sizeof(buffer), v);
   std::string text(buffer, result.ptr);
   // A decimal point keeps floats distinguishable from ints in `values`.
   if (text.find_first_of(".eE") == std::string::npos) text += ".0";

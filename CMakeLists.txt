@@ -23,6 +23,11 @@ if(MSVC)
 else()
   set(SLRR_PRECISE -ffp-contract=off -fno-fast-math)
 endif()
+# SDL_mixer caches this during configuration. Set the same default before
+# creating any targets so the next configure keeps the original build flags.
+if(NOT WIN32)
+  option(CMAKE_POSITION_INDEPENDENT_CODE "Build position-independent code" ON)
+endif()
 find_package(Threads REQUIRED)
 include(FetchContent)
 if(POLICY CMP0135)
@@ -241,21 +246,23 @@ else()
   # Build for the chosen macOS deployment target instead of requiring a
   # prebuilt Homebrew library that may use newer operating system symbols.
   if(NOT APPLE)
-    # libc++ 18 on Linux provides integer from_chars but no floating overload.
+    # Some C++ libraries support only integers or only one direction.
     include(CheckCXXSourceCompiles)
     check_cxx_source_compiles([=[
       #include <charconv>
       int main() {
         const char text[] = "1.25";
         float value;
-        return std::from_chars(text, text + 4, value).ptr != text + 4;
+        char out[64];
+        if (std::from_chars(text, text + 4, value).ptr != text + 4) return 1;
+        return std::to_chars(out, out + sizeof(out), value).ec != std::errc{};
       }
-    ]=] SLRR_HAVE_FLOAT_FROM_CHARS)
+    ]=] SLRR_HAVE_FLOAT_CHARCONV)
   endif()
   set(_slrr_boost_chars OFF)
   set(_slrr_boost_components context)
   set(_slrr_boost_min 1.70)
-  if(APPLE OR NOT SLRR_HAVE_FLOAT_FROM_CHARS)
+  if(APPLE OR NOT SLRR_HAVE_FLOAT_CHARCONV)
     list(APPEND _slrr_boost_components charconv)
     set(_slrr_boost_min 1.85)
     set(_slrr_boost_chars ON)

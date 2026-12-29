@@ -82,9 +82,9 @@ They stay out of this GPL repository.
 Compile options are described in [README.md](README.md#faster-builds). Known
 limits and edge cases:
 
-- Every target builds with `/MP`. With several builds at once the machine can
+- MSVC targets build with `/MP`. With several builds at once the machine can
   run out of memory or cores; lower it with `-DSLRR_COMPILE_JOBS=<n>`.
-- `slrr_host` uses a precompiled header of standard headers. Do not put project
+- `slrr_runtime` uses a precompiled header of standard headers. Do not put project
   headers, macros such as `NOMINMAX`, or Windows headers in it, and a source
   file must still include what it uses.
 - The shared `shaderc` (`SLRR_TOOLS_CACHE_DIR`) is keyed by the files of
@@ -103,13 +103,14 @@ limits and edge cases:
 - The first build for a new key compiles `shaderc` (about 13 minutes) while the
   other builds wait on its lock for up to 2 hours. A build killed midway leaves
   no half-written copy; the next build retries.
-- `shaderc` is always built in Release, whatever configuration the game uses.
+- The shared `shaderc` is always built in Release, whatever configuration the game uses.
 - Pointing `FETCHCONTENT_SOURCE_DIR_BGFX` at another checkout compiles
   bgfx's ImGui files again under a new object path and leaves the old objects
-  in `build/slrr_host.dir/Release`; `scripts/run_save_io_tests.ps1` links
+  in `build/slrr_runtime.dir/Release`; `scripts/run_save_io_tests.ps1` links
   every object there and fails with duplicate ImGui symbols. Delete the old
   path's folder there first.
 - Shader outputs are not regenerated when only `shaderc` changes; delete
   `<build>/generated/shaders` after switching to another `shaderc`.
-- `tests/test_cmake_dependency_paths.py` needs Windows Python (it uses
-  `winreg`); the agent environment has none, so it cannot be run there.
+- `python3 tests/test_cmake_dependency_paths.py --build-dir build` checks
+  dependency selection offline after the first configuration. It uses
+  Visual Studio on Windows and Ninja on Linux and macOS.
