@@ -18,7 +18,7 @@ param(
     [ValidateNotNullOrEmpty()]
     [string]$GameRoot,
 
-    [string]$Workspace = (Join-Path $env:LOCALAPPDATA 'OpenSLRR-branch-builds'),
+    [string]$Workspace = (Join-Path $env:LOCALAPPDATA 'OpenSLRR-branch-builds\antomys'),
     [string]$ToolsCacheDir = $env:SLRR_TOOLS_CACHE_DIR,
     [string[]]$GameArguments = @()
 )
@@ -126,7 +126,7 @@ try {
 New-Item -ItemType Directory -Force -Path $Workspace | Out-Null
 $Workspace = (Resolve-Path -LiteralPath $Workspace).Path
 $repo = Join-Path $Workspace "branch-$branchId"
-$repoUrl = 'https://github.com/EliasFD3S/openslrr.git'
+$repoUrl = 'https://github.com/antomys/openslrr.git'
 $bgfxUrl = 'https://github.com/bkaradzic/bgfx.cmake.git'
 # This is the pin documented by the version of OpenSLRR containing this script.
 $bgfxRevision = '5ea74ee66662daef4089695846d6322da0dde94e'

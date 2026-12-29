@@ -39,16 +39,16 @@ characters for compilation, setup, launch and save reload.
 ## Branch helper
 
 `scripts/build-run-branch.ps1 -Branch <name> -GameRoot <path>` builds and
-launches a branch on Windows. This legacy helper still targets the upstream
-repository and modifies its game folder in place. For a separate copy with sorted
-game classes use the setup procedure above.
+launches a branch of `antomys/openslrr` on Windows. The helper modifies
+its game folder in place. For a separate copy with sorted game classes use
+the setup procedure above.
 
 The execution-policy override applies only to that PowerShell process and must
 be permitted by your organization. The helper prints the fetched branch commit
 before building and the exact executable path/commit before launch; check those
 messages to confirm which revision is running. Replace `main` with the desired branch and
 the path with your SLRR 2.2.1 MWM installation. The helper fetches the latest branch tip on every run and checks it out in a separate checkout under
-`%LOCALAPPDATA%\OpenSLRR-branch-builds`, builds Release, applies every payload
+`%LOCALAPPDATA%\OpenSLRR-branch-builds\antomys`, builds Release, applies every payload
 folder from that checkout's `patch/` to `GameRoot`, verifies copied file hashes,
 and launches it. This installs the branch's compiled game scripts/UI and assets,
 not just the engine. Top-level patch documentation is not copied. Existing files
