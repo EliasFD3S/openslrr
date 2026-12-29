@@ -19,6 +19,7 @@ constexpr int kMaxDepth = 512;
 // ---------------------------------------------------------------- JSON DOM
 
 struct Json {
+  Json();
   enum Type : uint8_t { Null, Bool, Number, String, Array, Object };
   Type type = Null;
   bool boolean = false;
@@ -41,6 +42,10 @@ struct Json {
   }
   void add(std::string key, Json value) { members.emplace_back(std::move(key), std::move(value)); }
 };
+
+// Instantiate the vector of pairs only once its Json value type is
+// complete. Clang with libstdc++ otherwise rejects the recursive member.
+Json::Json() = default;
 
 int hex_digit(char c) {
   if (c >= '0' && c <= '9') return c - '0';

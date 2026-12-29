@@ -51,6 +51,11 @@ implementation where available and compiler atomics on the same integer
 fields otherwise. The fallback keeps the GC and scene worker memory orders
 and has been exercised on ARM64 with Clang 18.
 
+Clang with libstdc++ 13 instantiated the save parser's recursive vector of
+pairs while `Json` was still incomplete. Defining the constructor after the
+type fixes compilation without changing the save format. The Linux engine
+suite also runs with Clang's undefined behavior sanitizer enabled.
+
 Validation includes Metal on Apple Silicon and Vulkan on Linux ARM64 with
 X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.
