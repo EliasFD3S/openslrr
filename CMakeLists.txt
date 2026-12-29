@@ -742,18 +742,20 @@ if(BUILD_TESTING)
   set_tests_properties(engine_boot PROPERTIES TIMEOUT 120
     ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy")
   if(SLRR_GPU_TESTS)
-    foreach(suite IN ITEMS render_programs_gpu scene_mesh_cache osd_text_gpu)
+    foreach(suite IN ITEMS render_programs_gpu scene_mesh_cache scene_shadow_gpu osd_text_gpu)
       add_executable(${suite} "tests/test_${suite}.cpp")
       target_include_directories(${suite} PRIVATE src/natives "$<TARGET_PROPERTY:slrr_runtime,INCLUDE_DIRECTORIES>")
       target_compile_options(${suite} PRIVATE ${SLRR_TEST_FLAGS})
       target_link_libraries(${suite} PRIVATE slrr_runtime)
     endforeach()
     add_dependencies(render_programs_gpu slrr_runtime)
+    add_dependencies(scene_shadow_gpu slrr_runtime)
     add_test(NAME desktop_smoke COMMAND desktop_smoke)
     add_test(NAME render_programs_gpu COMMAND render_programs_gpu)
     add_test(NAME scene_mesh_cache COMMAND scene_mesh_cache --synthetic)
+    add_test(NAME scene_shadow_gpu COMMAND scene_shadow_gpu --synthetic)
     add_test(NAME osd_text_gpu COMMAND osd_text_gpu --synthetic)
-    set_tests_properties(desktop_smoke engine_boot render_programs_gpu scene_mesh_cache osd_text_gpu PROPERTIES
+    set_tests_properties(desktop_smoke engine_boot render_programs_gpu scene_mesh_cache scene_shadow_gpu osd_text_gpu PROPERTIES
       LABELS desktop RESOURCE_LOCK display TIMEOUT 180
       ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy")
   endif()

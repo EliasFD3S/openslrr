@@ -1922,7 +1922,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
               : v4 ? group->alpha_reference / 255.f : .5f;
           const float params[4] = {0.f, threshold,
                                    group ? static_cast<float>(group->base_map.channel) : 0.f, 0.f};
-          set_uniform(u_static_shadow_params_, params);
+          set_shadow_caster_params(params);
           set_texture(0, s_tex_, tex);
           enc()->setTransform(identity);
           enc()->setVertexBuffer(0, part.vbh);

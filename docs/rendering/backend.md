@@ -23,8 +23,9 @@ down. Resets use framebuffer pixel sizes. Shader compilation selects
 `spirv` for Vulkan and `metal` for Metal, including the offscreen passes.
 
 The opt-in `desktop_smoke` test opens the real backend, resizes the window,
-draws two independently colored widgets and checks the pixels in a readback.
-It also exercises focus changes, text, physical key events and quit on SDL.
+renders a triangle and draws two independently colored widgets. It checks
+the pixels in readbacks before and after the resize. SDL tests cover focus,
+text, physical keys, clicks, gesture cancellation, scrolling and quit.
 The separate `engine_boot` test compiles generated script classes and, with
 `SLRR_GPU_TESTS=ON`, checks that the game loop advances and exits by script.
 
@@ -37,6 +38,14 @@ once for the submission. The fallback property texture array lives until
 device shutdown. The Linux Vulkan readback test passed with bgfx debug
 uniform checks enabled, including a text request during font loading.
 
+Switching from an interior to an exterior in the shadow test surfaced a
+second duplicate uniform. A shadow pass could set `u_apertureParams` and
+return without drawing. The next pass would set it again on the same
+encoder. Each shadow caster now binds its depth and aperture parameters
+together. Empty passes leave no pending uniforms. The AO depth pass also
+no longer writes an unused alpha test. The regression runs each pass on
+bgfx's API thread and refreshes the same frame settings, lighting and
+environment data used during collection.
 
 ## GPU mesh source ownership (#83)
 

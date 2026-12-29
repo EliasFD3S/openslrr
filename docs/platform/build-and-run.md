@@ -137,6 +137,11 @@ check shader creation, mesh caching, actual pixel readback before and after a
 resize, input, and the windowed game loop. Use `ctest --test-dir build -L desktop`
 to repeat these on a second display server. A synthetic SCX and PNG exercise
 font loading, text drawing, and the return to a clean frame after hiding it.
+`scene_shadow_gpu --synthetic` checks light and shadow results on generated
+geometry, including headlights, street lamps, shadows on vertical surfaces,
+distance cascades and ambient occlusion. The longer timing and retail
+scene checks remain available by running that program without the flag
+from a directory containing a prepared `game/`.
 
 In both configurations `engine_boot` compiles a minimal classpath, runs the
 GC probe and starts a section with a thread that yields twice and requests
