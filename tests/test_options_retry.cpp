@@ -73,8 +73,13 @@ int main() {
  host_game_options_load(f.vm);
  auto& g=host_enhanced_graphics();
  SLRR_REQUIRE(g.msaa==3 && !g.dynamic_reflections && !g.volumetric_clouds && !g.dynamic_lighting && !g.local_lights);
- // Debug menu uses the same persistence entry point.
+ // A second process may already own the legacy .tmp file. Saving through
+ // the debug menu must preserve it and still replace the live options.
+ const auto other_writer = fs::path(host_file.string() + ".tmp");
+ std::ofstream(other_writer) << "pending";
  g={};g.msaa=2;SLRR_REQUIRE(host_save_graphics_options());
+ SLRR_REQUIRE(fs::exists(other_writer));
+ {std::ifstream in(other_writer); std::string text; in>>text; SLRR_REQUIRE(text=="pending");}
  g={};host_game_options_load(f.vm);SLRR_REQUIRE(g.msaa==2 && g.dynamic_reflections);
  std::puts("PASS graphics disk round-trip: all MSAA modes, booleans, debug path");
  // JSON (#405): sections, booleans as true/false. The removed framerate mode

@@ -152,8 +152,12 @@ meter, and three buttons: RUMBLE (0.6 strength, 0.6 s), CALIBRATE / DONE and
 RESET. Calibration records each axis's raw minimum and maximum while active
 and then maps that range onto -1..1 for that device
 (`src/platform/host_input_devices.cpp:calibrated`); it is saved per device
-name in `save/game/openslrr_axis_calibration`. The list follows plugging and
-unplugging live; REFRESH asks SDL again at once (`InputDevices.refresh`).
+name in `save/game/openslrr_axis_calibration`. Calibration creates the
+profile directory on first use and replaces the file atomically. If writing
+fails, the active session retains the new range and `calibrateEnd` reports
+failure. The virtual wheel test checks the range after reload and reset.
+The device list updates on hotplug. REFRESH polls SDL immediately
+(`InputDevices.refresh`).
 
 Each control carries the `OptionsDialog` command of its setting; a change
 copies the value into `owner.osd.multiValue` / `sliderValue` and calls

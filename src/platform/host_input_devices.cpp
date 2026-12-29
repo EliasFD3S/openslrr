@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "host_input_devices.hpp"
 
 #include <SDL3/SDL_error.h>
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <locale>
 #include <sstream>
 #include <utility>
 
@@ -568,6 +570,7 @@ void HostInputDevices::set_calibration_file(std::string path) {
     const auto tab = line.rfind('\t');
     if (tab == std::string::npos) continue;
     std::istringstream fields(line.substr(tab + 1));
+    fields.imbue(std::locale::classic());
     int axis = -1;
     Range range;
     if (fields >> axis >> range.lo >> range.hi && axis >= 0 && range.hi > range.lo)
@@ -575,13 +578,18 @@ void HostInputDevices::set_calibration_file(std::string path) {
   }
 }
 
-void HostInputDevices::save_calibration() const {
-  if (calibration_file_.empty()) return;
-  std::ofstream out(calibration_file_, std::ios::trunc);
+bool HostInputDevices::save_calibration() const {
+  if (calibration_file_.empty()) return false;
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
   for (const auto& [name, axes] : calibration_)
     for (const auto& [axis, range] : axes)
       out << name << '\t' << axis << ' ' << range.lo << ' ' << range.hi << '\n';
-  if (!out) std::fprintf(stderr, "[input] could not save %s\n", calibration_file_.c_str());
+  const auto text = out.str();
+  unsigned long error = 0;
+  if (write_file_atomic(calibration_file_, {text.begin(), text.end()}, error)) return true;
+  std::fprintf(stderr, "[input] could not save %s (error %lu)\n", calibration_file_.c_str(), error);
+  return false;
 }
 
 void HostInputDevices::calibrate_begin(int index) {
@@ -603,8 +611,7 @@ bool HostInputDevices::calibrate_end(int index) {
     if (d.seen_hi[i] - d.seen_lo[i] >= .2f) axes[i] = Range{d.seen_lo[i], d.seen_hi[i]};
   if (axes.empty()) return false;
   calibration_[d.name] = std::move(axes);
-  save_calibration();
-  return true;
+  return save_calibration();
 }
 
 void HostInputDevices::calibrate_reset(int index) {

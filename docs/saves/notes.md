@@ -70,8 +70,12 @@ natives use it. The file is `save/game/openslrr_options.json`
 (`src/platform/host_options_json.cpp`): `version`, then `video`, `audio` and
 `input` objects, booleans as `true`/`false`. (The framerate mode, saved by
 name as `video.framerate_mode`, was removed; an old key is ignored and the
-next save drops it.) It is
-written to a `.tmp` file and renamed over the old one. On load a missing key
+next save drops it.) The host writes a unique sibling, flushes it and
+replaces the live file. The old fixed `.tmp` name could overwrite an
+unrelated pending save. The options test leaves a file with that name
+in place and checks its contents after a graphics settings update.
+
+On load a missing key
 keeps its default, a value out of range is clamped, a wrong type or unknown
 key is ignored; a file that does not parse is renamed to `.bad` and the
 defaults are used. When no JSON file exists, the key=value

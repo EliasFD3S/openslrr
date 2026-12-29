@@ -209,6 +209,37 @@ void multi_peripheral_input() {
     devices.poll(true);
   }
   SLRR_REQUIRE(!SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)); // Polling cannot fill SDL's unconsumed queue.
+  // A new profile may not have save/game until the first option is saved.
+  const auto calibration = f.root / "save/game/openslrr_axis_calibration";
+  devices.set_calibration_file(calibration.string());
+  const int wheel_index = w - 3;
+  devices.calibrate_begin(wheel_index);
+  wheel.axis(0, -16384);
+  devices.poll(true);
+  wheel.axis(0, 16384);
+  devices.poll(true);
+  SLRR_REQUIRE(devices.calibrate_end(wheel_index));
+  SLRR_REQUIRE(fs::is_regular_file(calibration));
+  devices.set_calibration_file(calibration.string());
+  wheel.axis(0, 8192);
+  devices.poll(true);
+  SLRR_REQUIRE(close_to(devices.axis(w, 0), .5f));
+  devices.calibrate_reset(wheel_index);
+  devices.set_calibration_file(calibration.string());
+  devices.poll(true);
+  SLRR_REQUIRE(close_to(devices.axis(w, 0), .25f));
+  // A directory cannot be replaced with a file. Do not report a
+  // successful disk save when only the running session got the range.
+  devices.set_calibration_file(calibration.parent_path().string());
+  devices.calibrate_begin(wheel_index);
+  wheel.axis(0, -16384);
+  devices.poll(true);
+  wheel.axis(0, 16384);
+  devices.poll(true);
+  SLRR_REQUIRE(!devices.calibrate_end(wheel_index));
+  SLRR_REQUIRE(fs::is_regular_file(calibration));
+  devices.set_calibration_file("");
+
   first_pad.detach();
   devices.poll(true);
   SLRR_REQUIRE(devices.pad()[20] == 1 && devices.pad()[23] == 0); // Alias can fail over; raw slots do not move.
