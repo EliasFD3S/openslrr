@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/camera_director.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
@@ -186,12 +187,10 @@ void read_legacy_options(std::istream& in) {
 }
 
 void load_host_options(const std::string& root) {
-  std::string dir = root;
-  if (!dir.empty() && dir.back() != '\\' && dir.back() != '/') dir.push_back('\\');
-  dir += "save\\game\\";
-  host_input_devices().set_calibration_file(dir + "openslrr_axis_calibration");
-  host_options_path = dir + "openslrr_options.json";
-  const std::string legacy_path = dir + "openslrr_options";
+  const auto dir = game_path(std::filesystem::path(root) / "save/game");
+  host_input_devices().set_calibration_file(game_path(dir / "openslrr_axis_calibration").string());
+  host_options_path = game_path(dir / "openslrr_options.json").string();
+  const std::string legacy_path = game_path(dir / "openslrr_options").string();
   host_enhanced_graphics() = {};
   host_input_tuning() = {};
   host_sfx_spatial_options() = {};

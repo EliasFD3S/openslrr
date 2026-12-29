@@ -347,7 +347,6 @@ bool avi_read_cinepak(std::istream& in, AviCinepakInfo& out) {
   return true;
 }
 
-#ifdef _WIN32
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -558,15 +557,5 @@ bool cinepak_fmv_audio_running() {
   return MIX_TrackPlaying(movie.voice);
 }
 MIX_Track* cinepak_fmv_audio_track() { return movie.voice; }
-#else
-MIX_Track* cinepak_fmv_audio_track() { return nullptr; }
-bool cinepak_fmv_open(const std::filesystem::path&, bool) { return false; }
-void cinepak_fmv_close() {}
-CinepakFrame cinepak_fmv_pump(std::vector<uint8_t>&, int&, int&) {
-  return CinepakFrame::Stopped;
-}
-int cinepak_fmv_audio_tracks() { return 0; }
-bool cinepak_fmv_audio_running() { return false; }
-#endif
 
 }  // namespace slrr

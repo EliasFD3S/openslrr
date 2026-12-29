@@ -1,3 +1,5 @@
+#include "slrr/game_path.hpp"
+#include <thread>
 #include "slrr/host_clock.hpp"
 #include "slrr/camera_director.hpp"
 #include "slrr/boot.hpp"
@@ -281,7 +283,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   {
     std::string hl = rpk.texture_path_for_id(0x012B);
     if (hl.empty())
-      hl = opt.game_root + "\\frontend\\textures\\buttons\\Info_holder.ptx";
+      hl = game_path(std::filesystem::path(opt.game_root) / "frontend/textures/buttons/Info_holder.ptx").string();
     osd_set_highlight_path(std::move(hl));
     osd_set_disabled_highlight_path(rpk.texture_path_for_id(0x013c));
   }
@@ -317,10 +319,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     // so Init's own show() cannot flash the clear color.
     host_set_loading_present([&jvm, &render]() {
       if (!render.ready() || !bgfx_osd_draw_enabled(render)) return;
-      std::string pic = jvm.game_root();
-      if (!pic.empty() && pic.back() != '\\' && pic.back() != '/')
-        pic.push_back('\\');
-      pic += "frontend\\textures\\Loading.dds";
+      const auto pic = game_path(std::filesystem::path(jvm.game_root()) / "frontend/textures/Loading.dds").string();
       osd_set_loading_overlay(pic);
       // The pump below delivers clicks before the Java modal exists. With
       // the plate set they are not produced; drop what was already latched.
@@ -507,9 +506,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     mainloop_sync_section_render(render, sections);
     const MainLoopFrameResult fr =
         mainloop_frame(jvm, render, sections, frame_step());
-#ifdef _WIN32
-    Sleep(1);
-#endif
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (fr.quit || render.quit_requested()) {
       std::printf("[boot] script pump stop quit=%d window=%d section=%s\n",
                   fr.quit ? 1 : 0, render.quit_requested() ? 1 : 0,
@@ -915,6 +912,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         // frame even at 1 ms timer resolution, a quarter of a 160 FPS frame.
         // With VSync on, presentation still paces the loop.
         SwitchToThread();
+#else
+        std::this_thread::yield();
 #endif
       }
     }

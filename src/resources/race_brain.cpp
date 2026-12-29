@@ -1,4 +1,5 @@
 // Adapted from SLRR_rev v221 cbb99147 engine/race-driver.ts.
+#include "slrr/game_path.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
@@ -215,7 +216,7 @@ RoadRoute spline(const RpkIndex &rpk, const std::string &file,
   for (const auto &p : relative)
     if (p == "..")
       return {};
-  std::ifstream in(std::filesystem::path(rpk.game_root()) / relative);
+  std::ifstream in(game_path(std::filesystem::path(rpk.game_root()) / relative));
   RoadRoute r;
   RoadPoint p, d;
   std::vector<std::pair<RoadPoint, RoadPoint>> keys;

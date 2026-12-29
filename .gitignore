@@ -5,8 +5,7 @@
 /data/
 /site/
 /build/
-/build-bgfx/
-/build-bgfx-x64/
+/build-*/
 /tools/*
 !/tools/compile_game_sources.cpp
 !/tools/physics_lab.cpp

@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/host_clock.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/frame_profiler.hpp"
@@ -594,13 +595,14 @@ std::shared_ptr<const ScxGeometry> load_geometry(const RpkIndex& resources, uint
     std::string source = model.source;
     std::replace(source.begin(), source.end(), '\\', '/');
     std::filesystem::path path =
-        std::filesystem::path(resources.game_root()) / source;
+        game_path(std::filesystem::path(resources.game_root()) / source);
     std::string ext = path.extension().string();
     for (char &c : ext)
       c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext == ".scy") {
       auto scx = path;
       scx.replace_extension(".scx");
+      scx = game_path(scx);
       std::error_code error;
       if (std::filesystem::exists(scx, error))
         path = scx;
@@ -3945,7 +3947,7 @@ static void attach_ground_surfaces(const RpkIndex &rpk, int32_t pack, const std:
   std::vector<GroundMaterialEntry> entries;
   if (!path.empty()) {
     std::replace(path.begin(), path.end(), '\\', '/');
-    std::ifstream in(std::filesystem::path(rpk.game_root()) / path, std::ios::binary);
+    std::ifstream in(game_path(std::filesystem::path(rpk.game_root()) / path), std::ios::binary);
     if (in)
       entries = parse_ground_materials(
           {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()});
@@ -4063,7 +4065,7 @@ GroundMapData scene_instances_ground_map(const RpkIndex &rpk, uint32_t ground_id
   if (model.ok && !model.source.empty()) {
     std::string source = model.source;
     std::replace(source.begin(), source.end(), '\\', '/');
-    table = std::filesystem::path(rpk.game_root()) / source;
+    table = game_path(std::filesystem::path(rpk.game_root()) / source);
   }
   const std::vector<GroundMat> mats = read_ground_materials(table);
   if (!walk.collision.indices.empty()) {

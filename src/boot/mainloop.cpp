@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/host_clock.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/gc_roots.hpp"
@@ -632,14 +633,12 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   painter_tick();
 
   auto& in = host_input();
-#ifdef _WIN32
   // MouseCursor.enable() sets visible; no MouseCursor yet keeps the pointer.
   {
     const Value cursor = jvm.get_static("java.io.Input", "cursor");
     host_cursor_set_visible(cursor.tag != ValueTag::Obj || !cursor.v.o ||
                             field_int(cursor.v.o, "visible") != 0);
   }
-#endif
   const float key_yaw = host_input_camera_axis(controller, 7);
   const float key_pitch = host_input_camera_axis(controller, 8);
   const float zoom = host_input_camera_axis(controller, 10);
@@ -806,10 +805,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
       if (own_plate) {
         osd_set_loading_overlay({});
       } else {
-        std::string pic = jvm.game_root();
-        if (!pic.empty() && pic.back() != '\\' && pic.back() != '/')
-          pic.push_back('\\');
-        pic += "frontend\\textures\\Loading.dds";
+        const auto pic = game_path(std::filesystem::path(jvm.game_root()) / "frontend/textures/Loading.dds").string();
         osd_ensure_loading_plate(losd, pic);
         osd_set_loading_overlay(pic);
       }
@@ -836,13 +832,18 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
       static std::chrono::steady_clock::time_point wait_deadline{};
       const int32_t wait_user = as_int("waitForUser");
       bool skip = false;
-#ifdef _WIN32
       {
+#ifdef _WIN32
         const bool down = !host_clock_frame_locked() &&  // no player in a benchmark (#772)
                           ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
                           (GetAsyncKeyState(VK_RETURN) & 0x8000) ||
                           (GetAsyncKeyState(VK_SPACE) & 0x8000) ||
                           (GetAsyncKeyState(VK_ESCAPE) & 0x8000));
+#else
+        const bool down = !host_clock_frame_locked() &&
+                          (host_input_physical_axis(1, 3) || host_input_physical_axis(0, 0x1c) ||
+                           host_input_physical_axis(0, 0x39) || host_input_physical_axis(0, 1));
+#endif
         // The click that opened the dealer is still down. Wait until it
         // is released before a new press can skip the plate.
         static bool armed = false;
@@ -857,7 +858,6 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
         skip = armed && down && !held;
         held = down;
       }
-#endif
       // Keep a plain show() up during enter(). A caller waiting on termSig
       // inside enter() must still be able to finish display()/userWait(0).
       if (!scene_transition_active() || wait_user != 0 ||

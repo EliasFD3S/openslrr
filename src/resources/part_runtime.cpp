@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/gc_roots.hpp"
@@ -3496,13 +3497,14 @@ bool dynamics_configure(Object *chassis, Record &rec, const PartMatrix &frame,
   if (!model.ok)
     return unavailable("missing chassis render");
   std::replace(model.source.begin(), model.source.end(), '\\', '/');
-  auto path = std::filesystem::path(index->game_root()) / model.source;
+  auto path = game_path(std::filesystem::path(index->game_root()) / model.source);
   auto ext = path.extension().string();
   for (char &c : ext)
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   if (ext == ".scy") {
     auto scx = path;
     scx.replace_extension(".scx");
+    scx = game_path(scx);
     if (std::filesystem::exists(scx))
       path = scx;
   }
@@ -4804,7 +4806,7 @@ std::string sound_rpk_wav(uint32_t local) {
     auto path =
         index->payload_prop(RpkIndex::make_full_id(index->open_lib("sound.rpk"), local), "sourcefile");
     std::replace(path.begin(), path.end(), '\\', '/');
-    const auto full = std::filesystem::path(index->game_root()) / path;
+    const auto full = game_path(std::filesystem::path(index->game_root()) / path);
     std::error_code error;
     if (!path.empty() && std::filesystem::exists(full, error)) it->second = full.string();
   }
@@ -6152,7 +6154,7 @@ void update_traffic_engine_audio() {
     std::error_code ec;
     bool all = true;
     for (size_t i = 0; i < paths.size(); ++i) {
-      const auto file = dir / kSampleFile[i];
+      const auto file = game_path(dir / kSampleFile[i]);
       all = all && std::filesystem::is_regular_file(file, ec);
       paths[i] = file.string();
     }
@@ -10660,7 +10662,7 @@ bool parse_ped_kind(uint32_t type_id, PedKind* out) {
     while (!relative.empty() && (relative.front() == ' ' || relative.front() == '\t'))
       relative.erase(relative.begin());
     if (relative.empty()) return false;
-    std::ifstream file(std::filesystem::path(index->game_root()) / relative, std::ios::binary);
+    std::ifstream file(game_path(std::filesystem::path(index->game_root()) / relative), std::ios::binary);
     if (!file) return false;
     std::ostringstream buffer;
     buffer << file.rdbuf();
@@ -10734,7 +10736,7 @@ PedestrianLines& city_walk() {
     loaded = true;
     const std::filesystem::path path =
         std::filesystem::path(index->game_root()) / "maps" / "city" / "ai" / "city.walk";
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(game_path(path), std::ios::binary);
     if (!in) return lines;
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (lines.load(text))
@@ -12079,7 +12081,7 @@ void part_drop_actors() {
   water_clear();
 }
 void part_set_hud_preview(const std::string &path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(game_path(path), std::ios::binary);
   if (!input) {
     std::fprintf(stderr, "[hud] cannot open %s\n", path.c_str());
     return;

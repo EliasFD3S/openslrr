@@ -3,7 +3,7 @@
 #include <string_view>
 
 namespace slrr {
-// Windows clipboard as UTF-8 text (CF_UNICODETEXT). The bgfx Dear ImGui
+// System clipboard as UTF-8 text. The bgfx Dear ImGui
 // build defines IMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS, so ImGui's
 // own clipboard stays inside the process; the debug overlay routes it here.
 bool host_clipboard_set_text(std::string_view utf8);

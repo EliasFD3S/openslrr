@@ -46,17 +46,22 @@ def main():
         return result
 
     # Execute the exact production guard, independently of installed compilers.
-    start = rule.index('if(NOT WIN32')
+    start = rule.index('if(NOT CMAKE_SIZEOF_VOID_P')
     guard = rule[start:rule.index('endif()', start) + len('endif()')]
-    for name, win, msvc, size, arch, accepted in (
-        ('msvc-x64', True, True, 8, 'x64', True),
-        ('mingw-x64', True, False, 8, '', False),
-        ('msvc-arm64', True, True, 8, 'ARM64', False),
-        ('msvc-x86', True, True, 4, 'X86', False),
-        ('non-windows', False, False, 8, '', False),
+    for name, system, msvc, size, arch, accepted in (
+        ('msvc-x64', 'Windows', True, 8, 'x64', True),
+        ('mingw-x64', 'Windows', False, 8, '', False),
+        ('msvc-arm64', 'Windows', True, 8, 'ARM64', False),
+        ('msvc-x86', 'Windows', True, 4, 'X86', False),
+        ('linux-x64', 'Linux', False, 8, '', True),
+        ('linux-arm64', 'Linux', False, 8, 'ARM64', True),
+        ('mac-arm64', 'Darwin', False, 8, 'arm64', True),
+        ('linux-x86', 'Linux', False, 4, 'x86', False),
+        ('unsupported', 'Other', False, 8, '', False),
     ):
         script = root / (name + '.cmake')
-        script.write_text(f'set(WIN32 {int(win)})\nset(MSVC {int(msvc)})\n'
+        script.write_text(f'cmake_minimum_required(VERSION 3.21)\nset(CMAKE_SYSTEM_NAME {system})\n'
+                          f'set(WIN32 {int(system == "Windows")})\nset(MSVC {int(msvc)})\n'
                           f'set(CMAKE_SIZEOF_VOID_P {size})\n'
                           f'set(CMAKE_CXX_COMPILER_ARCHITECTURE_ID "{arch}")\n' + guard, encoding='utf-8')
         result = run([cmake, '-P', str(script)], root / (name + '.log'))
@@ -69,12 +74,9 @@ def main():
         binary = root / case / 'build with spaces'
         source.mkdir(parents=True)
         (source / 'CMakeLists.txt').write_text(rule, encoding='utf-8')
-        for directory in ('src', 'include', 'shaders', 'cmake'):
+        for directory in ('src', 'include', 'shaders', 'cmake', 'patch', 'tools'):
             junction(source / directory, REPO / directory)
         shutil.copyfile(REPO / 'slrr_host.rc', source / 'slrr_host.rc')
-        (source / 'tools').mkdir()
-        # Isolate the unrelated pre-existing missing optional utility in HEAD.
-        (source / 'tools/compile_game_sources.cpp').write_text('int main(){return 0;}\n')
         (source / 'third_party').mkdir()
         junction(source / 'third_party/slrrc', REPO / 'third_party/slrrc')
         wrapper = source / 'third_party/bgfx.cmake'
@@ -106,14 +108,14 @@ def main():
                      root / (case + '.log'))
         ok = result.returncode == 0
         if ok:
-            project = (binary / 'slrr_host.vcxproj').read_text(encoding='utf-8-sig').replace('\\', '/')
+            project = (binary / 'slrr_runtime.vcxproj').read_text(encoding='utf-8-sig').replace('\\', '/')
             bgfx = expected['bgfx'].as_posix()
             bimg = expected['bimg'].as_posix()
             ok = all(path in project for path in (
                 bgfx + '/3rdparty/dear-imgui/imgui.cpp', bgfx + '/src', bimg + '/3rdparty'))
         failures += not ok
         print(('PASS' if ok else 'FAIL'), 'configure/generated paths', case)
-    print(f'{10 - failures}/10 passed; fixtures: {root}')
+    print(f'{14 - failures}/14 passed; fixtures: {root}')
     return 1 if failures else 0
 
 

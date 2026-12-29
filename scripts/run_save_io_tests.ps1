@@ -33,7 +33,8 @@ try {
     if ([IO.Path]::IsPathRooted($entry) -or $entry -notmatch '[/\\]') { $entry }
     else { Join-Path $buildRoot $entry }
   }
-  $objects = (Get-ChildItem (Join-Path $buildRoot 'slrr_host.dir/Release') -Recurse -Filter '*.obj' |
+  [xml]$project = Get-Content (Join-Path $buildRoot 'slrr_runtime.vcxproj')
+  $objects = (Get-ChildItem (Join-Path $buildRoot 'slrr_runtime.dir/Release') -Recurse -Filter '*.obj' |
     Where-Object { $_.Name -ne 'main.obj' }).FullName
   if (-not $objects) { throw "Build slrr_host Release first" }
   $suiteIncludes = @()

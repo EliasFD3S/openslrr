@@ -32,6 +32,23 @@ int main() {
   for (int i = 0; i < 100000; ++i) SLRR_REQUIRE(!r.has("JavaBody", "method", "()I"));
   std::printf("PASS 100000 missing native lookups with 4000 registrations: %lld us (informational)\n",
       (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
+  const auto dir = f.root / "SL/sCrIpTs/Scenes";
+  fs::create_directories(dir / "src");
+  std::ofstream(dir / "src/Mixed.java") << "public class Mixed { static int value = 42; }";
+  auto mixed = script_compile_all(f.root.string(), "sl\\Scripts\\scenes");
+  SLRR_REQUIRE(mixed.succeeded == 1 && mixed.failed == 0);
+  SLRR_REQUIRE(f.vm.bootstrap_classpath() && f.vm.load_class("java.game.Mixed"));
+  SLRR_REQUIRE(f.vm.get_static("java.game.Mixed", "value").v.i == 42);
+  const auto old_path = (f.root / "sl\\scripts\\Game\\MIXED.class").string();
+  SLRR_REQUIRE(f.vm.load_class_file(old_path));
+  SLRR_REQUIRE(f.vm.find_class_in_file(old_path) == f.vm.find_class("java.game.Mixed"));
+  const auto map = f.root / "MAPS/example/SCRIPTS";
+  fs::create_directories(map);
+  fs::copy_file(dir / "Mixed.class", map / "mixed.CLASS");
+  SLRR_REQUIRE(!f.vm.bootstrap_classpath());
+  fs::remove(map / "mixed.CLASS");
+  SLRR_REQUIRE(f.vm.bootstrap_classpath());
+
   fs::create_directories(f.root / "probe/src");
   // Pack existence preserves the Resource literal in the compiler output.
   std::ofstream(f.root / "frontend.rpk", std::ios::binary) << "RPAK";
@@ -46,7 +63,7 @@ public class Lookup {
   auto report = script_compile_all(f.root.string(), "probe");
   SLRR_REQUIRE(report.failed == 0 && report.succeeded > 0);
   fs::path compiled;
-  for (auto& entry : fs::recursive_directory_iterator(f.root))
+  for (auto& entry : fs::recursive_directory_iterator(f.root / "probe"))
     if (entry.path().extension() == ".class") compiled = entry.path();
   SLRR_REQUIRE(!compiled.empty() && f.vm.load_class_file(compiled.string()));
   for (int i = 0; i < 10000; ++i) SLRR_REQUIRE(f.vm.get_static("probe.Lookup", "command").v.i == 123);

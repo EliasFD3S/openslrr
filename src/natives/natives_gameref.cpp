@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/natives_boot.hpp"
 #include "natives_internal.hpp"
@@ -61,7 +62,7 @@ static void bind_icon_button(const RpkIndex& rpk, Object* icon, Object* group,
   cfg = cfg.size() > 7 ? cfg.substr(7) : std::string{};
   while (!cfg.empty() && std::isspace(static_cast<unsigned char>(cfg.back()))) cfg.pop_back();
   std::replace(cfg.begin(), cfg.end(), '\\', '/');
-  std::ifstream in(std::filesystem::path(rpk.game_root()) / cfg);
+  std::ifstream in(game_path(std::filesystem::path(rpk.game_root()) / cfg));
   uint32_t render = 0;
   for (std::string line; !render && std::getline(in, line);)
     if (line.rfind("render", 0) == 0)
@@ -104,12 +105,7 @@ static const TufaClass* script_class_for(Jvm& jvm, const RpkIndex& rpk, uint32_t
          (script.back() == '\r' || script.back() == '\n' || script.back() == ' '))
     script.pop_back();
   if (script.size() < 7) return nullptr;
-  for (char& c : script)
-    if (c == '/') c = '\\';
-  std::string root = rpk.game_root();
-  if (!root.empty() && root.back() != '\\' && root.back() != '/')
-    root.push_back('\\');
-  const std::string disk = root + script;
+  const auto disk = game_path(std::filesystem::path(rpk.game_root()) / script).string();
   if (!jvm.load_class(disk)) {
     std::printf("[%s] class miss %s\n", tag, disk.c_str());
     return nullptr;
@@ -662,9 +658,7 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
                             (st && (st->type_id & 0xFFFF) == 0x2A && st->alias == "Mouse cursor");
         if (cursor && (verb == "lock" || verb == "unlock")) {
           // Keep the pointer where it is during a camera drag (#748).
-#ifdef _WIN32
           host_cursor_lock(verb == "lock");
-#endif
           return Value::make_void();
         }
         // The host drives these itself (#748): the pointer follows the OS

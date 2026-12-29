@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/natives_boot.hpp"
 #include "natives_internal.hpp"
 
@@ -570,14 +571,7 @@ void register_resref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
         std::string file;
         if (args.size() > 1 && args[1].tag == ValueTag::Obj && args[1].v.o)
           file = args[1].v.o->str;
-        for (char& c : file)
-          if (c == '/') c = '\\';
-        if (!file.empty() && !(file.size() > 1 && file[1] == ':')) {
-          std::string root = jvm.game_root();
-          if (!root.empty() && root.back() != '\\' && root.back() != '/')
-            root += '\\';
-          file = root + file;
-        }
+        if (!file.empty()) file = game_path(std::filesystem::path(jvm.game_root()) / file).string();
         Object* path = jvm.new_string(file);
         release_runtime_resource(self);
         if (path) self->fields["_texpath"] = Value::make_obj(path);

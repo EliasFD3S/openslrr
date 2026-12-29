@@ -14,6 +14,9 @@ using HostCursorHandle = void*;  // opaque HCURSOR (avoid windows.h vs bx)
 
 HostCursorHandle host_cursor_current();
 HostCursorHandle host_cursor_arrow();  // default 'J' → 2.cur
+#else
+void host_cursor_shutdown();
+#endif
 
 // MouseCursor.setPointer(Frontend.pointers, letter) — single ASCII char.
 void host_cursor_set_pointer(char letter);
@@ -32,6 +35,5 @@ bool host_cursor_visible();
 // CarMarket send them around a right-button camera drag, which the window
 // procedure also locks by itself.
 void host_cursor_lock(bool locked);
-#endif
 
 }  // namespace slrr

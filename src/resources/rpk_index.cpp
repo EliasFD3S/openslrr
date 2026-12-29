@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/rpk_index.hpp"
 #include "slrr/job_system.hpp"
 
@@ -12,13 +13,6 @@
 #include <sstream>
 #include <unordered_set>
 #include <vector>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 namespace slrr {
 namespace {
@@ -96,38 +90,21 @@ void RpkIndex::set_root(std::string root) {
 }
 
 std::string RpkIndex::resolve_disk_path(const std::string& path) const {
-  std::string p = path;
-  for (char& c : p)
-    if (c == '/') c = '\\';
-  if (p.size() >= 2 && p[1] == ':') return p;
-  std::string full = root_;
-  if (!full.empty() && full.back() != '\\' && full.back() != '/') full.push_back('\\');
-  full += p;
-  return full;
+  return game_path(std::filesystem::path(root_) / path).string();
 }
 
 std::vector<std::string> RpkIndex::list_rpks(const std::string& dir) const {
+  namespace fs = std::filesystem;
   std::vector<std::string> out;
-  std::string path = dir;
-  for (char& c : path)
-    if (c == '/') c = '\\';
-  if (!path.empty() && path.back() != '\\') path.push_back('\\');
-
-  const std::string full = resolve_disk_path(path);
-
-#ifdef _WIN32
-  const std::string pattern = full + "*.rpk";
-  WIN32_FIND_DATAA fd{};
-  HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
-  if (h == INVALID_HANDLE_VALUE) return out;
-  do {
-    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-    out.emplace_back(fd.cFileName);
-  } while (FindNextFileA(h, &fd));
-  FindClose(h);
-#else
-  (void)full;
-#endif
+  std::error_code ec;
+  for (fs::directory_iterator it(resolve_disk_path(dir), ec), end;
+       !ec && it != end; it.increment(ec)) {
+    if (it->is_regular_file(ec) && game_lower(it->path().extension().string()) == ".rpk")
+      out.push_back(it->path().filename().string());
+  }
+  std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+    return game_lower(a) < game_lower(b);
+  });
   return out;
 }
 
@@ -609,10 +586,10 @@ std::string RpkIndex::native_config(uint32_t full_id, std::string* kind) const {
   if (split == std::string::npos) return {};
   const auto begin = native.find_first_not_of(" \t", split);
   if (begin == std::string::npos) return {};
-  std::string path = resolve_disk_path(native.substr(begin));
+  std::string path = native.substr(begin);
   while (!path.empty() && std::isspace(static_cast<unsigned char>(path.back())))
     path.pop_back();
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(resolve_disk_path(path), std::ios::binary);
   if (!in) return {};
   std::ostringstream text;
   text << in.rdbuf();
@@ -621,26 +598,17 @@ std::string RpkIndex::native_config(uint32_t full_id, std::string* kind) const {
 }
 
 std::string RpkIndex::texture_path_for_id(uint32_t id) const {
-  auto abs_under_root = [&](std::string file) -> std::string {
-    if (file.empty()) return {};
-    for (char& c : file)
-      if (c == '/') c = '\\';
-    while (!file.empty() && (file.front() == '\\' || file.front() == '/'))
-      file.erase(file.begin());
-    if (file.size() > 1 && file[1] == ':') return file;
-    if (root_.empty()) return file;
-    std::string out = root_;
-    if (!out.empty() && out.back() != '\\' && out.back() != '/') out += '\\';
-    out += file;
-    return out;
+  // Resource records sometimes start at the game root with a slash.
+  auto abs_under_root = [&](const std::string& file) -> std::string {
+    const auto begin = file.find_first_not_of("\\/");
+    return begin == std::string::npos ? std::string{} : resolve_disk_path(file.substr(begin));
   };
-
   std::function<std::string(uint32_t, int)> follow =
       [&](uint32_t fid, int depth) -> std::string {
     if (depth > 4) return {};
     std::string src = payload_prop(fid, "sourcefile");
     if (!src.empty()) {
-      std::string path = abs_under_root(std::move(src));
+      std::string path = abs_under_root(src);
       if (path_ends_cfg(path)) {
         const uint32_t rid = cfg_render_id(path);
         if (rid) {
@@ -736,7 +704,7 @@ std::vector<std::string> RpkIndex::textures_for_scx(
               auto png = dds.find("\\png\\");
               if (png == std::string::npos) png = dds.find("/png/");
               if (png != std::string::npos) dds.erase(png + 1, 4);
-              if(std::filesystem::exists(std::filesystem::path(root_)/dds))
+              if(std::filesystem::exists(resolve_disk_path(dds)))
                 file = std::move(dds);
             }
           }
@@ -814,7 +782,7 @@ RpkIndex::ModelRef RpkIndex::model_for_resource(int32_t pack_id,
     auto png = file.find("\\png\\");
     if (png == std::string::npos) png = file.find("/png/");
     if (png != std::string::npos) file.erase(png + 1, 4);
-    return std::filesystem::exists(std::filesystem::path(root_)/file)?file:original;
+    return std::filesystem::exists(resolve_disk_path(file))?file:original;
   };
 
   auto resolve_tex = [&](const std::vector<std::string>& refs) {

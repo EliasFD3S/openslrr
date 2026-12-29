@@ -7,9 +7,12 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include "test_process.hpp"
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -23,7 +26,7 @@ struct Fixture {
   Fixture() {
     static unsigned serial = 0;
     base = fs::absolute("build/save-io-fixtures");
-    root = base / ("test-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++serial));
+    root = base / ("test-" + std::to_string(slrr::standalone::process_id()) + "-" + std::to_string(++serial));
     SLRR_REQUIRE(!fs::exists(root));
     fs::create_directories(root);
     vm.set_game_root(root.string());

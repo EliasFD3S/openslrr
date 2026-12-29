@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/game_root.hpp"
 
 #include <cstdio>
@@ -12,7 +13,7 @@ namespace {
 bool probe(const fs::path& root) {
   const fs::path marker = root / "system" / "Scripts" / "lang" / "System.class";
   std::error_code ec;
-  return fs::is_regular_file(marker, ec);
+  return fs::is_regular_file(game_path(marker), ec);
 }
 
 std::string absolute_root(const fs::path& path) {

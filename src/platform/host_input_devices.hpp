@@ -11,7 +11,7 @@
 
 namespace slrr {
 
-// SDL owns peripheral discovery only; Win32 remains the window/keyboard/mouse owner.
+// SDL discovers and polls peripherals independently of the desktop window backend.
 // Slots never move during a session, including while a device is disconnected.
 class HostInputDevices {
  public:

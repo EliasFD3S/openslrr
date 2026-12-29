@@ -10,9 +10,9 @@
 // copies them into the indirect buffer, which bgfx only lets the GPU write.
 #include <bgfx/bgfx.h>
 #include "bgfx_embedded_shaders.hpp"
-#include "spirv/vs_mesh_arr.sc.bin.h"
-#include "spirv/fs_mesh_arr.sc.bin.h"
-#include "spirv/cs_prop_indirect.sc.bin.h"
+#include "vs_mesh_arr.sc.bin.h"
+#include "fs_mesh_arr.sc.bin.h"
+#include "cs_prop_indirect.sc.bin.h"
 
 #include "bgfx_lib_backend.hpp"
 #include "bgfx_program.hpp"

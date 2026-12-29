@@ -62,7 +62,20 @@ void BgfxCallback::open_pipeline_cache() {
   std::filesystem::path dir = env_path("SLRR_PIPELINE_CACHE");
   if (dir == "0") return;
   if (dir.empty()) {
+#ifdef _WIN32
     const auto local = env_path("LOCALAPPDATA");
+#elif defined(__APPLE__)
+    const auto home = env_path("HOME");
+    if (home.empty()) return;
+    const auto local = home / "Library/Caches";
+#else
+    auto local = env_path("XDG_CACHE_HOME");
+    if (!local.is_absolute()) {
+      const auto home = env_path("HOME");
+      if (home.empty()) return;
+      local = home / ".cache";
+    }
+#endif
     if (local.empty()) return;
     dir = local / "OpenSLRR" / "pipeline-cache";
   }

@@ -47,8 +47,7 @@ float normalized(Sint16 value) {
 }  // namespace
 
 HostInputDevices::HostInputDevices() {
-  // There is no SDL window: read peripherals in the background and apply the
-  // existing Win32 foreground-process gate ourselves, including on focus loss.
+  // Poll in the background and apply the host window focus gate ourselves.
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   initialized_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
   if (!initialized_) {
@@ -61,7 +60,7 @@ HostInputDevices::HostInputDevices() {
   SDL_SetJoystickEventsEnabled(false);
   SDL_SetGamepadEventsEnabled(false);
   // SDL 3.2's helpers omit the update-complete events; this polling-only host
-  // has no SDL event consumer, so those must not accumulate either.
+  // cannot rely on the window backend to drain them.
   SDL_SetEventEnabled(SDL_EVENT_JOYSTICK_UPDATE_COMPLETE, false);
   SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_UPDATE_COMPLETE, false);
   poll(false);

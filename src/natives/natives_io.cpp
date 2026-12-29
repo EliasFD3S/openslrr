@@ -35,9 +35,7 @@
 #include <memory>
 #include <string>
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "slrr/game_path.hpp"
 
 namespace slrr {
 namespace {
@@ -51,50 +49,6 @@ std::string save_key(const std::filesystem::path& path) {
   const auto canon = std::filesystem::weakly_canonical(path, ec);
   return (ec ? path : canon).lexically_normal().string();
 }
-// Publish a fully written sibling file. Never truncate the destination before
-// all bytes are written, flushed to the OS and the handle has closed.
-bool publish_save(const std::filesystem::path& destination,
-                  const std::vector<uint8_t>& bytes, DWORD& error) {
-  namespace fs = std::filesystem;
-  error = ERROR_SUCCESS;
-  std::error_code ec;
-  fs::create_directories(destination.parent_path(), ec);
-  if (ec) { error = static_cast<DWORD>(ec.value()); return false; }
-  static uint64_t serial = 0;
-  fs::path staging;
-  HANDLE handle = INVALID_HANDLE_VALUE;
-  for (unsigned attempt = 0; attempt < 16; ++attempt) {
-    staging = destination;
-    staging += L".openslrr-save." + std::to_wstring(GetCurrentProcessId()) +
-               L"." + std::to_wstring(++serial) + L".tmp";
-    handle = CreateFileW(staging.c_str(), GENERIC_WRITE, 0, nullptr,
-                         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle != INVALID_HANDLE_VALUE) break;
-    error = GetLastError();
-    if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return false;
-  }
-  if (handle == INVALID_HANDLE_VALUE) return false;
-  error = ERROR_SUCCESS;
-  size_t offset = 0;
-  while (offset < bytes.size()) {
-    const DWORD count = static_cast<DWORD>(std::min<size_t>(bytes.size() - offset, MAXDWORD));
-    DWORD written = 0;
-    if (!WriteFile(handle, bytes.data() + offset, count, &written, nullptr)) {
-      error = GetLastError(); break;
-    }
-    if (!written) { error = ERROR_WRITE_FAULT; break; }
-    offset += written;
-  }
-  if (error == ERROR_SUCCESS && !FlushFileBuffers(handle)) error = GetLastError();
-  if (!CloseHandle(handle) && error == ERROR_SUCCESS) error = GetLastError();
-  if (error == ERROR_SUCCESS &&
-      !MoveFileExW(staging.c_str(), destination.c_str(),
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    error = GetLastError();
-  if (error != ERROR_SUCCESS) DeleteFileW(staging.c_str());
-  return error == ERROR_SUCCESS;
-}
-
 // The newest in-memory save wins over an older disk copy after publication
 // failed (for example while the original game holds CopyCar without sharing
 // deletion). Copy/move must see the same bytes as File.open and File.exists.
@@ -105,8 +59,8 @@ int transfer_pending_save(const std::filesystem::path& src,
   const auto pending = g_unflushed_saves.find(source_key);
   if (pending == g_unflushed_saves.end()) return 1; // use the normal disk path
   if (source_key == destination_key) return move ? 0 : -1;
-  DWORD error = ERROR_SUCCESS;
-  if (!publish_save(dst, pending->second, error)) return -1;
+  unsigned long error = 0;
+  if (!write_file_atomic(dst, pending->second, error)) return -1;
   g_unflushed_saves.erase(destination_key);
   if (move) {
     std::error_code ec;
@@ -411,7 +365,7 @@ int json2_take_payload(RpkIndex& rpk, HostFile& file) {
         } else if (leaf.res == save_json::ResKind::Pack) {
           const SdatPackRef* row = nullptr;
           for (const SdatPackRef& existing : decoded.sdat_packs)
-            if (_stricmp(existing.path.c_str(), leaf.pack.c_str()) == 0) row = &existing;
+            if (game_lower(existing.path) == game_lower(leaf.pack)) row = &existing;
           if (!row) {
             if (decoded.sdat_packs.size() >= 0xFFFE ||
                 under_game(rpk.game_root(), leaf.pack).empty())
@@ -441,7 +395,7 @@ bool under_save_dir(const std::string& root, const std::filesystem::path& path) 
   const auto relative = std::filesystem::relative(path, std::filesystem::path(root), ec);
   if (ec || relative.empty()) return false;
   const std::string first = relative.begin()->string();
-  return _stricmp(first.c_str(), "save") == 0;
+  return game_lower(first) == "save";
 }
 
 // A schema-specific, nonrecursive JSON reader. No generic object tree or new
@@ -1138,8 +1092,8 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           std::string kind = "binary";
           const std::vector<uint8_t> framed =
               it->second.sdat ? json_frame(it->second, &kind) : it->second.bytes;
-          DWORD publish_error = ERROR_SUCCESS;
-          const bool wrote = publish_save(it->second.path, framed, publish_error);
+          unsigned long publish_error = 0;
+          const bool wrote = write_file_atomic(it->second.path, framed, publish_error);
           const std::string key = save_key(it->second.path);
           if (wrote)
             g_unflushed_saves.erase(key);
@@ -1170,8 +1124,8 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           if (!file.convert_broken && file.pos == file.bytes.size() && !file.doc.leaves.empty()) {
             std::string kind;
             const std::vector<uint8_t> framed = json_frame(file, &kind);
-            DWORD publish_error = ERROR_SUCCESS;
-            const bool wrote = publish_save(file.path, framed, publish_error);
+            unsigned long publish_error = 0;
+            const bool wrote = write_file_atomic(file.path, framed, publish_error);
             std::printf("[native] File.close %s converted legacy save to json=%s ok=%d error=%lu\n",
                         file.path.string().c_str(), kind.c_str(), wrote ? 1 : 0, publish_error);
           }
@@ -1375,17 +1329,12 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
       "java.io.MouseCursor", "setPointer",
       "(Ljava.util.resource.ResourceRef;Ljava.lang.String;)V",
       [](Object* self, const std::vector<Value>& args) {
-#ifdef _WIN32
         char letter = 'J';
         if (args.size() >= 2 && args[1].tag == ValueTag::Obj && args[1].v.o &&
             !args[1].v.o->str.empty())
           letter = args[1].v.o->str[0];
         if (self && args.size() >= 2) self->fields["pointer"] = args[1];
         host_cursor_set_pointer(letter);
-#else
-        (void)self;
-        (void)args;
-#endif
         return Value::make_void();
       });
 

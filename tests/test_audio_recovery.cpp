@@ -11,12 +11,15 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include "test_process.hpp"
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#endif
 namespace fs = std::filesystem;
 struct Fixture {
- fs::path root=fs::temp_directory_path()/("slrr-audio-"+std::to_string(GetCurrentProcessId()));
+ fs::path root=fs::temp_directory_path()/("slrr-audio-"+std::to_string(slrr::standalone::process_id()));
  Fixture(){SLRR_REQUIRE(!fs::exists(root));fs::create_directories(root);}
  ~Fixture(){slrr::host_music_stop();slrr::host_sfx_set_game_root("");std::error_code ec;fs::remove_all(root,ec);}
 };

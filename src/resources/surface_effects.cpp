@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/surface_effects.hpp"
 
 #include "slrr/ground_surface.hpp"
@@ -27,7 +28,7 @@ uint32_t effect_id(const RpkIndex &rpk, uint32_t full_id, uint32_t local) {
 std::string read_game_file(const RpkIndex &rpk, std::string path) {
   std::replace(path.begin(), path.end(), '\\', '/');
   while (!path.empty() && (path.back() == ' ' || path.back() == '\t')) path.pop_back();
-  std::ifstream in(std::filesystem::path(rpk.game_root()) / path, std::ios::binary);
+  std::ifstream in(game_path(std::filesystem::path(rpk.game_root()) / path), std::ios::binary);
   if (!in) return {};
   return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }

@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/slrr_font.hpp"
 #include "outline_font.hpp"
@@ -61,15 +62,7 @@ bool read_file(const std::string& path, std::vector<uint8_t>* out) {
 }
 
 std::string join_root(const std::string& rel) {
-  if (g_root.empty()) return rel;
-  std::string r = g_root;
-  for (char& c : r)
-    if (c == '/') c = '\\';
-  while (!r.empty() && (r.back() == '\\' || r.back() == '/')) r.pop_back();
-  std::string p = rel;
-  for (char& c : p)
-    if (c == '/') c = '\\';
-  return r + "\\" + p;
+  return game_path(std::filesystem::path(g_root) / rel).string();
 }
 
 int32_t font_px_height_from_name(std::string n) {

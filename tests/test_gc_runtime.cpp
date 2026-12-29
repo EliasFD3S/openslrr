@@ -11,7 +11,7 @@ struct GcFixture {
   SectionMachine sections{&vm};
   GcFixture() {
     root = base /
-           ("test-" + std::to_string(GetCurrentProcessId()) + "-" +
+           ("test-" + std::to_string(slrr::standalone::process_id()) + "-" +
             std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);

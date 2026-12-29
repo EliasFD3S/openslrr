@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
+#endif
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -210,7 +212,11 @@ private:
           }
         }
         if (spin < 64)
+#if defined(_M_X64) || defined(__x86_64__)
           _mm_pause();
+#else
+          std::this_thread::yield();
+#endif
         else
           std::this_thread::yield();
       }

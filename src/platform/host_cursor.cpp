@@ -9,6 +9,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <SDL3/SDL.h>
 #endif
 
 namespace slrr {
@@ -19,6 +21,9 @@ std::string g_game_root;
 // shape 0..9 → HCURSOR from (shape+2).cur; nullptr = not loaded
 HCURSOR g_shapes[10]{};
 bool g_tried = false;
+#else
+SDL_Cursor* g_shapes[10]{};
+#endif
 int32_t g_shape = 0;
 char g_letter = 'J';
 char g_saved_letter = 'J';
@@ -56,6 +61,7 @@ int32_t cursor_shape_of(char c) {
   }
 }
 
+#ifdef _WIN32
 std::vector<std::string> candidate_dirs() {
   std::vector<std::string> dirs;
   auto add = [&](std::string d) {
@@ -111,6 +117,17 @@ HCURSOR shape_handle(int32_t shape) {
   if (g_shapes[0]) return g_shapes[0];
   return LoadCursorA(nullptr, IDC_ARROW);
 }
+#else
+SDL_Cursor* shape_handle(int32_t shape) {
+  // Native cursors also work for installations without extracted .cur files.
+  constexpr SDL_SystemCursor styles[] = {
+      SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_MOVE,
+      SDL_SYSTEM_CURSOR_CROSSHAIR, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_NOT_ALLOWED,
+      SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_WAIT,
+      SDL_SYSTEM_CURSOR_TEXT};
+  if (!g_shapes[shape]) g_shapes[shape] = SDL_CreateSystemCursor(styles[shape]);
+  return g_shapes[shape] ? g_shapes[shape] : SDL_GetDefaultCursor();
+}
 #endif
 
 }  // namespace
@@ -120,12 +137,12 @@ void host_cursor_set_search_roots(const std::string& game_root) {
 #ifdef _WIN32
   g_tried = false;
   for (HCURSOR& h : g_shapes) h = nullptr;
+#endif
   g_shape = 0;
   g_letter = 'J';
   g_saved_letter = 'J';
   g_camera_drag = false;
   g_visible = true;
-#endif
 }
 
 #ifdef _WIN32
@@ -137,15 +154,31 @@ HostCursorHandle host_cursor_arrow() {
   return reinterpret_cast<HostCursorHandle>(shape_handle(0));
 }
 
+#else
+void host_cursor_shutdown() {
+  SDL_SetCursor(SDL_GetDefaultCursor());
+  for (auto& cursor : g_shapes) {
+    if (cursor) SDL_DestroyCursor(cursor);
+    cursor = nullptr;
+  }
+  g_camera_drag = false;
+  g_visible = true;
+}
+#endif
+
 void host_cursor_set_pointer(char letter) {
   if (!letter) letter = 'J';
   g_letter = letter;
   if (!g_camera_drag) g_saved_letter = letter;
   g_shape = cursor_shape_of(letter);
+#ifdef _WIN32
   HCURSOR c = shape_handle(g_shape);
   if (g_visible) SetCursor(c);
   std::printf("[cursor] pointer='%c' shape=%d file=%d.cur\n", g_letter, g_shape,
               g_shape + 2);
+#else
+  if (g_visible && SDL_WasInit(SDL_INIT_VIDEO)) SDL_SetCursor(shape_handle(g_shape));
+#endif
 }
 
 char host_cursor_pointer() { return g_letter; }
@@ -164,6 +197,7 @@ void host_cursor_end_camera_drag() {
 }
 
 void host_cursor_lock(bool locked) {
+#ifdef _WIN32
   if (!locked) {
     ClipCursor(nullptr);
     return;
@@ -172,12 +206,17 @@ void host_cursor_lock(bool locked) {
   if (!GetCursorPos(&at)) return;
   const RECT clip{at.x, at.y, at.x + 1, at.y + 1};
   ClipCursor(&clip);
+#else
+  if (auto* window = SDL_GetKeyboardFocus())
+    SDL_SetWindowRelativeMouseMode(window, locked);
+#endif
 }
 
 void host_cursor_set_visible(bool visible) {
   if (g_visible == visible) return;
   g_visible = visible;
   std::printf("[cursor] %s\n", visible ? "shown" : "hidden");
+#ifdef _WIN32
   // WM_SETCURSOR only comes with the next move. Apply it now when the
   // pointer is over this process's client area.
   POINT at;
@@ -187,9 +226,15 @@ void host_cursor_set_visible(bool visible) {
   if (owner == GetCurrentProcessId() &&
       SendMessageA(under, WM_NCHITTEST, 0, MAKELPARAM(at.x, at.y)) == HTCLIENT)
     SetCursor(visible ? shape_handle(g_shape) : nullptr);
+#else
+  if (!SDL_WasInit(SDL_INIT_VIDEO)) return;
+  if (visible) {
+    SDL_SetCursor(shape_handle(g_shape));
+    SDL_ShowCursor();
+  } else SDL_HideCursor();
+#endif
 }
 
 bool host_cursor_visible() { return g_visible; }
-#endif
 
 }  // namespace slrr

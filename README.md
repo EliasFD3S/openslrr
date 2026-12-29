@@ -11,7 +11,7 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 [![License](https://img.shields.io/github/license/EliasFD3S/openslrr?style=flat-square)](LICENSE)
 <br>
 ![Status](https://img.shields.io/badge/status-in_development-8b5cf6?style=flat-square)
-![Platform](https://img.shields.io/badge/platform-Windows_x64-0078d4?style=flat-square)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=flat-square)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599c?style=flat-square)
 ![Reference](https://img.shields.io/badge/reference-SLRR_2.2.1_MWM-c0c0c0?style=flat-square)
 
@@ -20,7 +20,10 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 </div>
 
 
-## ME BROKE EVERYTHING. WONT WORK FOR A WHILE BUT ILL FIX THAT ASAP - Elias
+This fork targets Windows x64, Linux and macOS. It is an engine in development.
+Use a separate, writable copy of SLRR 2.2.1 MWM with the matching OpenSLRR
+patch. The original game data is distributed separately. Engine tests use
+synthetic fixtures and do not establish full gameplay compatibility.
 
 ---
 
@@ -258,7 +261,7 @@ Issues and pull requests are welcome. When reporting a problem, include your gam
 
 ## License
 
-Open SLRR's original code is licensed under the [MIT License](LICENSE). Third-party components retain their respective licenses and copyright notices, including the vendored [SLRR script compiler](third_party/slrrc/LICENSE). Original SLRR game assets and scripts are not covered by this license.
+OpenSLRR is distributed under [GPL-3.0-only](LICENSE). See [NOTICE.md](NOTICE.md) for earlier code and game data. Third-party components retain their respective licenses and copyright notices, including the vendored [SLRR script compiler](third_party/slrrc/LICENSE). Original SLRR game assets and scripts are not covered by this license.
 
 ---
 

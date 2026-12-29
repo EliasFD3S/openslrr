@@ -67,13 +67,13 @@ utility file in HEAD; the pre-existing local optional-target edit stays excluded
 ## Shared shaderc key scoped to bgfx.cmake's own files (#721)
 
 Cause: the `SLRR_TOOLS_CACHE_DIR` key ran `git rev-parse HEAD`, `git diff HEAD`
-and `git ls-files --others` in `third_party/bgfx.cmake`. That folder is
+and `git ls-files --others` in the local bgfx.cmake wrapper folder. That folder is
 usually a plain copy ignored by OpenSLRR's `.gitignore` (worktrees reach it
 through a junction), not its own repository, so git answered for the whole
 OpenSLRR checkout. Every commit or edit anywhere gave a new `shaderc-<key>` and
 a 13-minute shaderc build; the cache had collected 14 keys by 2026-12-05.
 
-Fix: `CMakeLists.txt` hashes every file under `third_party/bgfx.cmake` (path
+Fix: `CMakeLists.txt` hashes every file in the selected bgfx.cmake wrapper (path
 and SHA-256, sorted), leaving out `.git` and any in-tree bgfx, bimg or bx
 checkout. bgfx, bimg and bx keep their git revision and diff keys. The key is
 computed at configure time; bgfx.cmake's CMake files are configure

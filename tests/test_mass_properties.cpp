@@ -129,6 +129,13 @@ SLRR_TEST(point_mass_fallback_keeps_mass_and_centre_with_unknown_spread) {
   SLRR_REQUIRE(near(pair.inertia[0], 900 * 0.04 + 100 * 3.24) && pair.inertia[8] == 0);
 }
 
+SLRR_TEST(thin_distribution_keeps_its_small_axis_moment) {
+  MassProperties pair;
+  slrr::physics::accumulate(pair, slrr::physics::point_mass(1, {1, 0, 1.e9}));
+  slrr::physics::accumulate(pair, slrr::physics::point_mass(1, {-1, 0, -1.e9}));
+  SLRR_REQUIRE(pair.inertia[8] == 2);
+}
+
 int main() {
   constexpr slrr::standalone::Test tests[] = {
       closed_phys_hull_matches_the_analytic_box,
@@ -137,6 +144,7 @@ int main() {
       split_box_sums_to_the_whole_box,
       sphere_and_degenerate_inputs,
       point_mass_fallback_keeps_mass_and_centre_with_unknown_spread,
+      thin_distribution_keeps_its_small_axis_moment,
   };
   return slrr::standalone::run("mass_properties", tests);
 }

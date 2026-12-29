@@ -192,10 +192,14 @@ SLRR_TEST(file_backed_decal_has_an_id_and_survives_save_load_and_resource_owners
   SLRR_REQUIRE(slrr::paint_texture_committed(uint32_t(loaded))->rgba==image.rgba);
   resource("set","(I)V",&restored_ref,{slrr::Value::make_int(loaded)});
   f.close();
-  for(int i=0;i<5;++i)slrr::painter_tick();
+  // Painter checks ownership once per 30 frames (#638). Keep the live
+  // reference through three full scans, then exercise the release delay.
+  for (int i = 0; i < 90; ++i) slrr::painter_tick();
   SLRR_REQUIRE(slrr::paint_texture_exists(uint32_t(loaded)));
   resource("deleteNative","()V",&restored_ref);
-  for(int i=0;i<3;++i)slrr::painter_tick();
+  for (int i = 0; i < 89; ++i) slrr::painter_tick();
+  SLRR_REQUIRE(slrr::paint_texture_exists(uint32_t(loaded)));
+  slrr::painter_tick();
   SLRR_REQUIRE(!slrr::paint_texture_exists(uint32_t(loaded)));
   slrr::gameref_clear();
 }

@@ -13,6 +13,9 @@ distributed under GPL-3.0-only.
 
 ## Third-party code
 
+- **Boost.Context** supplies the cooperative script stacks on Linux and
+  macOS. See [Boost Software License 1.0](LICENSES/Boost-1.0.txt).
+
 - **SLRR_rev soft-body solver** — `src/physics/ror_soft_body.cpp` and
   `include/slrr/ror_soft_body.hpp` are adapted from SLRR_rev
   (https://github.com/nedobylskiy/SLRR_rev) `native/soft-body/solver.cpp` at

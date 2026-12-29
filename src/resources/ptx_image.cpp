@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/ptx_image.hpp"
 
 #include <algorithm>
@@ -104,7 +105,7 @@ std::string lower_ext(std::string p) {
 DdsImage load_ptx_file(const std::string& path) {
   DdsImage out;
   out.path = path;
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(game_path(path), std::ios::binary);
   if (!in) {
     out.error = "open failed";
     return out;
@@ -181,7 +182,7 @@ DdsImage load_ptx_file(const std::string& path) {
 DdsImage load_rgba_file(const std::string& path) {
   DdsImage out;
   out.path = path;
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  std::ifstream in(game_path(path), std::ios::binary | std::ios::ate);
   if (!in) {
     out.error = "open failed";
     return out;

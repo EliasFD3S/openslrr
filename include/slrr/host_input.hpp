@@ -44,7 +44,7 @@ struct ControllerInput {
   std::unordered_map<int, AxisForce> axis_forces;
 };
 
-// Shared Win32 keyboard/mouse and SDL3 peripherals → script and camera orbit input.
+// Desktop keyboard/mouse and SDL3 peripherals → script and camera orbit input.
 struct HostInput {
   // Instantaneous look axes (consumed / decayed each tick).
   float look_yaw = 0.f;    // AXIS_LOOK_LEFTRIGHT (7)

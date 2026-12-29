@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/dds_image.hpp"
 
 #include <cstdio>
@@ -29,7 +30,7 @@ size_t mip_size(DdsFormat fmt, uint32_t w, uint32_t h) {
 DdsImage load_dds_file(const std::string& path) {
   DdsImage img;
   img.path = path;
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  std::ifstream in(game_path(path), std::ios::binary | std::ios::ate);
   if (!in) {
     img.error = "open failed";
     return img;
