@@ -705,12 +705,12 @@ if(BUILD_TESTING)
                          pad_fallback paint_texture part_config physics_position physics_recovery
                          physicsref scx_skin sun_cycle time_format trigger_volume weather_natives
                          car_select_view menu_debounce driver_mask script_lights script_safety
-                         static_increment ui_lifetime)
+                         static_increment ui_lifetime inventory_transition trigger_markers)
     add_executable(${suite}_test "tests/test_${suite}.cpp")
     target_include_directories(${suite}_test PRIVATE src/natives)
     target_compile_options(${suite}_test PRIVATE ${SLRR_TEST_FLAGS})
     target_link_libraries(${suite}_test PRIVATE slrr_runtime)
-    if(suite STREQUAL "class_lifetime" OR suite STREQUAL "ui_lifetime")
+    if(suite MATCHES "^(class_lifetime|ui_lifetime|inventory_transition|trigger_markers)$")
       add_test(NAME ${suite} COMMAND ${suite}_test --synthetic)
     elseif(suite STREQUAL "video_safety")
       add_test(NAME ${suite} COMMAND ${suite}_test --headless)
@@ -726,7 +726,7 @@ if(BUILD_TESTING)
   endforeach()
   configure_file(patch/sl/Scripts/game/GameLogic.class
     script-fixture/game/sl/Scripts/game/GameLogic.class COPYONLY)
-  set_tests_properties(static_increment PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/script-fixture")
+  set_tests_properties(static_increment inventory_transition PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/script-fixture")
   add_test(NAME probe_dyno COMMAND slrr_host --probe-dyno)
   add_test(NAME probe_pacejka COMMAND slrr_host --probe-pacejka)
 

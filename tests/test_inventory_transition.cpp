@@ -2,6 +2,7 @@
 #include "slrr/script_compiler.hpp"
 #include "slrr/tree_eval.hpp"
 #include <filesystem>
+#include <string_view>
 using namespace slrr;
 // An installed game class: the stock install keeps every class in
 // sl/Scripts/game, the sorted layout (#763) in its domain folder.
@@ -281,4 +282,13 @@ void garage_rejected_commands_do_not_save() {
   SLRR_REQUIRE(compared>10 && differ==0);
  }
 }
-int main(){const standalone::Test tests[]={transition,shipped_transition,shipped_inventory_flush,shipped_garage_save_order,shipped_carlot_save_order,garage_rejected_commands_do_not_save};return standalone::run("inventory_transition",tests);}
+int main(int argc, char** argv) {
+  // The dispatch cases need only the bundled GameLogic and generated scripts.
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {transition, shipped_transition};
+    return standalone::run("inventory_transition", tests);
+  }
+  const standalone::Test tests[] = {transition, shipped_transition, shipped_inventory_flush,
+      shipped_garage_save_order, shipped_carlot_save_order, garage_rejected_commands_do_not_save};
+  return standalone::run("inventory_transition", tests);
+}
