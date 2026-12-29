@@ -1,3 +1,4 @@
+#include "slrr/worker_thread.hpp"
 #include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
@@ -1947,7 +1948,7 @@ public:
   void push(std::shared_ptr<MassJob> job) {
     std::call_once(started_, [this] {
       for (int i = 0; i < 2; ++i)
-        threads_.emplace_back([this](std::stop_token stop) { work(stop); });
+        threads_.emplace_back(mu_, wake_, [this](const WorkerStop& stop) { work(stop); });
     });
     {
       std::lock_guard lock(mu_);
@@ -1958,17 +1959,16 @@ public:
   ~MassThreads() {
     for (auto &thread : threads_)
       thread.request_stop();
-    wake_.notify_all();
   }
 
 private:
-  void work(std::stop_token stop) {
+  void work(const WorkerStop& stop) {
     while (true) {
       std::shared_ptr<MassJob> job;
       {
         std::unique_lock lock(mu_);
-        if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); }))
-          return;
+        stop.wait(lock, [this] { return !queue_.empty(); });
+        if (queue_.empty()) return;
         job = std::move(queue_.front());
         queue_.pop_front();
       }
@@ -1977,9 +1977,9 @@ private:
   }
   std::once_flag started_;
   std::mutex mu_;
-  std::condition_variable_any wake_;
+  std::condition_variable wake_;
   std::deque<std::shared_ptr<MassJob>> queue_;
-  std::vector<std::jthread> threads_;
+  std::vector<WorkerThread> threads_;
 };
 MassThreads &mass_threads() {
   static MassThreads instance;
@@ -10756,21 +10756,21 @@ struct PedSlot {
 // thread that owns them; this one never calls into either.
 struct PedSim {
   std::mutex mu;
-  std::condition_variable_any cv;
+  std::condition_variable cv;
   bool posted = false;
   bool ready = false;
   float dt = 0.f;
   std::vector<PedestrianCar> cars;
   PedestrianLines* walk = nullptr;
   std::vector<PedSlot> in, out;
-  void run(std::stop_token stop);
-  std::jthread thread{[this](std::stop_token stop) { run(stop); }};
+  void run(const WorkerStop& stop);
+  WorkerThread thread{mu, cv, [this](const WorkerStop& stop) { run(stop); }};
 };
 
-void PedSim::run(std::stop_token stop) {
+void PedSim::run(const WorkerStop& stop) {
   std::unique_lock lock(mu);
   while (!stop.stop_requested()) {
-    cv.wait(lock, stop, [&] { return posted; });
+    stop.wait(lock, [&] { return posted; });
     if (stop.stop_requested()) return;
     auto slots = std::move(in);
     const float step_dt = dt;
@@ -11419,13 +11419,13 @@ public:
   bool on_thread() const { return std::this_thread::get_id() == thread_.get_id(); }
 
 private:
-  void run(std::stop_token stop) {
+  void run(const WorkerStop& stop) {
     // Frame profiler zones belong to the host thread; the host adds this
     // thread's batch time itself.
     perf::worker_thread() = true;
     std::unique_lock lock(mutex_);
     while (true) {
-      work_.wait(lock, stop, [&] { return batch_ != nullptr; });
+      stop.wait(lock, [&] { return batch_ != nullptr; });
       if (stop.stop_requested()) return;
       SimBatch *batch = batch_;
       lock.unlock();
@@ -11443,12 +11443,12 @@ private:
     }
   }
   std::mutex mutex_;
-  std::condition_variable_any work_;
+  std::condition_variable work_;
   std::condition_variable finished_;
   SimBatch *batch_ = nullptr;
   bool done_ = true;
   std::exception_ptr error_;
-  std::jthread thread_{[this](std::stop_token stop) { run(stop); }};
+  WorkerThread thread_{mutex_, work_, [this](const WorkerStop& stop) { run(stop); }};
 };
 PhysicsWorker &physics_worker() {
   static PhysicsWorker worker;
@@ -11519,11 +11519,11 @@ public:
   }
 
 private:
-  void run(std::stop_token stop) {
+  void run(const WorkerStop& stop) {
     perf::worker_thread() = true;
     std::unique_lock lock(mutex_);
     while (!stop.stop_requested()) {
-      work_.wait(lock, stop, [&] { return batch_ != nullptr && !paused_; });
+      stop.wait(lock, [&] { return batch_ != nullptr && !paused_; });
       if (stop.stop_requested()) return;
       const double step = physics::VehicleDynamics::timestep;
       const auto now = Clock::now();
@@ -11559,17 +11559,17 @@ private:
         continue;
       }
       if (scale_ <= 0) {
-        work_.wait(lock, stop, [&] { return paused_ || batch_ == nullptr; });
+        stop.wait(lock, [&] { return paused_ || batch_ == nullptr; });
         continue;
       }
       // The wall time at which game time reaches the next step.
       const double wait = ((total_steps_ + 1) * step - game_time(now)) / scale_;
-      work_.wait_until(lock, stop, now + std::chrono::duration_cast<Clock::duration>(
+      stop.wait_until(lock, now + std::chrono::duration_cast<Clock::duration>(
           std::chrono::duration<double>(std::max(0.0, wait))), [&] { return paused_; });
     }
   }
   std::mutex mutex_;
-  std::condition_variable_any work_;
+  std::condition_variable work_;
   std::condition_variable idle_;
   SimBatch *batch_ = nullptr;
   bool paused_ = true, stepping_ = false;
@@ -11584,7 +11584,7 @@ private:
   std::exception_ptr error_;
   std::atomic<int64_t> busy_ticks_{0};
   std::atomic<double> dropped_{0};
-  std::jthread thread_{[this](std::stop_token stop) { run(stop); }};
+  WorkerThread thread_{mutex_, work_, [this](const WorkerStop& stop) { run(stop); }};
 };
 PhysicsClock &physics_clock() {
   static PhysicsClock clock;

@@ -1,6 +1,7 @@
 #include "standalone_test.hpp"
 
 #include "slrr/job_system.hpp"
+#include "slrr/worker_thread.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,36 @@
 
 using slrr::jobs_concurrency;
 using slrr::jobs_parallel_for;
+
+SLRR_TEST(shutdown_wakes_idle_and_timed_workers) {
+  std::mutex mutex;
+  std::condition_variable wake, entered;
+  int sleeping = 0, finished = 0;
+  {
+    std::vector<slrr::WorkerThread> workers;
+    for (int i = 0; i < 6; ++i) {
+      workers.emplace_back(mutex, wake, [&, i](const slrr::WorkerStop& stop) {
+        std::unique_lock lock(mutex);
+        ++sleeping;
+        entered.notify_one();
+        if (i % 2)
+          stop.wait_until(lock, std::chrono::steady_clock::now() + std::chrono::minutes(1), [] { return false; });
+        else
+          stop.wait(lock, [] { return false; });
+        if (stop.stop_requested()) ++finished;
+      });
+    }
+    {
+      std::unique_lock lock(mutex);
+      entered.wait(lock, [&] { return sleeping == 6; });
+    }
+    workers.front().request_stop();
+    workers.front().request_stop();
+    // The remaining workers are stopped by destruction, including those
+    // moved when the vector grew.
+  }
+  SLRR_REQUIRE(finished == 6);
+}
 
 SLRR_TEST(every_index_runs_exactly_once) {
   SLRR_REQUIRE(jobs_concurrency() >= 1);
@@ -192,6 +223,7 @@ SLRR_TEST(nested_calls_after_shutdown_stay_serial) {
 
 int main() {
   const slrr::standalone::Test tests[] = {
+      shutdown_wakes_idle_and_timed_workers,
       every_index_runs_exactly_once,
       work_spreads_over_several_threads,
       results_are_visible_to_the_caller,
