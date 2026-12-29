@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include "slrr/float_chars.hpp"
 #include <charconv>
 #include <limits>
 #include <string_view>
@@ -553,7 +554,7 @@ int json_take_payload(RpkIndex& rpk, HostFile& file) {
           std::string_view token;
           float value = 0;
           if (!in.number(token)) return false;
-          const auto result = std::from_chars(token.data(), token.data() + token.size(), value);
+          const auto result = float_chars::from_chars(token.data(), token.data() + token.size(), value);
           if (result.ec != std::errc{} || result.ptr != token.data() + token.size() ||
               !std::isfinite(value)) return false;
           uint32_t bits; std::memcpy(&bits, &value, 4); push_u32(decoded.bytes, bits);

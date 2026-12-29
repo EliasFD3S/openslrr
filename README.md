@@ -32,7 +32,7 @@ synthetic fixtures and do not establish full gameplay compatibility.
 - **Runs the stock game** — menus, career dialogs, catalog, showrooms and track selection come straight from your SLRR scripts
 - **Drive on the Test Track** — assemble a car in the garage, then drive with keyboard or SDL3 wheels, pedals and shifters, with chase and cockpit cameras, instruments and GPS
 - **Full script VM** — TUFA classes, cooperative fibers, garbage collection and an embedded `compileAll` compiler
-- **Modern renderer** — bgfx/Vulkan with shadow maps, environment reflections, skydomes and sun flares; offscreen views are recorded on several threads and, on Windows, frames are presented through DXGI so the Xbox Game Bar and other overlays work
+- **Native rendering** — bgfx with Metal on macOS and Vulkan on Linux and Windows. Includes shadows, environment reflections, skydomes and sun flares.
 - **Open audio stack** — effects, music playlists and stock Cinepak FMV mixed with SDL3_mixer; no proprietary SDK needed
 - **Built-in diagnostics** — ImGui debug overlay (**Ctrl+F12**), repeatable benchmark drives and per-frame performance logs
 
@@ -55,10 +55,10 @@ Milestones describe existing functionality, not a percentage of the game complet
 | Area | Current state |
 | --- | --- |
 | Scripts | ✅ TUFA classes and TREE programs, inheritance, Java and native calls; embedded C++ compileAll supports multiple classes per source container. See [scripting/compiler.md](docs/scripting/compiler.md) |
-| Script scheduling | ✅ Cooperative Windows fiber stacks; real run/sleep/wait, isAlive, stop, suspend/resume, and frame budgets. GameType callback lists and notification routing. See [scripting/runtime.md](docs/scripting/runtime.md) |
+| Script scheduling | ✅ Cooperative Win32 fibers or Boost.Context stacks with run/sleep/wait, isAlive, stop, suspend/resume, and frame budgets. GameType callback lists and notification routing. See [scripting/runtime.md](docs/scripting/runtime.md) |
 | VM memory | ✅ Mark/sweep garbage collection, pin/unpin and finalizers; conservative native roots. See [scripting/vm-gc.md](docs/scripting/vm-gc.md) |
 | Resources | ✅ RPK packs, SCX models, DDS mipmaps, PTX textures and CFG configurations. Packs, meshes, map objects and textures load on every CPU core |
-| Rendering | ✅ bgfx/Vulkan (OpenSLRR's bgfx fork: pooled GPU memory, offscreen views recorded on worker threads, DXGI presentation on Windows), skydomes, sun flares, environment reflections, car shadow maps and multilayer track materials. See [rendering/backend.md](docs/rendering/backend.md) |
+| Rendering | ✅ Metal on macOS, Vulkan on Windows and Linux (OpenSLRR's bgfx fork: pooled GPU memory, offscreen views recorded on worker threads, DXGI presentation on Windows), skydomes, sun flares, environment reflections, car shadow maps and multilayer track materials. See [rendering/backend.md](docs/rendering/backend.md) |
 | Interface | ✅ Menus, career dialogs, catalog, car showroom, track selection, and paint inventory |
 | Cars | ✅ Assembly from scripts and CFG files; reference Baiern with 76 parts. Showroom camera orbit, vehicle information, powertrain layout, gear ratios and dyno calculations |
 | Workshop | ✅ Point at a part to read its name, hide the body or the engine, open panels with interpolated motion and adjust tunable parts. Remove or fit attached assemblies, and drag inventory parts onto Repair/Sell. Detached suspension parts regain their rest pose in the inventory |
@@ -123,74 +123,93 @@ Headless diagnostics cover all four music sets (muted), audio-volume save/reload
 
 ## Quick start
 
-With the [requirements](#requirements) installed, build and launch any branch in one step from PowerShell:
+| Download | Graphics | Window and input |
+| --- | --- | --- |
+| `OpenSLRR-windows-x64` | Vulkan 1.1 driver | Win32, SDL3 peripherals |
+| `OpenSLRR-linux-x64` or `OpenSLRR-linux-arm64` | Vulkan 1.1 driver | SDL3 on X11 or Wayland |
+| `OpenSLRR-macos-arm64` or `OpenSLRR-macos-x64` | Metal | SDL3 on Apple Silicon or Intel |
 
-```powershell
-git clone https://github.com/EliasFD3S/openslrr.git
-cd openslrr
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-run-branch.ps1 -Branch main -GameRoot 'D:\Games\SLRR'
+1. Sign in to GitHub and open a successful [CI run on this fork](https://github.com/antomys/openslrr/actions/workflows/ci.yml?query=branch%3Amain). Download the artifact for your machine. Extract the ZIP, then the `.tar.gz` inside it on Linux or macOS with `tar -xzf OpenSLRR-<platform>.tar.gz`. You can also [build from source](#build).
+2. If you already have a writable game folder prepared for the same revision, skip to [Run](#run). Otherwise download the [fork's source](https://github.com/antomys/openslrr) at the commit shown on the run. You need its `patch` folder, Python 3.9+ and your own **SLRR 2.2.1 MWM** installation.
+3. From the extracted engine folder, create a **new** game directory. Replace the two example source paths below with yours. On Windows use `py -3` in place of `python3`.
+
+```sh
+python3 prepare_game.py "/path/to/SLRR" "game" --patch "/path/to/openslrr/patch"
 ```
 
-Replace `main` with the branch you want and the path with your SLRR 2.2.1 MWM installation. The helper fetches the branch tip into a separate checkout under `%LOCALAPPDATA%\OpenSLRR-branch-builds`, builds Release, deploys the branch's `patch/` payload into `GameRoot` (backing up replaced files) and launches the game.
+The setup command copies the game and saves, applies the patch, and handles scripts that moved to new folders. It refuses to overwrite a destination, follow links inside either tree, or leave conflicting game classes. Add `--check` to check the layout without copying. Allow enough disk space for a second installation. Keep your original saves backed up.
 
-> [!WARNING]
-> The helper writes into `GameRoot` and does not remove files from older patches. Use a fresh copy of the stock game, keep your saves backed up, and only build trusted branches. See [Building and running in detail](docs/platform/build-and-run.md#branch-helper) for every option and caveat.
+## Run
 
----
+From the engine folder on Linux or macOS, run
+
+```sh
+./slrr_host --game --window --root "game"
+```
+
+From PowerShell on Windows, run
+
+```powershell
+.\slrr_host.exe --game --window --root "game"
+```
+
+The executable also starts the game with no arguments when the data is in `game/` beside it. An explicit `--root` takes precedence over `SLRR_GAME_ROOT` and automatic discovery. A valid root contains `system/Scripts/lang/System.class`. For engine-only checks, run `./slrr_host --probe-pacejka --probe-dyno` or `./physics_lab --hz 1000`. These need no game files.
+
+The Linux packages are built on Ubuntu 24.04. Build locally for distributions with older system libraries. The macOS packages target macOS 14 or newer and are development builds without Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
 
 ## Build
 
 ### Requirements
 
-| Requirement | Notes |
-|-------------|-------|
-| **Windows x64** | Non-MSVC toolchains (including MinGW), x86 and ARM64 are rejected |
-| **Visual Studio 2022** | *Desktop development with C++* workload and the Windows SDK |
-| **CMake 3.21+** and **Git** | Available in your terminal |
-| **Vulkan 1.1 GPU driver** | Current NVIDIA, AMD and Intel drivers ship it; the renderer has no other backend |
-| **SLRR 2.2.1 MWM** | An installation containing `system/Scripts/lang/System.class` |
-| **Internet connection** | While preparing and first configuring dependencies |
-| **VLC 3.x x64** *(optional)* | Only for non-Cinepak videos such as H.264/AAC MP4 |
+Use a 64-bit C++20 toolchain, CMake 3.21+, Git and an internet connection for the first configure. CMake downloads pinned versions of the graphics, audio and input dependencies. The first build also builds the shader compiler. Use the same checkout for the engine and `patch/`.
 
-### 1. Get the project
-
-```powershell
-git clone https://github.com/EliasFD3S/openslrr.git
+```sh
+git clone https://github.com/antomys/openslrr.git
 cd openslrr
-
-git clone https://github.com/bkaradzic/bgfx.cmake.git third_party/bgfx.cmake
-git -C third_party/bgfx.cmake checkout 5ea74ee66662daef4089695846d6322da0dde94e
 ```
 
-### 2. Configure and build
+**Linux** — install your GPU's Vulkan driver and the build dependencies. On Ubuntu 24.04, run
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential cmake ninja-build pkg-config libboost-context-dev \
+  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
+  libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libasound2-dev \
+  libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev libxtst-dev libxkbcommon-x11-dev \
+  libdrm-dev libgbm-dev libegl-dev libusb-1.0-0-dev
+```
+
+**macOS** — install Xcode with the macOS SDK, CMake and Ninja. With Homebrew, run `brew install cmake ninja`. Boost.Context and Boost.Charconv build from pinned source by default.
+
+### Linux and macOS
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
+python3 scripts/prepare_game.py "/path/to/SLRR" data/game
+./build/slrr_host --game --window --root data/game
+```
+
+### Windows
+
+Use Visual Studio 2022 with the **Desktop development with C++** workload and Windows SDK. Configure an x64 MSVC build in PowerShell.
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release --target slrr_host --parallel
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2
+cmake --build build --config Release --parallel 3
+ctest --test-dir build -C Release --output-on-failure
+py -3 scripts/prepare_game.py "D:\Games\SLRR" data/game
+.\build\Release\slrr_host.exe --game --window --root data/game
 ```
 
-The executable is generated at `build/Release/slrr_host.exe`. The first build includes bgfx and its shader tools, so it may take a while. bgfx itself comes from OpenSLRR's fork ([EliasFD3S/bgfx](https://github.com/EliasFD3S/bgfx), branch `openslrr`), pinned by commit in `CMakeLists.txt` and fetched by CMake. SDL3 and SDL3_mixer are downloaded (hash-pinned) and linked statically — no DLLs needed.
+On a machine with a working display and graphics driver, add `-DSLRR_GPU_TESTS=ON` at configure time to exercise rendering, input and a synthetic game boot. To stage a portable engine folder, run `cmake --install build --config Release --component engine --prefix engine`. The staged folder contains the host, compiler, Physics Lab, setup helper and notices. Supply the matching patch and your game separately.
 
 #### Faster builds
 
-- Every target compiles in parallel (`/MP`). Cap the `cl.exe` processes per project with `-DSLRR_COMPILE_JOBS=<n>`.
-- Set `-DSLRR_TOOLS_CACHE_DIR=<dir>` (or the environment variable of that name) to build the `shaderc` shader compiler once and share it across checkouts and worktrees. See [AGENTS.md](AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
-
-Offline builds, custom dependency locations, VLC setup and the regression test suites are covered in [Building and running in detail](docs/platform/build-and-run.md).
-
----
-
-## Run
-
-```powershell
-# Intros, then menus
-.\build\Release\slrr_host.exe --game --root data\game --window
-
-# Spawn the Baiern assembled from its scripts and configurations
-.\build\Release\slrr_host.exe --game --spawn-car cars/racers/Baiern.rpk:0x6 --root data\game --window
-```
-
-The game path can also come from `$env:SLRR_GAME_ROOT`; `--root` takes priority. Without either, the host looks for `data/game`, then `game`, `../game` and `../../game`, first from the working directory and then from the executable's folder. Started with no arguments (a double-click on `slrr_host.exe` or a plain shortcut), it runs as `--game --window`. Run `slrr_host.exe --help` for all options.
+- Use `--parallel` to control the build jobs. MSVC also accepts `-DSLRR_COMPILE_JOBS=<n>` to cap compiler processes per project.
+- Set `SLRR_TOOLS_CACHE_DIR` to share a Release build of `shaderc` across checkouts. This mode uses Git source revisions for the cache key.
+- See [Building and running in detail](docs/platform/build-and-run.md) for offline dependencies, diagnostics and the Windows branch helper.
 
 ### Controls
 
@@ -203,7 +222,7 @@ The game path can also come from `$env:SLRR_GAME_ROOT`; `--root` takes priority.
 
 Game, advanced game and sound settings are saved to `save/game/options` and restored at startup.
 
-If the window or an overlay misbehaves with your driver, `$env:BGFX_VK_PRESENT = "native"` presents through the Vulkan swap chain instead of DXGI, and `$env:BGFX_VK_RECORD_THREADS = "0"` records every view on bgfx's render thread. The log prints `[bgfx] present: DXGI flip model` when DXGI is used, and nothing about presentation otherwise.
+On Windows, if the window or an overlay misbehaves with your driver, `$env:BGFX_VK_PRESENT = "native"` presents through the Vulkan swap chain instead of DXGI, and `$env:BGFX_VK_RECORD_THREADS = "0"` records every view on bgfx's render thread. The log prints `[bgfx] present: DXGI flip model` when DXGI is used, and nothing about presentation otherwise.
 
 For benchmark drives, performance logging, the debug overlay, wind settings and outline fonts, see [Building and running in detail](docs/platform/build-and-run.md#benchmarks-and-performance).
 
@@ -222,7 +241,7 @@ For benchmark drives, performance logging, the debug overlay, wind settings and 
 │   ├── physics/      # Chassis, suspension and tyre simulation
 │   └── platform/     # Windowing, input, audio and video
 ├── shaders/          # bgfx shader sources
-├── patch/            # Java classes shipped with the host
+├── patch/            # Matching scripts, configuration and resource updates
 ├── scripts/          # Build helper, coverage, benchmark and font tools
 ├── tests/            # Regression tests
 ├── docs/             # Engine contract, subsystem references and notes

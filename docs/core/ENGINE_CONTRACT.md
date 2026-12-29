@@ -33,8 +33,8 @@ or presenting them as a guarantee.
 ## 1. Purpose and scope
 
 OpenSLRR is a C++20 reimplementation of the engine required to run the scripts
-and data of Street Legal Racing: Redline. The current target is Windows
-x64, with bgfx for rendering. The game data is not distributed here.
+and data of Street Legal Racing: Redline. The desktop targets are Windows
+x64, 64-bit Linux and macOS with bgfx for rendering. Supply your own game data.
 The main functional reference is SLRR 2.2.1 MWM.
 
 Scripts control a large part of the game: menus, sections, the catalog,
@@ -225,7 +225,8 @@ The career clock/day transition uses this general static-field behavior.
 
 ## 6. Threads, events, and dialogs
 
-Script threads are cooperative and implemented with Windows fibers. They keep
+Script threads use Win32 fibers on Windows and Boost.Context fibers on Linux
+and macOS. They keep
 their interpreter stack and their C++ call stack across a sleep/wait.
 They are not parallel Java workers. The VM stays on the host thread.
 
@@ -906,11 +907,12 @@ The tyre/drive model (revision `8ac2ba9`) and the nitrous contract are in
 
 ## 12. Enhanced rendering
 
-The current product uses bgfx on Vulkan, its only backend since #714: bgfx is
-built without the others and every shader is compiled for SPIR-V alone. A
-machine without a Vulkan driver stops at start. Compiled pipelines are cached
-outside the game folder, in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`; the game
-never depends on that folder. `--render-bgfx` is not required. Historical
+Each desktop build selects one bgfx backend and embeds matching shaders.
+Windows and Linux use Vulkan with SPIR-V. macOS uses Metal. A machine without
+the selected driver stops at startup. The optional pipeline cache uses
+`OpenSLRR/pipeline-cache` under `%LOCALAPPDATA%` on Windows, `~/Library/Caches`
+on macOS and `$XDG_CACHE_HOME` or `~/.cache` on Linux. Set `SLRR_PIPELINE_CACHE=0`
+to disable it. `--render-bgfx` is optional. Historical
 enums, files, or comments that mention D3D9/WGL are not a description of the
 production path. Read CMake and `bgfx_lib_backend`.
 
@@ -1040,8 +1042,10 @@ pull-back scale with them (20/42 of the angle, 1.2 m back and 0.8 m in per
 7 m). A car with the stock line or none keeps the view
 above ([notes](../ui/notes.md#chase-camera-reads-ext_camera-529)).
 
-SDL3 owns joystick/gamepad discovery and polling on that same host thread;
-Win32 still owns the window, keyboard scan codes and mouse. Devices 0/1 remain
+SDL3 discovers and polls joysticks and gamepads on the host thread.
+Win32 handles the window, keyboard and mouse on Windows. SDL3 handles them
+on Linux and macOS and maps physical keys to the saved PC scan codes.
+Devices 0/1 remain
 `SysKeyboard`/`SysMouse`. Device 2 keeps the saved name `XInput Gamepad` and its
 24 split-positive channels/default controls as a compatibility alias for the
 primary SDL gamepad. Slots 3+ expose every peripheral's signed axes, then buttons,

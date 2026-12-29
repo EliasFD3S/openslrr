@@ -16,10 +16,6 @@
 
 #ifdef _WIN32
 #include <io.h>
-#define dup _dup
-#define dup2 _dup2
-#define fileno _fileno
-#define close _close
 #else
 #include <unistd.h>
 #endif
@@ -113,12 +109,23 @@ template <class Fn>
 std::string capture_stdout(Fn&& fn) {
   const char* path = "test_job_system.stdout.tmp";
   std::fflush(stdout);
+#ifdef _WIN32
+  const int saved = _dup(_fileno(stdout));
+#else
   const int saved = dup(fileno(stdout));
-  SLRR_REQUIRE(std::freopen(path, "w", stdout) != nullptr);
+#endif
+  SLRR_REQUIRE(saved >= 0);
+  // Compare exact bytes on every platform, including Windows CRLF hosts.
+  SLRR_REQUIRE(std::freopen(path, "wb", stdout) != nullptr);
   fn();
   std::fflush(stdout);
-  dup2(saved, fileno(stdout));
+#ifdef _WIN32
+  SLRR_REQUIRE(_dup2(saved, _fileno(stdout)) == 0);
+  _close(saved);
+#else
+  SLRR_REQUIRE(dup2(saved, fileno(stdout)) >= 0);
   close(saved);
+#endif
   std::ifstream in(path, std::ios::binary);
   std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   in.close();

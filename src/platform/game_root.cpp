@@ -18,7 +18,7 @@ bool probe(const fs::path& root) {
 
 std::string absolute_root(const fs::path& path) {
   std::error_code ec;
-  const fs::path absolute = fs::absolute(path, ec);
+  const fs::path absolute = fs::absolute(game_path(path), ec);
   return ec ? std::string{} : absolute.lexically_normal().make_preferred().string();
 }
 

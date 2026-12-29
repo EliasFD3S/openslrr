@@ -3,6 +3,32 @@
 Mesh ownership and skinning, shader varyings, removed passes and
 fallbacks, review findings and the debug menu.
 
+## Native desktop windows and shaders (#55)
+
+The old desktop path required Win32. Linux now supplies the X11 display
+and XID or the Wayland display and surface from SDL3 to bgfx. Wayland
+maps the window before presentation so the compositor configures it.
+On macOS the host thread creates an SDL Metal view and passes its
+`CAMetalLayer` to bgfx. Keep these objects alive until the renderer has shut
+down. Resets use framebuffer pixel sizes. Shader compilation selects
+`spirv` for Vulkan and `metal` for Metal, including the offscreen passes.
+
+The opt-in `desktop_smoke` test opens the real backend, resizes the window,
+draws two independently colored widgets and checks the pixels in a readback.
+It also exercises focus changes, text, physical key events and quit on SDL.
+The separate `engine_boot` test compiles generated script classes and, with
+`SLRR_GPU_TESTS=ON`, checks that the game loop advances and exits by script.
+
+## Uniform ownership per draw (#728)
+
+Debug bgfx reported `u_color already set for this draw call` when the OSD
+supplied a default ahead of its first plate and then set the plate color
+on the same draw. The OSD and light passes now choose each uniform value
+once for the submission. The fallback property texture array lives until
+device shutdown. The Linux Vulkan readback test passed with bgfx debug
+uniform checks enabled, including a text request during font loading.
+
+
 ## GPU mesh source ownership (#83)
 
 `ScenePart` stores `SceneMeshData` (mesh info, groups, texture paths, scale and
@@ -76,12 +102,11 @@ hiding leaked references. See assets/validation/render-pass-cleanup.txt.
 
 ## Removed inactive renderer/video fallbacks (#113)
 
-The supported Windows x64 build always uses libbgfx for game rendering.
+Desktop builds use libbgfx for game rendering.
 The obsolete, non-compiling WGL branch has been removed from the renderer
 factory. The implemented NullBackend remains in bgfx_backend.cpp for headless
 probes/tests and the existing unwired D3D9 selection; only the unused three-line
-null_backend.cpp stub was removed. This does not remove bgfx's own renderer
-backends or add cross-platform support.
+null_backend.cpp stub was removed.
 
 SLRR_HAS_LIBBGFX no longer gates the factory or PNG/PTX decoders, and CMake
 no longer defines it. Font PNG and PTX/JPEG/PNG decoding always use the same
@@ -691,6 +716,9 @@ comparisons, reduce the draw count first (it helps every backend), and slim
 the uniform blocks before reconsidering Vulkan.
 
 ## Vulkan only (#714)
+
+The following describes the Windows change. Since #55 the same Vulkan path
+also runs on Linux. The macOS build selects Metal.
 
 Direct3D 11 is gone: it cannot create resources or record commands on
 several threads, which is where the renderer goes next. Vulkan is the only

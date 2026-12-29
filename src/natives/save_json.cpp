@@ -1,4 +1,5 @@
 #include "save_json.hpp"
+#include "slrr/float_chars.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -361,7 +362,7 @@ bool float_of(const Json& j, uint32_t& bits) {
   }
   if (j.type != Json::Number) return false;
   float v = 0;
-  const auto r = std::from_chars(j.text.data(), j.text.data() + j.text.size(), v);
+  const auto r = float_chars::from_chars(j.text.data(), j.text.data() + j.text.size(), v);
   if (r.ec != std::errc{} || r.ptr != j.text.data() + j.text.size() || !std::isfinite(v))
     return false;
   std::memcpy(&bits, &v, 4);

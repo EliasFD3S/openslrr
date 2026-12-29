@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include "slrr/float_chars.hpp"
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -78,7 +79,7 @@ struct Parser {
     while (i < s.size() && (std::isdigit(static_cast<unsigned char>(s[i])) || s[i] == '.' ||
                             s[i] == 'e' || s[i] == 'E' || s[i] == '+' || s[i] == '-'))
       ++i;
-    const auto result = std::from_chars(s.data() + start, s.data() + i, value);
+    const auto result = float_chars::from_chars(s.data() + start, s.data() + i, value);
     if (result.ec != std::errc{} || result.ptr != s.data() + i || !std::isfinite(value))
       return fail("bad number");
     return true;

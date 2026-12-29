@@ -14,7 +14,8 @@ and remainder handles that pair as zero. The existing divide/remainder
 by zero -> zero policy is retained. Both expression dispatchers and
 compound arithmetic use the same operation; unary negation and increment/
 decrement also avoid signed overflow. Mixed operands still promote to float.
-The deliberate MWM float-inequality behaviour remains unchanged.
+Float inequality compares values, as required by tyre inflation. The
+`tree_numbers` regression covers unequal and equal floats, signed zero and NaN.
 
 `src/jvm/tree_eval.cpp:java_f2i` defines NaN -> zero, saturation at integer
 limits and truncation otherwise for TREE conversions (locals, casts, fields,
@@ -905,11 +906,12 @@ Loading (`src/jvm/jvm.cpp:script_folders`, `Jvm::bootstrap_classpath`):
   `java.game` when it declares none (`src/jvm/script_compiler.cpp:source_text`),
   and `compile_game_sources.exe <root> sl/Scripts` compiles every folder.
 
-The stock game and the stock exe keep everything in `sl/Scripts/game`; that
-layout still loads (one folder). The repository's `patch/sl/Scripts` uses the
-sorted folders. Installed games are not migrated: copying the patch onto a
-stock `sl/Scripts/game` leaves two copies of each patched class and stops the
-game, so the distributed game ships with the sorted layout.
+The stock layout with a single `sl/Scripts/game` folder still loads. For an
+unpatched installation, use `scripts/prepare_game.py` as described in the
+[quick start](../../README.md#quick-start). It copies a game into a new tree,
+matches replacement classes and sources across the domain and map folders,
+and omits the superseded copies from the new tree. Unchanged classes can stay
+in the stock folder. A plain file overlay can leave duplicate classes.
 
 Validation: the `class_lifetime` suite (`script_folders`) compiles a
 package-less source in two folders, loads a mod folder, resolves a stock path

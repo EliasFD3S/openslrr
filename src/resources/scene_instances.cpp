@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include "slrr/float_chars.hpp"
 #include <charconv>
 #include <cctype>
 #include <cmath>
@@ -734,7 +735,7 @@ void append_ground_placement(GroundWalk& walk, std::string_view text) {
     if (start == std::string_view::npos) return;
     text.remove_prefix(start);
     float& value = i < 3 ? placement.position[i] : placement.rotation[i - 3];
-    const auto parsed = std::from_chars(text.data(), end, value);
+    const auto parsed = float_chars::from_chars(text.data(), end, value);
     if (parsed.ec != std::errc{} || !std::isfinite(value)) return;
     text.remove_prefix(parsed.ptr - text.data());
     if (i < 5) {

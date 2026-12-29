@@ -1,15 +1,31 @@
 # Building and running in detail
 
-The [README](../../README.md) covers the short path: requirements, a
-one-command branch build, the manual build and the basic launch commands.
-This page keeps the full details. Build-system issue notes live in
-[build.md](build.md); compile-speed edge cases are in
-[AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases).
+The [README](../../README.md#quick-start) covers downloads, a safe game
+copy, the build commands and launch options. See also the
+[build notes](build.md) and [build-speed details](../../AGENTS.md#build-speed-and-its-edge-cases).
+
+## Preparing a game folder
+
+Run `python3 scripts/prepare_game.py SOURCE DESTINATION` in the fork. The
+helper reads the matching `patch/` directory. For the installed copy, use
+`python3 prepare_game.py SOURCE DESTINATION --patch PATH_TO_PATCH`. On Windows,
+use `py -3`. The command needs enough free space for the new copy. To check a
+tree first, add `--check`. The check validates the system class marker and
+file layout. It cannot verify the game edition or the contents of every asset.
+
+The helper builds a temporary tree beside the destination, then renames
+it into place. It copies save data as separate writable files. It merges
+directory spellings, applies the patch including top-level RPK files, and
+omits superseded classes and Java sources from their previous script folders.
+Conflicting classes, ambiguous filenames and links inside either tree produce
+diagnostics before copying. Use a fresh game copy for each patch revision.
 
 ## Branch helper
 
 `scripts/build-run-branch.ps1 -Branch <name> -GameRoot <path>` builds and
-launches one branch (see the README's quick start).
+launches a branch on Windows. This legacy helper still targets the upstream
+repository and modifies its game folder in place. For this fork and its
+sorted game classes use the setup procedure above.
 
 The execution-policy override applies only to that PowerShell process and must
 be permitted by your organization. The helper prints the fetched branch commit
@@ -42,9 +58,23 @@ use separate copies if running branches concurrently or to protect existing save
 
 ## Toolchain and video codecs
 
-The original intros and the menu background are Cinepak AVI files with PCM sound, which Open SLRR decodes itself; 64-bit Windows has no Cinepak codec, and no VLC installation is needed. Other formats, such as H.264/AAC in MP4, need **VLC 3.x for Windows x64**. Open SLRR looks in the standard VideoLAN installation directory. For a custom installation, set `SLRR_VLC_DIR` to the absolute folder containing `libvlc.dll`, `libvlccore.dll`, and `plugins`.
+The engine decodes the original Cinepak AVI movies and mixes their PCM
+audio with SDL3_mixer on all desktop targets. The optional VLC and system
+codec paths are Windows-specific. Use VLC 3.x x64 for H.264/AAC mod videos
+on Windows.
 
 ## Dependencies
+
+On Linux install Boost.Context 1.70+ from the distribution or configure
+with `-DSLRR_FETCH_BOOST=ON`. On macOS the default build compiles the pinned
+Boost.Context and Boost.Charconv sources. `-DSLRR_FETCH_BOOST=OFF` uses an
+installed Boost 1.85+ with both static libraries. Match the deployment
+target when building these libraries. The source archive can be supplied
+offline with `-DFETCHCONTENT_SOURCE_DIR_BOOST=...`.
+
+CMake downloads the pinned bgfx.cmake wrapper on clean checkouts. An existing
+`third_party/bgfx.cmake` has priority. The FetchContent override for a local
+wrapper is `-DFETCHCONTENT_SOURCE_DIR_BGFX_CMAKE=...`.
 
 CMake downloads the hash-pinned SDL 3.4.20 and SDL3_mixer 3.2.4 sources and builds them statically (peripherals, audio output, WAV and MP3 decoding); no SDL DLL is needed. Offline builds can supply `-DFETCHCONTENT_SOURCE_DIR_SDL3=<SDL source directory>` and `-DFETCHCONTENT_SOURCE_DIR_SDL3_MIXER=<SDL_mixer source directory>`.
 
@@ -77,25 +107,34 @@ fork's `openslrr` branch, push it, and update `SLRR_BGFX_COMMIT`.
 
 ## Regression tests
 
-Continuous integration (#788, `.github/workflows/ci.yml`) runs on every pull
-request and push to `main`, without the game files (they live in the private
-openslrr-data repository): `scripts/check_knowledge_refs.py` on Ubuntu, and on
-`windows-2022` the CTest standalone tests (`BUILD_TESTING=ON`; the runners have
-no audio device, so `SDL_AUDIO_DRIVER=dummy`), `physics_lab
---hz 1000` and a build of `compile_game_sources`. The CTest tests include
-the standalone physics tests (#790), built against `slrr_physics_test_lib`
-(the `src/physics` sources): `physics_tick_rate`, `vehicle_dynamics`,
-`vehicle_contacts`, `wheel_mount`, `flap_hinge`, `dynamic_response`,
-`mass_properties`, `missing_support`, `scene_collision` and `water_load`. The
-other `run_save_io_tests.ps1` suites need the full `slrr_host` objects (bgfx
-and `shaderc`) or the VM and are not in it yet.
+The [workflow](../../.github/workflows/ci.yml) builds the host, compiler,
+Physics Lab and CTest suite for Windows x64, Linux x64 and ARM64, and
+macOS Intel and Apple Silicon. It uses synthetic fixtures and a dummy
+audio device. Linux CI adds a Vulkan readback test and a scripted game
+boot under Xvfb with Mesa. The engine artifacts contain no retail data
+or patch payload. The remaining PowerShell suites that load stock cars,
+tracks or saves require a private installation.
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=ON
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Set `SLRR_GPU_TESTS=OFF` for a machine without a display or graphics
+driver. For an isolated Linux display install `xvfb xauth mesa-vulkan-drivers`
+and run `SDL_VIDEO_DRIVER=x11 xvfb-run -a ctest --test-dir build --output-on-failure`.
+On a running Wayland desktop use `SDL_VIDEO_DRIVER=wayland`. With these tests
+enabled, `engine_boot` compiles a minimal classpath, runs a script-created
+section, yields twice and requests a clean shutdown. With the window disabled
+it compiles the same script tree and runs the GC probe.
 
 Audio regressions (muted, through the real SDL audio device):
 
 ```powershell
 cmake -S . -B build -DBUILD_TESTING=ON
-cmake --build build --config Release --target audio_recovery --parallel
-ctest --test-dir build -C Release --output-on-failure
+cmake --build build --config Release --target audio_recovery video_safety_test --parallel
+ctest --test-dir build -C Release --output-on-failure -R "audio_recovery|video_safety"
 # Optional: also start all four playlists from a private game copy.
 .\build\Release\audio_recovery.exe --root data\game
 # Cinepak PCM, clock fallback, looping and video cancellation regressions.
@@ -116,7 +155,10 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
-The renderer runs on Vulkan only (#714): bgfx is built without its other backends, shaders are compiled for SPIR-V alone, and the host stops at start when no Vulkan driver is found. `--renderer` and `SLRR_RENDERER` are gone. `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs (docs/rendering/backend.md). Vulkan pipelines are kept in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`, so the second launch does not compile them again; `SLRR_PIPELINE_CACHE=<directory>` moves that cache and `SLRR_PIPELINE_CACHE=0` turns it off (for a cold-start measurement). Deleting the folder is safe.
+The renderer uses Vulkan with SPIR-V on Windows and Linux, and Metal on
+macOS. On Vulkan, `SLRR_GPU_VENDOR=nvidia|amd|intel` selects the adapter.
+Set `SLRR_PIPELINE_CACHE=0` to disable pipeline caching or supply an explicit
+cache directory. The defaults are listed in the [engine contract](../core/ENGINE_CONTRACT.md#12-enhanced-rendering).
 
 On Windows the game presents its Vulkan frames through a DXGI flip-model swap chain (#729), so the Xbox Game Bar and other overlays work as with a Direct3D game; the log says `[bgfx] present: DXGI flip model`. `BGFX_VK_PRESENT=native` uses the Vulkan swap chain instead, for an A/B or if a driver misbehaves (docs/rendering/backend.md). `BGFX_VK_RECORD_THREADS=<n>` sets the Vulkan recording workers (0 records serially, #719). `BGFX_VK_PRECREATE=0` stops building at load the pipelines the previous run used, `BGFX_VK_PRECREATE=1` to `3` sets the number of threads that build them (#737).
 

@@ -104,7 +104,7 @@ void multi_peripheral_input() {
   SLRR_REQUIRE(close_to(devices.pad()[9], 1) && devices.pad()[23] == 1);
   SLRR_REQUIRE(devices.active_axis(first) == -1); // No duplicate primary-pad capture.
   SLRR_REQUIRE(devices.active_axis(first + 1) >= 0);
-  SLRR_REQUIRE(devices.axis(first + 1, SDL_GAMEPAD_AXIS_COUNT + SDL_GAMEPAD_BUTTON_SOUTH) == 1);
+  SLRR_REQUIRE(devices.axis(first + 1, int(SDL_GAMEPAD_AXIS_COUNT) + SDL_GAMEPAD_BUTTON_SOUTH) == 1);
 
   Fixture f;
   Object controller;

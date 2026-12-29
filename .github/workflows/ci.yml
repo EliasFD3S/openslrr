@@ -17,8 +17,8 @@ jobs:
     name: Documentation and version checks
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Check documentation
@@ -45,7 +45,7 @@ jobs:
             platform: linux-x64
           - os: ubuntu-24.04-arm
             platform: linux-arm64
-          - os: macos-26
+          - os: macos-15
             platform: macos-arm64
           - os: macos-15-intel
             platform: macos-x64
@@ -53,7 +53,7 @@ jobs:
       SDL_AUDIO_DRIVER: dummy
       SLRR_PIPELINE_CACHE: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Linux dependencies
@@ -69,7 +69,8 @@ jobs:
       - name: Apple dependencies
         if: runner.os == 'macOS'
         run: |
-          brew install boost ninja
+          command -v ninja || brew install ninja
+          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
           xcodebuild -version
       - name: Configure Visual Studio
         if: runner.os == 'Windows'
@@ -101,7 +102,7 @@ jobs:
       - name: Preserve Unix executable permissions
         if: runner.os != 'Windows'
         run: tar -czf OpenSLRR-${{ matrix.platform }}.tar.gz -C engine .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: OpenSLRR-${{ matrix.platform }}
           path: ${{ runner.os == 'Windows' && 'engine/' || 'OpenSLRR-*.tar.gz' }}

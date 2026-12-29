@@ -6,6 +6,18 @@
 #include <atomic>
 #include <chrono>
 using namespace slrr;
+static long open_handles() {
+#ifdef _WIN32
+  DWORD count = 0;
+  SLRR_REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &count));
+  return static_cast<long>(count);
+#else
+  // Both Linux and macOS expose the process's open file descriptors here.
+  long count = 0;
+  for ([[maybe_unused]] const auto &entry : fs::directory_iterator("/dev/fd")) ++count;
+  return count;
+#endif
+}
 void pack(const fs::path& path,const std::string& payload,
           uint32_t parent=0,const std::string& dependency={}) {
   const size_t dep_bytes=dependency.empty()?0:64;
@@ -33,18 +45,27 @@ void many_packs(Fixture& f) {
   const auto* base=index.pack_by_path("base.rpk");SLRR_REQUIRE(base);
   const auto parent=RpkIndex::make_full_id(base->pack_id,0x4c);
   std::vector<uint32_t> expected;
-  for(int i=1;i<index.pack_count();++i)if(i!=base->pack_id)expected.push_back(RpkIndex::make_full_id(i,0x4c));
+  // Discovering nested files does not make them live. The first open must
+  // invalidate the empty child index, as a script's rpkScan would.
+  SLRR_REQUIRE(index.children_of(parent).empty());
+  for (int i = 1; i < index.pack_count(); ++i) {
+    if (i == base->pack_id) continue;
+    SLRR_REQUIRE(index.open_lib(index.pack_by_id(i)->path) == i);
+    expected.push_back(RpkIndex::make_full_id(i, 0x4c));
+    if (expected.size() == 1) SLRR_REQUIRE(index.children_of(parent) == expected);
+  }
+  SLRR_REQUIRE(expected.size() == count);
   const auto start=std::chrono::steady_clock::now();
   for(int i=0;i<100;++i)SLRR_REQUIRE(index.children_of(parent)==expected);
   std::printf("SCALE %d packs: 100 child queries %.3f ms\n",count+1,
       std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
   const auto generation=index.generation();
   SLRR_REQUIRE(index.open_all()==count+1&&index.generation()==generation);
-  DWORD before=0,after=0;SLRR_REQUIRE(GetProcessHandleCount(GetCurrentProcess(),&before));
+  const auto before = open_handles();
   size_t misses=0;
   for(auto id:expected)if(index.read_payload(id)!=std::vector<uint8_t>{'x',0,'y'})++misses;
-  SLRR_REQUIRE(GetProcessHandleCount(GetCurrentProcess(),&after));
-  std::printf("SCALE payload misses=%zu retained handle delta=%ld\n",misses,long(after)-long(before));
+  const auto after = open_handles();
+  std::printf("SCALE payload misses=%zu retained handle delta=%ld\n",misses,after - before);
   SLRR_REQUIRE(misses==0&&after<=before+68);
   SLRR_REQUIRE(index.read_payload(expected.front())==std::vector<uint8_t>({'x',0,'y'}));
   std::atomic<bool> ok=true;

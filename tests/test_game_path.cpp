@@ -31,6 +31,10 @@ void game_data_on_disk() {
   SLRR_REQUIRE(new_file.filename() == "New File");
   SLRR_REQUIRE(fs::equivalent(new_file.parent_path(), root.dir / "Save/Player"));
   SLRR_REQUIRE(game_path({}).empty());
+  // Root discovery must return a path usable even by unmodified file APIs.
+  const auto supplied = root.dir.parent_path() / game_lower(root.dir.filename().string());
+  const auto found = find_game_root(supplied.string().c_str(), nullptr);
+  SLRR_REQUIRE(!found.empty() && fs::is_directory(found) && fs::equivalent(found, root.dir));
 }
 
 void publish_or_keep_previous_file() {

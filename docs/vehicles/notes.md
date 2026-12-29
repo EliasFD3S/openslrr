@@ -5,6 +5,15 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Inertia on ARM64 (#55)
+
+The old diagonal terms subtracted the axial square from the total squared
+distance. With floating-point contraction on Apple Silicon this left a
+nonzero residual for a mass exactly on the axis and could discard the
+contribution of small transverse offsets. `mass_properties.cpp` now sums
+the two perpendicular squared distances directly. The `mass_properties`
+test checks both a collinear mass and a thin assembly on ARM64.
+
 ## Per-body physics failure containment (#75)
 
 The rigid-body kernel deliberately throws on invalid mass/bounds/orientation,

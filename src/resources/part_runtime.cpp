@@ -3066,14 +3066,14 @@ bool part_command(Object *part, const std::string &command) {
     auto *node = gameref_find_live(target);
     if (!node)
       return true;
-    Object *chassis = nullptr;
-    if (runtime)
-      if (chassis = car(part))
-        for (const auto &descendant : part_installed_tree(part))
-          runtime->invoke_by_name(
-              chassis->class_name, "rempart",
-              {Value::make_obj(chassis), Value::make_obj(descendant.object)},
-              false);
+    Object *chassis = runtime ? car(part) : nullptr;
+    if (chassis) {
+      for (const auto &descendant : part_installed_tree(part))
+        runtime->invoke_by_name(
+            chassis->class_name, "rempart",
+            {Value::make_obj(chassis), Value::make_obj(descendant.object)},
+            false);
+    }
     tree_changed(part);
     if (auto *parent = record(rec->state.parent))
       parent->children.erase(rec->state.parent_slot);

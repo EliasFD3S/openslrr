@@ -244,6 +244,57 @@ static void suspended_stack_roots() {
   SLRR_REQUIRE(f.vm.heap_size() == baseline);
   script_threads_shutdown(f.vm);
 }
+static void thread_cancellation() {
+  GcFixture f;
+  f.compile("Sleeper", R"JAVA(package gcprobe;
+    public class Sleeper { public native void run(); }
+  )JAVA");
+  int entered = 0, resumed = 0, unwound = 0;
+  auto *worker = f.vm.new_object("gcprobe.Sleeper");
+  f.registry.register_method(
+      "gcprobe.Sleeper", "run", "()V",
+      [&](Object *self, const std::vector<Value> &) {
+        struct Scope {
+          int &count;
+          ~Scope() { ++count; }
+        } scope{unwound};
+        ++entered;
+        SLRR_REQUIRE(self == worker && script_thread_active(f.vm));
+        script_thread_suspend(f.vm, self, true);
+        ++resumed;
+        script_thread_sleep(f.vm, 60000);
+        SLRR_REQUIRE(false); // cancellation must unwind the sleeping scope
+        return Value::make_void();
+      });
+
+  // Shutdown before the first tick must also reset the Java-visible flag.
+  script_thread_start(f.vm, worker);
+  SLRR_REQUIRE(worker->fields.at("_thread_alive").v.i == 1);
+  script_threads_shutdown(f.vm);
+  SLRR_REQUIRE(worker->fields.at("_thread_alive").v.i == 0 && entered == 0);
+
+  script_thread_start(f.vm, worker);
+  script_threads_tick(f.vm);
+  script_threads_tick(f.vm);
+  SLRR_REQUIRE(entered == 1 && resumed == 0 && unwound == 0);
+  SLRR_REQUIRE(!script_thread_active(f.vm) && script_thread_alive(f.vm, worker));
+  script_thread_suspend(f.vm, worker, false);
+  script_threads_tick(f.vm);
+  SLRR_REQUIRE(resumed == 1 && unwound == 0);
+  script_thread_stop(f.vm, worker);
+  SLRR_REQUIRE(!script_thread_alive(f.vm, worker));
+  script_threads_tick(f.vm);
+  SLRR_REQUIRE(unwound == 1 && !script_thread_active(f.vm));
+
+  // A second run shuts down while suspended inside the native.
+  script_thread_start(f.vm, worker);
+  script_threads_tick(f.vm);
+  SLRR_REQUIRE(entered == 2 && resumed == 1 && unwound == 1);
+  script_threads_shutdown(f.vm);
+  SLRR_REQUIRE(unwound == 2 && resumed == 1);
+  SLRR_REQUIRE(!script_thread_active(f.vm) && !script_thread_alive(f.vm, worker));
+  SLRR_REQUIRE(worker->fields.at("_thread_alive").v.i == 0);
+}
 static void benchmark() {
   GcFixture f;
   const auto baseline = f.vm.heap_size();
@@ -324,7 +375,8 @@ static void pointer_set() {
 int main() {
   const standalone::Test tests[] = {
       roots_cycles_and_foreign_pointers, finalizers_and_resurrection,
-      resurrection_through_marked_objects, cache_and_late_bindings, suspended_stack_roots, deferred_release, pointer_set,
+      resurrection_through_marked_objects, cache_and_late_bindings, suspended_stack_roots,
+      thread_cancellation, deferred_release, pointer_set,
       benchmark};
   return standalone::run("gc_runtime", tests);
 }

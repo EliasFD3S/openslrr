@@ -66,7 +66,7 @@ current gaps to SLRR_rev code are in
 ## 2. Project identity and game data
 
 - OpenSLRR is a C++20 reimplementation of the Street Legal Racing: Redline
-  engine for Windows x64, rendering through bgfx on Vulkan (the only backend since #714).
+  engine for Windows x64 and 64-bit Linux (Vulkan) and macOS (Metal).
   It runs the game's own TUFA script classes and resources.
 - The reference game is **SLRR 2.2.1 MWM** (build 606). OpenSLRR does not
   detect the installed build: `System.buildNumber` is a stock native whose
@@ -116,9 +116,9 @@ current gaps to SLRR_rev code are in
 ## 3. Build, run and diagnostics
 
 - Build requirements and commands are in [README.md](../../README.md#build).
-  The CMake guard rejects anything but Windows x64 (`CMakeLists.txt`).
-  `bgfx.cmake` is cloned manually into the gitignored `third_party`
-  folder at a pinned commit.
+  The CMake guard supports MSVC x64 on Windows and 64-bit builds on Linux and
+  macOS. Clean builds download the pinned bgfx.cmake wrapper and dependencies.
+  A local `third_party/bgfx.cmake` checkout takes precedence.
 - `compile_game_sources` is built from the tracked
   `tools/compile_game_sources.cpp`, explicitly allowed by `.gitignore`.
   The target was added in `af0dc9c` without its source, not deleted later;
@@ -218,7 +218,7 @@ current gaps to SLRR_rev code are in
 | Script events | `src/boot/script_events.cpp:script_event_emit`, `src/boot/script_events.cpp:script_callbacks_tick` | GameType notifications and callback modes 8/9/28 |
 | Class files | `src/jvm/tufa.cpp:tufa_parse` | TUFA containers, constants, TREE node lists |
 | VM | `src/jvm/jvm.cpp:invoke`, `src/jvm/jvm.cpp:invoke_by_name`, `src/jvm/tree_eval.cpp:tree_eval` | Classes, statics, method lookup, TREE interpretation |
-| Threads | `src/jvm/script_threads.cpp:script_threads_tick` | Cooperative Windows fibers |
+| Threads | `src/jvm/script_threads.cpp:script_threads_tick` | Win32 or Boost.Context fibers on the host thread |
 | GC | `src/jvm/gc.cpp:collect_garbage`, `src/jvm/gc.cpp:gc_safe_point` | Mark/sweep heap, root providers, parallel marking (#740) |
 | Script compiler | `src/jvm/script_compiler.cpp:script_compile_all`, `third_party/slrrc` | `System.compileAll` |
 | Native registry | `src/natives/native_registry.cpp:alternate_descriptor`, `src/natives/natives_internal.hpp:native_noop` | `class#method#descriptor` table |

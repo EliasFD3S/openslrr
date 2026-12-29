@@ -248,7 +248,11 @@ void script_threads_shutdown(Jvm& vm){
       t.stopping=true;
       t.suspended=false;
 #ifdef _WIN32
-      if(!s.host){DeleteFiber(t.fiber);continue;}  // never started
+      if (!s.host) {  // shutdown before the first scheduler tick
+        t.object->fields["_thread_alive"] = Value::make_int(0);
+        DeleteFiber(t.fiber);
+        continue;
+      }
 #endif
       resume(s,t);  // unwind suspended native scopes before releasing the stack
     }

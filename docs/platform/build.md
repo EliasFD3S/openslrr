@@ -4,6 +4,33 @@ CMake and generated-header notes, moved from the knowledge base. Build
 instructions are in the [README](../../README.md); build-speed edge cases
 in [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases).
 
+## Desktop portability (#55)
+
+The host originally depended on Win32 for the window, scan codes, stackful
+script threads and file replacement. Non-Windows paths lacked working window
+handles and the build rejected them. See the [rendering notes](../rendering/backend.md#native-desktop-windows-and-shaders-55)
+for the renderer and [script runtime](../scripting/runtime.md#threads) for scheduling.
+
+The Windows build keeps MSVC x64 and its native window. Linux and macOS
+use SDL3 for video, input, cursor and clipboard on the host thread. The two
+Unix targets use Boost.Context for script continuations. Mac builds use
+Boost.Charconv for locale-independent floating input on deployment targets
+where libc++ does not provide it. Build flags, system libraries and generated
+shaders are scoped to the target platform. `slrr_runtime` shares the same
+objects between the host and the game-independent CTest executables.
+
+The game uses mixed-case Windows paths. `game_path` resolves existing
+components on case-sensitive volumes, accepts either slash and preserves
+the spelling of new filenames. The script file natives verify containment
+after resolution. Unix save and class writes use a temporary sibling,
+flush the file and publish with `rename`. Native Windows publishing keeps
+`MoveFileExW`. The setup command creates a separate copy of the user's data.
+
+Validation includes Metal on Apple Silicon and Vulkan on Linux ARM64 with
+X11 and Wayland, a synthesized classpath and movie, game-path and save
+round trips, suspension and cancellation of native calls, and physics tests.
+No stock gameplay session was used to validate the port.
+
 ## Version metadata before compilation on every generator (#103)
 
 CMakeLists.txt now defines slrr_version as an always-run custom target whose
@@ -42,27 +69,13 @@ ImGui sources, shader includes and bimg third-party headers now use the same
 checkout as the corresponding libraries. A missing resolved directory fails
 configuration with a direct diagnostic.
 
-The guard now explicitly requires Windows x64 and an MSVC-compatible compiler,
-matching the existing MSVC flags and documented Visual Studio workflow. MinGW
-is rejected rather than allowed through to fail on /utf-8 or /fp:precise. x86,
-ARM64 and non-Windows targets remain unsupported. Clang-cl is not separately
-validated; the exercised compiler is Visual Studio 2022 MSVC.
-
-Validation: tests/test_cmake_dependency_paths.py configures the real project
-in isolated directories containing spaces, offline against existing dependency
-sources. Five cases cover default/custom caches, source overrides, in-tree
-checkouts and relative explicit directories; generated ImGui/shader/bimg paths
-are checked. Five cases execute the actual guard with supported/unsupported
-platform/compiler/architecture values. Current: 10/10 pass. Baseline b85dc44: 5/10 pass;
-results recorded in assets/validation/cmake-dependency-paths. The guard cases
-simulate variables, not installed MinGW/ARM compiler runs. Non-default cases
-are configure/generate checks; the ordinary Release x64 host build succeeds.
-No game runtime behavior or native registrations change.
-
-Fixtures/logs remain under build/ for inspection. They reference the existing
-sources through directory junctions without modifying dependency checkouts.
-A tiny fixture-only compile_game_sources.cpp isolates the independent missing
-utility file in HEAD; the pre-existing local optional-target edit stays excluded.
+Windows continues to require x64 with an MSVC-compatible compiler. #55
+adds 64-bit Linux and macOS. Run `python3 tests/test_cmake_dependency_paths.py
+--build-dir build` after configuring the project. Its nine guard tests model
+CMake input variables. Five more configure the real project offline with
+default and custom caches, source overrides, in-tree dependencies and relative
+paths. They check the resolved include and source paths in the generated
+projects. Fixtures and logs stay under the specified build directory.
 
 ## Shared shaderc key scoped to bgfx.cmake's own files (#721)
 
