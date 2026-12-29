@@ -57,7 +57,7 @@ jobs:
             container: *linux-image
           # A single universal package also covers Apple Silicon when
           # hosted ARM runners have no capacity.
-          - os: macos-15-intel
+          - os: macos-26-intel
             platform: macos-universal
     env:
       SDL_AUDIO_DRIVER: dummy
