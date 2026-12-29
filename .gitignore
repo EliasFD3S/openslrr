@@ -3,6 +3,11 @@
 # ==========================================
 /out/
 /data/
+# Local installations, saves, and the portable packages produced by CI.
+/game/
+/engine/
+/.openslrr-*/
+/OpenSLRR-*.tar.gz
 /site/
 /build/
 /build-*/
