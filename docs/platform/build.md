@@ -77,6 +77,15 @@ X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.
 No stock gameplay session was used to validate the port.
 
+### Installation layouts
+
+The default install places the host in `bin/`. Portable components initially
+also wrote a duplicate host, README and LICENSE to the prefix root, which
+could overwrite files in a shared prefix. The portable rules are now
+`EXCLUDE_FROM_ALL`. Select `--component engine` to get the self-contained
+folder. CI installs each layout into a separate directory, runs the hosts
+and checks that only the portable layout gets the top-level files.
+
 ## Version metadata before compilation on every generator (#103)
 
 CMakeLists.txt now defines slrr_version as an always-run custom target whose

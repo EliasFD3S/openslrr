@@ -211,7 +211,7 @@ py -3 scripts/prepare_game.py "D:\Games\SLRR" data/game
 
 The tests compile a synthetic game folder and boot the engine without a display. For the same diagnostic with your own **writable copy**, run `./slrr_host --game --headless-frames 8 --root game`. This executes game scripts and can write options and saves. The frame limit does not impose a time limit on scripts. A missing Init class stops startup with exit code 4.
 
-On a machine with a working display and graphics driver, add `-DSLRR_GPU_TESTS=ON` at configure time to also check windowed boot, input, shader programs, mesh caching and rendered pixels. To stage a portable engine folder, run `cmake --install build --config Release --component engine --prefix engine`. The staged folder contains the host, compiler, Physics Lab, setup helper, self-check and notices. Supply the matching patch and your game separately.
+On a machine with a working display and graphics driver, add `-DSLRR_GPU_TESTS=ON` at configure time to also check windowed boot, input, shader programs, mesh caching and rendered pixels. A default CMake install places `slrr_host` under `bin/`. To stage a portable engine folder, run `cmake --install build --config Release --component engine --prefix engine`. The staged folder contains the host, compiler, Physics Lab, setup helper, self-check and notices. Supply the matching patch and your game separately.
 
 #### Faster builds
 

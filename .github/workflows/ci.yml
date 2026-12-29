@@ -155,8 +155,19 @@ jobs:
           done
           test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$XDG_RUNTIME_DIR/weston.log"; exit 1; }
           ctest --test-dir build -C Release -L desktop --no-tests=error --timeout 240 --output-on-failure
-      - name: Stage engine files
-        run: cmake --install build --component engine --prefix engine --config Release
+      - name: Check the default install and stage the portable package
+        shell: bash
+        run: |
+          cmake --install build --prefix build/prefix --config Release
+          ./build/prefix/bin/slrr_host --probe-dyno
+          for file in slrr_host slrr_host.exe LICENSE README.md prepare_game.py
+          do
+            test ! -e "build/prefix/$file" || { echo "Unexpected prefix file $file"; exit 1; }
+          done
+          cmake --install build --component engine --prefix engine --config Release
+          test -f engine/LICENSE
+          test -f engine/prepare_game.py
+          test ! -e engine/bin
       - name: Verify that test drivers stayed out of the Windows package
         if: runner.os == 'Windows'
         shell: pwsh

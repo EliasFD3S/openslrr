@@ -713,14 +713,15 @@ target_link_libraries(slrr_runtime PUBLIC bgfx bx bimg slrr_script_compiler)
 target_compile_features(slrr_runtime PRIVATE cxx_std_20)
 message(STATUS "slrr_host: libbgfx + mesh shaders enabled")
 
-# Stage only the engine, its tools and notices. No user files or patch
-# payloads are copied implicitly into an installation.
-install(TARGETS slrr_host compile_game_sources physics_lab RUNTIME DESTINATION . COMPONENT engine)
-install(FILES LICENSE NOTICE.md README.md scripts/prepare_game.py DESTINATION . COMPONENT engine)
-install(FILES tests/test_engine.cmake DESTINATION . RENAME check_engine.cmake COMPONENT engine)
-install(DIRECTORY LICENSES DESTINATION . COMPONENT engine)
+# Only an explicit --component engine stages a portable folder. Leave
+# normal installs on the existing bin/slrr_host layout below. In particular,
+# never put a second executable, README or LICENSE in a shared prefix.
+install(TARGETS slrr_host compile_game_sources physics_lab RUNTIME DESTINATION . COMPONENT engine EXCLUDE_FROM_ALL)
+install(FILES LICENSE NOTICE.md README.md scripts/prepare_game.py DESTINATION . COMPONENT engine EXCLUDE_FROM_ALL)
+install(FILES tests/test_engine.cmake DESTINATION . RENAME check_engine.cmake COMPONENT engine EXCLUDE_FROM_ALL)
+install(DIRECTORY LICENSES DESTINATION . COMPONENT engine EXCLUDE_FROM_ALL)
 function(slrr_notice name source)
-  install(FILES "${source}" DESTINATION LICENSES RENAME "${name}.txt" COMPONENT engine)
+  install(FILES "${source}" DESTINATION LICENSES RENAME "${name}.txt" COMPONENT engine EXCLUDE_FROM_ALL)
 endfunction()
 slrr_notice(slrrc "${CMAKE_CURRENT_SOURCE_DIR}/third_party/slrrc/LICENSE")
 slrr_notice(SDL3 "${sdl3_SOURCE_DIR}/LICENSE.txt")
