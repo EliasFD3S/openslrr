@@ -1,15 +1,15 @@
 #pragma once
 
-// Apple libc++ only provides floating-point from_chars from macOS 26.
+// Older libc++ releases and macOS targets lack floating-point from_chars.
 // Boost.Charconv uses the same bounded input and locale-independent grammar.
-#ifdef __APPLE__
+#ifdef SLRR_USE_BOOST_CHARCONV
 #include <boost/charconv/from_chars.hpp>
 #else
 #include <charconv>
 #endif
 
 namespace slrr::float_chars {
-#ifdef __APPLE__
+#ifdef SLRR_USE_BOOST_CHARCONV
 using boost::charconv::from_chars;
 #else
 using std::from_chars;

@@ -240,13 +240,27 @@ else()
   # The interpreter suspends nested native calls on the host thread.
   # Build for the chosen macOS deployment target instead of requiring a
   # prebuilt Homebrew library that may use newer operating system symbols.
-  option(SLRR_FETCH_BOOST "Build pinned Boost libraries from source" ${APPLE})
+  if(NOT APPLE)
+    # libc++ 18 on Linux provides integer from_chars but no floating overload.
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles([=[
+      #include <charconv>
+      int main() {
+        const char text[] = "1.25";
+        float value;
+        return std::from_chars(text, text + 4, value).ptr != text + 4;
+      }
+    ]=] SLRR_HAVE_FLOAT_FROM_CHARS)
+  endif()
+  set(_slrr_boost_chars OFF)
   set(_slrr_boost_components context)
   set(_slrr_boost_min 1.70)
-  if(APPLE)
+  if(APPLE OR NOT SLRR_HAVE_FLOAT_FROM_CHARS)
     list(APPEND _slrr_boost_components charconv)
     set(_slrr_boost_min 1.85)
+    set(_slrr_boost_chars ON)
   endif()
+  option(SLRR_FETCH_BOOST "Build pinned Boost libraries from source" ${_slrr_boost_chars})
   if(SLRR_FETCH_BOOST)
     set(BOOST_INCLUDE_LIBRARIES "${_slrr_boost_components}")
     set(BOOST_SKIP_INSTALL_RULES ON)
@@ -267,8 +281,11 @@ else()
     set(Boost_USE_STATIC_LIBS ON)
     find_package(Boost ${_slrr_boost_min} CONFIG REQUIRED COMPONENTS ${_slrr_boost_components})
   endif()
-  if(APPLE)
-    target_link_libraries(slrr_runtime PUBLIC Boost::charconv)
+  if(_slrr_boost_chars)
+    add_library(slrr_charconv INTERFACE)
+    target_link_libraries(slrr_charconv INTERFACE Boost::charconv)
+    target_compile_definitions(slrr_charconv INTERFACE SLRR_USE_BOOST_CHARCONV)
+    target_link_libraries(slrr_runtime PUBLIC slrr_charconv)
   endif()
   target_link_libraries(slrr_runtime PUBLIC Boost::context)
 endif()
@@ -773,8 +790,8 @@ if(BUILD_TESTING)
   add_test(NAME camera_config COMMAND camera_config)
   add_executable(save_json tests/test_save_json.cpp src/natives/save_json.cpp)
   target_include_directories(save_json PRIVATE src/natives include)
-  if(APPLE)
-    target_link_libraries(save_json PRIVATE Boost::charconv)
+  if(TARGET slrr_charconv)
+    target_link_libraries(save_json PRIVATE slrr_charconv)
   endif()
   target_compile_features(save_json PRIVATE cxx_std_20)
   target_compile_options(save_json PRIVATE ${SLRR_TEST_FLAGS})

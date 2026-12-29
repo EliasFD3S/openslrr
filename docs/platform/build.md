@@ -44,6 +44,13 @@ sets the flag under the same mutex used by the condition variable and
 wakes idle or timed waits before joining. The job-system suite exercises
 shutdown after worker-vector growth, including repeated stop requests.
 
+Linux with libc++ 18 lacks floating-point `std::from_chars` and
+`std::atomic_ref`. CMake tests the parser overload and selects Boost.Charconv
+when needed. [AtomicRef](../../include/slrr/atomic_ref.hpp) uses the C++20
+implementation where available and compiler atomics on the same integer
+fields otherwise. The fallback keeps the GC and scene worker memory orders
+and has been exercised on ARM64 with Clang 18.
+
 Validation includes Metal on Apple Silicon and Vulkan on Linux ARM64 with
 X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.

@@ -1,3 +1,4 @@
+#include "slrr/atomic_ref.hpp"
 #include "slrr/game_path.hpp"
 #include "slrr/host_clock.hpp"
 #include "slrr/gc_roots.hpp"
@@ -149,7 +150,7 @@ struct PlacementLod {
 };
 // `hidden` changes on the game thread while a submission may read it (#676).
 bool prop_hidden(const GroundProp& prop) {
-  return std::atomic_ref<bool>(const_cast<bool&>(prop.hidden)).load(std::memory_order_relaxed);
+  return AtomicRef<bool>(const_cast<bool&>(prop.hidden)).load(std::memory_order_relaxed);
 }
 
 struct GroundPropCell {
@@ -1217,7 +1218,7 @@ void dormant_cells(const DormantProp& entry, Visit&& visit) {
 void show_dormant(DormantProp& entry, bool shown) {
   for (const auto& [cell, prop] : entry.props)
     if (prop < cell->props.size())  // read by the submission's queries (#676)
-      std::atomic_ref<bool>(cell->props[prop].hidden).store(!shown, std::memory_order_relaxed);
+      AtomicRef<bool>(cell->props[prop].hidden).store(!shown, std::memory_order_relaxed);
 }
 }  // namespace
 
@@ -3249,8 +3250,8 @@ bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatr
   auto& entry = map.lods[static_cast<size_t>(prop.lod_index)];
   int level = static_cast<int>(entry.sizes.size());
   if (g_lod_view.valid && !g_lod_view.force_highest) {
-    std::atomic_ref<int> stored_level(entry.level);
-    std::atomic_ref<uint64_t> stored_epoch(entry.epoch);
+    AtomicRef<int> stored_level(entry.level);
+    AtomicRef<uint64_t> stored_epoch(entry.epoch);
     const uint64_t epoch = stored_epoch.load(std::memory_order_acquire);
     const int previous = stored_level.load(std::memory_order_relaxed);
     if (previous >= 0 && (!g_lod_view.update || epoch == g_lod_epoch)) {
