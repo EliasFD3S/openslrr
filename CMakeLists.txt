@@ -5,9 +5,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
-   (WIN32 AND (NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")) OR
+   (WIN32 AND (NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|ARM64)$")) OR
    (NOT WIN32 AND NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$"))
-  message(FATAL_ERROR "OpenSLRR requires 64-bit Linux, macOS or Windows x64 with MSVC (Visual Studio -A x64).")
+  message(FATAL_ERROR "OpenSLRR requires 64-bit Linux, macOS or Windows with MSVC (Visual Studio -A x64 or -A ARM64).")
 endif()
 
 # Visual Studio compiles the files of one project one after the other unless

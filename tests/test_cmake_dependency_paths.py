@@ -83,7 +83,7 @@ def main():
     for name, system, msvc, size, arch, accepted in (
         ('msvc-x64', 'Windows', True, 8, 'x64', True),
         ('mingw-x64', 'Windows', False, 8, '', False),
-        ('msvc-arm64', 'Windows', True, 8, 'ARM64', False),
+        ('msvc-arm64', 'Windows', True, 8, 'ARM64', True),
         ('msvc-x86', 'Windows', True, 4, 'X86', False),
         ('linux-x64', 'Linux', False, 8, '', True),
         ('linux-arm64', 'Linux', False, 8, 'ARM64', True),
