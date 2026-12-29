@@ -76,6 +76,18 @@ class PrepareGame(unittest.TestCase):
         self.assertEqual((self.target / "SL/Scripts/Game/Init.class").read_bytes(), b"stock")
         self.assertEqual((self.target / "SL/Scripts/Game/src/Init.java").read_bytes(), b"new source")
 
+    def test_moved_source_needs_matching_binary(self):
+        # Compiling the copy would otherwise put Init.class in both folders.
+        put(self.patch, "sl/scripts/scenes/src/Init.java", b"new source")
+        self.invoke("--check", error="Duplicate script")
+        self.assertFalse(self.target.exists())
+
+    def test_same_class_from_two_sources(self):
+        put(self.patch, "maps/Test_Track/Scripts/src/Guide.java")
+        put(self.patch, "sl/scripts/scenes/src/Guide.java")
+        self.invoke(error="Duplicate script")
+        self.assertFalse(self.target.exists())
+
     def test_conflicting_script(self):
         put(self.source, "maps/Other/Scripts/init.class")
         self.invoke(error="Duplicate script")

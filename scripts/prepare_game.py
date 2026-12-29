@@ -75,10 +75,14 @@ def plan(source, patch):
             name = script_name(key)
             if name in replaced and key not in changes:
                 continue
-            if name and name.endswith(".class"):
-                if name in scripts:
-                    raise ValueError(f"Duplicate script in {scripts[name]} and {path}")
-                scripts[name] = path
+            if name:
+                # A source also reserves the .class it will create on
+                # compileAll. A binary and its source must share one folder.
+                stem, extension = name.rsplit(".", 1)
+                folder = key[:-2] if extension == "java" else key[:-1]
+                previous, other = scripts.setdefault(stem, (folder, path))
+                if previous != folder:
+                    raise ValueError(f"Duplicate script in {other} and {path}")
         result[key] = (parent / original.name, path)
     return list(result.values())
 

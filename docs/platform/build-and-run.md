@@ -17,7 +17,9 @@ The helper builds a temporary tree beside the destination, then renames
 it into place. It copies save data as separate writable files. It merges
 directory spellings, applies the patch including top-level RPK files, and
 omits superseded classes and Java sources from their previous script folders.
-Conflicting classes, ambiguous filenames and links inside either tree produce
+A moved source must travel with its compiled class if one exists. A source
+in another folder would recreate a duplicate class on the next compilation.
+Conflicting scripts, ambiguous filenames and links inside either tree produce
 diagnostics before copying. Use a fresh game copy for each patch revision.
 
 ## Branch helper
