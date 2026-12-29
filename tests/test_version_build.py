@@ -26,7 +26,6 @@ def windows_tools(env):
         raise RuntimeError(f"Visual Studio C++ {arch} tools not found")
     vs = Path(installs[0]["installationPath"])
     major = installs[0]["installationVersion"].split(".")[0]
-    generator = f"Visual Studio {major} {installs[0]['catalog']['productLineVersion']}"
     tool_version = (vs / "VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt").read_text().strip()
     tools = vs / "VC/Tools/MSVC" / tool_version
     import winreg
@@ -41,7 +40,14 @@ def windows_tools(env):
     cmake_root = vs / "Common7/IDE/CommonExtensions/Microsoft/CMake"
     env["PATH"] = os.pathsep.join(map(str, [tools / "bin" / ("Host" + arch) / arch, sdk / "bin" / version / arch,
         cmake_root / "Ninja", Path(env.get("SystemRoot", r"C:\Windows")) / "System32"])) + os.pathsep + env["PATH"]
-    return str(cmake_root / "CMake/bin/cmake.exe"), generator, arch
+    cmake = str(cmake_root / "CMake/bin/cmake.exe")
+    # VS 18 reports its product line as "18", while CMake uses "2026".
+    # Match the installed toolchain by major version and let CMake name it.
+    capabilities = json.loads(subprocess.check_output([cmake, "-E", "capabilities"]))
+    for generator in capabilities["generators"]:
+        if generator["name"].startswith(f"Visual Studio {major} "):
+            return cmake, generator["name"], arch
+    raise RuntimeError(f"No Visual Studio {major} generator in {cmake}")
 
 
 def run_case(generator, cmake, env, rule_source, arch):

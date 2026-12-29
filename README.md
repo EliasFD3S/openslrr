@@ -201,7 +201,9 @@ python3 scripts/prepare_game.py "/path/to/SLRR" data/game
 
 ### Windows
 
-Install Visual Studio with the **Desktop development with C++** workload, MSVC and the Windows SDK. The PowerShell example targets x64. On Windows on Arm, install the ARM64 C++ tools and replace `-A x64` with `-A ARM64`. Use a fresh build directory when changing architectures.
+Install Visual Studio with the **Desktop development with C++** workload, MSVC and the Windows SDK. Use CMake 3.21+ for [Visual Studio 2022](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2017%202022.html) or 4.2+ for [Visual Studio 2026](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2018%202026.html).
+
+The PowerShell example targets x64. On Windows on Arm, install the ARM64 C++ tools and replace `-A x64` with `-A ARM64`. Use a fresh build directory when changing architectures.
 
 ```powershell
 cmake -S . -B build -A x64 -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2
