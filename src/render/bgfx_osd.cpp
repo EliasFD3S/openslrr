@@ -210,6 +210,8 @@ namespace slrr {
     // tex.a keeps the antialiasing. Splash/loading have no usable alpha.
     const float u[4] = {0.f, 1.f, splash_plate ? 0.f : 1.f, 0.f};
     enc()->setUniform(u_alpha_test_, u);
+    // A uniform set after submit belongs to the next draw, even across
+    // OSD layers. Bind the tint here and never reset it after a draw (#728).
     const float tint[4] = {cr, cg, cb, ca};
     enc()->setUniform(u_color_, tint);
     // PTX RGB is already multiplied by alpha. SRC_ALPHA would darken the
@@ -270,8 +272,6 @@ namespace slrr {
       draw_osd_line(t.font_key, t.text, t.x, t.y, t.align, argb,
                     t.custom_effects ? &t.effects : nullptr);
     }
-    const float white_c[4] = {1.f, 1.f, 1.f, 1.f};
-    enc()->setUniform(u_color_, white_c);
   }
 #endif
 #ifdef _WIN32
@@ -362,8 +362,6 @@ namespace slrr {
     draw_osd_quad(edge, 1.f, 1.f, 1.f, 1.f);
 
     draw_osd_line(font_key, h->tip, bx, by - text_h * 0.5f, 1, 0xFFFFFFFFu);
-    const float white_c[4] = {1.f, 1.f, 1.f, 1.f};
-    enc()->setUniform(u_color_, white_c);
   }
 #endif
 #ifdef _WIN32
@@ -912,13 +910,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
       plate.half_w = 1.f;
       plate.half_h = 1.f;
       plate.background = true;
-      // White tex + darken via color uniform — draw after setting color.
-      // draw_osd_quad owns the tint uniform; pass the color into the draw.
-      const float u_at[4] = {0.f, 1.f, 1.f, 0.f};
-      enc()->setUniform(u_alpha_test_, u_at);
       draw_osd_quad(plate, 0.05f, 0.05f, 0.07f, 0.82f);
-      const float white_c[4] = {1.f, 1.f, 1.f, 1.f};
-      enc()->setUniform(u_color_, white_c);
     }
 
     // Viewport priority: menu, then the darken shield, then the dialog plate.
@@ -1183,8 +1175,6 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
                      BGFX_STATE_BLEND_ALPHA | BGFX_STATE_MSAA);
       submit_counted(osd_view_, text_program_);
     }
-    const float white[4] = {1.f, 1.f, 1.f, 1.f};
-    enc()->setUniform(u_color_, white);
   }
 #endif
 

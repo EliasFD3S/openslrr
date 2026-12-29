@@ -465,9 +465,6 @@ uint16_t requested_gpu_vendor() {
     u_lightmap_uv_ = bgfx::createUniform("u_lightmapUv", bgfx::UniformType::Vec4);
     u_mesh_base_uv_ = bgfx::createUniform("u_meshBaseUv", bgfx::UniformType::Vec4);
     u_mesh_mix_uv_ = bgfx::createUniform("u_meshMixUv", bgfx::UniformType::Vec4);
-    const float white_c[4] = {1.f, 1.f, 1.f, 1.f};
-    enc()->setUniform(u_color_, white_c);
-
     bgfx::setViewClear(kWorldView, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
                        0x1c1814ff, 0.f, 0);
     ready_ = true;

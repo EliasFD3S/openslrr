@@ -1194,7 +1194,14 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       set_uniform(u_cloud_params_, params);
     }
     float direction[4]{};
-    if (sun && sun->set && sun->has_direction) {
+    if (bind_point_light(receive_static_shadow && !sky)) {
+      // The point-light pass replaces the sun direction and ambient term.
+      // Choose them before submitting either uniform (#728).
+      direction[3] = -1.f;
+      const auto& ambient = point_light_->ambient;
+      const float amb[4] = {ambient[0], ambient[1], ambient[2], 0.f};
+      set_uniform(u_sun_amb_, amb);
+    } else if (sun && sun->set && sun->has_direction) {
       direction[0] = -sun->direction[0];
       direction[1] = -sun->direction[1];
       direction[2] = sun->direction[2];
@@ -1225,13 +1232,6 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
     if (receive_car) set_uniform(u_car_depth_mtx_, car_depth_matrix_.data(), 16);
     set_texture(4, s_car_depth_, receive_car ? car_depth_tex_ : depth_white_,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
-    if (bind_point_light(receive_static_shadow && !sky)) {
-      const float mode[4] = {0, 0, 0, -1};
-      const auto &ambient = point_light_->ambient;
-      const float amb[4] = {ambient[0], ambient[1], ambient[2], 0};
-      set_uniform(u_sun_dir_, mode);
-      set_uniform(u_sun_amb_, amb);
-    }
     const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
                                 fog_enabled_ && fog_view(bind().binding_view) && frame_debug().fog &&
                                 frame_graphics().fog ? 1.f : 0.f};
