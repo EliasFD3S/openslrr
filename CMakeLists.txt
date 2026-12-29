@@ -765,7 +765,7 @@ if(BUILD_TESTING)
     "-DPYTHON=${Python3_EXECUTABLE}" "-DPREPARE=${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_game.py"
     "-DWINDOW=${SLRR_GPU_TESTS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_engine.cmake")
   set_tests_properties(engine_boot PROPERTIES TIMEOUT 120
-    ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy")
+    ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy;SLRR_NO_DIALOGS=1")
   if(SLRR_GPU_TESTS)
     foreach(suite IN ITEMS render_programs_gpu scene_mesh_cache scene_shadow_gpu osd_text_gpu)
       add_executable(${suite} "tests/test_${suite}.cpp")
@@ -782,7 +782,11 @@ if(BUILD_TESTING)
     add_test(NAME osd_text_gpu COMMAND osd_text_gpu --synthetic)
     set_tests_properties(desktop_smoke engine_boot render_programs_gpu scene_mesh_cache scene_shadow_gpu osd_text_gpu PROPERTIES
       LABELS desktop RESOURCE_LOCK display TIMEOUT 180
-      ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy")
+      ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy;SLRR_NO_DIALOGS=1")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      # Mesa 23 software rendering can take over two minutes on a cold cache.
+      set_tests_properties(scene_shadow_gpu PROPERTIES TIMEOUT 420)
+    endif()
   endif()
   add_executable(game_path_test tests/test_game_path.cpp src/platform/game_root.cpp)
   target_link_libraries(game_path_test PRIVATE slrr_files)

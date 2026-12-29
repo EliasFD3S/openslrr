@@ -131,15 +131,17 @@ std::string lower_ascii(std::string text) {
 }
 
 void report_missing_driver() {
+#ifdef __APPLE__
+  std::fprintf(stderr, "[display] OpenSLRR needs a Metal-capable GPU.\n");
+#else
+  std::fprintf(stderr, "[display] OpenSLRR needs a Vulkan 1.1 driver.\n");
 #ifdef _WIN32
+  if (std::getenv("SLRR_NO_DIALOGS")) return;
   MessageBoxA(nullptr,
               "OpenSLRR needs a graphics driver with Vulkan 1.1 support.\n"
               "Install the current driver for your GPU.",
               "OpenSLRR", MB_OK | MB_ICONERROR);
-#elif defined(__APPLE__)
-  std::fprintf(stderr, "[display] OpenSLRR needs a Metal-capable GPU.\n");
-#else
-  std::fprintf(stderr, "[display] OpenSLRR needs a Vulkan 1.1 driver.\n");
+#endif
 #endif
 }
 

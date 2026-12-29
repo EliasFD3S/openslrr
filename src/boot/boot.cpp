@@ -1,4 +1,5 @@
 #include "slrr/game_path.hpp"
+#include <cstdlib>
 #include <thread>
 #include "slrr/host_clock.hpp"
 #include "slrr/camera_director.hpp"
@@ -241,7 +242,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   if (!jvm.bootstrap_classpath()) {
 #ifdef _WIN32
     // No console for a player: name the duplicate script classes (#763).
-    if (!headless && !jvm.classpath_error().empty())
+    if (!headless && !std::getenv("SLRR_NO_DIALOGS") && !jvm.classpath_error().empty())
       MessageBoxA(nullptr, jvm.classpath_error().c_str(), "OpenSLRR", MB_OK | MB_ICONERROR);
 #endif
     return 2;

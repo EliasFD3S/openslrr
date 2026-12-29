@@ -69,7 +69,7 @@ on Windows.
 
 On Linux install Boost.Context 1.70+ from the distribution or configure
 with `-DSLRR_FETCH_BOOST=ON`. On macOS and with Linux standard libraries
-that lack floating-point `std::from_chars`, the default build compiles the
+that lack floating-point `std::from_chars` or `std::to_chars`, the default build compiles the
 pinned Boost.Context and Boost.Charconv sources. `-DSLRR_FETCH_BOOST=OFF` uses an
 installed Boost 1.85+ with both static libraries. Match the deployment
 target when building these libraries. The source archive can be supplied
@@ -116,12 +116,25 @@ macOS. The universal macOS build runs tests on an Intel runner and checks
 that each installed executable contains both Apple Silicon and Intel code.
 CI signs both slices ad hoc and verifies the signatures. On Windows the
 workflow enables the graphics tests when the runner includes the SwiftShader
-Vulkan driver and loader. These stay on the runner.
+Vulkan driver and loader. The loader is placed beside the test binaries
+because bx excludes PATH from its Windows DLL search. CI checks the staged
+package for accidental inclusion of the test driver. Tests set
+`SLRR_NO_DIALOGS=1` to route driver and classpath errors to the log without
+waiting for a Windows message box.
 CI uses synthetic fixtures and a dummy audio device. Linux CI also runs
 the Vulkan tests and a windowed game boot under Xvfb and headless Weston
-with Mesa. The engine artifacts contain no retail data or patch payload.
-The remaining PowerShell suites that load stock cars,
-tracks or saves require a private installation.
+with Mesa. Both Linux CPU architectures build in an Ubuntu 22.04 container
+so the packages run on distributions that still provide glibc 2.35.
+The engine artifacts contain no retail data or patch payload.
+
+For work with a private installation, `cmake --build build --config Release
+--target game_test_programs --parallel 3` builds the additional integration
+programs on all desktops. CI compiles these programs and leaves execution
+to machines with the matching data. Most use a writable `game/` under the
+working directory. The font and port-flow suites use `data/game/` and some
+comparisons need a second, unpatched tree. Check each test's setup before
+running it. The programs with a `--synthetic` mode run their full suite
+when invoked directly without arguments.
 
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=ON

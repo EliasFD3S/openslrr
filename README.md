@@ -161,7 +161,7 @@ To check the whole engine package before setup, run the following command from a
 cmake -DWINDOW=ON -P check_engine.cmake
 ```
 
-On Windows, install the x64 Microsoft Visual C++ Redistributable for Visual Studio 2022 if the runtime DLLs are missing. The Linux packages are built on Ubuntu 24.04. Build locally for distributions with older system libraries. The macOS packages target macOS 14 or newer and use ad hoc signatures for local testing. They have no Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
+On Windows, install the x64 Microsoft Visual C++ Redistributable for Visual Studio 2022 if the runtime DLLs are missing. The Linux packages are built on Ubuntu 22.04 with glibc 2.35. Build locally for distributions with older system libraries. The macOS packages target macOS 12 or newer and use ad hoc signatures for local testing. They have no Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
 
 ## Build
 
@@ -174,7 +174,7 @@ git clone https://github.com/antomys/openslrr.git
 cd openslrr
 ```
 
-**Linux** — install your GPU's Vulkan driver and the build dependencies. On Ubuntu 24.04, run
+**Linux** — install your GPU's Vulkan driver and the build dependencies. On Ubuntu 22.04 or 24.04, run
 
 ```sh
 sudo apt-get update
@@ -185,7 +185,7 @@ sudo apt-get install -y build-essential cmake ninja-build pkg-config libboost-co
   libdrm-dev libgbm-dev libegl-dev libusb-1.0-0-dev
 ```
 
-**macOS** — install Xcode with the macOS SDK, CMake and Ninja. With Homebrew, run `brew install cmake ninja`. Boost.Context and Boost.Charconv build from pinned source by default. To include Intel and Apple Silicon in the same binary, configure a new build directory with `'-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0`.
+**macOS** — install Xcode with the macOS SDK, CMake and Ninja. With Homebrew, run `brew install cmake ninja`. Boost.Context and Boost.Charconv build from pinned source by default. To include Intel and Apple Silicon in the same binary, configure a new build directory with `'-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0`.
 
 ### Linux and macOS
 

@@ -59,6 +59,19 @@ pairs while `Json` was still incomplete. Defining the constructor after the
 type fixes compilation without changing the save format. The Linux engine
 suite also runs with Clang's undefined behavior sanitizer enabled.
 
+On Linux SDL_mixer cached position-independent code after the engine and
+SDL targets were created. Reconfiguring changed the compiler flags and
+triggered over 500 build steps on Ubuntu 22.04. CMake now sets that default
+before creating any targets. The dependency-path test compares compiler
+commands for SDL and the engine across two configurations.
+
+The Ubuntu 24.04 binaries required glibc 2.38 and GLIBCXX_3.4.31. On Ubuntu
+22.04 and Debian 12 they failed before entering the host. The Ubuntu 22.04
+build uses glibc 2.35. Its ARM64 package completed the Vulkan startup and
+save checks as an unprivileged user on Debian 12. On cold Mesa 23 caches
+the shadow suite spent 139 seconds compiling and running shaders. The
+Linux timeout for that suite includes extra time for slower machines.
+
 Validation includes Metal on Apple Silicon and Vulkan on Linux ARM64 with
 X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.

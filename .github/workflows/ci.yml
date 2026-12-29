@@ -34,6 +34,9 @@ jobs:
   desktop:
     name: "${{ matrix.platform }}"
     runs-on: ${{ matrix.os }}
+    # Keep Linux packages usable on glibc 2.35. Only the Linux jobs use
+    # a container. Windows and macOS build directly on the runner.
+    container: ${{ matrix.container }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -43,8 +46,10 @@ jobs:
             platform: windows-x64
           - os: ubuntu-24.04
             platform: linux-x64
+            container: &linux-image ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
           - os: ubuntu-24.04-arm
             platform: linux-arm64
+            container: *linux-image
           # A single universal package also covers Apple Silicon when
           # hosted ARM runners have no capacity.
           - os: macos-15-intel
@@ -53,24 +58,27 @@ jobs:
       SDL_AUDIO_DRIVER: dummy
       SLRR_PIPELINE_CACHE: "0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       - name: Linux dependencies
         if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libboost-context-dev pkg-config libx11-dev \
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates build-essential cmake \
+            python3 ninja-build libboost-context-dev pkg-config libx11-dev \
             libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libasound2-dev \
             libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev mesa-vulkan-drivers \
             libxtst-dev libxkbcommon-x11-dev libdrm-dev libgbm-dev libegl-dev \
             libusb-1.0-0-dev xvfb xauth weston
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Apple dependencies
         if: runner.os == 'macOS'
         run: |
           command -v ninja || brew install ninja
-          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
           xcodebuild -version
       - name: Configure Visual Studio
         if: runner.os == 'Windows'
@@ -88,7 +96,7 @@ jobs:
             "VK_DRIVER_FILES=$($driver.FullName)" >> $env:GITHUB_ENV
             "VK_ICD_FILENAMES=$($driver.FullName)" >> $env:GITHUB_ENV
             "BGFX_VK_PRESENT=native" >> $env:GITHUB_ENV
-            $driver.DirectoryName >> $env:GITHUB_PATH
+            "SLRR_TEST_VULKAN_LOADER=$($driver.DirectoryName)\vulkan-1.dll" >> $env:GITHUB_ENV
             Write-Host "Testing Vulkan with SwiftShader"
           } else {
             Write-Host "No bundled software Vulkan driver. Running headless checks."
@@ -106,9 +114,22 @@ jobs:
           -DBUILD_TESTING=ON '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'
       - name: Build host, tools and tests
         run: cmake --build build --config Release --parallel 3
+      - name: Compile private game integration programs
+        run: cmake --build build --config Release --target game_test_programs --parallel 3
+      - name: Stage the test Vulkan loader beside the Windows binaries
+        if: runner.os == 'Windows' && env.SLRR_TEST_VULKAN_LOADER != ''
+        shell: pwsh
+        run: |
+          # bx uses LoadLibraryExW with LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+          # which ignores PATH. This loader stays outside the install tree.
+          Copy-Item -LiteralPath $env:SLRR_TEST_VULKAN_LOADER -Destination build/Release/vulkan-1.dll
       - name: Engine tests
         if: runner.os != 'Linux'
         run: ctest --test-dir build -C Release --timeout 240 --output-on-failure
+      - name: Verify the Visual Studio save test runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/run_save_io_tests.ps1 -Suite save_io
       - name: Engine and Vulkan rendering tests
         if: runner.os == 'Linux'
         env:
@@ -117,6 +138,7 @@ jobs:
           export XDG_RUNTIME_DIR=$(mktemp -d)
           xvfb-run -a ctest --test-dir build -C Release --timeout 240 --output-on-failure
       - name: Wayland window and Vulkan tests
+        shell: bash
         if: runner.os == 'Linux'
         env:
           SDL_VIDEO_DRIVER: wayland
@@ -135,6 +157,13 @@ jobs:
           ctest --test-dir build -C Release -L desktop --no-tests=error --timeout 240 --output-on-failure
       - name: Stage engine files
         run: cmake --install build --component engine --prefix engine --config Release
+      - name: Verify that test drivers stayed out of the Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-ChildItem engine -Recurse -Include vulkan-1.dll,*swiftshader*) {
+            throw "A test driver was installed in the engine package"
+          }
       - name: Ad hoc sign and verify both Mac architectures
         if: runner.os == 'macOS'
         run: |
