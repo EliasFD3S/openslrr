@@ -77,6 +77,48 @@ void window_events(IRenderBackend& render, Object& value) {
   SLRR_REQUIRE(!SDL_TextInputActive(window));
   // Compositors may deliberately leave an automated window unfocused.
   if (SDL_GetKeyboardFocus() == window) SLRR_REQUIRE(host_input_last_key() == 0x11);
+  // Coordinates from SDL use window units, even on a scaled display.
+  int logical_w, logical_h;
+  SLRR_REQUIRE(SDL_GetWindowSize(window, &logical_w, &logical_h));
+  OsdWidget button;
+  button.cmd = 743;
+  button.x = button.y = .5f;
+  button.layer = 10;
+  const auto handle = osd_add_widget(button);
+  int clicks = 0;
+  osd_set_click_handler([&](const OsdWidget& hit) {
+    if (hit.cmd == button.cmd) ++clicks;
+  });
+  const auto click = [&](bool down) {
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.windowID = SDL_GetWindowID(window);
+    e.button.down = down;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.x = logical_w * .75f;
+    e.button.y = logical_h * .75f;
+    SLRR_REQUIRE(SDL_PushEvent(&e));
+    render.pump(0);
+  };
+  click(true);
+  host_input_cancel_pointer_gestures();
+  click(false);
+  SLRR_REQUIRE(clicks == 0 && !host_input().part_click);
+  click(true);
+  click(false);
+  SLRR_REQUIRE(clicks == 1 && !host_input().part_click);
+  osd_set_click_handler({});
+  osd_hide_widget(handle);
+
+  SDL_Event wheel{};
+  wheel.type = SDL_EVENT_MOUSE_WHEEL;
+  wheel.wheel.windowID = SDL_GetWindowID(window);
+  wheel.wheel.y = 2.f;
+  wheel.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+  host_input().look_zoom = 0.f;
+  SLRR_REQUIRE(SDL_PushEvent(&wheel));
+  render.pump(0);
+  SLRR_REQUIRE(host_input().look_zoom == -2.f);
   const auto epoch = host_input().pointer_epoch;
   host_cursor_lock(true);
   SDL_Event lost{};
@@ -148,7 +190,12 @@ void smoke() {
   SLRR_REQUIRE(render && render->open(640, 480, "OpenSLRR renderer test"));
   struct Guard {
     IRenderBackend& renderer;
-    ~Guard() { if (renderer.ready()) renderer.close(); slrr_text_clear_all(); osd_clear_widgets(); }
+    ~Guard() {
+      osd_set_click_handler({});
+      if (renderer.ready()) renderer.close();
+      slrr_text_clear_all();
+      osd_clear_widgets();
+    }
   } guard{*render};
   SLRR_REQUIRE(render->ready());
   bgfx_set_garage_viewport(*render, true, 0);

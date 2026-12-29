@@ -14,7 +14,7 @@ class Jvm;
 class SectionMachine;
 
 // Thin GPU backend behind GfxEngine / RenderRef / Viewport / Camera natives.
-// The supported Windows x64 build always links libbgfx for game rendering.
+// The desktop host uses bgfx with Metal on macOS and Vulkan on Linux and Windows.
 // Null remains available for headless probes and tests.
 class IRenderBackend {
  public:

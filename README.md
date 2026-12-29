@@ -153,9 +153,15 @@ From PowerShell on Windows, run
 .\slrr_host.exe --game --window --root "game"
 ```
 
-The executable also starts the game with no arguments when the data is in `game/` beside it. An explicit `--root` takes precedence over `SLRR_GAME_ROOT` and automatic discovery. A valid root contains `system/Scripts/lang/System.class`. For engine-only checks, run `./slrr_host --probe-pacejka --probe-dyno` or `./physics_lab --hz 1000`. These need no game files.
+The executable also starts the game with no arguments when the data is in `game/` beside it. An explicit `--root` takes precedence over `SLRR_GAME_ROOT` and automatic discovery. A valid root contains `system/Scripts/lang/System.class`. For quick checks without game files, run `./slrr_host --probe-pacejka --probe-dyno` or `./physics_lab --hz 1000`.
 
-On Windows, install the x64 Microsoft Visual C++ Redistributable for Visual Studio 2022 if the runtime DLLs are missing. The Linux packages are built on Ubuntu 24.04. Build locally for distributions with older system libraries. The macOS packages target macOS 14 or newer and are development builds without Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
+To check the whole engine package before setup, run the following command from a writable engine folder with CMake 3.21 or newer. It compiles temporary scripts, starts a game section and loads a save in a second process. It also opens and closes a game window. On a headless machine omit `-DWINDOW=ON`. This check uses a dummy audio device and leaves your game folder alone.
+
+```sh
+cmake -DWINDOW=ON -P check_engine.cmake
+```
+
+On Windows, install the x64 Microsoft Visual C++ Redistributable for Visual Studio 2022 if the runtime DLLs are missing. The Linux packages are built on Ubuntu 24.04. Build locally for distributions with older system libraries. The macOS packages target macOS 14 or newer and use ad hoc signatures for local testing. They have no Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
 
 ## Build
 
@@ -205,7 +211,7 @@ py -3 scripts/prepare_game.py "D:\Games\SLRR" data/game
 
 The tests compile a synthetic game folder and boot the engine without a display. For the same diagnostic with your own **writable copy**, run `./slrr_host --game --headless-frames 8 --root game`. This executes game scripts and can write options and saves. The frame limit does not impose a time limit on scripts. A missing Init class stops startup with exit code 4.
 
-On a machine with a working display and graphics driver, add `-DSLRR_GPU_TESTS=ON` at configure time to also check windowed boot, input, shader programs, mesh caching and rendered pixels. To stage a portable engine folder, run `cmake --install build --config Release --component engine --prefix engine`. The staged folder contains the host, compiler, Physics Lab, setup helper and notices. Supply the matching patch and your game separately.
+On a machine with a working display and graphics driver, add `-DSLRR_GPU_TESTS=ON` at configure time to also check windowed boot, input, shader programs, mesh caching and rendered pixels. To stage a portable engine folder, run `cmake --install build --config Release --component engine --prefix engine`. The staged folder contains the host, compiler, Physics Lab, setup helper, self-check and notices. Supply the matching patch and your game separately.
 
 #### Faster builds
 

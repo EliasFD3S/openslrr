@@ -2,6 +2,21 @@
 # A script thread yields to the host twice and requests a clean shutdown
 # through the real native. The display-dependent run is optional.
 cmake_minimum_required(VERSION 3.21)
+
+# Installed as check_engine.cmake beside the programs. Never search PATH
+# for a different build of the host or compiler. Only the installed test
+# needs discovery, CTest already passes the targets for its configuration.
+if(NOT DEFINED HOST AND NOT DEFINED COMPILER)
+  find_program(HOST slrr_host PATHS "${CMAKE_CURRENT_LIST_DIR}" NO_DEFAULT_PATH REQUIRED)
+  find_program(COMPILER compile_game_sources PATHS "${CMAKE_CURRENT_LIST_DIR}" NO_DEFAULT_PATH REQUIRED)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    set(PYTHON "${Python3_EXECUTABLE}")
+    set(PREPARE "${CMAKE_CURRENT_LIST_DIR}/prepare_game.py")
+  endif()
+endif()
+set(ENV{SDL_AUDIO_DRIVER} dummy)
+set(ENV{SLRR_PIPELINE_CACHE} 0)
 string(RANDOM LENGTH 12 suffix)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/Engine fixture ${suffix}")
 if(EXISTS "${root}")
@@ -9,7 +24,7 @@ if(EXISTS "${root}")
 endif()
 set(lang "${root}/SYSTEM/sCrIpTs/Lang/src")
 set(game "${root}/SL/scripts/Fixture/src")
-file(MAKE_DIRECTORY "${lang}" "${game}")
+file(MAKE_DIRECTORY "${lang}" "${game}" "${root}/SaVe/Driver.01")
 function(run)
   execute_process(COMMAND ${ARGV}
     WORKING_DIRECTORY "${root}" RESULT_VARIABLE status
@@ -17,7 +32,7 @@ function(run)
   if(NOT status STREQUAL "0")
     message(FATAL_ERROR "${ARGV0} failed (${status})\n${out}\n${err}")
   endif()
-  message(STATUS "${out}")
+  message(VERBOSE "${out}")
   set(output "${out}\n${err}" PARENT_SCOPE)
 endfunction()
 
@@ -40,6 +55,21 @@ file(WRITE "${lang}/System.java" [=[
     public static native int gc();
     public static native void log(String message);
     public static native void exit();
+  }
+]=])
+file(WRITE "${root}/SYSTEM/sCrIpTs/io/src/File.java" [=[
+  import java.lang.*;
+  public class File {
+    public String name;
+    public File() {}
+    public native int open(int mode);
+    public native int write(int value);
+    public native int write(float value);
+    public native int write(String value);
+    public native int readInt();
+    public native float readFloat();
+    public native String readString();
+    public native void close();
   }
 ]=])
 file(WRITE "${game}/GameLogic.java" [=[
@@ -67,6 +97,7 @@ file(WRITE "${lang}/GameType.java" [=[
   }
 ]=])
 file(WRITE "${lang}/Thread.java" [=[
+  import java.io.*;
   public class Thread {
     public Thread() {}
     public native void start();
@@ -74,6 +105,21 @@ file(WRITE "${lang}/Thread.java" [=[
     public void run() {
       sleep(0.0);
       sleep(0.0);
+      File data;
+      data = new File();
+      data.name = "save/driver.01/session";
+      if (data.open(0) == 1) {
+        if (data.readInt() == 7221 && data.readFloat() == 12.5)
+          System.log(data.readString());
+      } else {
+        data.name = "SAVE\\DRIVER.01\\Session";
+        data.open(1);
+        data.write(7221);
+        data.write(12.5);
+        data.write("fixture save restored");
+        System.log("fixture save created");
+      }
+      data.close();
       System.log("fixture thread resumed");
       System.exit();
     }
@@ -93,6 +139,7 @@ file(WRITE "${game}/Init.java" [=[
   }
 ]=])
 run("${COMPILER}" "${root}" ".")
+message(STATUS "Checking compiled scripts, garbage collection and headless startup")
 run("${HOST}" --probe-gc --root "${root}")
 if(NOT output MATCHES "allocation pressure OK")
   message(FATAL_ERROR "The GC probe did not complete")
@@ -110,12 +157,21 @@ function(test_boot)
      output MATCHES "Init aborted|Init stopped|TREE fail|class not found")
     message(FATAL_ERROR "The synthetic section did not run\n${output}")
   endif()
+  set(output "${output}" PARENT_SCOPE)
 endfunction()
 test_boot(--headless-frames 8)
+if(NOT output MATCHES "fixture save created" OR NOT EXISTS "${root}/SaVe/Driver.01/Session")
+  message(FATAL_ERROR "The first process did not create its save\n${output}")
+endif()
+test_boot(--headless-frames 8)
+if(NOT output MATCHES "fixture save restored")
+  message(FATAL_ERROR "A second process did not reload the save\n${output}")
+endif()
 
 # Exercise the packaged setup command with a binary-only patch that moves
 # a class. A later compileAll must not recreate its old copy.
 if(PYTHON AND PREPARE)
+  message(STATUS "Checking the setup helper and moved scripts")
   set(patch "${root}-patch")
   set(prepared "${root}-prepared")
   if(EXISTS "${patch}" OR EXISTS "${prepared}")
@@ -131,7 +187,7 @@ if(PYTHON AND PREPARE)
   endif()
   run("${COMPILER}" "${prepared}" ".")
   run("${HOST}" --game --headless-frames 8 --root "${prepared}")
-  if(NOT output MATCHES "fixture thread resumed" OR NOT output MATCHES "section=java.game.Garage")
+  if(NOT output MATCHES "fixture save restored" OR NOT output MATCHES "section=java.game.Garage")
     message(FATAL_ERROR "The prepared game failed to start\n${output}")
   endif()
   file(REMOVE_RECURSE "${patch}" "${prepared}")
@@ -144,6 +200,7 @@ if(NOT output MATCHES "render=null window=0" OR
   message(FATAL_ERROR "Headless frame limit was not respected\n${output}")
 endif()
 if(WINDOW)
+  message(STATUS "Checking windowed startup and shutdown")
   test_boot(--window)
 endif()
 
@@ -196,3 +253,4 @@ if(NOT status STREQUAL "4" OR NOT err MATCHES "Init class missing" OR
   message(FATAL_ERROR "Missing Init did not stop boot (${status})\n${out}\n${err}")
 endif()
 file(REMOVE_RECURSE "${root}")
+message(STATUS "Engine checks passed, including save creation and reload in a second process")

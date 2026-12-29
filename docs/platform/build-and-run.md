@@ -66,8 +66,9 @@ on Windows.
 ## Dependencies
 
 On Linux install Boost.Context 1.70+ from the distribution or configure
-with `-DSLRR_FETCH_BOOST=ON`. On macOS the default build compiles the pinned
-Boost.Context and Boost.Charconv sources. `-DSLRR_FETCH_BOOST=OFF` uses an
+with `-DSLRR_FETCH_BOOST=ON`. On macOS and with Linux standard libraries
+that lack floating-point `std::from_chars`, the default build compiles the
+pinned Boost.Context and Boost.Charconv sources. `-DSLRR_FETCH_BOOST=OFF` uses an
 installed Boost 1.85+ with both static libraries. Match the deployment
 target when building these libraries. The source archive can be supplied
 offline with `-DFETCHCONTENT_SOURCE_DIR_BOOST=...`.
@@ -111,9 +112,13 @@ The [workflow](../../.github/workflows/ci.yml) builds the host, compiler,
 Physics Lab and CTest suite for Windows x64, Linux x64 and ARM64, and
 macOS. The universal macOS build runs tests on an Intel runner and checks
 that each installed executable contains both Apple Silicon and Intel code.
+CI signs both slices ad hoc and verifies the signatures. On Windows the
+workflow enables the graphics tests when the runner includes the SwiftShader
+Vulkan driver and loader. These stay on the runner.
 CI uses synthetic fixtures and a dummy audio device. Linux CI also runs
 the Vulkan tests and a windowed game boot under Xvfb and headless Weston
-with Mesa. The engine artifacts contain no retail data or patch payload. The remaining PowerShell suites that load stock cars,
+with Mesa. The engine artifacts contain no retail data or patch payload.
+The remaining PowerShell suites that load stock cars,
 tracks or saves require a private installation.
 
 ```sh
@@ -133,10 +138,18 @@ font loading, text drawing, and the return to a clean frame after hiding it.
 
 In both configurations `engine_boot` compiles a minimal classpath, runs the
 GC probe and starts a section with a thread that yields twice and requests
-a clean shutdown. It also checks the one-frame limit with a suspended thread
-and a missing entry class. With Python available, it also applies a generated
-patch, recompiles the copy and starts it. A missing Init class exits with code 4 before
-the main loop instead of displaying an empty window.
+a clean shutdown. The first process saves an integer, a float and a string
+through the script file API. Another process opens the same file with different
+capitalization and slashes and checks its contents. With Python available, the
+test also applies a generated patch, recompiles the copy and reloads the save.
+It checks the one-frame limit with a suspended thread, a nested wait and
+startup failures. A missing Init class exits with code 4 before the main loop.
+
+CI repeats the test with the installed executables. From a writable engine
+folder run `cmake -P check_engine.cmake` to check the installed package, or
+`cmake -DWINDOW=ON -P check_engine.cmake` to include a window. The script
+creates a disposable game folder under the working directory. Add
+`--log-level=VERBOSE` before `-P` for the programs' output.
 
 For smoke testing an installed game on a machine without a display, run
 `./slrr_host --game --headless-frames 8 --root game` on a separate writable

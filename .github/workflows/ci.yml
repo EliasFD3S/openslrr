@@ -74,9 +74,26 @@ jobs:
           xcodebuild -version
       - name: Configure Visual Studio
         if: runner.os == 'Windows'
-        run: >
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-          -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2
+        shell: pwsh
+        run: |
+          # Some hosted images include a complete software Vulkan driver
+          # with Chrome. Keep it confined to these tests and out of packages.
+          $gpuTests = "OFF"
+          $chrome = Join-Path $env:ProgramFiles "Google\Chrome\Application"
+          $driver = Get-ChildItem "$chrome\*\vk_swiftshader_icd.json" -File -ErrorAction SilentlyContinue |
+            Where-Object { (Test-Path "$($_.DirectoryName)\vulkan-1.dll") -and (Test-Path "$($_.DirectoryName)\vk_swiftshader.dll") } |
+            Select-Object -First 1
+          if ($driver) {
+            $gpuTests = "ON"
+            "VK_DRIVER_FILES=$($driver.FullName)" >> $env:GITHUB_ENV
+            "VK_ICD_FILENAMES=$($driver.FullName)" >> $env:GITHUB_ENV
+            "BGFX_VK_PRESENT=native" >> $env:GITHUB_ENV
+            $driver.DirectoryName >> $env:GITHUB_PATH
+            Write-Host "Testing Vulkan with SwiftShader"
+          } else {
+            Write-Host "No bundled software Vulkan driver. Running headless checks."
+          }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2 "-DSLRR_GPU_TESTS=$gpuTests"
       - name: Configure Linux
         if: runner.os == 'Linux'
         run: >
@@ -118,19 +135,22 @@ jobs:
           ctest --test-dir build -C Release -L desktop --no-tests=error --timeout 240 --output-on-failure
       - name: Stage engine files
         run: cmake --install build --component engine --prefix engine --config Release
-      - name: Verify both Mac architectures
+      - name: Ad hoc sign and verify both Mac architectures
         if: runner.os == 'macOS'
         run: |
           for program in engine/slrr_host engine/compile_game_sources engine/physics_lab
           do
             lipo "$program" -verify_arch arm64
             lipo "$program" -verify_arch x86_64
+            codesign --force --sign - --timestamp=none "$program"
+            codesign --verify --all-architectures --strict "$program"
           done
       - name: Check installed programs
         shell: bash
         run: |
           ./engine/slrr_host --probe-pacejka --probe-dyno
           ./engine/physics_lab --hz 1000
+          cmake -P engine/check_engine.cmake
       - name: Preserve Unix executable permissions
         if: runner.os != 'Windows'
         run: tar -czf OpenSLRR-${{ matrix.platform }}.tar.gz -C engine .
