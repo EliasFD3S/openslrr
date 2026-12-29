@@ -199,14 +199,26 @@ if(PYTHON AND PREPARE)
     file(MAKE_DIRECTORY "${work}")
     file(CREATE_LINK "${HOST}" "${bin}/slrr_host" COPY_ON_ERROR)
     file(RENAME "${prepared}" "${bin}/game")
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=SLRR_GAME_ROOT
-      "PATH=${bin}" slrr_host --game --headless-frames 8
-      WORKING_DIRECTORY "${work}" RESULT_VARIABLE status
-      OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 45)
-    if(NOT status STREQUAL "0" OR NOT out MATCHES "fixture save restored")
-      message(FATAL_ERROR "Could not find game beside the executable (${status})\n${out}\n${err}")
+    function(test_launcher launcher)
+      execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=SLRR_GAME_ROOT
+        "PATH=${bin}" "${launcher}" --game --headless-frames 8
+        WORKING_DIRECTORY "${work}" RESULT_VARIABLE status
+        OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 45)
+      if(NOT status STREQUAL "0" OR NOT out MATCHES "fixture save restored")
+        message(FATAL_ERROR "Could not find game beside ${launcher} (${status})\n${out}\n${err}")
+      endif()
+    endfunction()
+    test_launcher(slrr_host)
+    # A launcher may also be a link in its own game directory, with
+    # the real executable in a read-only system location.
+    set(link "${root}/linked")
+    file(MAKE_DIRECTORY "${link}")
+    file(CREATE_LINK "${bin}/slrr_host" "${link}/slrr_host" SYMBOLIC RESULT link_status)
+    if(link_status STREQUAL "0")
+      file(RENAME "${bin}/game" "${link}/game")
+      test_launcher("${link}/slrr_host")
     endif()
-    file(REMOVE_RECURSE "${bin}")
+    file(REMOVE_RECURSE "${link}" "${bin}")
   endif()
   file(REMOVE_RECURSE "${patch}" "${prepared}")
 endif()

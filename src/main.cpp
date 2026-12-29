@@ -295,11 +295,9 @@ int main(int argc, char** argv) {
     if (!root_arg) root_arg = env;
   }
 
-  // argv[0] may be a bare command name when launched through PATH. SDL
-  // returns the application's absolute directory with a trailing separator.
-  const char* base = SDL_GetBasePath();
-  if (!base && argc > 0) base = argv[0];
-  opt.game_root = find_game_root(root_arg, base);
+  // Keep the launcher directory for symlinks. SDL also locates the actual
+  // executable when the shell passes only a command name through PATH.
+  opt.game_root = find_game_root(root_arg, argc > 0 ? argv[0] : nullptr, SDL_GetBasePath());
   if (opt.game_root.empty()) {
     std::fprintf(stderr,
                  "FAIL: game root not found (need system/Scripts/lang/System.class)\n"

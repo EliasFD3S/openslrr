@@ -22,10 +22,10 @@ in another folder would recreate a duplicate class on the next compilation.
 Conflicting scripts, ambiguous filenames and links inside either tree produce
 diagnostics before copying. Use a fresh game copy for each patch revision.
 
-The host checks the working directory first. If you start `slrr_host`
-through `PATH` from a different directory, SDL supplies the executable
-directory for the next search. An explicit `--root` or `SLRR_GAME_ROOT`
-overrides both locations. A bad override stops startup so the engine
+The host checks the working directory first, then the directory of the
+launcher if you ran a symlink by path. SDL supplies the executable directory
+for the final search, including when you start `slrr_host` through `PATH`.
+An explicit `--root` or `SLRR_GAME_ROOT` overrides discovery. A bad override stops startup so the engine
 cannot accidentally write to another installation.
 
 The Windows host and script compiler request a

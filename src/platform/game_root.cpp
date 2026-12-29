@@ -29,19 +29,18 @@ bool game_root_looks_valid(const std::string& root) {
   return probe(fs::path(root));
 }
 
-std::string find_game_root(const char* explicit_path, const char* exe_path) {
+std::string find_game_root(const char* explicit_path, const char* exe_path,
+                           const char* application_dir) {
   if (explicit_path && explicit_path[0]) {
     return probe(explicit_path) ? absolute_root(explicit_path) : std::string{};
   }
 
-  // Relative candidates are tried from the working directory first, then
-  // from the executable's folder, so a shortcut whose "Start in" folder is
-  // elsewhere still finds the game next to the build.
   std::vector<fs::path> bases{fs::path{}};
-  if (exe_path && exe_path[0]) {
+  for (const char* path : {exe_path, application_dir}) {
+    if (!path || !fs::path(path).has_parent_path()) continue;
     std::error_code ec;
-    const fs::path exe_dir = fs::absolute(fs::path(exe_path), ec).parent_path();
-    if (!ec && !exe_dir.empty()) bases.push_back(exe_dir);
+    const auto dir = fs::absolute(fs::path(path), ec).parent_path();
+    if (!ec && !dir.empty() && dir != bases.back()) bases.push_back(dir);
   }
 
   static const char* kCandidates[] = {
