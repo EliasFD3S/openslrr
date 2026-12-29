@@ -29,6 +29,7 @@ void usage() {
       "Usage:\n"
       "  slrr_host --probe [--root DIR]\n"
       "  slrr_host --probe-pacejka\n"
+      "  slrr_host --version\n"
       "  slrr_host --probe-dyno\n"
       "  slrr_host --probe-gc [--root DIR]\n"
       "  slrr_host --game [--root DIR] [--window | --headless-frames N] [--no-wait] [--auto-new]\n"
@@ -74,6 +75,10 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const char* a = argv[i];
     if (!a) continue;
+    if (std::strcmp(a, "--version") == 0) {
+      std::printf("OpenSLRR %s\n", boot_version());
+      return 0;
+    }
     if (std::strcmp(a, "--help") == 0 || std::strcmp(a, "-h") == 0) {
       usage();
       return 0;

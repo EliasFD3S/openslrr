@@ -6,7 +6,7 @@ copy, the build commands and launch options. See also the
 
 ## Preparing a game folder
 
-Run `python3 scripts/prepare_game.py SOURCE DESTINATION` in the fork. The
+Run `python3 scripts/prepare_game.py SOURCE DESTINATION` in the checkout. The
 helper reads the matching `patch/` directory. For the installed copy, use
 `python3 prepare_game.py SOURCE DESTINATION --patch PATH_TO_PATCH`. On Windows,
 use `py -3`. The command needs enough free space for the new copy. To check a
@@ -40,8 +40,8 @@ characters for compilation, setup, launch and save reload.
 
 `scripts/build-run-branch.ps1 -Branch <name> -GameRoot <path>` builds and
 launches a branch on Windows. This legacy helper still targets the upstream
-repository and modifies its game folder in place. For this fork and its
-sorted game classes use the setup procedure above.
+repository and modifies its game folder in place. For a separate copy with sorted
+game classes use the setup procedure above.
 
 The execution-policy override applies only to that PowerShell process and must
 be permitted by your organization. The helper prints the fetched branch commit

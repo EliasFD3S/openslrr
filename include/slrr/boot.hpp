@@ -7,6 +7,9 @@
 
 namespace slrr {
 
+// The revision shown in the game window and by slrr_host --version.
+const char* boot_version();
+
 struct BootOptions {
   std::string game_root;
   std::string player_name = "Player";

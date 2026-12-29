@@ -20,7 +20,7 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 </div>
 
 
-This fork targets Windows x64, Linux and macOS. It is an engine in development.
+OpenSLRR targets Windows x64, Linux and macOS. It is an engine in development.
 Use a separate, writable copy of SLRR 2.2.1 MWM with the matching OpenSLRR
 patch. The original game data is distributed separately. Engine tests use
 synthetic fixtures and do not establish full gameplay compatibility.
@@ -129,8 +129,8 @@ Headless diagnostics cover all four music sets (muted), audio-volume save/reload
 | `OpenSLRR-linux-x64` or `OpenSLRR-linux-arm64` | Vulkan 1.1 driver | SDL3 on X11 or Wayland |
 | `OpenSLRR-macos-universal` | Metal | SDL3 on Apple Silicon or Intel |
 
-1. Sign in to GitHub and open a successful [CI run on this fork](https://github.com/antomys/openslrr/actions/workflows/ci.yml?query=branch%3Amain). Download the artifact for your machine. Extract the ZIP, then the `.tar.gz` inside it on Linux or macOS with `tar -xzf OpenSLRR-<platform>.tar.gz`. You can also [build from source](#build).
-2. If you already have a writable game folder prepared for the same revision, skip to [Run](#run). Otherwise download the [fork's source](https://github.com/antomys/openslrr) at the commit shown on the run. You need its `patch` folder, Python 3.9+ and your own **SLRR 2.2.1 MWM** installation.
+1. Sign in to GitHub and open a successful run under **Actions → CI** in this repository. Download the artifact for your machine. Extract the ZIP, then the `.tar.gz` inside it on Linux or macOS with `tar -xzf OpenSLRR-<platform>.tar.gz`. You can also [build from source](#build).
+2. If you already have a writable game folder prepared for the same revision, skip to [Run](#run). Otherwise download the source at the commit listed in the package’s `REVISION` file. Use `slrr_host --version` to check the running build. You need its `patch` folder, Python 3.9+ and your own **SLRR 2.2.1 MWM** installation.
 3. From the extracted engine folder, create a **new** game directory. Replace the two example source paths below with yours. On Windows use `py -3` in place of `python3`.
 
 ```sh
@@ -170,7 +170,7 @@ On Windows, install the x64 Microsoft Visual C++ Redistributable for Visual Stud
 Use a 64-bit C++20 toolchain, CMake 3.21+, Git and an internet connection for the first configure. CMake downloads pinned versions of the graphics, audio and input dependencies. The first build also builds the shader compiler. Use the same checkout for the engine and `patch/`.
 
 ```sh
-git clone https://github.com/antomys/openslrr.git
+git clone https://github.com/EliasFD3S/openslrr.git
 cd openslrr
 ```
 

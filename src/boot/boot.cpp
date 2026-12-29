@@ -47,6 +47,8 @@
 
 namespace slrr {
 
+const char* boot_version() { return SLRR_VERSION; }
+
 bool start_init(Jvm& jvm);
 
 namespace {

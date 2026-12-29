@@ -57,6 +57,7 @@ jobs:
     env:
       SDL_AUDIO_DRIVER: dummy
       SLRR_PIPELINE_CACHE: "0"
+      SLRR_BUILD_REVISION: ${{ github.sha }}
     steps:
       - name: Linux dependencies
         if: runner.os == 'Linux'
@@ -188,6 +189,10 @@ jobs:
       - name: Check installed programs
         shell: bash
         run: |
+          version=$(./engine/slrr_host --version)
+          echo "$version"
+          [[ "$version" == *"${GITHUB_SHA:0:7}"* ]]
+          echo "$GITHUB_SHA" > engine/REVISION
           ./engine/slrr_host --probe-pacejka --probe-dyno
           ./engine/physics_lab --hz 1000
           cmake -P engine/check_engine.cmake
