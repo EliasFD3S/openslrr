@@ -77,6 +77,14 @@ X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.
 No stock gameplay session was used to validate the port.
 
+### Windows patch installation
+
+The Windows branch helper copied only folders. It could report success
+while the game still used the original sound, parts and particle indexes.
+The helper now includes root RPKs in the same backup, copy and verification
+process as nested files. The PowerShell fixture checks the replacement and
+the backup of an existing index, the manifest, saves and excluded README.
+
 ### Installation layouts
 
 The default install places the host in `bin/`. Portable components initially

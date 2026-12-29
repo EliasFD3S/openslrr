@@ -40,11 +40,14 @@ function Install-BranchPatch {
     if (-not (Test-Path -LiteralPath $patch -PathType Container)) {
         throw "Branch has no patch directory: $patch"
     }
-    # Top-level files (README, etc.) are documentation. Every payload folder
-    # is deployed, including system, sl, and any future asset folders.
-    $files = @(Get-ChildItem -LiteralPath $patch -Directory -Force | ForEach-Object {
-        Get-ChildItem -LiteralPath $_.FullName -File -Recurse -Force
-    })
+    # Match prepare_game.py. Root RPKs index the payload folders. Leave
+    # top-level documentation in the checkout.
+    $files = @(
+        Get-ChildItem -LiteralPath $patch -File -Force | Where-Object { $_.Extension -eq '.rpk' }
+        Get-ChildItem -LiteralPath $patch -Directory -Force | ForEach-Object {
+            Get-ChildItem -LiteralPath $_.FullName -File -Recurse -Force
+        }
+    )
     if ($files.Count -eq 0) { throw "Branch patch contains no game files: $patch" }
     $patchPrefix = $patch.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $rootPrefix = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
