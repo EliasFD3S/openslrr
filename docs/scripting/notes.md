@@ -5,6 +5,17 @@ lookup and GameRef handles, moved from the knowledge base. Garbage
 collection is in [vm-gc.md](vm-gc.md); native coverage in
 [natives.md](natives.md).
 
+## Cooperative shutdown on desktop hosts (#55)
+
+Stopping a script must unwind its native scopes before releasing the
+stack. A native that attempted to start another script during shutdown
+could change the scheduler's thread table while it was being traversed.
+A second sleep from that cleanup could also yield a stack already being
+released. The scheduler now rejects new starts during teardown and keeps
+a stopping thread from yielding again. `gc_runtime` covers shutdown before
+the first tick, suspension, resume, cancellation in sleep, an attempted
+restart from cleanup, and the lifetime of a root held by a suspended call.
+
 ## Issues #72 / #126: exact TREE integers and integer balances
 
 `src/jvm/tree_eval.cpp:arithmetic` now handles integer operands without

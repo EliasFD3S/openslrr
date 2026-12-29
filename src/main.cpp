@@ -13,6 +13,7 @@
 #include "slrr/weather.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,7 +30,7 @@ void usage() {
       "  slrr_host --probe-pacejka\n"
       "  slrr_host --probe-dyno\n"
       "  slrr_host --probe-gc [--root DIR]\n"
-      "  slrr_host --game [--root DIR] [--window] [--no-wait] [--auto-new]\n"
+      "  slrr_host --game [--root DIR] [--window | --headless-frames N] [--no-wait] [--auto-new]\n"
       "           [--auto-cmd mainmenu|street|demo|N] [--seed N]\n"
       "           [--spawn-car cars/racers/Baiern.rpk:0x6]\n"
       "           [--vehicle-osd PATH]\n"
@@ -45,6 +46,7 @@ void usage() {
       "\n"
       "Default --game: FMV intros → Init(int) (Soft splash / menu).\n"
       "--auto-new skips to Garage (smoke). ESC skips boot intros.\n"
+      "  --headless-frames N runs at most N game frames without a graphics device.\n"
       "No arguments: same as --game --window.\n"
       "Game data: data/game, or SLRR_GAME_ROOT / --root.\n"
       "Reference only: open-SL/repos (do not edit as product code).\n");
@@ -66,6 +68,7 @@ int main(int argc, char** argv) {
   bool want_gc = false;
   BootOptions opt;
   const char* root_arg = nullptr;
+  int32_t headless_frames = 0;
 
   for (int i = 1; i < argc; ++i) {
     const char* a = argv[i];
@@ -92,6 +95,16 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(a, "--game") == 0) {
       want_game = true;
+      continue;
+    }
+    if (std::strcmp(a, "--headless-frames") == 0) {
+      const auto* count = i + 1 < argc ? argv[++i] : "";
+      const auto* end = count + std::strlen(count);
+      const auto parsed = std::from_chars(count, end, headless_frames);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || headless_frames <= 0) {
+        std::fprintf(stderr, "--headless-frames requires a positive integer\n");
+        return 1;
+      }
       continue;
     }
     if (std::strcmp(a, "--window") == 0) {
@@ -247,6 +260,15 @@ int main(int argc, char** argv) {
     opt.window = true;
   }
 
+  if (headless_frames) {
+    if (!want_game || opt.window || opt.max_frames || want_gc) {
+      std::fprintf(stderr, "Use --headless-frames with --game, without --window, --no-wait or --probe-gc\n");
+      return 1;
+    }
+    opt.render = RenderBackendKind::Null;
+    opt.max_frames = headless_frames;
+  }
+
   if (!want_probe && !want_game && !want_pacejka && !want_dyno && !want_gc) {
     usage();
     return 1;
@@ -276,7 +298,7 @@ int main(int argc, char** argv) {
   if (opt.game_root.empty()) {
     std::fprintf(stderr,
                  "FAIL: game root not found (need system/Scripts/lang/System.class)\n"
-                 "  try: --root data\\game   or set SLRR_GAME_ROOT\n");
+                 "  try: --root data/game   or set SLRR_GAME_ROOT\n");
     return 1;
   }
   std::printf("[host] game_root=%s\n", opt.game_root.c_str());

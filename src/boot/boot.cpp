@@ -46,7 +46,7 @@
 
 namespace slrr {
 
-void start_init(Jvm& jvm);
+bool start_init(Jvm& jvm);
 
 namespace {
 
@@ -139,10 +139,10 @@ int run_tree_smokes(Jvm& jvm, SectionMachine& sections) {
   if (!menu_ok) return 9;
 
   std::printf("[boot] MainMenu.enter ok=1\n");
+  if (!start_init(jvm)) return 4;
   std::printf("[boot] probe ok classes=%d buildNumber=%d tree=1\n",
               jvm.classes_loaded(), bn.v.i);
   std::fflush(stdout);
-  start_init(jvm);
   return 0;
 }
 
@@ -150,33 +150,40 @@ int run_tree_smokes(Jvm& jvm, SectionMachine& sections) {
 
 // Stock entry: Init(int) → Sound, Frontend, controllers, GameLogic.
 // The first native with no host binding aborts this chain.
-void start_init(Jvm& jvm) {
+bool start_init(Jvm& jvm) {
   if (!jvm.load_class("java.game.Init")) {
-    std::fprintf(stderr, "[boot] Init class missing\n");
-    return;
+    std::fprintf(stderr, "[boot] Init class missing. Check sl/Scripts and the matching patch in %s\n",
+                 jvm.game_root().c_str());
+    return false;
   }
   Object* init = jvm.new_object("java.game.Init");
   jvm.clear_unbound();
   jvm.set_halt_on_unbound(true);
+  bool aborted = false;
   try {
     jvm.invoke("java.game.Init", "<init>", "(I)V",
                {Value::make_obj(init), Value::make_int(0)}, false);
   } catch (const std::exception& e) {
+    aborted = true;
     std::fprintf(stderr, "[boot] Init aborted: %s\n", e.what());
   }
   jvm.set_halt_on_unbound(false);
   if (!jvm.unbound_native().empty())
     std::printf("[boot] Init stopped: unbound %s\n",
                 jvm.unbound_native().c_str());
-  else
+  else if (!aborted)
     std::printf("[boot] Init.<init> returned\n");
   {
     Value av = jvm.get_static("java.game.GameLogic", "actualState");
     const char* name = "(none)";
     if (av.tag == ValueTag::Obj && av.v.o) name = av.v.o->class_name.c_str();
     std::printf("[boot] Init actualState=%s\n", name);
+    std::fflush(stdout);
+    // Keep an already established script section usable for mods with a
+    // missing optional binding. A failed constructor with no section would
+    // leave the player in an empty window with no way forward.
+    return (!aborted && jvm.unbound_native().empty()) || (av.tag == ValueTag::Obj && av.v.o);
   }
-  std::fflush(stdout);
 }
 
 int boot_probe(Jvm& jvm, const BootOptions& opt) {
@@ -229,11 +236,12 @@ int boot_probe(Jvm& jvm, const BootOptions& opt) {
 }
 
 int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
+  const bool headless = opt.render == RenderBackendKind::Null && opt.max_frames > 0;
   jvm.set_game_root(opt.game_root);
   if (!jvm.bootstrap_classpath()) {
 #ifdef _WIN32
     // No console for a player: name the duplicate script classes (#763).
-    if (!jvm.classpath_error().empty())
+    if (!headless && !jvm.classpath_error().empty())
       MessageBoxA(nullptr, jvm.classpath_error().c_str(), "OpenSLRR", MB_OK | MB_ICONERROR);
 #endif
     return 2;
@@ -296,9 +304,24 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     return 5;
   }
 
-  const bool want_window =
-      opt.window || opt.render == RenderBackendKind::Bgfx || opt.auto_new;
-  if (want_window) {
+  // These callbacks capture the current VM, renderer and section machine.
+  // Disarm them on every return path, including an incomplete installation.
+  const auto close_game = [&](bool save_options) {
+    host_set_script_pump(nullptr);
+    script_threads_shutdown(jvm);
+    video_fmv_close();
+    host_set_loading_present({});
+    osd_set_framebuffer_listener({});
+    osd_set_click_handler({});
+    if (save_options) host_game_options_update(jvm, true);
+    host_music_stop();
+    if (render.ready()) render.close();
+    host_set_render_callbacks({}, {});
+  };
+
+  const bool want_window = !headless &&
+      (opt.window || opt.render == RenderBackendKind::Bgfx || opt.auto_new);
+  if (want_window || headless) {
     const auto mode = host_game_options().video.mode;
     if (!render.open(mode.width, mode.height, "OpenSLRR - " SLRR_VERSION)) {
       std::fprintf(stderr, "[boot] render.open failed (%s)\n", render.name());
@@ -341,19 +364,14 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       osd_clear_widgets();
       slrr_text_clear_all();
       const int32_t cap = (opt.max_frames > 0) ? 2 : 0;
-      if(opt.spawn_car.empty()&&opt.bench_career.empty())video_fmv_play_boot_intros(cap, [&render]() {
+      if(!headless && opt.spawn_car.empty() && opt.bench_career.empty()) video_fmv_play_boot_intros(cap, [&render]() {
         render.pump(0);
         if (render.quit_requested()) return false;
         render.flush();
         return !render.quit_requested();
       });
       if (render.quit_requested()) {
-        video_fmv_close();
-        host_set_loading_present({});
-        osd_set_framebuffer_listener({});
-        host_music_stop();
-        render.close();
-        host_set_render_callbacks({}, {});
+        close_game(false);
         return 0;
       }
     }
@@ -367,7 +385,10 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     sections.seed_player(pname);
     jvm.set_static("java.game.GameLogic", "_autoNewPlayerName",
                    Value::make_obj(jvm.new_string(pname)));
-    start_init(jvm);
+    if (!start_init(jvm)) {
+      close_game(false);
+      return 4;
+    }
     Value gv = jvm.get_static("java.game.GameLogic", "garage");
     if (gv.tag == ValueTag::Obj && gv.v.o) {
       sections.set_garage(gv.v.o);
@@ -401,8 +422,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                    {Value::make_obj(jvm.new_string(path))}, true);
     if (result.tag != ValueTag::Int || result.v.i != 0) {
       std::fprintf(stderr, "[bench] career load failed\n");
-      if (render.ready())
-        render.close();
+      close_game(false);
       return 12;
     }
     jvm.set_static("java.game.GameLogic", "carrerInProgress",
@@ -420,7 +440,11 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     try {size_t used=0;std::string value=opt.spawn_car.substr(colon+1);unsigned long id=std::stoul(value,&used,0);if(used==value.size()&&id>0&&id<=0xffff)local=static_cast<uint32_t>(id);}catch(const std::exception&){}
     Object* player=sections.seed_player(opt.player_name);
     Object* car=pack&&local?vehicle_spawn_stock(jvm,rpk,player,RpkIndex::make_full_id(pack->pack_id,local)):nullptr;
-    if(!car){std::fprintf(stderr,"[boot] cannot spawn car %s\n",opt.spawn_car.c_str());if(render.ready())render.close();return 11;}
+    if (!car) {
+      std::fprintf(stderr, "[boot] cannot spawn car %s\n", opt.spawn_car.c_str());
+      close_game(false);
+      return 11;
+    }
     player->fields["car"]=Value::make_obj(car);
     // A development session enters the garage directly; it never submits
     // the NEW CAREER dialog or writes a save as a side effect of spawning.
@@ -432,7 +456,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                  "loop). Use --game without --auto-new for Soft path.\n");
     if (!sections.auto_new_career(opt.player_name)) {
       std::fprintf(stderr, "[boot] FAIL auto-new → Garage\n");
-      if (render.ready()) render.close();
+      close_game(false);
       return 10;
     }
   }
@@ -497,7 +521,14 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     const double real = elapsed();
     return fixed_step_bench ? 1.0 / 60 : real;
   };
-  host_set_script_pump([&jvm, &render, &sections, &frame_step]() -> bool {
+  int32_t frames = 0;
+  host_set_script_pump([&jvm, &render, &sections, &frame_step, &frames, &opt, headless]() -> bool {
+    // A modal script can pump another frame recursively. Without a display
+    // nobody can click to end the wait, so reserve each frame before dispatch.
+    if (headless) {
+      if (frames >= opt.max_frames) return false;
+      ++frames;
+    }
     render.pump(16);
     if (render.quit_requested()) {
       std::printf("[boot] script pump stop window\n");
@@ -538,7 +569,6 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       sections.actual_name().c_str(), osd_n, scx_verts);
       (void)scx_tris;
 
-  int32_t frames = 0;
   if (render.ready()) {
 #ifdef _WIN32
     // Keep the loop's short yield from becoming a whole Windows timer tick.
@@ -602,6 +632,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       const double real_dt = elapsed();
       const double frame_dt = fixed_step_bench ? 1.0 / kBenchRate : real_dt;
+      ++frames;
       MainLoopFrameResult fr = mainloop_frame(jvm, render, sections, frame_dt);
       if (path_writer.is_open() && !bench_running) {
         float local[16];
@@ -621,7 +652,6 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         } else
           ++bench_frames;
       }
-      ++frames;
       if (fr.quit) break;
       if (!bench_map_started && sections.actual() &&
           sections.actual()->class_name.find("Garage") != std::string::npos) {
@@ -924,13 +954,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         std::fclose(file);
       }
     }
-    host_set_script_pump(nullptr);
-    script_threads_shutdown(jvm);
-    video_fmv_close();
-    host_game_options_update(jvm, true);
-    host_music_stop();
-    render.close();
-    host_set_render_callbacks({}, {});
+    close_game(true);
 #ifdef _WIN32
     if (precise_sleep) timeEndPeriod(1);
 #endif

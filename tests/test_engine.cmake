@@ -1,6 +1,6 @@
 # Run the shipping programs as subprocesses with a disposable script tree.
-# The first window presents a synthetic section. A script thread yields to
-# the host twice and requests a clean shutdown through the real native.
+# A script thread yields to the host twice and requests a clean shutdown
+# through the real native. The display-dependent run is optional.
 cmake_minimum_required(VERSION 3.21)
 string(RANDOM LENGTH 12 suffix)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/Engine fixture ${suffix}")
@@ -22,12 +22,17 @@ function(run)
 endfunction()
 
 # The compiler resolves other source units from installed TUFA files.
-file(WRITE "${lang}/Object.java" "public class Object { public native void finalize(); }")
+file(WRITE "${lang}/Object.java" "public class Object { public Object() {} public native void finalize(); public native void wait(); }")
 file(WRITE "${lang}/String.java" "public class String { public native void finalize(); }")
 file(WRITE "${game}/Garage.java" "public class Garage { public Garage() {} }")
 file(WRITE "${game}/Player.java" "public class Player {}")
 file(WRITE "${root}/SYSTEM/sCrIpTs/util/src/Config.java" "public class Config { public Config(int value) {} }")
 file(WRITE "${root}/SYSTEM/sCrIpTs/io/src/Controller.java" "public class Controller {}")
+file(WRITE "${root}/SYSTEM/sCrIpTs/io/src/Input.java" "public class Input {}")
+file(WRITE "${root}/SYSTEM/sCrIpTs/render/src/Frontend.java" "public class Frontend {}")
+file(WRITE "${root}/SYSTEM/sCrIpTs/render/src/LoadingScreen.java" "public class LoadingScreen {}")
+file(WRITE "${root}/SYSTEM/sCrIpTs/util/resource/src/GameRef.java" "public class GameRef {}")
+file(WRITE "${root}/SYSTEM/sCrIpTs/util/resource/src/ResourceRef.java" "public class ResourceRef {}")
 run("${COMPILER}" "${root}" ".")
 file(WRITE "${lang}/System.java" [=[
   public class System {
@@ -45,6 +50,22 @@ file(WRITE "${game}/GameLogic.java" [=[
   }
 ]=])
 run("${COMPILER}" "${root}" ".")
+file(WRITE "${lang}/GameType.java" [=[
+  import java.util.resource.*;
+  public class GameType extends Object {
+    public native void setEventMask(int mask);
+    public native void addTimer(float delay, int id);
+    public GameType() {
+      setEventMask(128);
+      addTimer(0.0, 17);
+    }
+    public void handleEvent(GameRef source, int event, int id) {
+      System.log("fixture timer dispatched");
+      wait();
+      System.log("fixture wait ended");
+    }
+  }
+]=])
 file(WRITE "${lang}/Thread.java" [=[
   public class Thread {
     public Thread() {}
@@ -76,12 +97,102 @@ run("${HOST}" --probe-gc --root "${root}")
 if(NOT output MATCHES "allocation pressure OK")
   message(FATAL_ERROR "The GC probe did not complete")
 endif()
-if(WINDOW)
-  run("${HOST}" --game --window --root "${root}")
-  if(NOT output MATCHES "fixture thread resumed" OR
-     NOT output MATCHES "game exit=0 frames=[0-9]+ section=java.game.Garage" OR
-     output MATCHES "Init aborted|Init stopped")
+function(test_boot)
+  run("${HOST}" --game ${ARGV} --root "${root}")
+  if(ARGV0 STREQUAL "--window")
+    set(expected_backend "render=bgfx window=1")
+  else()
+    set(expected_backend "render=null window=0")
+  endif()
+  if(NOT output MATCHES "${expected_backend}" OR
+     NOT output MATCHES "fixture thread resumed" OR
+     NOT output MATCHES "game exit=0 frames=([3-9]|[1-9][0-9]+) section=java.game.Garage" OR
+     output MATCHES "Init aborted|Init stopped|TREE fail|class not found")
     message(FATAL_ERROR "The synthetic section did not run\n${output}")
   endif()
+endfunction()
+test_boot(--headless-frames 8)
+
+# Exercise the packaged setup command with a binary-only patch that moves
+# a class. A later compileAll must not recreate its old copy.
+if(PYTHON AND PREPARE)
+  set(patch "${root}-patch")
+  set(prepared "${root}-prepared")
+  if(EXISTS "${patch}" OR EXISTS "${prepared}")
+    message(FATAL_ERROR "Fixture directory already exists")
+  endif()
+  file(MAKE_DIRECTORY "${patch}/sl/Scripts/garage")
+  file(COPY_FILE "${root}/SL/scripts/Fixture/Garage.class" "${patch}/sl/Scripts/garage/Garage.class")
+  run("${PYTHON}" "${PREPARE}" "${root}" "${prepared}" --patch "${patch}")
+  if(EXISTS "${prepared}/SL/scripts/Fixture/Garage.class" OR
+     EXISTS "${prepared}/SL/scripts/Fixture/src/Garage.java" OR
+     NOT EXISTS "${game}/Garage.java")
+    message(FATAL_ERROR "The old class or its source was incorrectly staged")
+  endif()
+  run("${COMPILER}" "${prepared}" ".")
+  run("${HOST}" --game --headless-frames 8 --root "${prepared}")
+  if(NOT output MATCHES "fixture thread resumed" OR NOT output MATCHES "section=java.game.Garage")
+    message(FATAL_ERROR "The prepared game failed to start\n${output}")
+  endif()
+  file(REMOVE_RECURSE "${patch}" "${prepared}")
+endif()
+
+run("${HOST}" --game --headless-frames 1 --root "${root}")
+if(NOT output MATCHES "render=null window=0" OR
+   NOT output MATCHES "game exit=0 frames=1 section=java.game.Garage" OR
+   output MATCHES "fixture thread resumed")
+  message(FATAL_ERROR "Headless frame limit was not respected\n${output}")
+endif()
+if(WINDOW)
+  test_boot(--window)
+endif()
+
+# A timer can open a modal dialog inside a frame. There is no input in
+# headless mode, so nested Object.wait() frames must share the same limit.
+file(WRITE "${game}/Init.java" [=[
+  import java.lang.*;
+  public class Init {
+    public static GameType timer;
+    public Init(int value) {
+      GameLogic.garage = new Garage();
+      GameLogic.actualState = GameLogic.garage;
+      timer = new GameType();
+    }
+  }
+]=])
+run("${COMPILER}" "${root}" ".")
+execute_process(COMMAND "${HOST}" --game --headless-frames 2 --root "${root}"
+  WORKING_DIRECTORY "${root}" RESULT_VARIABLE status
+  OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 20)
+if(NOT status STREQUAL "0" OR NOT out MATCHES "fixture timer dispatched" OR
+   NOT out MATCHES "fixture wait ended" OR NOT out MATCHES "game exit=0 frames=2")
+  message(FATAL_ERROR "Headless dialog failed (${status})
+${out}
+${err}")
+endif()
+
+# A duplicate class is a classpath error. An unattended run must not wait
+# for a native error dialog.
+file(MAKE_DIRECTORY "${root}/SL/scripts/Other")
+file(COPY_FILE "${root}/SL/scripts/Fixture/Garage.class" "${root}/SL/scripts/Other/gArage.class")
+execute_process(COMMAND "${HOST}" --game --headless-frames 1 --root "${root}"
+  WORKING_DIRECTORY "${root}" RESULT_VARIABLE status
+  OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 20)
+if(NOT status STREQUAL "2" OR NOT err MATCHES "same script class")
+  message(FATAL_ERROR "Duplicate class did not stop boot (${status})
+${out}
+${err}")
+endif()
+file(REMOVE "${root}/SL/scripts/Other/gArage.class")
+
+# A valid System.class alone is insufficient to start a game. It used to
+# enter the main loop with a blank window when the entry class was missing.
+file(RENAME "${root}/SL/scripts/Fixture/Init.class" "${root}/Init.disabled")
+execute_process(COMMAND "${HOST}" --game --headless-frames 1 --root "${root}"
+  WORKING_DIRECTORY "${root}" RESULT_VARIABLE status
+  OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 20)
+if(NOT status STREQUAL "4" OR NOT err MATCHES "Init class missing" OR
+    out MATCHES "after Init section|game exit=0")
+  message(FATAL_ERROR "Missing Init did not stop boot (${status})\n${out}\n${err}")
 endif()
 file(REMOVE_RECURSE "${root}")

@@ -251,6 +251,9 @@ static void thread_cancellation() {
   )JAVA");
   int entered = 0, resumed = 0, unwound = 0;
   auto *worker = f.vm.new_object("gcprobe.Sleeper");
+  auto *replacement = f.vm.new_object("gcprobe.Sleeper");
+  script_thread_init(f.vm, replacement, "replacement");
+  bool restarted = false;
   f.registry.register_method(
       "gcprobe.Sleeper", "run", "()V",
       [&](Object *self, const std::vector<Value> &) {
@@ -260,7 +263,16 @@ static void thread_cancellation() {
         } scope{unwound};
         ++entered;
         SLRR_REQUIRE(self == worker && script_thread_active(f.vm));
-        script_thread_suspend(f.vm, self, true);
+        try {
+          script_thread_suspend(f.vm, self, true);
+        } catch (...) {
+          // A native cleaning up during shutdown cannot enqueue another
+          // stack or hand control back to a host that is releasing it.
+          script_thread_start(f.vm, replacement);
+          restarted = script_thread_alive(f.vm, replacement);
+          script_thread_sleep(f.vm, 0);
+          throw;
+        }
         ++resumed;
         script_thread_sleep(f.vm, 60000);
         SLRR_REQUIRE(false); // cancellation must unwind the sleeping scope
@@ -292,6 +304,7 @@ static void thread_cancellation() {
   SLRR_REQUIRE(entered == 2 && resumed == 1 && unwound == 1);
   script_threads_shutdown(f.vm);
   SLRR_REQUIRE(unwound == 2 && resumed == 1);
+  SLRR_REQUIRE(!restarted && replacement->fields.at("_thread_alive").v.i == 0);
   SLRR_REQUIRE(!script_thread_active(f.vm) && !script_thread_alive(f.vm, worker));
   SLRR_REQUIRE(worker->fields.at("_thread_alive").v.i == 0);
 }

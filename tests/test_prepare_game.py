@@ -27,6 +27,7 @@ class PrepareGame(unittest.TestCase):
         self.before = put(self.source, "SL/Scripts/Game/Garage.class")
         put(self.source, "SL/Scripts/Game/src/Garage.java")
         put(self.source, "SL/Scripts/Game/TestTrack.class")
+        put(self.source, "SL/Scripts/Game/src/TestTrack.java")
         put(self.source, "SL/Scripts/Game/Init.class")
         put(self.source, "system_backup.rpk")
         put(self.source, "Save/Player/1", b"\x00save\xff")
@@ -58,6 +59,7 @@ class PrepareGame(unittest.TestCase):
         self.assertFalse((self.target / "SL/Scripts/Game/Garage.class").exists())
         self.assertFalse((self.target / "SL/Scripts/Game/src/Garage.java").exists())
         self.assertFalse((self.target / "SL/Scripts/Game/TestTrack.class").exists())
+        self.assertFalse((self.target / "SL/Scripts/Game/src/TestTrack.java").exists())
         self.assertEqual((self.target / "SL/Scripts/garage/Garage.class").read_bytes(), b"new")
         self.assertEqual((self.target / "SL/Scripts/Game/Init.class").read_bytes(), b"stock")
         self.assertEqual((self.target / "maps/Test_Track/Scripts/testtrack.CLASS").read_bytes(), b"new map")
@@ -67,6 +69,12 @@ class PrepareGame(unittest.TestCase):
         self.assertEqual((self.source / "Save/Player/1").read_bytes(), b"\x00save\xff")
         self.invoke(error="already exists")
         self.assertEqual(save.read_bytes(), b"edited")
+
+    def test_patch_source_without_binary_keeps_stock_class(self):
+        put(self.patch, "sl/scripts/game/src/Init.java", b"new source")
+        self.invoke()
+        self.assertEqual((self.target / "SL/Scripts/Game/Init.class").read_bytes(), b"stock")
+        self.assertEqual((self.target / "SL/Scripts/Game/src/Init.java").read_bytes(), b"new source")
 
     def test_conflicting_script(self):
         put(self.source, "maps/Other/Scripts/init.class")

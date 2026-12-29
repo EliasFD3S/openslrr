@@ -60,7 +60,10 @@ def plan(source, patch):
 
     # A patch can move a class from Game into a domain or map folder. Do not
     # leave its old class or its recompilable source beside the replacement.
-    replaced = {script_name(key) for key in changes} - {None}
+    replaced = {script_name(key) for key, path in changes.items() if path.is_file()} - {None}
+    # Binary-only patches must also retire the old source, otherwise the
+    # next compileAll can recreate the class in its original folder.
+    replaced |= {name[:-6] + ".java" for name in replaced if name.endswith(".class")}
     result = {}
     scripts = {}
     for key, path in {**stock, **changes}.items():
