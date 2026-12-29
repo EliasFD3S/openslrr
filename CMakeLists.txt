@@ -747,7 +747,8 @@ if(BUILD_TESTING)
 
   # The same programs retain their full stock-data suites when run directly.
   set(_slrr_synthetic_suites class_lifetime ui_lifetime inventory_transition
-                             trigger_markers road_routes race_brain cockpit_needles port_flow)
+                             trigger_markers road_routes race_brain cockpit_needles port_flow
+                             scenery_lights prop_lod map_alpha)
   foreach(suite IN ITEMS save_io save_persistence options_retry findfile_paths gc_runtime
                          vm_lookup sdl_input job_system
                          rpk_validation resource_cache asset_bounds
@@ -770,10 +771,9 @@ if(BUILD_TESTING)
   # Build additional integration programs on any desktop on request. They
   # access a private installation, so CTest must never launch them implicitly.
   add_custom_target(game_test_programs)
-  foreach(suite IN ITEMS car_lights driver_selector garage_shell map_alpha map_props
-                         night_props nitrous outline_font ped_crossing prop_lod
-                         race_vehicle scenery_lights splash_boot swaybars tooltip_render
-                         traffic_runtime vehicle_contacts_runtime)
+  foreach(suite IN ITEMS car_lights driver_selector garage_shell map_props
+                         night_props nitrous outline_font ped_crossing race_vehicle
+                         splash_boot swaybars tooltip_render traffic_runtime vehicle_contacts_runtime)
     slrr_test_program(${suite} EXCLUDE_FROM_ALL)
     add_dependencies(game_test_programs ${suite}_test)
   endforeach()

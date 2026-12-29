@@ -148,7 +148,10 @@ to machines with the matching data. Most use a writable `game/` under the
 working directory. The font and port-flow suites use `data/game/` and some
 comparisons need a second, unpatched tree. Check each test's setup before
 running it. The programs with a `--synthetic` mode run their full suite
-when invoked directly without arguments.
+when invoked directly without arguments. For example, CTest checks lamp
+selection and fading, prop detail thresholds and material opacity without
+a game install. The full `scenery_lights`, `prop_lod` and `map_alpha` suites
+also examine the original resource packs and meshes.
 
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=ON

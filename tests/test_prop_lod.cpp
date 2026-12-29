@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <string_view>
 
 namespace slrr {
 void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
@@ -304,7 +305,11 @@ SLRR_TEST(valo_city_lod_statistics) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {level_selection_and_hysteresis};
+    return standalone::run("prop_lod", tests);
+  }
   const standalone::Test tests[] = {level_selection_and_hysteresis, stock_lod_parsing,
                                     placement_lod_in_collection, valo_city_lod_statistics};
   return standalone::run("prop_lod", tests);

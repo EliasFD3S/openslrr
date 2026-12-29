@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -416,7 +417,13 @@ SLRR_TEST(selection_frustum_and_distance) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {
+        parser_keywords_and_comments, parser_rejects_malformed_values,
+        selection_budget_groups_and_fade, selection_frustum_and_distance};
+    return standalone::run("scenery_lights", tests);
+  }
   const standalone::Test tests[] = {
       parser_keywords_and_comments, parser_rejects_malformed_values,
       stock_light_resources, valo_city_lamps_registered_with_their_shell,
