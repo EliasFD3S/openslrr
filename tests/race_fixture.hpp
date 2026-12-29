@@ -5,19 +5,20 @@
 #include "slrr/race_runtime.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/script_compiler.hpp"
+namespace {
 struct RaceFixture : Fixture {
   slrr::Object world, ground, controller;
   slrr::Object *player = nullptr;
   uint32_t car_type = 0;
-  RaceFixture() {
+  explicit RaceFixture(bool load_city = true) {
     using namespace slrr;
     gameref_clear();
     register_gameref_natives(vm, packs, sections);
     register_part_natives(vm, packs);
     std::ofstream(root / "car.cfg")
         << "body 0 0 0 0 0 0 1200 box 1 1 2\nrender 0x0007\n";
-    std::string payload =
-        "native car " + (root / "car.cfg").generic_string() + "\r\n";
+    const std::string config = load_city ? (root / "car.cfg").generic_string() : "car.cfg";
+    const std::string payload = "native car " + config + "\r\n";
     std::vector<uint8_t> bytes(55, 0);
     auto put = [&](size_t p, uint32_t v) {
       for (int i = 0; i < 4; ++i)
@@ -39,10 +40,10 @@ struct RaceFixture : Fixture {
       std::ofstream out(root / "cars.rpk", std::ios::binary);
       out.write((char *)bytes.data(), bytes.size());
     }
-    packs.set_root(fs::absolute("game").string());
+    if (load_city) packs.set_root(fs::absolute("game").string());
     auto pack = packs.open_lib((root / "cars.rpk").string());
     car_type = RpkIndex::make_full_id(pack, 6);
-    auto city = packs.open_lib("maps/city.rpk");
+    auto city = load_city ? packs.open_lib("maps/city.rpk") : 0;
     auto *w = gameref_upsert(&world, GameRefKind::Dummy);
     w->flags = kWorldTreeRoot;
     // Like a script `new GroundRef(...)` at run time: no GroundRef kind, so a
@@ -50,7 +51,6 @@ struct RaceFixture : Fixture {
     auto *g = gameref_upsert(&ground);
     g->type_id = RpkIndex::make_full_id(city, 1);
     gameref_set_parent(&ground, &world);
-    // The synthetic car's resource payload is cached before changing root.
     scene_instances_set_resources(&packs);
     scene_instances_select(&world, nullptr, false);
     register_race_natives(vm, packs, sections);
@@ -72,3 +72,4 @@ struct RaceFixture : Fixture {
                            args);
   }
 };
+}  // namespace

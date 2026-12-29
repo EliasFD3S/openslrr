@@ -697,20 +697,23 @@ if(BUILD_TESTING)
   if(Python3_Interpreter_FOUND)
     add_test(NAME prepare_game COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_prepare_game.py")
   endif()
+  # The same programs retain their full stock-data suites when run directly.
+  set(_slrr_synthetic_suites class_lifetime ui_lifetime inventory_transition
+                             trigger_markers road_routes race_brain cockpit_needles)
   foreach(suite IN ITEMS save_io save_persistence options_retry findfile_paths gc_runtime
                          vm_lookup sdl_input job_system
-                         rpk_validation resource_cache asset_bounds class_lifetime
+                         rpk_validation resource_cache asset_bounds
                          tree_numbers tufa_validation video_safety osd_text_batch
                          catalog_resources frame_profiler gameref_alias live_lookup map_views
                          pad_fallback paint_texture part_config physics_position physics_recovery
                          physicsref scx_skin sun_cycle time_format trigger_volume weather_natives
                          car_select_view menu_debounce driver_mask script_lights script_safety
-                         static_increment ui_lifetime inventory_transition trigger_markers)
+                         static_increment ${_slrr_synthetic_suites})
     add_executable(${suite}_test "tests/test_${suite}.cpp")
     target_include_directories(${suite}_test PRIVATE src/natives)
     target_compile_options(${suite}_test PRIVATE ${SLRR_TEST_FLAGS})
     target_link_libraries(${suite}_test PRIVATE slrr_runtime)
-    if(suite MATCHES "^(class_lifetime|ui_lifetime|inventory_transition|trigger_markers)$")
+    if(suite IN_LIST _slrr_synthetic_suites)
       add_test(NAME ${suite} COMMAND ${suite}_test --synthetic)
     elseif(suite STREQUAL "video_safety")
       add_test(NAME ${suite} COMMAND ${suite}_test --headless)

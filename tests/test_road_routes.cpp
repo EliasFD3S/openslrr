@@ -5,6 +5,7 @@
 #include "slrr/road_routes.hpp"
 #include <chrono>
 #include <cmath>
+#include <string_view>
 using namespace slrr;
 RoadSegment straight(RoadPoint a, RoadPoint b) {
   RoadSegment s;
@@ -304,7 +305,11 @@ void traffic_lane_topology() {
               turns, bends);
   SLRR_REQUIRE(lanes > 100 && turns > 100 && bends > 50);
 }
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {directions, cross_radius, shared_signal_phases};
+    return standalone::run("road_routes", tests);
+  }
   const standalone::Test tests[] = {
       traffic_lane_topology, directions,          cross_radius, real_city,
       route_native_contract, shared_signal_phases};

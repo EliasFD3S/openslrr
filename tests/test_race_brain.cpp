@@ -1,5 +1,6 @@
 #include "race_fixture.hpp"
 #include <cmath>
+#include <string_view>
 using namespace slrr;
 void spline_wait_and_arbitration() {
   RaceFixture f;
@@ -68,18 +69,17 @@ void city_route_drives_and_halts() {
             "exclusions");
 }
 void preview_bend_brakes() {
-  RaceFixture f;
+  RaceFixture f(/*load_city=*/false);
   auto *car = f.car();
   gameref_set_matrix(car, 0, 0, 0, 0, 0, 0);
   Object brain;
   gameref_upsert(&brain);
-  std::ofstream(f.root / "bend.spl")
+  fs::create_directory(f.root / "Tracks");
+  std::ofstream(f.root / "Tracks" / "Bend.SPL")
       << "0 0 0 0 0 -1\n0 0 -30 0 0 -1\n10 0 -40 1 0 0\n40 0 -40 1 0 0\n";
-  RpkIndex routes;
-  routes.set_root(f.root.string());
-  race_brain_command(routes, &brain,
+  race_brain_command(f.packs, &brain,
                      "controllable " + std::to_string(gameref_make_live(car)));
-  race_brain_command(routes, &brain, "AI_spline 5 bend.spl 0");
+  SLRR_REQUIRE(race_brain_command(f.packs, &brain, R"(AI_spline 5 tracks\bend.spl 0)"));
   RaceDriveInput input;
   SLRR_REQUIRE(race_drive_input(car, {0, 0, 0}, 0, 20, .02f, input) &&
                input.throttle == 0 && input.brake > .1f);
@@ -257,7 +257,11 @@ void road_speed_zones() {
   std::printf("PASS road speed zones: %d rural and %d urban lanes; off-road -1\n",
               groups[0], groups[1]);
 }
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {preview_bend_brakes};
+    return standalone::run("race_brain", tests);
+  }
   const standalone::Test tests[] = {road_speed_zones,
       traffic_blocked_recovery, spline_wait_and_arbitration,
       city_route_drives_and_halts, preview_bend_brakes, night_finish_runout,

@@ -127,7 +127,12 @@ brain commands: `src/resources/race_brain.cpp:race_brain_command` and
 `src/resources/part_runtime.cpp:configure_drive`; route ribbon:
 `src/natives/natives_renderref.cpp:plotRoute`.
 Sources and host limits: EXTERNAL_RESEARCH v221 section and scripting/runtime.md shared
-race section. Tests: road_routes, race_brain, traffic_runtime and race_vehicle.
+race section. Tests include road_routes, race_brain, traffic_runtime and race_vehicle.
+CTest runs `road_routes_test --synthetic` for one-way roads, crossing
+selection and signal timing. `race_brain_test --synthetic` creates a car and
+a short spline under a temporary game root, loads `Tracks/Bend.SPL` through
+the command path `tracks\bend.spl` and checks braking and steering.
+Running the two programs without arguments also exercises the original maps.
 A real assembled Baiern moves under original Bot.startRace commands in an
 isolated fixture; this is not proof of finished career day/night/ROC sessions.
 A brain outside traffic finds its ground through the car's parents

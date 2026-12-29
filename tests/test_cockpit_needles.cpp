@@ -10,6 +10,7 @@
 #include "slrr/scene_instances.hpp"
 #include <array>
 #include <cmath>
+#include <string_view>
 namespace slrr {
 void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 }
@@ -242,7 +243,11 @@ void parse_shifter_line() {
   std::puts("PASS shifter line parses, origin by default");
 }
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {parse_cockpit_lines, parse_shifter_line};
+    return standalone::run("cockpit_needles", tests);
+  }
   const standalone::Test tests[] = {parse_cockpit_lines, stock_pins_follow_rpm_and_speed,
                                     parse_shifter_line};
   return standalone::run("cockpit_needles", tests);

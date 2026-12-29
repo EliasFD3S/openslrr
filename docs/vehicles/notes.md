@@ -176,9 +176,11 @@ the dependency table, as in `src/resources/rpk_index.cpp:RpkIndex::parse_rpak`):
   destroys them otherwise (0x00452836, view record `car + idx * 0x2B8 +
   0x11C`); the flag is not decoded (probably the internal camera). OpenSLRR
   keeps them on every car with the lines, in every view.
-- Tests: `tests/test_cockpit_needles.cpp` (suite `cockpit_needles`): parse
-  defaults and limits, stock Baiern (flat) and Enula (pitched) at rest and
-  driving, pivot and axis fixed, pins removed with the car.
+- CTest runs `cockpit_needles_test --synthetic` to check gauge limits,
+  malformed inputs and shifter defaults. The complete suite in
+  `tests/test_cockpit_needles.cpp` also checks the Baiern (flat) and Enula
+  (pitched) at rest and driving, fixed pivots and axes, and pin removal when
+  the car is destroyed. Those cases need the original cars.
 - Pin material: `cars\meshes\pin_small.SCX` is SCX3 with one group of flags
   `0x101` (SCX3 blend) on `cars	extures\Pin.dds`, a DXT5 card that is clear
   except for the needle. The vehicle path
