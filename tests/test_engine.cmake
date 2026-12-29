@@ -169,6 +169,23 @@ if(NOT output MATCHES "fixture save restored")
   message(FATAL_ERROR "A second process did not reload the save\n${output}")
 endif()
 
+# Compare the same synthetic compiler output and save across CI runners.
+# Keep temporary directory names, timestamps and archive metadata out.
+if(REPORT_FORMATS)
+  file(GLOB_RECURSE classes RELATIVE "${root}" "${root}/*.class")
+  list(SORT classes)
+  list(LENGTH classes count)
+  set(manifest "")
+  foreach(class IN LISTS classes)
+    file(SHA256 "${root}/${class}" digest)
+    string(APPEND manifest "${class} ${digest}\n")
+  endforeach()
+  string(SHA256 compiled "${manifest}")
+  file(SHA256 "${root}/SaVe/Driver.01/Session" saved)
+  message(STATUS "Fixture classes (${count}) SHA256 ${compiled}")
+  message(STATUS "Fixture save SHA256 ${saved}")
+endif()
+
 # Exercise the packaged setup command with a binary-only patch that moves
 # a class. A later compileAll must not recreate its old copy.
 if(PYTHON AND PREPARE)

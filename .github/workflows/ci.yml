@@ -219,7 +219,7 @@ jobs:
           echo "$GITHUB_SHA" > engine/REVISION
           ./engine/slrr_host --probe-pacejka --probe-dyno
           ./engine/physics_lab --hz 1000
-          cmake -P engine/check_engine.cmake
+          cmake -DREPORT_FORMATS=ON -P engine/check_engine.cmake
       - name: Preserve Unix executable permissions
         if: runner.os != 'Windows'
         run: tar -czf OpenSLRR-${{ matrix.platform }}.tar.gz -C engine .

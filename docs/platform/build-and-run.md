@@ -143,6 +143,12 @@ with Mesa. Both Linux CPU architectures build in an Ubuntu 22.04 container
 so the packages run on distributions that still provide glibc 2.35.
 The engine artifacts contain no retail data or patch payload.
 
+The installed engine check prints two checksums in CI. To compare builds
+of the same revision, run `cmake -DREPORT_FORMATS=ON -P check_engine.cmake`
+in each extracted package. One checksum covers the synthetic class names
+and bytecode, the other covers the save loaded by a second process. These
+checksums exclude temporary paths and file timestamps.
+
 For work with a private installation, `cmake --build build --config Release
 --target game_test_programs --parallel 3` builds the additional integration
 programs on all desktops. CI compiles these programs and leaves execution
