@@ -481,6 +481,10 @@ if(SLRR_TOOLS_CACHE_DIR)
   # be keyed, so shaderc is then built once inside this build tree instead of
   # the shared directory.
   set(_slrr_shaderc_key "${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_GENERATOR_TOOLSET}")
+  if(WIN32)
+    # The same host can configure both x64 and ARM64 Visual Studio builds.
+    string(APPEND _slrr_shaderc_key " ${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+  endif()
   foreach(_slrr_dep IN ITEMS BGFX BIMG BX)
     get_directory_property(${_slrr_dep}_DIR
       DIRECTORY "${_slrr_bgfx_cmake_dir}"

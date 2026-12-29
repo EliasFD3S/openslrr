@@ -20,7 +20,7 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 </div>
 
 
-OpenSLRR targets Windows x64, Linux and macOS. It is an engine in development.
+OpenSLRR targets Windows, Linux and macOS on x64 and ARM64. The engine is in development.
 Use a separate, writable copy of SLRR 2.2.1 MWM with the matching OpenSLRR
 patch. The original game data is distributed separately. Engine tests use
 synthetic fixtures and do not establish full gameplay compatibility.
@@ -125,7 +125,7 @@ Headless diagnostics cover all four music sets (muted), audio-volume save/reload
 
 | Download | Graphics | Window and input |
 | --- | --- | --- |
-| `OpenSLRR-windows-x64` | Vulkan 1.1 driver | Win32, SDL3 peripherals |
+| `OpenSLRR-windows-x64` or `OpenSLRR-windows-arm64` | Native Vulkan 1.1 driver | Win32, SDL3 peripherals |
 | `OpenSLRR-linux-x64` or `OpenSLRR-linux-arm64` | Vulkan 1.1 driver | SDL3 on X11 or Wayland |
 | `OpenSLRR-macos-universal` | Metal | SDL3 on Apple Silicon or Intel |
 
@@ -161,7 +161,7 @@ To check the whole engine package before setup, run the following command from a
 cmake -DWINDOW=ON -P check_engine.cmake
 ```
 
-On Windows, install the x64 Microsoft Visual C++ Redistributable for Visual Studio 2022 if the runtime DLLs are missing. The Linux packages are built on Ubuntu 22.04 with glibc 2.35. Build locally for distributions with older system libraries. The macOS packages target macOS 12 or newer and use ad hoc signatures for local testing. They have no Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
+On Windows, install the Microsoft Visual C++ Redistributable for your engine architecture if runtime DLLs are missing. The native Windows ARM64 build needs an ARM64 Vulkan driver for windowed play. The Linux packages are built on Ubuntu 22.04 with glibc 2.35. Build locally for distributions with older system libraries. The macOS packages target macOS 12 or newer and use ad hoc signatures for local testing. They have no Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
 
 ## Build
 
@@ -201,10 +201,10 @@ python3 scripts/prepare_game.py "/path/to/SLRR" data/game
 
 ### Windows
 
-Use Visual Studio 2022 with the **Desktop development with C++** workload and Windows SDK. Configure an x64 MSVC build in PowerShell.
+Install Visual Studio with the **Desktop development with C++** workload, MSVC and the Windows SDK. The PowerShell example targets x64. On Windows on Arm, install the ARM64 C++ tools and replace `-A x64` with `-A ARM64`. Use a fresh build directory when changing architectures.
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2
+cmake -S . -B build -A x64 -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2
 cmake --build build --config Release --parallel 3
 ctest --test-dir build -C Release --output-on-failure
 py -3 scripts/prepare_game.py "D:\Games\SLRR" data/game

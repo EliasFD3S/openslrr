@@ -216,7 +216,7 @@ bool vlc_fmv_open(const std::wstring& path, bool loop) {
   if (!p.load_attempted) {
     p.load_attempted = true;
     if (!p.api.load())
-      std::printf("[fmv] LibVLC 3 x64 unavailable, trying Windows codecs\n");
+      std::printf("[fmv] LibVLC 3 unavailable, trying Windows codecs\n");
   }
   if (!p.api.instance) return false;
 

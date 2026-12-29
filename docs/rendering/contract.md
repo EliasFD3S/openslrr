@@ -302,7 +302,7 @@ still exclude skinned casters.
 The renderer factory always selects libbgfx for Bgfx in the supported build.
 NullBackend is retained for headless probes and tests; there is no separate
 WGL fallback. Image and font decoders do not depend on an optional renderer
-macro. The Windows x64/MSVC toolchain requirement remains in CMake.
+macro. Windows builds require MSVC targeting x64 or ARM64.
 
 ## Sky and lights
 

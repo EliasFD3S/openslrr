@@ -66,7 +66,7 @@ current gaps to SLRR_rev code are in
 ## 2. Project identity and game data
 
 - OpenSLRR is a C++20 reimplementation of the Street Legal Racing: Redline
-  engine for Windows x64 and 64-bit Linux (Vulkan) and macOS (Metal).
+  engine for Windows and Linux (Vulkan) and macOS (Metal) on x64 and ARM64.
   It runs the game's own TUFA script classes and resources.
 - The reference game is **SLRR 2.2.1 MWM** (build 606). OpenSLRR does not
   detect the installed build: `System.buildNumber` is a stock native whose
@@ -116,8 +116,8 @@ current gaps to SLRR_rev code are in
 ## 3. Build, run and diagnostics
 
 - Build requirements and commands are in [README.md](../../README.md#build).
-  The CMake guard supports MSVC x64 on Windows and 64-bit builds on Linux and
-  macOS. Clean builds download the pinned bgfx.cmake wrapper and dependencies.
+  The CMake guard accepts MSVC x64 and ARM64 on Windows and 64-bit builds
+  on Linux and macOS. Clean builds download the pinned bgfx.cmake wrapper and dependencies.
   An optional bgfx.cmake checkout under `third_party/` takes precedence.
 - `compile_game_sources` is built from the tracked
   `tools/compile_game_sources.cpp`, explicitly allowed by `.gitignore`.

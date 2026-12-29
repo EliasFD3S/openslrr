@@ -118,6 +118,13 @@ jobs:
             Write-Host "No bundled software Vulkan driver. Running headless checks."
           }
           cmake -S . -B build -A $env:SLRR_ARCH -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2 "-DSLRR_GPU_TESTS=$gpuTests"
+      - name: Check Windows build tools and synthetic patch installation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python tests/test_version_build.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/test_build_run_branch_patch.ps1
       - name: Configure Linux
         if: runner.os == 'Linux'
         run: >

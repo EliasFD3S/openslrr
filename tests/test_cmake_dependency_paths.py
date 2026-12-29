@@ -42,8 +42,8 @@ def main():
     env = os.environ.copy()
     env.pop('SLRR_TOOLS_CACHE_DIR', None)
     if os.name == 'nt':
-        cmake = windows_tools(env)
-        generator = ['-G', 'Visual Studio 17 2022', '-A', 'x64']
+        cmake, visual_studio, arch = windows_tools(env)
+        generator = ['-G', visual_studio, '-A', arch]
     else:
         cmake = 'cmake'
         generator = ['-G', 'Ninja', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON']

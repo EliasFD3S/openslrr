@@ -11,7 +11,7 @@ script threads and file replacement. Non-Windows paths lacked working window
 handles and the build rejected them. See the [rendering notes](../rendering/backend.md#native-desktop-windows-and-shaders-55)
 for the renderer and [script runtime](../scripting/runtime.md#threads) for scheduling.
 
-The Windows build keeps MSVC x64 and its native window. Linux and macOS
+Windows uses MSVC and native Win32 windows on x64 and ARM64. Linux and macOS
 use SDL3 for video, input, cursor and clipboard on the host thread. The two
 Unix targets use Boost.Context for script continuations. Mac builds use
 Boost.Charconv for locale-independent floating input on deployment targets
@@ -77,6 +77,17 @@ X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.
 No stock gameplay session was used to validate the port.
 
+### Windows on Arm
+
+The original Windows guard rejected ARM64. The save test runner also
+linked x64 libraries regardless of the generated project. The host now
+accepts the native MSVC ARM64 target, and the runner reads the Release
+platform from the Visual Studio project. The branch helper uses a separate
+ARM64 build directory and the shared shader compiler cache includes the
+target architecture. Use a matching Vulkan driver for rendering.
+The test workflow checks the loader and driver architectures before
+enabling SwiftShader because Windows on Arm can have x64 apps installed.
+
 ### Windows patch installation
 
 The Windows branch helper copied only folders. It could report success
@@ -132,8 +143,8 @@ ImGui sources, shader includes and bimg third-party headers now use the same
 checkout as the corresponding libraries. A missing resolved directory fails
 configuration with a direct diagnostic.
 
-Windows continues to require x64 with an MSVC-compatible compiler. #55
-adds 64-bit Linux and macOS. Run `python3 tests/test_cmake_dependency_paths.py
+Windows requires MSVC targeting x64 or ARM64. The other desktop targets
+are 64-bit Linux and macOS. Run `python3 tests/test_cmake_dependency_paths.py
 --build-dir build` after configuring the project. Its nine guard tests model
 CMake input variables. Five more configure the real project offline with
 default and custom caches, source overrides, in-tree dependencies and relative
