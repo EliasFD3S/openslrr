@@ -2,6 +2,10 @@
 
 #include <string>
 
+#ifndef _WIN32
+struct SDL_Window;
+#endif
+
 namespace slrr {
 
 // Stock cursors from StreetLegal_Redline.exe → host/assets/.../Cursor/0409/{2..11}.cur
@@ -15,6 +19,7 @@ using HostCursorHandle = void*;  // opaque HCURSOR (avoid windows.h vs bx)
 HostCursorHandle host_cursor_current();
 HostCursorHandle host_cursor_arrow();  // default 'J' → 2.cur
 #else
+void host_cursor_attach(SDL_Window* window);
 void host_cursor_shutdown();
 #endif
 

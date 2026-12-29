@@ -38,7 +38,8 @@ void LibBgfxBackend::lock_camera_pointer(bool lock) {
     }
   }
 #else
-  camera_cursor_clipped_ = SDL_SetWindowRelativeMouseMode(desktop_.window(), lock) && lock;
+  host_cursor_lock(lock);
+  camera_cursor_clipped_ = lock && SDL_GetWindowRelativeMouseMode(desktop_.window());
 #endif
 }
 
@@ -77,6 +78,9 @@ void LibBgfxBackend::pointer_event(PointerEvent event, int px, int py, uint32_t 
       ((event == PointerEvent::LeftDown || event == PointerEvent::RightDown) &&
        static_cast<int32_t>(timestamp - in.pointer_cancel_ms) < 0);
   if (event == PointerEvent::LeftDown || event == PointerEvent::RightDown) {
+    // One gesture owns the pointer through its release. Otherwise a camera
+    // drag can swallow an OSD button-up or strand the inventory drag cursor.
+    if (lmb_down_ || in.rmb_down) return;
     capture_pointer(true);
     // Only a draggable world camera takes the right button: not menus,
     // modals, movies, loading plates or a section change.
@@ -182,7 +186,7 @@ void LibBgfxBackend::pointer_event(PointerEvent event, int px, int py, uint32_t 
       end_camera_drag();
     }
     if (event == PointerEvent::LeftUp) lmb_down_ = false;
-    if (!in.rmb_down) capture_pointer(false);
+    if (!lmb_down_ && !in.rmb_down) capture_pointer(false);
     return;
   }
   if (event == PointerEvent::Cancel) {
@@ -256,6 +260,13 @@ void LibBgfxBackend::pump_desktop() {
   auto* window = desktop_.window();
   if (!window) return;
   pointer_event(PointerEvent::Sync, 0, 0, 0);
+  // A desktop IME can consume driving keys while composing text. Enable
+  // it only while the OSD has a visible text field accepting characters.
+  const bool editing = osd_accepts_text_input();
+  if (editing != SDL_TextInputActive(window)) {
+    if (editing) SDL_StartTextInput(window);
+    else SDL_StopTextInput(window);
+  }
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
     if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
@@ -284,6 +295,7 @@ void LibBgfxBackend::pump_desktop() {
     }
     if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
       pointer_event(PointerEvent::Cancel, x, y, timestamp);
+      host_cursor_lock(false);
       capture_pointer(false);
       have_mouse_ = input.pointer_valid = false;
       host_input_cancel_pointer_gestures();
@@ -297,12 +309,17 @@ void LibBgfxBackend::pump_desktop() {
         const auto key = event.key.scancode;
         host_input_key(game_scancode(key), event.key.down);
         if (!event.key.down) break;
+        // Script key history remains available without engaging the IME.
+        if (!editing && !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) &&
+            event.key.key >= 32 && event.key.key < 127)
+          host_input_char(static_cast<int>(event.key.key));
         if (key == SDL_SCANCODE_BACKSPACE) osd_on_char(8);
         if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) osd_on_char(13);
         if (key == SDL_SCANCODE_ESCAPE) osd_on_char(27);
         break;
       }
       case SDL_EVENT_TEXT_INPUT:
+        if (!osd_accepts_text_input()) break;
         for (const char* text = event.text.text; text && *text; ++text) {
           const auto ch = static_cast<unsigned char>(*text);
           if (ch >= 32 && ch < 127) {

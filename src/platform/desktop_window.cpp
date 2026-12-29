@@ -54,7 +54,7 @@ bool DesktopWindow::open(int width, int height, const char* title) {
     return fail("cannot obtain Vulkan surface handles");
   }
 #endif
-  SDL_StartTextInput(window_);
+  host_cursor_attach(window_);
   return true;
 }
 
@@ -86,8 +86,14 @@ void DesktopWindow::apply_mode(const VideoMode& mode) {
   if (!window_ || mode.width <= 0 || mode.height <= 0) return;
   const auto* screen = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window_));
   const bool full = screen && mode.width == screen->w && mode.height == screen->h;
-  if (full != bool(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN))
-    SDL_SetWindowFullscreen(window_, full);
+  // The list exposed to scripts uses SDL display coordinates as well.
+  // Wait for fullscreen transitions before applying a following windowed size.
+  if (full != bool(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN)) {
+    if (!SDL_SetWindowFullscreen(window_, full) || !SDL_SyncWindow(window_)) {
+      std::fprintf(stderr, "[display] fullscreen transition: %s\n", SDL_GetError());
+      return;
+    }
+  }
   if (!full) {
     SDL_SetWindowSize(window_, mode.width, mode.height);
     if (!wayland_) SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);

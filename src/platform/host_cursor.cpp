@@ -23,6 +23,7 @@ HCURSOR g_shapes[10]{};
 bool g_tried = false;
 #else
 SDL_Cursor* g_shapes[10]{};
+SDL_Window* g_window = nullptr;
 #endif
 int32_t g_shape = 0;
 char g_letter = 'J';
@@ -128,6 +129,15 @@ SDL_Cursor* shape_handle(int32_t shape) {
   if (!g_shapes[shape]) g_shapes[shape] = SDL_CreateSystemCursor(styles[shape]);
   return g_shapes[shape] ? g_shapes[shape] : SDL_GetDefaultCursor();
 }
+void apply_cursor() {
+  if (!g_window) return;
+  if (g_visible) {
+    SDL_SetCursor(shape_handle(g_shape));
+    SDL_ShowCursor();
+  } else {
+    SDL_HideCursor();
+  }
+}
 #endif
 
 }  // namespace
@@ -143,6 +153,9 @@ void host_cursor_set_search_roots(const std::string& game_root) {
   g_saved_letter = 'J';
   g_camera_drag = false;
   g_visible = true;
+#ifndef _WIN32
+  apply_cursor();
+#endif
 }
 
 #ifdef _WIN32
@@ -155,7 +168,15 @@ HostCursorHandle host_cursor_arrow() {
 }
 
 #else
+void host_cursor_attach(SDL_Window* window) {
+  g_window = window;
+  apply_cursor();
+}
+
 void host_cursor_shutdown() {
+  host_cursor_lock(false);
+  g_window = nullptr;
+  SDL_ShowCursor();
   SDL_SetCursor(SDL_GetDefaultCursor());
   for (auto& cursor : g_shapes) {
     if (cursor) SDL_DestroyCursor(cursor);
@@ -177,7 +198,7 @@ void host_cursor_set_pointer(char letter) {
   std::printf("[cursor] pointer='%c' shape=%d file=%d.cur\n", g_letter, g_shape,
               g_shape + 2);
 #else
-  if (g_visible && SDL_WasInit(SDL_INIT_VIDEO)) SDL_SetCursor(shape_handle(g_shape));
+  if (g_visible && g_window) SDL_SetCursor(shape_handle(g_shape));
 #endif
 }
 
@@ -207,8 +228,9 @@ void host_cursor_lock(bool locked) {
   const RECT clip{at.x, at.y, at.x + 1, at.y + 1};
   ClipCursor(&clip);
 #else
-  if (auto* window = SDL_GetKeyboardFocus())
-    SDL_SetWindowRelativeMouseMode(window, locked);
+  // Focus may already be gone when a drag ends. Always unlock the game
+  // window itself, so Alt-Tab cannot leave relative input enabled.
+  if (g_window) SDL_SetWindowRelativeMouseMode(g_window, locked);
 #endif
 }
 
@@ -227,11 +249,7 @@ void host_cursor_set_visible(bool visible) {
       SendMessageA(under, WM_NCHITTEST, 0, MAKELPARAM(at.x, at.y)) == HTCLIENT)
     SetCursor(visible ? shape_handle(g_shape) : nullptr);
 #else
-  if (!SDL_WasInit(SDL_INIT_VIDEO)) return;
-  if (visible) {
-    SDL_SetCursor(shape_handle(g_shape));
-    SDL_ShowCursor();
-  } else SDL_HideCursor();
+  apply_cursor();
 #endif
 }
 

@@ -2,6 +2,7 @@
 #include "standalone_test.hpp"
 #include "test_process.hpp"
 #include "slrr/host_input.hpp"
+#include "slrr/host_cursor.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/object.hpp"
 #include "slrr/render_backend.hpp"
@@ -29,7 +30,7 @@ void frames(IRenderBackend& render, int count) {
 }
 
 #ifndef _WIN32
-void window_events(IRenderBackend& render) {
+void window_events(IRenderBackend& render, Object& value) {
   static_assert(game_scancode(SDL_SCANCODE_W) == 0x11);
   static_assert(game_scancode(SDL_SCANCODE_UP) == 0xc8);
   static_assert(game_scancode(SDL_SCANCODE_UNKNOWN) == 0);
@@ -39,6 +40,10 @@ void window_events(IRenderBackend& render) {
   SDL_Window* window = windows[0];
   SDL_free(windows);
   SLRR_REQUIRE(!(SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN));
+  // Scripts can set the initial cursor before the video device is ready.
+  SLRR_REQUIRE(!SDL_CursorVisible());
+  host_cursor_set_visible(true);
+  SLRR_REQUIRE(SDL_CursorVisible());
   SLRR_REQUIRE(SDL_SetWindowSize(window, 704, 432));
   SDL_SyncWindow(window);
   frames(render, 4);
@@ -50,23 +55,36 @@ void window_events(IRenderBackend& render) {
   host_input_clear_keys();
   SDL_Event key{};
   key.type = SDL_EVENT_KEY_DOWN;
+  SLRR_REQUIRE(!SDL_TextInputActive(window));
   key.key.scancode = SDL_SCANCODE_W;
+  key.key.key = SDLK_W;
   key.key.down = true;
   SLRR_REQUIRE(SDL_PushEvent(&key));
+  render.pump(0);
+  SLRR_REQUIRE(host_input_history() == "w");
+  osd_mark_string_input(nullptr, &value, nullptr, "");
+  render.pump(0);
+  SLRR_REQUIRE(SDL_TextInputActive(window));
+  host_input_clear_history();
   SDL_Event text{};
   text.type = SDL_EVENT_TEXT_INPUT;
   text.text.text = "Pilot";
   SLRR_REQUIRE(SDL_PushEvent(&text));
   render.pump(0);
-  SLRR_REQUIRE(host_input_history() == "pilot");
+  SLRR_REQUIRE(host_input_history() == "pilot" && value.str == "Pilot");
+  osd_on_char(13);
+  render.pump(0);
+  SLRR_REQUIRE(!SDL_TextInputActive(window));
   // Compositors may deliberately leave an automated window unfocused.
   if (SDL_GetKeyboardFocus() == window) SLRR_REQUIRE(host_input_last_key() == 0x11);
   const auto epoch = host_input().pointer_epoch;
+  host_cursor_lock(true);
   SDL_Event lost{};
   lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
   SLRR_REQUIRE(SDL_PushEvent(&lost));
   render.pump(0);
   SLRR_REQUIRE(host_input().pointer_epoch != epoch && !host_input().pointer_valid);
+  SLRR_REQUIRE(!SDL_GetWindowRelativeMouseMode(window));
 }
 #endif
 
@@ -96,6 +114,10 @@ void smoke() {
   const auto path = fs::absolute("desktop-" + std::to_string(standalone::process_id()) + ".tga");
   SLRR_REQUIRE(!fs::exists(path));
   Object owner, label, font;
+#ifndef _WIN32
+  Object value;
+  host_cursor_set_visible(false);
+#endif
   osd_cursor_attach(&owner);
   auto render = create_render_backend(RenderBackendKind::Bgfx);
   SLRR_REQUIRE(render && render->open(640, 480, "OpenSLRR renderer test"));
@@ -126,7 +148,7 @@ void smoke() {
   SLRR_REQUIRE(!slrr_osd_texts().empty());
   frames(*render, 5);
 #ifndef _WIN32
-  window_events(*render);
+  window_events(*render, value);
 #endif
   const auto width = render->width(), height = render->height();
   SLRR_REQUIRE(render->request_screenshot(path.string()));
