@@ -135,6 +135,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           SDL_VIDEO_DRIVER: x11
+          SLRR_TEST_DISPLAY_MODES: "1"
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d)
           xvfb-run -a ctest --test-dir build -C Release --timeout 240 --output-on-failure
@@ -143,6 +144,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           SDL_VIDEO_DRIVER: wayland
+          SLRR_TEST_DISPLAY_MODES: "1"
           WAYLAND_DISPLAY: openslrr
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d)

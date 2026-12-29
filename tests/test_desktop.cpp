@@ -10,7 +10,11 @@
 
 #ifndef _WIN32
 #include "../src/platform/desktop_keys.hpp"
+#include "slrr/host_game_options.hpp"
+#include "slrr/jvm.hpp"
+#include "slrr/native_registry.hpp"
 #include <SDL3/SDL.h>
+#include <cstdlib>
 #endif
 #include <chrono>
 #include <filesystem>
@@ -30,6 +34,28 @@ void frames(IRenderBackend& render, int count) {
 }
 
 #ifndef _WIN32
+// Exercise the script options path on disposable displays. A bare X
+// server lacks a window manager to honor fullscreen requests.
+void display_modes(IRenderBackend& render, SDL_Window* window) {
+  NativeRegistry natives;
+  Jvm vm(&natives);
+  auto set_mode = [&](int width, int height) {
+    host_set_video_mode(vm, {width, height, 32, true});
+    frames(render, 3);
+    SDL_SyncWindow(window);
+    frames(render, 3);
+    int w, h;
+    SLRR_REQUIRE(SDL_GetWindowSize(window, &w, &h) && w == width && h == height);
+    SLRR_REQUIRE(SDL_GetWindowSizeInPixels(window, &w, &h));
+    SLRR_REQUIRE(render.width() == w && render.height() == h);
+  };
+  const auto* screen = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
+  SLRR_REQUIRE(screen);
+  set_mode(screen->w, screen->h);
+  set_mode(640, 400);
+  SLRR_REQUIRE(!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+}
+
 void window_events(IRenderBackend& render, Object& value) {
   static_assert(game_scancode(SDL_SCANCODE_W) == 0x11);
   static_assert(game_scancode(SDL_SCANCODE_UP) == 0xc8);
@@ -44,6 +70,7 @@ void window_events(IRenderBackend& render, Object& value) {
   SLRR_REQUIRE(!SDL_CursorVisible());
   host_cursor_set_visible(true);
   SLRR_REQUIRE(SDL_CursorVisible());
+  if (std::getenv("SLRR_TEST_DISPLAY_MODES")) display_modes(render, window);
   SLRR_REQUIRE(SDL_SetWindowSize(window, 704, 432));
   SDL_SyncWindow(window);
   frames(render, 4);

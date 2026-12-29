@@ -161,7 +161,10 @@ driver. For an isolated Linux display install `xvfb xauth mesa-vulkan-drivers`
 and run `SDL_VIDEO_DRIVER=x11 xvfb-run -a ctest --test-dir build --output-on-failure`.
 On a running Wayland desktop use `SDL_VIDEO_DRIVER=wayland`. The GPU tests
 check shader creation, mesh caching, actual pixel readback before and after a
-resize, input, and the windowed game loop. Use `ctest --test-dir build -L desktop`
+resize, input, and the windowed game loop. On disposable Linux displays set
+`SLRR_TEST_DISPLAY_MODES=1` to check desktop-sized and windowed resolutions.
+If a window manager declines fullscreen or is absent, the game requests the
+same resolution in a window. Use `ctest --test-dir build -L desktop`
 to repeat these on a second display server. A synthetic SCX and PNG exercise
 font loading, text drawing, and the return to a clean frame after hiding it.
 `scene_shadow_gpu --synthetic` checks light and shadow results on generated

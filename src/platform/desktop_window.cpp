@@ -88,13 +88,17 @@ void DesktopWindow::apply_mode(const VideoMode& mode) {
   const bool full = screen && mode.width == screen->w && mode.height == screen->h;
   // The list exposed to scripts uses SDL display coordinates as well.
   // Wait for fullscreen transitions before applying a following windowed size.
-  if (full != bool(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN)) {
-    if (!SDL_SetWindowFullscreen(window_, full) || !SDL_SyncWindow(window_)) {
-      std::fprintf(stderr, "[display] fullscreen transition: %s\n", SDL_GetError());
-      return;
-    }
+  bool fullscreen = SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN;
+  if (full != fullscreen) {
+    if (SDL_SetWindowFullscreen(window_, full)) SDL_SyncWindow(window_);
+    // The window manager may decline a request. Without one (e.g. bare
+    // X11), still resize the window instead of keeping the old resolution.
+    fullscreen = SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN;
+    if (full != fullscreen)
+      std::fprintf(stderr, "[display] fullscreen request declined, staying %s\n",
+                   fullscreen ? "fullscreen" : "windowed");
   }
-  if (!full) {
+  if (!fullscreen) {
     SDL_SetWindowSize(window_, mode.width, mode.height);
     if (!wayland_) SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
   }
