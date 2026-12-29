@@ -88,7 +88,27 @@ void window_events(IRenderBackend& render, Object& value) {
 }
 #endif
 
-void verify_pixels(const fs::path& path, int width, int height) {
+// A double-sided, untextured SCX triangle at the focus of the orbit camera.
+// It exercises real vertex/index buffers, projection, depth and mesh shaders.
+ScxGeometry triangle() {
+  ScxGeometry geometry;
+  auto& info = geometry.info;
+  info.ok = true;
+  info.version = 3;
+  info.groups = 1;
+  info.vertices = 3;
+  info.triangles = 1;
+  info.bbox_min[0] = info.bbox_min[1] = -100.f;
+  info.bbox_max[0] = info.bbox_max[1] = 100.f;
+  geometry.positions = {-100, -100, 0, 100, -100, 0, 0, 100, 0};
+  geometry.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+  geometry.uvs = {0, 0, 1, 0, .5f, 1};
+  geometry.indices = {0, 1, 2};
+  geometry.groups.emplace_back().index_count = 3;
+  return geometry;
+}
+
+void verify_pixels(const fs::path& path, int width, int height, bool mesh = false) {
   std::ifstream in(path, std::ios::binary);
   unsigned char header[18]{};
   SLRR_REQUIRE(in.read(reinterpret_cast<char*>(header), sizeof(header)));
@@ -105,6 +125,10 @@ void verify_pixels(const fs::path& path, int width, int height) {
   const auto corner = pixel(width / 8, height / 8);
   const auto second = pixel(width * 825 / 1000, height / 2);
   std::printf("[desktop] captured %dx%d center=%06x corner=%06x\n", width, height, center, corner);
+  if (mesh) {
+    SLRR_REQUIRE(center != corner && center == pixel(width / 2 + 1, height / 2));
+    return;
+  }
   SLRR_REQUIRE((center & 0xff0000) > 0xc00000 && (center & 0xffff) == 0);
   SLRR_REQUIRE((second & 0xff00) > 0xc000 && (second & 0xff00ff) == 0);
   SLRR_REQUIRE(corner != center);
@@ -112,7 +136,8 @@ void verify_pixels(const fs::path& path, int width, int height) {
 
 void smoke() {
   const auto path = fs::absolute("desktop-" + std::to_string(standalone::process_id()) + ".tga");
-  SLRR_REQUIRE(!fs::exists(path));
+  const auto mesh_path = fs::absolute("mesh-" + std::to_string(standalone::process_id()) + ".tga");
+  SLRR_REQUIRE(!fs::exists(path) && !fs::exists(mesh_path));
   Object owner, label, font;
 #ifndef _WIN32
   Object value;
@@ -127,6 +152,12 @@ void smoke() {
   } guard{*render};
   SLRR_REQUIRE(render->ready());
   bgfx_set_garage_viewport(*render, true, 0);
+  bgfx_set_scx_geometry(*render, triangle());
+  frames(*render, 5);
+  const auto mesh_width = render->width(), mesh_height = render->height();
+  SLRR_REQUIRE(render->request_screenshot(mesh_path.string()));
+  frames(*render, 7);
+  bgfx_clear_scene(*render);
   bgfx_set_osd_overlay(*render, true);
   OsdWidget plate;
   plate.owner = &owner;
@@ -164,6 +195,8 @@ void smoke() {
   SLRR_REQUIRE(render->quit_requested());
   render->close();
   SLRR_REQUIRE(!render->ready());
+  verify_pixels(mesh_path, mesh_width, mesh_height, true);
+  fs::remove(mesh_path);
   verify_pixels(path, width, height);
   fs::remove(path);
 }

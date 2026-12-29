@@ -127,7 +127,7 @@ Headless diagnostics cover all four music sets (muted), audio-volume save/reload
 | --- | --- | --- |
 | `OpenSLRR-windows-x64` | Vulkan 1.1 driver | Win32, SDL3 peripherals |
 | `OpenSLRR-linux-x64` or `OpenSLRR-linux-arm64` | Vulkan 1.1 driver | SDL3 on X11 or Wayland |
-| `OpenSLRR-macos-arm64` or `OpenSLRR-macos-x64` | Metal | SDL3 on Apple Silicon or Intel |
+| `OpenSLRR-macos-universal` | Metal | SDL3 on Apple Silicon or Intel |
 
 1. Sign in to GitHub and open a successful [CI run on this fork](https://github.com/antomys/openslrr/actions/workflows/ci.yml?query=branch%3Amain). Download the artifact for your machine. Extract the ZIP, then the `.tar.gz` inside it on Linux or macOS with `tar -xzf OpenSLRR-<platform>.tar.gz`. You can also [build from source](#build).
 2. If you already have a writable game folder prepared for the same revision, skip to [Run](#run). Otherwise download the [fork's source](https://github.com/antomys/openslrr) at the commit shown on the run. You need its `patch` folder, Python 3.9+ and your own **SLRR 2.2.1 MWM** installation.
@@ -155,7 +155,7 @@ From PowerShell on Windows, run
 
 The executable also starts the game with no arguments when the data is in `game/` beside it. An explicit `--root` takes precedence over `SLRR_GAME_ROOT` and automatic discovery. A valid root contains `system/Scripts/lang/System.class`. For engine-only checks, run `./slrr_host --probe-pacejka --probe-dyno` or `./physics_lab --hz 1000`. These need no game files.
 
-The Linux packages are built on Ubuntu 24.04. Build locally for distributions with older system libraries. The macOS packages target macOS 14 or newer and are development builds without Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
+On Windows, install the x64 Microsoft Visual C++ Redistributable for Visual Studio 2022 if the runtime DLLs are missing. The Linux packages are built on Ubuntu 24.04. Build locally for distributions with older system libraries. The macOS packages target macOS 14 or newer and are development builds without Apple notarization. Original Cinepak movies with PCM audio use the built-in decoder on every desktop. Additional video codecs through VLC or Windows are specific to Windows.
 
 ## Build
 
@@ -179,7 +179,7 @@ sudo apt-get install -y build-essential cmake ninja-build pkg-config libboost-co
   libdrm-dev libgbm-dev libegl-dev libusb-1.0-0-dev
 ```
 
-**macOS** — install Xcode with the macOS SDK, CMake and Ninja. With Homebrew, run `brew install cmake ninja`. Boost.Context and Boost.Charconv build from pinned source by default.
+**macOS** — install Xcode with the macOS SDK, CMake and Ninja. With Homebrew, run `brew install cmake ninja`. Boost.Context and Boost.Charconv build from pinned source by default. To include Intel and Apple Silicon in the same binary, configure a new build directory with `'-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0`.
 
 ### Linux and macOS
 
@@ -203,7 +203,9 @@ py -3 scripts/prepare_game.py "D:\Games\SLRR" data/game
 .\build\Release\slrr_host.exe --game --window --root data/game
 ```
 
-On a machine with a working display and graphics driver, add `-DSLRR_GPU_TESTS=ON` at configure time to exercise rendering, input and a synthetic game boot. To stage a portable engine folder, run `cmake --install build --config Release --component engine --prefix engine`. The staged folder contains the host, compiler, Physics Lab, setup helper and notices. Supply the matching patch and your game separately.
+The tests compile a synthetic game folder and boot the engine without a display. For the same diagnostic with your own **writable copy**, run `./slrr_host --game --headless-frames 8 --root game`. This executes game scripts and can write options and saves. The frame limit does not impose a time limit on scripts. A missing Init class stops startup with exit code 4.
+
+On a machine with a working display and graphics driver, add `-DSLRR_GPU_TESTS=ON` at configure time to also check windowed boot, input, shader programs, mesh caching and rendered pixels. To stage a portable engine folder, run `cmake --install build --config Release --component engine --prefix engine`. The staged folder contains the host, compiler, Physics Lab, setup helper and notices. Supply the matching patch and your game separately.
 
 #### Faster builds
 

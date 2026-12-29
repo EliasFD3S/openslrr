@@ -5,6 +5,15 @@ fallbacks, review findings and the debug menu.
 
 ## Native desktop windows and shaders (#55)
 
+The shader and mesh cache regressions must call `bgfx::frame` from the
+submission thread that initialized bgfx. Both previously advanced frames on
+the window thread. Debug Vulkan builds stopped with a thread assertion.
+Their GPU checks now use the backend's synchronous submission queue, while
+the host retains window creation and teardown. `desktop_smoke` checks a
+triangle and two layered plates by reading back pixels across a resize.
+The text test uses a generated striped glyph, verifies 20 batches for
+1,000 glyphs and compares the frame before and after the text is hidden.
+
 The old desktop path required Win32. Linux now supplies the X11 display
 and XID or the Wayland display and surface from SDL3 to bgfx. Wayland
 maps the window before presentation so the compositor configures it.

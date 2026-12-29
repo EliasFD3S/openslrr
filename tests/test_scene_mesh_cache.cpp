@@ -1,6 +1,7 @@
 #include "../src/render/bgfx_lib_backend.hpp"
 #include "../src/render/scene_mesh_data.hpp"
 #include "save_io_fixture.hpp"
+#include <string_view>
 using namespace slrr;
 
 static ScxGeometry fixture() {
@@ -115,6 +116,9 @@ static void real_asset_metadata() {
 namespace slrr {
 struct SceneMeshCacheRegression {
   static void gpu(LibBgfxBackend &b) {
+    b.run_submission([&b] { check_cache(b); });
+  }
+  static void check_cache(LibBgfxBackend &b) {
     auto source = std::make_shared<ScxGeometry>(fixture());
     const auto *vertices = source->positions.data();
     auto settle = []() {
@@ -157,13 +161,13 @@ struct SceneMeshCacheRegression {
     auto *node = gameref_upsert(&owner, GameRefKind::RenderRef);
     auto old_source = std::make_shared<ScxGeometry>(fixture());
     node->deformed_geometry = old_source;
-    b.cache_scene_mesh(old_source, &owner, false);
+    b.cache_scene_mesh(old_source, &owner, false, true);
     b.instance_meshes_.at(old_source.get()).tex = {b.white_tex_};
     b.deformed_meshes_[&owner] = old_source.get();
     auto replacement = std::make_shared<ScxGeometry>(*old_source);
     replacement->positions[0] = 2;
     node->deformed_geometry = replacement;
-    b.cache_scene_mesh(replacement, &owner, false);
+    b.cache_scene_mesh(replacement, &owner, false, true);
     SLRR_REQUIRE(b.instance_meshes_.at(old_source.get()).tex.empty());
     SLRR_REQUIRE(b.instance_meshes_.at(replacement.get()).tex.size() == 1);
     SLRR_REQUIRE(b.instance_meshes_.at(replacement.get()).source.get() ==
@@ -177,14 +181,16 @@ struct SceneMeshCacheRegression {
   }
 };
 } // namespace slrr
-int main() {
+int main(int argc, char** argv) {
   LibBgfxBackend backend;
   try {
     metadata_and_materials();
     shadow_material_ranges();
-    real_asset_metadata();
+    if (argc < 2 || std::string_view(argv[1]) != "--synthetic") real_asset_metadata();
     SLRR_REQUIRE(backend.open(640, 480, "Shared mesh cache regression"));
+#ifdef _WIN32
     ShowWindow(static_cast<HWND>(backend.native_hwnd()), SW_HIDE);
+#endif
     SceneMeshCacheRegression::gpu(backend);
     backend.close();
     std::puts("PASS source/index ownership, material ordering/blends, skin + "

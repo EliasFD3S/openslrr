@@ -34,7 +34,7 @@ jobs:
   desktop:
     name: "${{ matrix.platform }}"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 105
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -45,10 +45,10 @@ jobs:
             platform: linux-x64
           - os: ubuntu-24.04-arm
             platform: linux-arm64
-          - os: macos-15
-            platform: macos-arm64
+          # A single universal package also covers Apple Silicon when
+          # hosted ARM runners have no capacity.
           - os: macos-15-intel
-            platform: macos-x64
+            platform: macos-universal
     env:
       SDL_AUDIO_DRIVER: dummy
       SLRR_PIPELINE_CACHE: "0"
@@ -65,7 +65,7 @@ jobs:
             libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libasound2-dev \
             libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev mesa-vulkan-drivers \
             libxtst-dev libxkbcommon-x11-dev libdrm-dev libgbm-dev libegl-dev \
-            libusb-1.0-0-dev xvfb xauth
+            libusb-1.0-0-dev xvfb xauth weston
       - name: Apple dependencies
         if: runner.os == 'macOS'
         run: |
@@ -77,11 +77,16 @@ jobs:
         run: >
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
           -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2
-      - name: Configure Ninja
-        if: runner.os != 'Windows'
+      - name: Configure Linux
+        if: runner.os == 'Linux'
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
+          -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=ON
+      - name: Configure universal macOS
+        if: runner.os == 'macOS'
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=ON '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'
       - name: Build host, tools and tests
         run: cmake --build build --config Release --parallel 3
       - name: Engine tests
@@ -94,11 +99,38 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d)
           xvfb-run -a ctest --test-dir build -C Release --timeout 240 --output-on-failure
+      - name: Wayland window and Vulkan tests
+        if: runner.os == 'Linux'
+        env:
+          SDL_VIDEO_DRIVER: wayland
+          WAYLAND_DISPLAY: openslrr
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" \
+            --idle-time=0 --width=1440 --height=960 --no-config --log="$XDG_RUNTIME_DIR/weston.log" &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$XDG_RUNTIME_DIR/weston.log"; exit 1; }
+          ctest --test-dir build -C Release -L desktop --no-tests=error --timeout 240 --output-on-failure
       - name: Stage engine files
         run: cmake --install build --component engine --prefix engine --config Release
-      - name: Physics Lab
+      - name: Verify both Mac architectures
+        if: runner.os == 'macOS'
+        run: |
+          for program in engine/slrr_host engine/compile_game_sources engine/physics_lab
+          do
+            lipo "$program" -verify_arch arm64
+            lipo "$program" -verify_arch x86_64
+          done
+      - name: Check installed programs
         shell: bash
-        run: ./engine/physics_lab --hz 1000
+        run: |
+          ./engine/slrr_host --probe-pacejka --probe-dyno
+          ./engine/physics_lab --hz 1000
       - name: Preserve Unix executable permissions
         if: runner.os != 'Windows'
         run: tar -czf OpenSLRR-${{ matrix.platform }}.tar.gz -C engine .

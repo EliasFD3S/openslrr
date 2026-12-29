@@ -118,7 +118,7 @@ current gaps to SLRR_rev code are in
 - Build requirements and commands are in [README.md](../../README.md#build).
   The CMake guard supports MSVC x64 on Windows and 64-bit builds on Linux and
   macOS. Clean builds download the pinned bgfx.cmake wrapper and dependencies.
-  A local `third_party/bgfx.cmake` checkout takes precedence.
+  An optional bgfx.cmake checkout under `third_party/` takes precedence.
 - `compile_game_sources` is built from the tracked
   `tools/compile_game_sources.cpp`, explicitly allowed by `.gitignore`.
   The target was added in `af0dc9c` without its source, not deleted later;

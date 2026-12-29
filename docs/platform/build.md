@@ -26,6 +26,24 @@ after resolution. Unix save and class writes use a temporary sibling,
 flush the file and publish with `rename`. Native Windows publishing keeps
 `MoveFileExW`. The setup command creates a separate copy of the user's data.
 
+The macOS build can target `arm64;x86_64` in a single invocation. The
+combined Boost.Context assembly selects its implementation for each CPU.
+Only the host runs the shader compiler. Its private dependencies build
+for that CPU, while libraries shared with the engine keep both slices.
+CI verifies both slices in all three installed programs and runs the Intel
+tests. The scripts use an explicit null backend for `--headless-frames`.
+A modal wait used to pump frames forever in a headless run. The frame limit
+now counts nested frames, and duplicate-class errors use stderr without
+opening a native dialog in that mode. The test compiles a timer that calls
+`Object.wait()` with no input, then verifies a two-frame exit.
+
+The C++ library in Xcode 16.4 lacks `std::jthread` and `std::stop_token`.
+The job pool, physics, loading and pedestrian workers now share
+[WorkerThread](../../include/slrr/worker_thread.hpp). Each stop request
+sets the flag under the same mutex used by the condition variable and
+wakes idle or timed waits before joining. The job-system suite exercises
+shutdown after worker-vector growth, including repeated stop requests.
+
 Validation includes Metal on Apple Silicon and Vulkan on Linux ARM64 with
 X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.

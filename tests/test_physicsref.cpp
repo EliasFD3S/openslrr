@@ -2,66 +2,8 @@
 
 #include "natives_internal.hpp"
 #include "slrr/gameref.hpp"
-#include "slrr/script_events.hpp"
-#include "slrr/script_threads.hpp"
 
 #include <cmath>
-#include <unordered_map>
-
-// Native-only fixture: the PhysicsRef bindings use the production JVM and
-// registry, while this small GameRef map avoids pulling in scene/render code.
-namespace slrr {
-namespace {
-std::unordered_map<void*, GameRefState> states;
-}
-
-GameRefState* gameref_upsert(void* key, GameRefKind kind) {
-  if (!key) return nullptr;
-  auto [it, added] = states.try_emplace(key);
-  if (added) {
-    it->second.key = key;
-    it->second.kind = kind;
-    it->second.empty = false;
-  } else if (kind != GameRefKind::Generic) {
-    it->second.kind = kind;
-  }
-  return &it->second;
-}
-
-GameRefState* gameref_get(void* key) {
-  const auto found = states.find(key);
-  return found == states.end() ? nullptr : &found->second;
-}
-
-void gameref_set_type(GameRefState& node, int32_t type) { node.type_id = type; }
-
-void gameref_set_parent(void* key, void* parent) {
-  if (auto* state = gameref_upsert(key)) state->parent = parent;
-}
-
-void gameref_set_physics_simulated(void* key, bool simulated) {
-  if (auto* state = gameref_get(key)) state->physics_simulated = simulated;
-}
-
-int32_t gameref_make_live(void* key) {
-  static int32_t next = 1;
-  auto* state = gameref_upsert(key);
-  if (state && !state->live_id) state->live_id = next++;
-  return state ? state->live_id : 0;
-}
-
-void script_threads_shutdown(Jvm&) {}
-void script_events_shutdown(Jvm&) {}
-bool script_thread_active(Jvm&) { return false; }
-void host_loading_present() {}
-void host_input_forget(Object*) {}
-void host_input_forget_dead(const std::function<bool(const Object*)>&) {}
-uint32_t rpk_resolve_resource(const std::string&, uint32_t local) { return local; }
-TreeEvalResult tree_eval(TreeHost*, const TufaClass&, const TufaMember&, Object*,
-                         const std::vector<Value>&) {
-  return {false, {}, "native-only PhysicsRef fixture"};
-}
-}  // namespace slrr
 
 namespace {
 
@@ -74,11 +16,11 @@ struct Fixture {
   slrr::Object parent;
 
   Fixture() {
-    slrr::states.clear();
+    slrr::gameref_clear();
     self.class_name = kPhysicsRef;
     slrr::register_physicsref_natives(jvm);
   }
-  ~Fixture() { slrr::states.clear(); }
+  ~Fixture() { slrr::gameref_clear(); }
 
   slrr::GameRefState& state() {
     auto* value = slrr::gameref_get(&self);

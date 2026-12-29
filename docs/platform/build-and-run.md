@@ -72,8 +72,8 @@ installed Boost 1.85+ with both static libraries. Match the deployment
 target when building these libraries. The source archive can be supplied
 offline with `-DFETCHCONTENT_SOURCE_DIR_BOOST=...`.
 
-CMake downloads the pinned bgfx.cmake wrapper on clean checkouts. An existing
-`third_party/bgfx.cmake` has priority. The FetchContent override for a local
+CMake downloads the pinned bgfx.cmake wrapper on clean checkouts. An optional
+bgfx.cmake checkout under `third_party/` takes priority. The override for a local
 wrapper is `-DFETCHCONTENT_SOURCE_DIR_BGFX_CMAKE=...`.
 
 CMake downloads the hash-pinned SDL 3.4.20 and SDL3_mixer 3.2.4 sources and builds them statically (peripherals, audio output, WAV and MP3 decoding); no SDL DLL is needed. Offline builds can supply `-DFETCHCONTENT_SOURCE_DIR_SDL3=<SDL source directory>` and `-DFETCHCONTENT_SOURCE_DIR_SDL3_MIXER=<SDL_mixer source directory>`.
@@ -109,10 +109,11 @@ fork's `openslrr` branch, push it, and update `SLRR_BGFX_COMMIT`.
 
 The [workflow](../../.github/workflows/ci.yml) builds the host, compiler,
 Physics Lab and CTest suite for Windows x64, Linux x64 and ARM64, and
-macOS Intel and Apple Silicon. It uses synthetic fixtures and a dummy
-audio device. Linux CI adds a Vulkan readback test and a scripted game
-boot under Xvfb with Mesa. The engine artifacts contain no retail data
-or patch payload. The remaining PowerShell suites that load stock cars,
+macOS. The universal macOS build runs tests on an Intel runner and checks
+that each installed executable contains both Apple Silicon and Intel code.
+CI uses synthetic fixtures and a dummy audio device. Linux CI also runs
+the Vulkan tests and a windowed game boot under Xvfb and headless Weston
+with Mesa. The engine artifacts contain no retail data or patch payload. The remaining PowerShell suites that load stock cars,
 tracks or saves require a private installation.
 
 ```sh
@@ -124,10 +125,25 @@ ctest --test-dir build -C Release --output-on-failure
 Set `SLRR_GPU_TESTS=OFF` for a machine without a display or graphics
 driver. For an isolated Linux display install `xvfb xauth mesa-vulkan-drivers`
 and run `SDL_VIDEO_DRIVER=x11 xvfb-run -a ctest --test-dir build --output-on-failure`.
-On a running Wayland desktop use `SDL_VIDEO_DRIVER=wayland`. With these tests
-enabled, `engine_boot` compiles a minimal classpath, runs a script-created
-section, yields twice and requests a clean shutdown. With the window disabled
-it compiles the same script tree and runs the GC probe.
+On a running Wayland desktop use `SDL_VIDEO_DRIVER=wayland`. The GPU tests
+check shader creation, mesh caching, actual pixel readback before and after a
+resize, input, and the windowed game loop. Use `ctest --test-dir build -L desktop`
+to repeat these on a second display server. A synthetic SCX and PNG exercise
+font loading, text drawing, and the return to a clean frame after hiding it.
+
+In both configurations `engine_boot` compiles a minimal classpath, runs the
+GC probe and starts a section with a thread that yields twice and requests
+a clean shutdown. It also checks the one-frame limit with a suspended thread
+and a missing entry class. With Python available, it also applies a generated
+patch, recompiles the copy and starts it. A missing Init class exits with code 4 before
+the main loop instead of displaying an empty window.
+
+For smoke testing an installed game on a machine without a display, run
+`./slrr_host --game --headless-frames 8 --root game` on a separate writable
+copy. This skips intros and opens the null renderer. It still runs scripts
+and may change saves or options. Use an external timeout for unattended
+tests since a frame limit cannot interrupt arbitrary script code. Omit
+`--window` and `--no-wait` in this mode.
 
 Audio regressions (muted, through the real SDL audio device):
 

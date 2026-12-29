@@ -180,6 +180,7 @@ class LibBgfxBackend final : public IRenderBackend {
 
  private:
   friend struct SceneMeshCacheRegression;
+  friend struct ShaderRegression;
   friend struct SceneShadowRegression;
   DebugOverlay debug_overlay_;
   bool debug_was_visible_ = false;

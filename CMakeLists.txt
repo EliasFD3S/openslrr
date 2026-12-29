@@ -417,6 +417,16 @@ if(GIT_FOUND AND EXISTS "${_slrr_bgfx_dir}/.git")
 elseif(NOT GIT_FOUND AND EXISTS "${_slrr_bgfx_dir}/.git")
   message(WARNING "git not found: cannot check that bgfx is the pinned fork commit ${SLRR_BGFX_COMMIT}")
 endif()
+# Only the build machine runs shaderc. In a universal build, keep its
+# compiler libraries native and leave the shared bx/bimg libraries universal.
+if(APPLE AND TARGET shaderc AND CMAKE_OSX_ARCHITECTURES MATCHES ";" AND
+   CMAKE_HOST_SYSTEM_PROCESSOR IN_LIST CMAKE_OSX_ARCHITECTURES)
+  foreach(tool_target IN ITEMS shaderc glslang spirv-cross spirv-opt tint)
+    if(TARGET ${tool_target})
+      set_property(TARGET ${tool_target} PROPERTY OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+    endif()
+  endforeach()
+endif()
 # Compile exactly one real backend and its matching embedded shaders.
 if(APPLE)
   target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_METAL=1)
@@ -669,14 +679,20 @@ if(BUILD_TESTING)
   if(Python3_Interpreter_FOUND)
     add_test(NAME prepare_game COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_prepare_game.py")
   endif()
-  foreach(suite IN ITEMS save_io findfile_paths gc_runtime vm_lookup sdl_input job_system
+  foreach(suite IN ITEMS save_io save_persistence options_retry findfile_paths gc_runtime
+                         vm_lookup sdl_input job_system
                          rpk_validation resource_cache asset_bounds class_lifetime
-                         tree_numbers tufa_validation video_safety)
+                         tree_numbers tufa_validation video_safety osd_text_batch
+                         catalog_resources frame_profiler gameref_alias live_lookup map_views
+                         pad_fallback paint_texture part_config physics_position physics_recovery
+                         physicsref scx_skin sun_cycle time_format trigger_volume weather_natives
+                         car_select_view menu_debounce driver_mask script_lights script_safety
+                         static_increment ui_lifetime)
     add_executable(${suite}_test "tests/test_${suite}.cpp")
     target_include_directories(${suite}_test PRIVATE src/natives)
     target_compile_options(${suite}_test PRIVATE ${SLRR_TEST_FLAGS})
     target_link_libraries(${suite}_test PRIVATE slrr_runtime)
-    if(suite STREQUAL "class_lifetime")
+    if(suite STREQUAL "class_lifetime" OR suite STREQUAL "ui_lifetime")
       add_test(NAME ${suite} COMMAND ${suite}_test --synthetic)
     elseif(suite STREQUAL "video_safety")
       add_test(NAME ${suite} COMMAND ${suite}_test --headless)
@@ -685,6 +701,14 @@ if(BUILD_TESTING)
     endif()
   endforeach()
   set_tests_properties(video_safety PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+  # These compiler and lighting checks exercise the bundled patch classes.
+  # Stage only their inputs so tests also run with a read-only source tree.
+  foreach(script IN ITEMS lang/Math render/LightSource render/PointLight render/SpotLight render/RectLight)
+    configure_file("patch/system/Scripts/${script}.class" "patch/system/Scripts/${script}.class" COPYONLY)
+  endforeach()
+  configure_file(patch/sl/Scripts/game/GameLogic.class
+    script-fixture/game/sl/Scripts/game/GameLogic.class COPYONLY)
+  set_tests_properties(static_increment PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/script-fixture")
   add_test(NAME probe_dyno COMMAND slrr_host --probe-dyno)
   add_test(NAME probe_pacejka COMMAND slrr_host --probe-pacejka)
 
@@ -695,12 +719,24 @@ if(BUILD_TESTING)
   option(SLRR_GPU_TESTS "Run display-dependent rendering tests" OFF)
   add_test(NAME engine_boot COMMAND "${CMAKE_COMMAND}"
     "-DHOST=$<TARGET_FILE:slrr_host>" "-DCOMPILER=$<TARGET_FILE:compile_game_sources>"
+    "-DPYTHON=${Python3_EXECUTABLE}" "-DPREPARE=${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_game.py"
     "-DWINDOW=${SLRR_GPU_TESTS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_engine.cmake")
   set_tests_properties(engine_boot PROPERTIES TIMEOUT 120
     ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy")
   if(SLRR_GPU_TESTS)
+    foreach(suite IN ITEMS render_programs_gpu scene_mesh_cache osd_text_gpu)
+      add_executable(${suite} "tests/test_${suite}.cpp")
+      target_include_directories(${suite} PRIVATE src/natives "$<TARGET_PROPERTY:slrr_runtime,INCLUDE_DIRECTORIES>")
+      target_compile_options(${suite} PRIVATE ${SLRR_TEST_FLAGS})
+      target_link_libraries(${suite} PRIVATE slrr_runtime)
+    endforeach()
+    add_dependencies(render_programs_gpu slrr_runtime)
     add_test(NAME desktop_smoke COMMAND desktop_smoke)
-    set_tests_properties(desktop_smoke PROPERTIES TIMEOUT 120
+    add_test(NAME render_programs_gpu COMMAND render_programs_gpu)
+    add_test(NAME scene_mesh_cache COMMAND scene_mesh_cache --synthetic)
+    add_test(NAME osd_text_gpu COMMAND osd_text_gpu --synthetic)
+    set_tests_properties(desktop_smoke engine_boot render_programs_gpu scene_mesh_cache osd_text_gpu PROPERTIES
+      LABELS desktop RESOURCE_LOCK display TIMEOUT 180
       ENVIRONMENT "SLRR_PIPELINE_CACHE=0;SDL_AUDIO_DRIVER=dummy")
   endif()
   add_executable(game_path_test tests/test_game_path.cpp src/platform/game_root.cpp)
