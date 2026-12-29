@@ -11,6 +11,9 @@
 #include <bgfx/bgfx.h>
 #include "bgfx_embedded_shaders.hpp"
 #include "vs_mesh_arr.sc.bin.h"
+#if BGFX_PLATFORM_SUPPORTS_SPIRV
+#include "vs_mesh_arr_grid16.sc.bin.h"
+#endif
 #include "fs_mesh_arr.sc.bin.h"
 #include "cs_prop_indirect.sc.bin.h"
 
@@ -35,6 +38,9 @@ namespace slrr {
 namespace {
 const bgfx::EmbeddedShader k_prop_arrays[] = {
     BGFX_EMBEDDED_SHADER(vs_mesh_arr), BGFX_EMBEDDED_SHADER(fs_mesh_arr),
+#if BGFX_PLATFORM_SUPPORTS_SPIRV
+    BGFX_EMBEDDED_SHADER(vs_mesh_arr_grid16),
+#endif
     BGFX_EMBEDDED_SHADER(cs_prop_indirect), BGFX_EMBEDDED_SHADER_END()};
 
 // Rows of a material in s_propMaterials, as fs_mesh_body.sh reads them:
@@ -110,7 +116,8 @@ void LibBgfxBackend::create_prop_array_programs(bgfx::RendererType::Enum rendere
     std::printf("[render] prop texture arrays unavailable on this renderer\n");
     return;
   }
-  prop_array_program_ = create_owned_program(bgfx::createEmbeddedShader(k_prop_arrays, renderer, "vs_mesh_arr"),
+  const char* vertex = use_grid16_depth(*caps) ? "vs_mesh_arr_grid16" : "vs_mesh_arr";
+  prop_array_program_ = create_owned_program(bgfx::createEmbeddedShader(k_prop_arrays, renderer, vertex),
                                              bgfx::createEmbeddedShader(k_prop_arrays, renderer, "fs_mesh_arr"));
   const auto compute = bgfx::createEmbeddedShader(k_prop_arrays, renderer, "cs_prop_indirect");
   if (bgfx::isValid(compute)) prop_indirect_program_ = bgfx::createProgram(compute, true);

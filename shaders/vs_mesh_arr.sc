@@ -4,6 +4,9 @@ $output v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_staticShado
 // vs_mesh_inst for map props drawn from texture arrays (#619): the same
 // placement instancing, plus the vertex's material row.
 #include <bgfx_shader.sh>
+#ifdef SLRR_4BIT_RASTER
+#include "subpixel_depth.sh"
+#endif
 
 uniform mat4 u_staticShadowMtx;
 
@@ -20,6 +23,9 @@ void main()
 	v_tint = i_data4;
 	// The section's row in the material table (#619).
 	v_material = a_texcoord3.x;
+#ifdef SLRR_4BIT_RASTER
+	gl_Position.z = subpixelDepth(gl_Position, position.xyz, v_normal);
+#endif
 	// Night overlays (#264): the same relative depth bias as vs_mesh (#281),
 	// no geometry offset. The flag rides in the instance colour's w (2 for
 	// overlays, 1 otherwise): a u_alphaTest uniform in this shader made the

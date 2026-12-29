@@ -65,6 +65,10 @@
 #include "fs_osd_text.sc.bin.h"
 #include "vs_mesh.sc.bin.h"
 #include "vs_mesh_inst.sc.bin.h"
+#if BGFX_PLATFORM_SUPPORTS_SPIRV
+#include "vs_mesh_grid16.sc.bin.h"
+#include "vs_mesh_inst_grid16.sc.bin.h"
+#endif
 #include "vs_skin.sc.bin.h"
 #include "fs_mesh.sc.bin.h"
 #include "vs_vehicle.sc.bin.h"
@@ -97,6 +101,10 @@ static const bgfx::EmbeddedShader k_text[] = {
 static const bgfx::EmbeddedShader k_vs[] = {
     BGFX_EMBEDDED_SHADER(vs_mesh),
     BGFX_EMBEDDED_SHADER(vs_mesh_inst),
+#if BGFX_PLATFORM_SUPPORTS_SPIRV
+    BGFX_EMBEDDED_SHADER(vs_mesh_grid16),
+    BGFX_EMBEDDED_SHADER(vs_mesh_inst_grid16),
+#endif
     BGFX_EMBEDDED_SHADER(vs_shadow),
     BGFX_EMBEDDED_SHADER(vs_depth),
     BGFX_EMBEDDED_SHADER_END()};
@@ -276,8 +284,9 @@ uint16_t requested_gpu_vendor() {
       host_encoder_ = nullptr;
       return false;
     }
+    const bool grid16 = use_grid16_depth(*bgfx::getCaps());
     program_ = create_owned_program(
-        bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh"),
+        bgfx::createEmbeddedShader(k_vs, rt, grid16 ? "vs_mesh_grid16" : "vs_mesh"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
     if (!bgfx::isValid(program_)) {
       std::fprintf(stderr, "[bgfx] mesh program creation failed for renderer %d\n",
@@ -331,7 +340,7 @@ uint16_t requested_gpu_vendor() {
         bgfx::createEmbeddedShader(k_vs, rt, "vs_shadow"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_static_shadow"));
     inst_program_ = create_owned_program(
-        bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh_inst"),
+        bgfx::createEmbeddedShader(k_vs, rt, grid16 ? "vs_mesh_inst_grid16" : "vs_mesh_inst"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
     inst_shadow_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh_inst"),

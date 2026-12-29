@@ -617,6 +617,33 @@ bgfx_compile_shaders(
   PROFILES ${SLRR_SHADER_PROFILE}
   OUT_FILES_VAR SLRR_VS_SHADER_HEADERS
 )
+
+# SwiftShader rasterizes on a 1/16-pixel grid. Only its three mesh variants
+# need inverse projection and viewport uniforms. Keep hardware shaders intact.
+if(SLRR_SHADER_PROFILE STREQUAL "spirv")
+  set(_grid_sources)
+  foreach(mesh IN ITEMS vs_mesh vs_mesh_inst vs_mesh_arr)
+    set(_grid_source "${SLRR_SHADER_OUT}/${mesh}_grid16.sc")
+    configure_file("shaders/${mesh}.sc" "${_grid_source}" COPYONLY)
+    list(APPEND _grid_sources "${_grid_source}")
+  endforeach()
+  bgfx_compile_shaders(
+    TYPE VERTEX
+    SHADERS ${_grid_sources}
+    VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
+    OUTPUT_DIR "${SLRR_SHADER_OUT}"
+    INCLUDE_DIRS "${_bgfx_shader_inc}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+    DEFINES SLRR_4BIT_RASTER=1
+    AS_HEADERS
+    PROFILES ${SLRR_SHADER_PROFILE}
+    OUT_FILES_VAR _grid_headers
+  )
+  foreach(header IN LISTS _grid_headers)
+    add_custom_command(OUTPUT "${header}" APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/subpixel_depth.sh")
+  endforeach()
+  list(APPEND SLRR_VS_SHADER_HEADERS ${_grid_headers})
+endif()
+
 bgfx_compile_shaders(
   TYPE FRAGMENT
   SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao_geometry.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
