@@ -45,7 +45,9 @@ using `-ffp-contract=off` restored all 126 sampled poses from the x64
 control. The runtime and the separate solver builds now use
 `SLRR_PRECISE`. The `part_config` test multiplies two transforms whose
 X products cancel when rounded separately. It failed with contraction
-enabled and passed with it disabled.
+enabled and passed with it disabled. The packaged Windows and Linux
+x64 executables and the Linux ARM64 executable under QEMU then matched
+at all six checkpoints, including the initial positions.
 
 This comparison covers the approach to the first collision. After
 contact, repeated city drives can diverge even on the same machine.
