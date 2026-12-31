@@ -19,9 +19,16 @@ This follows the element-type handling in
 [SLRR_rev's JavaSourceMachine](https://github.com/nedobylskiy/SLRR_rev/blob/cb3820b6323e86b95b462e05f0c7ddf831ed87ef/packages/slrr-jvm/src/java-source.ts#L236-L244).
 OpenSLRR retains the existing growth limit and Java float-to-int rules.
 
-`script_safety` checks float and integer arrays, including gaps after a
-store beyond the original length. `engine_boot` writes a whole number
-from a float array and reads it back in a second process. Both passed
+`System.arraycopy` previously bypassed those conversions and filled
+skipped slots with null. It now shares the TREE defaults and numeric
+conversions in `include/slrr/slot_value.hpp`. It still takes a snapshot
+for overlapping copies and grows short destinations. Invalid ranges
+and non-finite indices leave the destination unchanged.
+
+`script_safety` checks both conversion directions, gaps, overlapping
+copies and object identity. `engine_boot` writes a float array value,
+a gap and a copied integer, then reads all three as floats in a second
+process. Both passed
 on Windows and Linux x64. A fresh MWM save kept all eight gear ratios
 after reload. Existing files keep their original typed values. A ratio
 already saved with incorrect bits cannot be inferred safely from its

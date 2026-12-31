@@ -947,21 +947,9 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
       "java.lang.System", "arraycopy",
       "(Ljava.lang.Object;ILjava.lang.Object;II)V",
       [](Object*, const std::vector<Value>& args) {
-        auto as_obj = [](const Value& v) -> Object* {
-          return v.tag == ValueTag::Obj ? v.v.o : nullptr;
-        };
-        auto as_i = [](const Value& v) -> int32_t {
-          if (v.tag == ValueTag::Int) return v.v.i;
-          if (v.tag == ValueTag::Float) return static_cast<int32_t>(v.v.f);
-          return 0;
-        };
-        if (args.size() < 5) return Value::make_void();
-        Object* src = as_obj(args[0]);
-        const int32_t src_pos = as_i(args[1]);
-        Object* dst = as_obj(args[2]);
-        const int32_t dst_pos = as_i(args[3]);
-        const int32_t length = as_i(args[4]);
-        native_arraycopy(src, src_pos, dst, dst_pos, length);
+        native_arraycopy(native_arg_object(args, 0), native_arg_integer(args, 1, -1),
+                         native_arg_object(args, 2), native_arg_integer(args, 3, -1),
+                         native_arg_integer(args, 4));
         return Value::make_void();
       });
 

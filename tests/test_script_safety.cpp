@@ -26,6 +26,52 @@ int main() {
   auto call=[&](const char* owner,const char* method,const char* sig,std::vector<Value> args,Object* self=nullptr){
     return f.registry.invoke(owner,method,sig,self,args);
   };
+  // System.arraycopy grows the host destination, including skipped elements.
+  // The destination descriptor determines the tags consumed by File.write.
+  auto copy=[&](Object& src,int from,Object& dst,int to,int count){
+    call("java.lang.System","arraycopy","(Ljava.lang.Object;ILjava.lang.Object;II)V",
+         {Value::make_obj(&src),I(from),Value::make_obj(&dst),I(to),I(count)});
+  };
+  Object ints,floats,untyped;
+  ints.is_array=floats.is_array=untyped.is_array=true;
+  ints.class_name="[I";
+  floats.class_name="[F";
+  ints.slots={I(6),I(-1),I(3)};
+  floats.slots={F(2.5f)};
+  copy(ints,1,floats,3,2);
+  SLRR_REQUIRE(floats.slots.size()==5 && floats.fields.at("length").v.i==5);
+  const float copied[]{2.5f,0.f,0.f,-1.f,3.f};
+  for(size_t i=0;i<std::size(copied);++i)
+    SLRR_REQUIRE(floats.slots[i].tag==ValueTag::Float && floats.slots[i].v.f==copied[i]);
+  copy(floats,2,floats,3,3);
+  SLRR_REQUIRE(floats.slots.size()==6 && floats.fields.at("length").v.i==6);
+  SLRR_REQUIRE(floats.slots[3].v.f==0.f && floats.slots[4].v.f==-1.f && floats.slots[5].v.f==3.f);
+  floats.slots[1]=nan;
+  floats.slots[2]=F(1e30f);
+  copy(floats,0,ints,4,3);
+  const int copied_ints[]{6,-1,3,0,2,0,INT32_MAX};
+  SLRR_REQUIRE(ints.slots.size()==std::size(copied_ints));
+  for(size_t i=0;i<ints.slots.size();++i)
+    SLRR_REQUIRE(ints.slots[i].tag==ValueTag::Int && ints.slots[i].v.i==copied_ints[i]);
+  copy(ints,0,untyped,1,1);
+  copy(ints,0,untyped,INT32_MAX,1);
+  copy(ints,INT32_MAX,untyped,0,1);
+  call("java.lang.System","arraycopy","(Ljava.lang.Object;ILjava.lang.Object;II)V",
+       {Value::make_obj(&ints),nan,Value::make_obj(&untyped),I(0),I(1)});
+  SLRR_REQUIRE(untyped.slots.size()==2 && untyped.fields.at("length").v.i==2);
+  SLRR_REQUIRE(untyped.slots[0].tag==ValueTag::Obj && untyped.slots[0].v.o==nullptr);
+  SLRR_REQUIRE(untyped.slots[1].tag==ValueTag::Int && untyped.slots[1].v.i==6);
+  Object refs,second,third;
+  refs.is_array=true;
+  refs.class_name="[Ljava.lang.Object;";
+  refs.slots={Value::make_obj(&object),Value::make_obj(&second),Value::make_obj(&third)};
+  copy(refs,0,refs,1,3);
+  copy(refs,1,refs,0,3);
+  copy(refs,0,refs,5,1);
+  const Object* identities[]{&object,&second,&third,&third,nullptr,&object};
+  SLRR_REQUIRE(refs.slots.size()==std::size(identities) && refs.fields.at("length").v.i==6);
+  for(size_t i=0;i<refs.slots.size();++i)
+    SLRR_REQUIRE(refs.slots[i].tag==ValueTag::Obj && refs.slots[i].v.o==identities[i]);
   SLRR_REQUIRE(call("java.game.OptionsDialog","getRendererOption","(I)I",{}).v.i==0);
   auto& graphics=host_enhanced_graphics();const int previous=graphics.msaa;
   call("java.game.OptionsDialog","setRendererOption","(II)V",{});

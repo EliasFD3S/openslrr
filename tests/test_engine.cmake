@@ -54,6 +54,7 @@ file(WRITE "${lang}/System.java" [=[
   public class System {
     public static native int buildNumber();
     public static native int gc();
+    public static native void arraycopy(Object src, int from, Object dst, int to, int count);
     public static native void log(String message);
     public static native void exit();
   }
@@ -121,7 +122,8 @@ file(WRITE "${lang}/Thread.java" [=[
       data = new File();
       data.name = "save/driver.01/session";
       if (data.open(0) == 1) {
-        if (data.readInt() == 7221 && data.readFloat() == 12.5 && data.readFloat() == 1.0)
+        if (data.readInt() == 7221 && data.readFloat() == 12.5 && data.readFloat() == 1.0 &&
+            data.readFloat() == 0.0 && data.readFloat() == 3.0)
           System.log(data.readString());
       } else {
         data.name = "SAVE\\DRIVER.01\\Session";
@@ -132,6 +134,12 @@ file(WRITE "${lang}/Thread.java" [=[
         ratios = new float[2];
         ratios[1] = 1;
         data.write(ratios[1]);
+        int[] gears;
+        gears = new int[1];
+        gears[0] = 3;
+        System.arraycopy(gears, 0, ratios, 3, 1);
+        data.write(ratios[2]);
+        data.write(ratios[3]);
         data.write("fixture save restored");
         System.log("fixture save created");
       }

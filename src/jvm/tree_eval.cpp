@@ -1,6 +1,7 @@
 #include "slrr/tree_eval.hpp"
 #include "slrr/jvm.hpp"
 #include "slrr/script_threads.hpp"
+#include "slrr/slot_value.hpp"
 
 #include "slrr/object.hpp"
 #include "slrr/osd_registry.hpp"
@@ -22,37 +23,6 @@ namespace {
 
 constexpr uint32_t kNativeFlag = 0x40;
 constexpr uint32_t kStaticFlag = 0x08;
-
-// Java's f2i is defined even for NaN, infinities and out-of-range values.
-int32_t java_f2i(float v) {
-  if (std::isnan(v)) return 0;
-  if (v >= 2147483648.f) return INT32_MAX;
-  if (v <= -2147483648.f) return INT32_MIN;
-  return static_cast<int32_t>(v);
-}
-
-// File.write and other overloads use the runtime value tag. A whole number
-// stored in a float local or float[] must still reach the float overload.
-Value numeric_slot_value(std::string_view type, Value value) {
-  if (type == "F" && value.tag == ValueTag::Int)
-    return Value::make_float(static_cast<float>(value.v.i));
-  if ((type == "I" || type == "B" || type == "S" || type == "C" || type == "Z") &&
-      value.tag == ValueTag::Float) {
-    const int32_t n = java_f2i(value.v.f);
-    return Value::make_int(type == "Z" ? int32_t(n != 0) : n);
-  }
-  return value;
-}
-
-std::string_view array_element_type(std::string_view descriptor) {
-  return descriptor.starts_with('[') ? descriptor.substr(1) : std::string_view{};
-}
-
-Value array_default(std::string_view type) {
-  if (type.empty() || type.front() == 'L' || type.front() == '[')
-    return Value::make_obj(nullptr);
-  return type == "F" ? Value::make_float(0.f) : Value::make_int(0);
-}
 
 constexpr size_t kMaxArraySlots = 1u << 20;
 Value store_array_slot(Object* array, int32_t index, Value value) {
@@ -1078,6 +1048,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           } else if (prev.op == 0x20 && last_arr && last_arr->is_array &&
                      last_arr_idx >= 0 &&
                      static_cast<size_t>(last_arr_idx) < last_arr->slots.size()) {
+            next = numeric_slot_value(array_element_type(last_arr->class_name), next);
             last_arr->slots[static_cast<size_t>(last_arr_idx)] = next;
           }
           if (prefix) stack.back() = next;

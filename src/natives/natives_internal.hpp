@@ -6,6 +6,7 @@
 #include "slrr/object.hpp"
 #include "slrr/rpk_index.hpp"
 #include "slrr/section_machine.hpp"
+#include "slrr/slot_value.hpp"
 #include "slrr/slrr_font.hpp"
 #include "save_json.hpp"
 
@@ -70,8 +71,9 @@ inline void native_arraycopy(Object* src, int32_t src_pos, Object* dst,
       count > max_destination_size - destination_pos)
     return;
   const size_t need = destination_pos + count;
+  const auto type = array_element_type(dst->class_name);
   if (need > dst->slots.size()) {
-    dst->slots.resize(need, Value::make_obj(nullptr));
+    dst->slots.resize(need, array_default(type));
     dst->fields["length"] = Value::make_int(static_cast<int32_t>(need));
   }
 
@@ -79,7 +81,8 @@ inline void native_arraycopy(Object* src, int32_t src_pos, Object* dst,
                      static_cast<std::vector<Value>::difference_type>(source_pos);
   const auto last = first + static_cast<std::vector<Value>::difference_type>(count);
   const std::vector<Value> tmp(first, last);
-  for (size_t i = 0; i < count; ++i) dst->slots[destination_pos + i] = tmp[i];
+  for (size_t i = 0; i < count; ++i)
+    dst->slots[destination_pos + i] = numeric_slot_value(type, tmp[i]);
 }
 
 // One row of a save remount table (JSON or SDAT). ordinal is the file-local pack slot;

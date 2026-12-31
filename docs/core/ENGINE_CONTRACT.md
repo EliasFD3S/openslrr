@@ -203,10 +203,12 @@ table: [scripting/notes.md](../scripting/notes.md#slscripts-folders-763).
 
 ### Host-specific conventions
 
-`System.arraycopy` currently keeps an automatic destination-growth behavior
-used by the host. The `native_arraycopy` helper validates ranges and
-overflows, keeps overlapping copies, and updates `length`. Do not "normalize"
-it to Java SE without analyzing the scripts and the existing regressions.
+`System.arraycopy` grows a short destination and updates `length`. It
+validates the source range and destination size before changing the array
+and snapshots the source values for overlapping copies. Numeric copies and
+skipped elements follow the destination descriptor, just like TREE stores.
+Object copies retain reference identity and leave null gaps. Keep this host
+behavior unless changes have been checked against the scripts and tests.
 
 A native with a body is not necessarily complete. Distinguish, in the audits:
 absent, explicit no-op, fixed/mock value, partial, implemented, and validated
