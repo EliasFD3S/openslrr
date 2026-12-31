@@ -192,7 +192,7 @@ namespace slrr {
     enc()->setVertexBuffer(0, &tvb);
     enc()->setIndexBuffer(&tib);
     enc()->setTexture(0, s_tex_, tex_for_osd_icon(w.icon_path));
-    bind_baked_light(nullptr, nullptr);
+    bind_baked_light(nullptr);
     // Icons: cutout low-alpha (kills green JPEG plate).
     // OpeningPic.ptx is a JPEG with no alpha. Blending with tex.a hides it
     // when the channel is 0. Other plates (GPS frame over FMV) keep tex.a.
@@ -447,7 +447,7 @@ namespace slrr {
     enc()->setVertexBuffer(0, &tvb);
     enc()->setIndexBuffer(&tib);
     enc()->setTexture(0, s_tex_, fmv_tex_);
-    bind_baked_light(nullptr, nullptr);
+    bind_baked_light(nullptr);
     const float white[4] = {1.f, 1.f, 1.f, 1.f};
     enc()->setUniform(u_color_, white);
     // Unlit. The mesh light (~0.44 on a flat quad) was the black filter
@@ -531,7 +531,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
     enc()->setVertexBuffer(0, &vb);
     enc()->setIndexBuffer(&ib);
     enc()->setTexture(0, s_tex_, texture);
-    bind_baked_light(nullptr, nullptr);
+    bind_baked_light(nullptr);
     enc()->setUniform(u_color_, tint);
     enc()->setUniform(u_alpha_test_, alpha);
     const uint64_t blend = premultiplied

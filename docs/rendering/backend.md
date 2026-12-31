@@ -3,6 +3,40 @@
 Mesh ownership and skinning, shader varyings, removed passes and
 fallbacks, review findings and the debug menu.
 
+## Uniform ownership per draw (#728)
+
+With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
+write. The OSD now binds the plate's tint and alpha once. The lighting
+pass chooses the sun or point light before writing direction and ambient.
+
+Following the splash into Valo City exposed three more cases.
+
+- An empty depth pass could leave `u_apertureParams` on the encoder.
+  Bind it with the shadow parameters of each submitted caster. The AO
+  depth pass has no alpha uniform to reset.
+- The array pass replaced a white 2D `s_meshMix` with the prop array.
+  It now passes the final array, including the white array fallback, to
+  the lighting pass. That fallback survives map changes and is released
+  when the renderer closes.
+- Night overlays replaced `s_lightmap` and its UVs after lighting had
+  bound the defaults. Both individual and instanced draws now supply the
+  emission mask to lighting. A missing mask skips the overlay before
+  any draw state is written.
+
+On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
+reached the menu dialog and completed three-second hardware Vulkan drives
+at 13:00 and 23:00 without an assertion or a leaked bgfx handle. The
+windowed test samples the installed intros and advances the splash at
+60 Hz. Run from the checkout with a writable game copy in `game/`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/run_save_io_tests.ps1 -Suite splash_boot
+build\splash-boot-tests\splash-boot-after.exe --window
+foreach ($hour in 13, 23) {
+  build\Release\slrr_host.exe --game --window --root game --seed 42 --spawn-car cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-time $hour --bench-drive 3
+}
+```
+
 ## GPU mesh source ownership (#83)
 
 `ScenePart` stores `SceneMeshData` (mesh info, groups, texture paths, scale and

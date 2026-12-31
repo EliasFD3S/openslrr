@@ -591,6 +591,9 @@ uint16_t requested_gpu_vendor() {
     }
     destroy_depth_cells();
     destroy_prop_arrays();
+    // The white array belongs to the programs and survives map changes.
+    if (bgfx::isValid(prop_white_array_)) bgfx::destroy(prop_white_array_);
+    prop_white_array_ = BGFX_INVALID_HANDLE;
     for (auto* handle : {&prop_array_program_, &prop_indirect_program_})
       if (bgfx::isValid(*handle)) {
         bgfx::destroy(*handle);
@@ -2973,7 +2976,7 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* 
                           frame_graphics().volumetric_clouds && frame_debug().clouds ? 2.f : 1.f};
     // The sun's shadow cascades are bound for the sky too: its fog shafts
     // (fog_shafts.sh) read them toward the sun.
-    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, true, &sun, sky);
+    bind_baked_light(nullptr, BGFX_INVALID_HANDLE, true, &sun, sky);
     const float sky_mode[4]={0,1,0,0};enc()->setUniform(u_alpha_test_,sky_mode);
     enc()->setTransform(identity);
     enc()->setVertexBuffer(0, &vertices);
@@ -3755,7 +3758,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
         enc()->setTexture(0, s_tex_,
                          bgfx::isValid(tex) ? tex : white_tex_, world_sampler());
         const auto& light = env_.light;
-        bind_baked_light(group, &part.tex, BGFX_INVALID_HANDLE, true,
+        bind_baked_light(group, BGFX_INVALID_HANDLE, true,
                          frame_graphics().dynamic_lighting ? &light : nullptr);
         enc()->setState(alpha_cutout ? state_cutout : state_opaque);
         submit_counted(view_id, program_);

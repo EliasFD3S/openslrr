@@ -363,6 +363,13 @@ class LibBgfxBackend final : public IRenderBackend {
   }
   bool uniform_cache_ = true;      // tests: false sets every value
   void set_uniform(bgfx::UniformHandle handle, const float* value, uint16_t floats = 4);
+  // A pass with no casters submits nothing. Bind aperture state with
+  // each actual depth draw, on its own encoder, never at pass boundaries.
+  void set_shadow_caster_params(const float* params, const float* apertures = nullptr) {
+    constexpr float none[4]{};
+    set_uniform(u_static_shadow_params_, params);
+    set_uniform(u_aperture_params_, apertures ? apertures : none);
+  }
   void forget_uniforms() {
     ++bind().uniform_generation;
     bind().light_arrays_view = UINT16_MAX;
@@ -465,10 +472,9 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<float> light_data_;      // last uploaded contents
   uint64_t light_data_updates_ = 0;    // texture updates, for tests
   void upload_light_data();
-  void bind_baked_light(const ScxGroup* group,
-                        const std::vector<bgfx::TextureHandle>* tex,
-                        bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
-                        bool receive_static_shadow = false, const SceneSun* sun = nullptr, const float* sky = nullptr);
+  void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
+                        bool receive_static_shadow = false, const SceneSun* sun = nullptr,
+                        const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE);
 
 
   // Car draw reduction: the same car part (mesh, paint texture, texture
