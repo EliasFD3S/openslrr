@@ -9,7 +9,7 @@ With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
 write. The OSD now binds the plate's tint and alpha once. The lighting
 pass chooses the sun or point light before writing direction and ambient.
 
-Following the splash into Valo City exposed three more cases.
+Following the splash into Valo City and the garage exposed four more cases.
 
 - An empty depth pass could leave `u_apertureParams` on the encoder.
   Bind it with the shadow parameters of each submitted caster. The AO
@@ -22,6 +22,12 @@ Following the splash into Valo City exposed three more cases.
   bound the defaults. Both individual and instanced draws now supply the
   emission mask to lighting. A missing mask skips the overlay before
   any draw state is written.
+- The garage flare overwrote `u_interiorSunDir` and the other interior
+  sun bindings. Lighting now takes the flare camera position and enables
+  the aperture when it first binds the sun. The scene and car shadow
+  receivers stay disabled for this draw. With the clock at 16:00, a
+  focused Vulkan readback through a stock garage window showed the flare.
+  The same test through the roof and the window frame returned black.
 
 On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
 reached the menu dialog and completed three-second hardware Vulkan drives
