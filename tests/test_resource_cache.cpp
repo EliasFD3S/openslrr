@@ -31,6 +31,20 @@ void pack(const fs::path& path,const std::string& payload,
   std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<const char*>(b.data()),b.size());
 }
 
+void release_fixture_streams() {
+  fs::path root;
+  {
+    Fixture f;
+    root = f.root;
+    pack(root / "open.rpk", "flags 1");
+    const auto id = f.packs.open_lib("open.rpk");
+    SLRR_REQUIRE(id > 0);
+    SLRR_REQUIRE(f.packs.payload_prop(RpkIndex::make_full_id(id, 0x4c), "flags") == "1");
+  }
+  SLRR_REQUIRE(!fs::exists(root));
+  std::puts("PASS fixture cleanup waits for cached pack streams to close");
+}
+
 void scan_indexed_packs(Fixture& f) {
   const auto root = f.root / "rescan";
   fs::create_directories(root / "Maps/AddOns");
@@ -208,6 +222,7 @@ void pack_capacity(Fixture& f) {
   std::puts("PASS RID exhaustion refuses new packs without aliasing live handles or changing existing IDs");
 }
 int main() try {
+  release_fixture_streams();
   Fixture f;
   const auto a=f.root/"a",b=f.root/"b";
   for(auto root:{a,b})fs::create_directories(root/"frontend/scripts");

@@ -4,6 +4,19 @@ File-system confinement, SDAT/JSON save fixes, save ordering in the
 garage scripts and the options save policy. The save format is in
 [json-schema.md](json-schema.md).
 
+## Temporary game roots on Windows (#55)
+
+Save fixtures removed their directory before the pack index closed its
+cached payload streams. Windows kept some directories on disk. A later
+process could receive the same PID and fail the first fixture's
+fresh-directory check, even in a GPU test.
+
+The directory now outlives the VM and pack index. Each fixture claims
+a new directory with `create_directory`, skipping existing names. It
+only removes the directory it created. The `resource_cache` test reads
+an RPK payload and checks that leaving scope removes the whole tree on
+Windows and Linux.
+
 ## Car damage after a failed save (#55, #576)
 
 A failed primary file replacement still replaced or removed the previous
