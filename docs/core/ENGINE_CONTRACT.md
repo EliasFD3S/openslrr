@@ -974,6 +974,10 @@ registry is read under its lock (`paint_texture_copy_shown`) and the hidden
 window is shown by the next collection. Queue screenshots before `flush`.
 The next successful collection takes those requests with its scene, so
 an older submission cannot capture the following frame's requests.
+bgfx accepts one readback per framebuffer per frame. The callback shares
+that frame across the requested files. A null request means rejection.
+Each accepted request has its own `saved` flag, set after the file closes
+successfully. Check it after renderer shutdown for a definitive result.
 The submission runs on the submission thread (step 2c): `open`
 creates the window on the host thread, then `bgfx::init` and the GPU
 resources run there, as do `close`'s releases and `bgfx::shutdown`.

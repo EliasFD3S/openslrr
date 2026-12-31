@@ -210,9 +210,10 @@ void verify_pixels(const fs::path& path, int width, int height, Capture expected
 
 void smoke() {
   const auto path = fs::absolute("desktop-" + std::to_string(standalone::process_id()) + ".tga");
+  const auto copy_path = fs::absolute("copy-" + std::to_string(standalone::process_id()) + ".tga");
   const auto mesh_path = fs::absolute("mesh-" + std::to_string(standalone::process_id()) + ".tga");
   const auto last_path = fs::absolute("last-" + std::to_string(standalone::process_id()) + ".tga");
-  SLRR_REQUIRE(!fs::exists(path) && !fs::exists(mesh_path) && !fs::exists(last_path));
+  SLRR_REQUIRE(!fs::exists(path) && !fs::exists(mesh_path) && !fs::exists(last_path) && !fs::exists(copy_path));
   Object owner, label, font;
 #ifndef _WIN32
   Object value;
@@ -264,10 +265,16 @@ void smoke() {
   const auto width = render->width(), height = render->height();
   // The submission for red may still be running when we request blue.
   // Each request belongs to its own flush, even when we close immediately.
-  SLRR_REQUIRE(render->request_screenshot(path.string()));
+  const auto red = render->request_screenshot(path.string());
+  // A regular file cannot be the parent directory. The failed write must
+  // not prevent the other request for this frame from being saved.
+  const auto bad = render->request_screenshot((mesh_path / "impossible").string());
+  const auto copy = render->request_screenshot(copy_path.string());
+  SLRR_REQUIRE(red && bad && copy);
   render->flush();
   osd_widget_mut(widget)->tint = 0xff0000ff;
-  SLRR_REQUIRE(render->request_screenshot(last_path.string()));
+  const auto blue = render->request_screenshot(last_path.string());
+  SLRR_REQUIRE(blue);
   render->flush();
 #ifndef _WIN32
   SDL_Event quit{};
@@ -280,10 +287,13 @@ void smoke() {
   SLRR_REQUIRE(render->quit_requested());
   render->close();
   SLRR_REQUIRE(!render->ready());
+  SLRR_REQUIRE(red->saved && copy->saved && blue->saved && !bad->saved);
   verify_pixels(mesh_path, mesh_width, mesh_height, Capture::Mesh);
   fs::remove(mesh_path);
   verify_pixels(path, width, height, Capture::Red);
   fs::remove(path);
+  verify_pixels(copy_path, width, height, Capture::Red);
+  fs::remove(copy_path);
   verify_pixels(last_path, width, height, Capture::Blue);
   fs::remove(last_path);
 }

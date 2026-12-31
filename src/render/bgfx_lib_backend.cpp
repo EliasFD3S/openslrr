@@ -737,6 +737,7 @@ uint16_t requested_gpu_vendor() {
     fmv_tex_w_ = fmv_tex_h_ = 0;
     fmv_tex_serial_ = 0;
     if (ready_) { bgfx::shutdown(); host_encoder_ = nullptr; }
+    g_bgfx_callback.clear_screenshots();
     g_bgfx_callback.close_pipeline_cache();
   }
   void LibBgfxBackend::pump(int32_t /*ms*/)
@@ -1548,8 +1549,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
         bgfx::setDebug(profiler ? BGFX_DEBUG_PROFILER : BGFX_DEBUG_NONE);
       }
     }
-    for (const auto& base : f.screenshots)
-      bgfx::requestScreenShot(BGFX_INVALID_HANDLE, base.c_str());
+    if (!f.screenshots.empty()) g_bgfx_callback.submit_screenshots(std::move(f.screenshots));
     {
       perf::Scope scope(perf::Zone::Present);
       bgfx::frame();
@@ -4121,15 +4121,14 @@ std::string map_texture_key(std::string path) {
     return DefWindowProcA(hwnd, msg, wp, lp);
   }
 #endif
-bool LibBgfxBackend::request_screenshot(const std::string& path) {
-  if (!ready_ || path.empty()) return false;
-  // bgfx's built-in callback writes TGA and appends the extension itself.
-  std::string base = path;
-  if (base.size() >= 4 && base.substr(base.size()-4) == ".tga") base.resize(base.size()-4);
+std::shared_ptr<const Screenshot> LibBgfxBackend::request_screenshot(const std::string& path) {
+  if (!ready_ || path.empty()) return {};
+  auto shot = std::make_shared<Screenshot>();
+  shot->path = path.ends_with(".tga") ? path : path + ".tga";
   // The next successful collection takes this request (#676).
   std::lock_guard lock(screenshot_mutex_);
-  screenshot_requests_.push_back(std::move(base));
-  return true;
+  screenshot_requests_.push_back(shot);
+  return shot;
 }
 std::unique_ptr<IRenderBackend> create_lib_bgfx_backend() {
   return std::make_unique<LibBgfxBackend>();

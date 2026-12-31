@@ -37,7 +37,9 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <memory>
 #include <system_error>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -351,7 +353,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       const int passes = scene_transition_active() || osd_loading_dialog() ||
                          !osd_loading_overlay().empty() ? 1 : 7;
       for (int i = 0; i < passes; ++i) render.flush();
-    }, [&render](const std::string& path) { return render.request_screenshot(path); });
+    }, [&render](const std::string& path) { return render.request_screenshot(path) != nullptr; });
     // Click → LoadingScreen.show presents this plate before the rest of the
     // handler (garage enter, track load). Skipped until the splash is up,
     // so Init's own show() cannot flash the clear color.
@@ -624,6 +626,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     constexpr int kBenchSettle = 2 * kBenchRate;
     bool bench_map_started = opt.bench_map.empty();
     int bench_shot = 0;
+    std::vector<std::shared_ptr<const Screenshot>> captures;
     // A track without ground props (Test Track, drag strip) never reports
     // them; there the car resting on all its wheels for 5 s is the cue.
     int bench_supported_frames = 0;
@@ -685,12 +688,14 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           const std::filesystem::path folder(opt.bench_shots);
           std::error_code error;
           if (!bench_shot) std::filesystem::create_directories(folder, error);
-          if (error || !render.request_screenshot((folder / name).string())) {
+          auto shot = error ? nullptr : render.request_screenshot((folder / name).string());
+          if (!shot) {
             std::fprintf(stderr, "[bench] cannot capture in %s: %s\n", opt.bench_shots.c_str(),
                          error ? error.message().c_str() : "renderer unavailable");
             exit_code = 13;
             break;
           }
+          captures.push_back(shot);
           ++bench_shot;
         }
       }
@@ -1018,6 +1023,15 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
     }
     close_game(true);
+    // A submitted readback can still fail during encoding or file I/O.
+    // Shutdown has joined the renderer, including the last drive frame.
+    for (const auto& shot : captures) {
+      if (!shot->saved) {
+        std::fprintf(stderr, "[bench] screenshot not saved: %s\n", shot->path.c_str());
+        if (!exit_code) exit_code = 13;
+        break;
+      }
+    }
 #ifdef _WIN32
     if (precise_sleep) timeEndPeriod(1);
 #endif

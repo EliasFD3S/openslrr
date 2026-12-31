@@ -26,6 +26,17 @@ blue frame. Afterward the test passed five times each on Windows, X11
 and Wayland. The Windows Test Track and Valo City drives saved all ten
 requested images between them, including each drive's final sample.
 
+bgfx drops duplicate readbacks for the same framebuffer in a frame.
+Two paths for the same frame could therefore produce only one file,
+and the benchmark reported success even when a file could not be
+written. The callback now receives a unique key for the frame, encodes
+the TGA once and records each destination's result after closing it.
+The desktop test writes the red frame to two files and one invalid
+path, then captures the blue frame. Both red files and the blue file
+must contain the requested colours. With a directory named `t00.tga`
+in a writable capture folder, a Windows drive now returns 13 instead
+of 0 and reports the failed file.
+
 The old desktop path required Win32. Linux now supplies the X11 display
 and XID or the Wayland display and surface from SDL3 to bgfx. Wayland
 maps the window before presentation so the compositor configures it.

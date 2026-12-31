@@ -130,7 +130,7 @@ class LibBgfxBackend final : public IRenderBackend {
 
   bool quit_requested() const override { return quit_; }
   void request_quit() override { quit_ = true; }
-  bool request_screenshot(const std::string& path) override;
+  std::shared_ptr<const Screenshot> request_screenshot(const std::string& path) override;
 
   void flush() override;
 
@@ -847,7 +847,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bool garage_request_ = false, osd_overlay_request_ = false;
   // A flush moves these to its frame before posting the submission (#676).
   std::mutex screenshot_mutex_;
-  std::vector<std::string> screenshot_requests_;
+  std::vector<std::shared_ptr<Screenshot>> screenshot_requests_;
   // Openingpic stays up after the boot movie. Once the menu or its movie
   // has covered it, a later empty frame must not bring that still back.
   bool opening_retired_ = false;
@@ -1081,7 +1081,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // collection of N+1 waits for it (step 2c).
   struct FrameCollect {
     VideoOptions video;
-    std::vector<std::string> screenshots;
+    std::vector<std::shared_ptr<Screenshot>> screenshots;
     bool loading = false, covered = false;
     bool reset = false;  // the swap chain needs bgfx::reset
     uint32_t reset_flags = 0;
