@@ -19,6 +19,7 @@
 #include <bx/math.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -133,6 +134,10 @@ void LibBgfxBackend::submit_bound(uint16_t view, bgfx::ProgramHandle program, ui
 }
 
 namespace {
+std::array<float, 4> mesh_uv_transform(const ScxTextureMap& uv) {
+  return {uv.scale_u, uv.scale_v, uv.offset_u, uv.offset_v};
+}
+
 // Shared sun/local flare billboard primitive. z is the source's NDC depth,
 // rather than a screen overlay: local glows test against ordinary scene depth.
 void flare_sprite(MeshVertex* vertices, uint16_t* indices, unsigned next,
@@ -1174,7 +1179,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
                                       const float* sky, bgfx::TextureHandle emission_mask,
                                       const float* flare_eye)
 {
-    // UI draws must not inherit atlas transforms from the last world mesh.
+    // Own both identity transforms for UI and meshes without material groups.
+    // Callers only bind authored transforms when a group is present.
     if (!group) {
       const float identity_uv[4]={1.f,1.f,0.f,0.f};
       set_uniform(u_mesh_base_uv_,identity_uv);
@@ -1545,13 +1551,10 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         scx_modulate_blend(part.geo.info.version, *group, tint, premultiplied);
       if (instance.emissive_overlay && group && group->emission_index == 0xffff)
         for (int c = 0; c < 3; ++c) tint[c] *= group->emission_color[c];
-      const ScxTextureMap identity;
-      const ScxTextureMap& base_uv = group ? group->base_map : identity;
-      const ScxTextureMap& mix_uv = group ? group->mix_map : identity;
-      const float base_xf[4] = {base_uv.scale_u, base_uv.scale_v, base_uv.offset_u, base_uv.offset_v};
-      const float mix_xf[4] = {mix_uv.scale_u, mix_uv.scale_v, mix_uv.offset_u, mix_uv.offset_v};
-      set_uniform(u_mesh_base_uv_, base_xf);
-      set_uniform(u_mesh_mix_uv_, mix_xf);
+      if (group) {
+        set_uniform(u_mesh_base_uv_, mesh_uv_transform(group->base_map).data());
+        set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group->mix_map).data());
+      }
       enc()->setUniform(u_alpha_test_,settings);enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
       {
         const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain(view_id) : 1.f;
@@ -1693,11 +1696,6 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
     float first_tint[4];
     tint_of(placements[0].color, first_tint);
     const float color_uniform[4] = {1.f, 1.f, 1.f, first_tint[3]};
-    const ScxTextureMap identity_map;
-    const ScxTextureMap& base_uv = group ? group->base_map : identity_map;
-    const ScxTextureMap& mix_uv = group ? group->mix_map : identity_map;
-    const float base_xf[4] = {base_uv.scale_u, base_uv.scale_v, base_uv.offset_u, base_uv.offset_v};
-    const float mix_xf[4] = {mix_uv.scale_u, mix_uv.scale_v, mix_uv.offset_u, mix_uv.offset_v};
     bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
     if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff) {
       const auto candidate = texture(group->mix_index);
@@ -1745,8 +1743,10 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
         dst[i].color[2] = tint[2];
         dst[i].color[3] = emissive ? 2.f : 1.f;  // vs_mesh_inst: 2 = overlay offset
       }
-      set_uniform(u_mesh_base_uv_, base_xf);
-      set_uniform(u_mesh_mix_uv_, mix_xf);
+      if (group) {
+        set_uniform(u_mesh_base_uv_, mesh_uv_transform(group->base_map).data());
+        set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group->mix_map).data());
+      }
       enc()->setUniform(u_alpha_test_, settings);
       {
         const float gain = emissive || fixture_emitter ? emissive_gain(view_id) : 1.f;
@@ -1940,13 +1940,10 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
               part.tex[group->mix_index].idx != white_tex_.idx)
             mix = part.tex[group->mix_index];
           const float white[4] = {1.f, 1.f, 1.f, 1.f};
-          const ScxTextureMap identity_uv;
-          const auto& base_uv = group ? group->base_map : identity_uv;
-          const auto& mix_uv = group ? group->mix_map : identity_uv;
-          const float base_xf[4] = {base_uv.scale_u, base_uv.scale_v, base_uv.offset_u, base_uv.offset_v};
-          const float mix_xf[4] = {mix_uv.scale_u, mix_uv.scale_v, mix_uv.offset_u, mix_uv.offset_v};
-          set_uniform(u_mesh_base_uv_, base_xf);
-          set_uniform(u_mesh_mix_uv_, mix_xf);
+          if (group) {
+            set_uniform(u_mesh_base_uv_, mesh_uv_transform(group->base_map).data());
+            set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group->mix_map).data());
+          }
           enc()->setUniform(u_alpha_test_, settings);
           // The placement colour comes per instance; ColorMixTex multiplies
           // it by the section diffuse in fs_mesh, like draw_instance's tint.

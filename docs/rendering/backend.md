@@ -9,7 +9,7 @@ With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
 write. The OSD now binds the plate's tint and alpha once. The lighting
 pass chooses the sun or point light before writing direction and ambient.
 
-Following the splash into Valo City and the garage exposed four more cases.
+Valo City, the garage and the mesh cache test exposed five more cases.
 
 - An empty depth pass could leave `u_apertureParams` on the encoder.
   Bind it with the shadow parameters of each submitted caster. The AO
@@ -28,16 +28,25 @@ Following the splash into Valo City and the garage exposed four more cases.
   receivers stay disabled for this draw. With the clock at 16:00, a
   focused Vulkan readback through a stock garage window showed the flare.
   The same test through the roof and the window frame returned black.
+- A mesh without material groups set the identity UV transform twice.
+  bgfx stopped on `u_meshBaseUv` when uniform caching was disabled.
+  Lighting owns the identity transforms for the implicit group. Only
+  explicit groups supply transforms in the individual, instanced and
+  batched draw paths. `scene_mesh_cache` disables caching and compares
+  the uniform counts for one implicit and one explicit identity group.
 
 On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
-reached the menu dialog and completed three-second hardware Vulkan drives
+reached a visible menu and completed three-second hardware Vulkan drives
 at 13:00 and 23:00 without an assertion or a leaked bgfx handle. The
-windowed test samples the installed intros and advances the splash at
-60 Hz. Run from the checkout with a writable game copy in `game/`.
+windowed test samples the installed intros, advances the splash at
+60 Hz and checks the menu's active textured background and absence of
+loading overlays. Run from the checkout with a writable game copy in
+`game/`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/run_save_io_tests.ps1 -Suite splash_boot
 build\splash-boot-tests\splash-boot-after.exe --window
+powershell -ExecutionPolicy Bypass -File scripts/run_save_io_tests.ps1 -Suite scene_mesh_cache
 foreach ($hour in 13, 23) {
   build\Release\slrr_host.exe --game --window --root game --seed 42 --spawn-car cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-time $hour --bench-drive 3
 }
