@@ -31,6 +31,25 @@ the bounded search for free lanes (#660). The native car test loads the
 installed classes in its temporary VM so the Baiern's constructors can
 call their inherited methods.
 
+## Scene rounding across processors (#55, #772)
+
+The same five-second Valo City drive with a Baiern, seed 42 and start
+hour 13 reached 58.95 km/h on x64 and emulated Linux ARM64. Each sample
+included 21 cars and zero impacts. Five of the six scene fingerprints
+differed, including the starting sample.
+
+On Linux x64, building the runtime with `-mfma -ffp-contract=fast`
+reproduced all six ARM64 fingerprints. Recording the rounded positions
+showed centimetre differences in individual cars. Keeping `-mfma` and
+using `-ffp-contract=off` restored all 126 sampled poses from the x64
+control. The runtime and the separate solver builds now use
+`SLRR_PRECISE`. The `part_config` test multiplies two transforms whose
+X products cancel when rounded separately. It failed with contraction
+enabled and passed with it disabled.
+
+This comparison covers the approach to the first collision. After
+contact, repeated city drives can diverge even on the same machine.
+
 ## Garage lifetime correction (#122)
 
 Boot no longer loads G1 meshes unconditionally into the renderer's permanent

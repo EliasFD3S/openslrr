@@ -14,6 +14,20 @@ const slrr::PartBody& body_at(const slrr::PartConfig& config, size_t index) {
 
 }  // namespace
 
+SLRR_TEST(part_matrix_rounds_products_before_adding_them) {
+  // The two products in the X coordinate are +/-(1 - 2^-26).
+  // Each rounds to +/-1 in binary32. Contracting only the second multiply
+  // with the sum leaves a residual that can alter a scene pose (#55).
+  constexpr float step = 1.f / 8192;
+  auto parent = slrr::part_pose_matrix({});
+  auto child = slrr::part_pose_matrix({});
+  parent[0] = -(1.f + step);
+  parent[4] = 1.f + step;
+  child[12] = child[13] = 1.f - step;
+  const auto world = slrr::part_matrix_multiply(parent, child);
+  SLRR_REQUIRE(world[12] == 0.f);
+}
+
 SLRR_TEST(part_config_reads_native_box_sphere_and_mesh_bodies) {
   const auto config = slrr::parse_part_config(
       "body 1 2 3 0.1 0.2 0.3 0 box 0.05 3 0.05\n"
@@ -122,6 +136,7 @@ SLRR_TEST(part_config_recovers_wing_faces_and_areas_like_the_calculator) {
 
 int main() {
   const slrr::standalone::Test tests[] = {
+      part_matrix_rounds_products_before_adding_them,
       part_config_reads_native_box_sphere_and_mesh_bodies,
       part_config_keeps_the_mass_of_malformed_native_primitives,
       part_config_keeps_unknown_body_shapes_compatible,

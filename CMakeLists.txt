@@ -57,14 +57,15 @@ target_link_libraries(compile_game_sources PRIVATE slrr_script_compiler)
 target_include_directories(compile_game_sources PRIVATE include)
 target_compile_options(compile_game_sources PRIVATE ${SLRR_UTF8})
 
-# Physics Lab (#380): offline vehicle-solver bench, any solver rate.
+# Physics Lab (#380) builds the solver separately. Keep its rounding consistent
+# with the runtime and the standalone physics tests.
 add_executable(physics_lab tools/physics_lab.cpp
   src/physics/vehicle_dynamics.cpp src/physics/tire_model.cpp src/physics/steering_feedback.cpp
   src/physics/brake_system.cpp src/physics/tyre_thermal.cpp
   src/physics/suspension_geometry.cpp src/physics/dyno_model.cpp
   src/physics/ror_soft_body.cpp)
 target_include_directories(physics_lab PRIVATE include)
-target_compile_options(physics_lab PRIVATE ${SLRR_UTF8})
+target_compile_options(physics_lab PRIVATE ${SLRR_UTF8} ${SLRR_PRECISE})
 
 # Stock car normals (#593): rewrites the meshes shipped in patch/cars.
 add_executable(scx_smooth_normals tools/scx_smooth_normals.cpp
@@ -219,6 +220,10 @@ target_include_directories(slrr_host PRIVATE include)
 target_link_libraries(slrr_host PRIVATE slrr_runtime)
 add_dependencies(slrr_runtime slrr_version)
 target_include_directories(slrr_runtime PUBLIC include PRIVATE "${CMAKE_BINARY_DIR}/generated")
+# An implicit fused multiply-add rounds once. On targets with FMA that
+# changes the scene transforms and eventually the traffic poses (#55).
+# Use the same rounding for inline math in consumers of the runtime.
+target_compile_options(slrr_runtime PUBLIC ${SLRR_PRECISE})
 
 # Vehicle solver rate (#380): 1000 Hz on the free-running physics thread.
 # --physics-hz changes it at run time; any rate from 60 Hz works (a 60 Hz host
@@ -894,7 +899,7 @@ if(BUILD_TESTING)
     src/physics/dyno_model.cpp)
   target_include_directories(crash_structure PRIVATE include)
   target_compile_features(crash_structure PRIVATE cxx_std_20)
-  target_compile_options(crash_structure PRIVATE ${SLRR_TEST_FLAGS})
+  target_compile_options(crash_structure PRIVATE ${SLRR_TEST_FLAGS} ${SLRR_PRECISE})
   add_test(NAME crash_structure COMMAND crash_structure)
   add_executable(ground_surface tests/test_ground_surface.cpp src/resources/ground_surface.cpp)
   target_include_directories(ground_surface PRIVATE include)
@@ -917,7 +922,7 @@ if(BUILD_TESTING)
     src/physics/vehicle_contacts.cpp src/physics/vehicle_dynamics.cpp src/physics/wheel_mount.cpp)
   target_include_directories(slrr_physics_test_lib PUBLIC include tests)
   target_compile_features(slrr_physics_test_lib PUBLIC cxx_std_20)
-  target_compile_options(slrr_physics_test_lib PUBLIC ${SLRR_UTF8})
+  target_compile_options(slrr_physics_test_lib PUBLIC ${SLRR_UTF8} ${SLRR_PRECISE})
   foreach(physics_test physics_tick_rate vehicle_dynamics vehicle_contacts wheel_mount flap_hinge
           dynamic_response mass_properties missing_support scene_collision water_load)
     add_executable(${physics_test}_test tests/test_${physics_test}.cpp)

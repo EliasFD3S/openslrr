@@ -1363,6 +1363,12 @@ present wait, with bgfx render-thread and GPU time and draw counts. The
 `--bench-map ValoCity --bench-drive N` run advances a fixed 1/60 s per frame,
 so builds compare row by row on the same street until the car's first
 crash (README, [KNOWLEDGE_BASE §3](KNOWLEDGE_BASE.md#3-build-run-and-diagnostics)).
+Keep `SLRR_PRECISE` on the runtime, Physics Lab and separate builds of
+the solver. A multiply followed by an addition must round the product
+before the sum. Implicit contraction on one CPU can change the centimetre
+positions recorded in the scene fingerprint, even before the first impact.
+See the [scene comparison](../world/notes.md#scene-rounding-across-processors-55-772).
+
 For a timed map launch, hold the brakes through scripted map entry.
 Scripts can pump physics for several seconds before the benchmark has
 control. Release the brakes before the usual settling period. An unknown
