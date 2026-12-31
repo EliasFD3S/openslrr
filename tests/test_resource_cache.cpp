@@ -1,6 +1,7 @@
 #include "save_io_fixture.hpp"
 #include "slrr/script_cfg.hpp"
 #include "slrr/scene_instances.hpp"
+#include <algorithm>
 #include <thread>
 #include <cstring>
 #include <atomic>
@@ -61,12 +62,19 @@ void scan_indexed_packs(Fixture& f) {
   SLRR_REQUIRE(base && addon);
   const auto parent = RpkIndex::make_full_id(base->pack_id, 0x4c);
   const auto loop = addon->pack_id;
+  const auto registered = addon->path;
   const auto child = RpkIndex::make_full_id(loop, 0x4c);
   SLRR_REQUIRE(index.children_of(parent).empty());
 
   // The stock scripts include a final backslash. On POSIX the native
   // filesystem join can put a forward slash immediately after it.
-  for (const auto* path : {R"(maps\addons\)", "Maps/AddOns/", R"(MAPS\\AddOns\/)"}) {
+  const auto absolute = root / "Maps/AddOns/Loop.RPK";
+  auto backslash_dir = absolute.parent_path().string();
+  std::replace(backslash_dir.begin(), backslash_dir.end(), '/', '\\');
+  const std::vector<std::string> dirs{
+      R"(maps\addons\)", "Maps/AddOns/", R"(MAPS\\AddOns\/)", "./Maps/AddOns/",
+      R"(.\Maps\.\AddOns\)", absolute.parent_path().string(), backslash_dir};
+  for (const auto& path : dirs) {
     Object dir;
     dir.str = path;
     const auto count = f.registry.invoke("java.lang.System", "rpkScan", "(Ljava.lang.String;)I",
@@ -79,9 +87,51 @@ void scan_indexed_packs(Fixture& f) {
   // The first basename match is a different pack. Saved paths from older
   // builds must still resolve to the exact nested pack on reload.
   SLRR_REQUIRE(index.pack_by_name(R"(maps\addons\/loop.rpk)") == index.pack_by_id(loop));
+  SLRR_REQUIRE(index.pack_by_name("./Maps/AddOns/Loop") == index.pack_by_id(loop));
+  SLRR_REQUIRE(index.pack_by_name((root / "MAPS/addons/loop.rpk").string()) == index.pack_by_id(loop));
+  SLRR_REQUIRE(index.pack_by_path(absolute.string()) == index.pack_by_id(loop));
   SLRR_REQUIRE(index.pack_by_name("loop.rpk") != index.pack_by_id(loop));
-  SLRR_REQUIRE(index.generation() == generation);
-  std::puts("PASS script scans with trailing Windows separators reuse the indexed pack and child");
+  SLRR_REQUIRE(index.generation() == generation && index.pack_by_id(loop)->path == registered);
+
+  // A sibling sharing the root's text prefix must keep its own absolute key.
+  const auto outside = f.root / "rescanMaps/AddOns/Loop.RPK";
+  fs::create_directories(outside.parent_path());
+  pack(outside, "flags 8");
+  SLRR_REQUIRE(!index.pack_by_path(outside.string()));
+  const auto other = index.open_lib(outside.string());
+  SLRR_REQUIRE(other != loop && index.pack_by_name(outside.string()) == index.pack_by_id(other));
+  SLRR_REQUIRE(index.payload_prop(RpkIndex::make_full_id(other, 0x4c), "flags") == "8");
+
+#ifndef _WIN32
+  SLRR_REQUIRE(index.open_lib(R"(\maps\addons\Loop.rpk)") == loop);
+  SLRR_REQUIRE(index.list_rpks(R"(\Maps\AddOns\)") == std::vector<std::string>{"Loop.RPK"});
+  // On a case-sensitive volume this is a separate installation.
+  const auto sibling = f.root / "Rescan";
+  if (fs::create_directory(sibling)) {
+    const auto external = sibling / "Maps/AddOns/Loop.RPK";
+    fs::create_directories(external.parent_path());
+    pack(external, "flags 16");
+    SLRR_REQUIRE(!index.pack_by_path(external.string()));
+    const auto id = index.open_lib(external.string());
+    SLRR_REQUIRE(id != loop && index.pack_by_path(external.string()) == index.pack_by_id(id));
+    SLRR_REQUIRE(index.payload_prop(RpkIndex::make_full_id(id, 0x4c), "flags") == "16");
+    SLRR_REQUIRE(index.payload_prop(child, "flags") == "4");
+  }
+#endif
+
+  // The same identity must hold when an absolute open precedes discovery.
+  index.set_root(fs::relative(root).string());
+  const auto first = index.open_lib(absolute.string());
+  SLRR_REQUIRE(index.open_all() == 3 && index.pack_count() == 4);
+  SLRR_REQUIRE(index.open_lib("maps/addons/loop.rpk") == first);
+  SLRR_REQUIRE(index.pack_by_id(first)->path == absolute.string());
+
+  // A backslash spelling opened first must load the TOC and later payloads.
+  index.set_root(root.string());
+  const auto backslash = index.open_lib(backslash_dir + R"(\Loop.RPK)");
+  SLRR_REQUIRE(index.open_lib("maps/addons/loop.rpk") == backslash);
+  SLRR_REQUIRE(index.payload_prop(RpkIndex::make_full_id(backslash, 0x4c), "flags") == "4");
+  std::puts("PASS relative and absolute script scans reuse the indexed pack and child");
 }
 
 void many_packs(Fixture& f) {

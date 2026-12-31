@@ -31,6 +31,28 @@ test rescans an add-on through the native, checks the original ID and
 generation, and resolves an older mixed-separator path in the presence
 of another pack with the same basename.
 
+Absolute paths inside the game and paths with `./` components also
+refer to the indexed pack. Compare the whole game-root prefix before
+folding game-relative names. On POSIX, preserve the case of external
+host paths so two installations can differ by case. `resource_cache`
+checks both opening orders, a sibling with the same text prefix and
+the payload read after registration with backslashes.
+
+The POSIX spelling cache used only directory modification times. A tool
+that restored the time after writing a class could leave a cached miss
+or an obsolete match. Cache settled directories using device, inode and
+change time. Scan recent directories for each requested name, since two
+edits can share a timestamp. Exact names win. For other matches choose
+the lexicographically first spelling. `game_path` checks creation,
+case collisions, rename and removal with a fixed modification time.
+
+The opt-in game tests also used literal paths for some stock files.
+Renaming `cars` to `Cars` on Linux made both stock opponents fail the
+ROC spline check even though the game loaded it. The tests now use the
+same resolver as the game. All 25 programs passed with varied case in
+the stock car, frontend, font, map, object and script paths. The optional
+Tsukuba add-on was absent.
+
 The shared Cinepak path decodes AVI frames and mixes PCM audio on every
 desktop. `video_safety` constructs silent RIFF fixtures with stereo 16-bit
 and odd-length mono 8-bit PCM. The suite checks cancellation, looping,

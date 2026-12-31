@@ -4,6 +4,20 @@ File-system confinement, SDAT/JSON save fixes, save ordering in the
 garage scripts and the options save policy. The save format is in
 [json-schema.md](json-schema.md).
 
+## Paths in shared saves (#55)
+
+Opening a pack first by a backslash spelling of its absolute POSIX
+path could copy the installation folder into the save. Resolve that
+spelling through the pack index before computing the remount path.
+`save_io` writes the nested `Maps\AddOns\Loop.rpk` and loads its
+resource under a different game root that also has a top-level
+`Loop.rpk`. The nested pack must win even when it was opened second.
+
+File-backed decals can also arrive with a slash or backslash at the
+game root. `ResourceRef.makeTexture` resolves those paths under the
+game while retaining explicit host files. `save_io` checks both
+spellings and the resulting texture through a save and reload.
+
 ## Temporary game roots on Windows (#55)
 
 Save fixtures removed their directory before the pack index closed its

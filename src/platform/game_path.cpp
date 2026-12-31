@@ -11,6 +11,8 @@
 #else
 #include <cerrno>
 #include <cstdlib>
+#include <ctime>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
 #endif
@@ -27,33 +29,59 @@ std::string game_lower(std::string_view text) {
 
 #ifndef _WIN32
 namespace {
+struct DirectoryStamp {
+  dev_t device;
+  ino_t inode;
+  time_t changed;
+  long nanoseconds;
+  bool operator==(const DirectoryStamp&) const = default;
+};
+
 // Mods often use a different spelling from the file they reference. Cache
 // only directory names, and re-read on changes, including files created by
 // the script compiler. A per-thread cache keeps background loaders independent.
 fs::path match_file(const fs::path& dir, const fs::path& part) {
   struct Names {
-    fs::file_time_type modified;
+    DirectoryStamp stamp;
     std::unordered_map<std::string, fs::path> names;
   };
   thread_local std::unordered_map<fs::path, Names> cache;
   std::error_code ec;
   const auto parent = fs::absolute(dir.empty() ? "." : dir, ec);
   if (ec) return part;
-  const auto stamp = fs::last_write_time(parent, ec);
-  if (ec) return part;
+  // Restoring a directory's mtime still changes its ctime. A second edit
+  // can share that timestamp, though, especially on coarse filesystems.
+  struct stat info{};
+  if (::stat(parent.c_str(), &info) != 0) return part;
+#ifdef __APPLE__
+  const auto changed = info.st_ctimespec;
+#else
+  const auto changed = info.st_ctim;
+#endif
+  const DirectoryStamp stamp{info.st_dev, info.st_ino, changed.tv_sec, changed.tv_nsec};
+  const bool settled = changed.tv_sec < std::time(nullptr) - 1;
+  const auto key = game_lower(part.native());
   auto it = cache.find(parent);
-  if (it == cache.end() || it->second.modified != stamp) {
-    Names entries{stamp, {}};
-    for (fs::directory_iterator child(parent, ec), end; !ec && child != end; child.increment(ec)) {
-      const auto name = child->path().filename();
-      auto& match = entries.names[game_lower(name.native())];
-      if (match.empty() || name < match) match = name;
-    }
-    if (ec) return part;
-    if (cache.size() >= 64) cache.clear();
-    it = cache.insert_or_assign(parent, std::move(entries)).first;
+  if (settled && it != cache.end() && it->second.stamp == stamp) {
+    const auto match = it->second.names.find(key);
+    return match == it->second.names.end() ? part : match->second;
   }
-  const auto match = it->second.names.find(game_lower(part.native()));
+  Names entries{stamp, {}};
+  // Within a timestamp tick a new case variant can win the spelling
+  // tie-break. Look up only this name until the directory is stable.
+  fs::path current;
+  for (fs::directory_iterator child(parent, ec), end; !ec && child != end; child.increment(ec)) {
+    const auto name = child->path().filename();
+    const auto folded = game_lower(name.native());
+    if (!settled && folded != key) continue;
+    auto& match = settled ? entries.names[folded] : current;
+    if (match.empty() || name < match) match = name;
+  }
+  if (ec) return part;
+  if (!settled) return current.empty() ? part : current;
+  if (it == cache.end() && cache.size() >= 64) cache.clear();
+  it = cache.insert_or_assign(parent, std::move(entries)).first;
+  const auto match = it->second.names.find(key);
   return match == it->second.names.end() ? part : match->second;
 }
 }  // namespace

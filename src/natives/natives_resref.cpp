@@ -212,6 +212,24 @@ std::vector<uint32_t> catalog_siblings(Jvm& jvm, const RpkIndex& rpk,
   return keep;
 }
 
+static std::string texture_file_path(const std::string& root, const std::string& file) {
+  namespace fs = std::filesystem;
+  if (file.empty()) return {};
+  // Stock texture names can start with a separator at the game root.
+  // Keep explicit drive/UNC paths and existing absolute POSIX files intact.
+  const fs::path name(file);
+  if (name.has_root_name() || (file.size() > 1 && file[1] == ':'))
+    return game_path(name).string();
+  if (name.is_absolute()) {
+    const auto host = game_path(name);
+    std::error_code ec;
+    if (fs::is_regular_file(host, ec)) return host.string();
+  }
+  const auto first = file.find_first_not_of("\\/");
+  if (first == std::string::npos) return {};
+  return game_path(fs::path(root) / file.substr(first)).string();
+}
+
 void register_resref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
   // ---- java.util.resource.ResourceRef (declaring class only) ----
   // Java ctors: ResourceRef(){ newNative(); } / ResourceRef(I){ this(); set(I); }
@@ -570,8 +588,7 @@ void register_resref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) 
         if (!self) return Value::make_void();
         std::string file;
         if (args.size() > 1 && args[1].tag == ValueTag::Obj && args[1].v.o)
-          file = args[1].v.o->str;
-        if (!file.empty()) file = game_path(std::filesystem::path(jvm.game_root()) / file).string();
+          file = texture_file_path(jvm.game_root(), args[1].v.o->str);
         Object* path = jvm.new_string(file);
         release_runtime_resource(self);
         if (path) self->fields["_texpath"] = Value::make_obj(path);

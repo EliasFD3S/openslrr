@@ -37,6 +37,37 @@ void game_data_on_disk() {
   SLRR_REQUIRE(!found.empty() && fs::is_directory(found) && fs::equivalent(found, root.dir));
 }
 
+void directory_edits_with_same_timestamp() {
+  Root root;
+  std::ofstream(root.dir / "Other.class") << "existing";
+  if (fs::exists(root.dir / "other.class")) return;  // Case-insensitive volume.
+
+  // Keep mtime fixed across edits without depending on filesystem clock resolution.
+  fs::last_write_time(root.dir, fs::last_write_time(root.dir) - std::chrono::hours(24));
+  const auto stamp = fs::last_write_time(root.dir);
+  const auto requested = root.dir / "System.class";
+  SLRR_REQUIRE(game_path(requested) == requested);
+  const auto created = root.dir / "syStem.CLASS";
+  std::ofstream(created) << "marker";
+  fs::last_write_time(root.dir, stamp);
+  SLRR_REQUIRE(game_path(requested) == created);
+
+  const auto renamed = root.dir / "SYSTEM.Class";
+  // A second spelling can become the preferred match even when the first
+  // spelling still exists. An exact request always takes precedence.
+  std::ofstream(renamed) << "another";
+  fs::last_write_time(root.dir, stamp);
+  SLRR_REQUIRE(game_path(requested) == renamed);
+  SLRR_REQUIRE(game_path(created) == created);
+  SLRR_REQUIRE(fs::remove(renamed));
+  fs::rename(created, renamed);
+  fs::last_write_time(root.dir, stamp);
+  SLRR_REQUIRE(game_path(requested) == renamed);
+  SLRR_REQUIRE(fs::remove(renamed));
+  fs::last_write_time(root.dir, stamp);
+  SLRR_REQUIRE(game_path(requested) == requested);
+}
+
 void publish_or_keep_previous_file() {
   Root root;
   const auto target = root.dir / "sub folder" / "data";
@@ -55,6 +86,7 @@ void publish_or_keep_previous_file() {
 }
 
 int main() {
-  const standalone::Test tests[] = {game_data_on_disk, publish_or_keep_previous_file};
+  const standalone::Test tests[] = {
+      game_data_on_disk, directory_edits_with_same_timestamp, publish_or_keep_previous_file};
   return standalone::run("game_path", tests);
 }

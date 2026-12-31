@@ -136,10 +136,16 @@ void push_u32(std::vector<uint8_t>& out, uint32_t v) {
     out.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xff));
 }
 
-std::string sdat_pack_path(const RpkIndex& rpk, std::string path) {
+std::string sdat_pack_path(const RpkIndex& rpk, const RpkPack& pack) {
   namespace fs = std::filesystem;
   std::error_code ec;
+  std::string path = pack.path;
   fs::path as_path(path);
+#ifndef _WIN32
+  // A Windows spelling can contain the absolute POSIX game directory.
+  // Ask the index to distinguish it from a game-relative leading slash.
+  if (path.starts_with('\\')) as_path = rpk.disk_path_for_pack(pack.pack_id);
+#endif
   if (as_path.is_absolute()) {
     const fs::path rel = fs::relative(as_path, fs::path(rpk.game_root()), ec);
     if (!ec) path = rel.string();
@@ -719,7 +725,7 @@ bool sdat_wire_resource(RpkIndex& rpk, HostFile& file, int32_t host_id,
   SdatPackRef row;
   row.ordinal = static_cast<int32_t>(file.sdat_packs.size() + 1);
   row.pack_id = pack->pack_id;
-  row.path = sdat_pack_path(rpk, pack->path);
+  row.path = sdat_pack_path(rpk, *pack);
   if (row.path.empty() || row.ordinal >= 0xFFFF) return false;
   *wired = (row.ordinal << 16) | static_cast<int32_t>(uid & 0xFFFF);
   file.sdat_packs.push_back(std::move(row));
