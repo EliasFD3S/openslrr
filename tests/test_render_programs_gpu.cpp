@@ -5,6 +5,7 @@
 #include "fs_osd_text.sc.bin.h"
 #include "vs_mesh.sc.bin.h"
 #include <cstring>
+#include <vector>
 #include "save_io_fixture.hpp"
 using namespace slrr;
 
@@ -24,10 +25,11 @@ constexpr auto expected_renderer = bgfx::RendererType::Vulkan;
 // hide leaked references by deduplicating these against the backend shaders.
 static uint32_t serial = 0x10500000;
 bgfx::ShaderHandle shader(ShaderBytes bytes, bool vertex) {
-  std::vector<uint8_t> unique(bytes.data, bytes.data + bytes.size);
   const auto tag = ++serial;
   const size_t offset =
       vertex ? 4 : 8; // input hash for VS / output hash for FS.
+  SLRR_REQUIRE(bytes.data && bytes.size >= offset + sizeof(tag));
+  std::vector<uint8_t> unique(bytes.data, bytes.data + bytes.size);
   std::memcpy(unique.data() + offset, &tag, sizeof(tag));
   return bgfx::createShader(bgfx::copy(unique.data(), uint32_t(unique.size())));
 }

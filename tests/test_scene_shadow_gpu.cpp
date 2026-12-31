@@ -11,6 +11,7 @@
 #include <bx/math.h>
 #include "fs_mesh.sc.bin.h"
 #include "fs_vehicle.sc.bin.h"
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <string_view>
@@ -706,6 +707,29 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(lit_level==wall_pixels && lit_front==wall_pixels);
     // Behind the surface: hidden, as authored.
     SLRR_REQUIRE(lit_behind==0);
+
+    // Night facades reuse the lightmap sampler for an emission mask. A
+    // green mask must replace the white fallback for this draw alone. A
+    // missing mask skips the overlay before it can leave any state behind.
+    auto& part = b.instance_meshes_.at(glass_mesh.get());
+    auto& group = part.geo.groups.front();
+    const uint8_t green[] = {0, 255, 0, 255};
+    auto mask = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8,
+                                       BGFX_TEXTURE_NONE, bgfx::copy(green, sizeof(green)));
+    SLRR_REQUIRE(bgfx::isValid(mask));
+    group.emission_index = static_cast<uint16_t>(part.tex.size());
+    part.tex.push_back(mask);
+    const auto masked = capture(0.f, false);
+    part.tex.pop_back();
+    const auto missing = capture(0.f);
+    group.emission_index = 0xffff;
+    const auto restored = capture(0.f, false);
+    bgfx::destroy(mask);
+    size_t green_pixels = 0;
+    for (size_t i = 0; i < masked.size(); i += 4)
+      if (masked[i] < 5 && masked[i+1] >= 200 && masked[i+2] < 5) ++green_pixels;
+    SLRR_REQUIRE(green_pixels >= wall_pixels);
+    SLRR_REQUIRE(missing == bare && restored == alone);
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);b.outdoor_lighting_=false;
     b.instances_.clear();

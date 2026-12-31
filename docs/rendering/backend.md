@@ -52,7 +52,9 @@ Following the splash into Valo City exposed three more cases.
 The Vulkan readback test also covers text requests during font loading.
 The shadow test switches from interior to exterior on bgfx's API thread.
 It refreshes the same frame settings, lighting and environment data used
-during collection.
+during collection. A synthetic green emission mask verifies the lightmap
+binding in a pixel readback. Removing the mask hides the overlay and
+switching back to an unmasked material restores the original pixels.
 
 On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
 reached the menu dialog and completed three-second hardware Vulkan drives
