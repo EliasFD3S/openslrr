@@ -276,6 +276,11 @@ files and options, so measure on a copied game and save tree. A career
 without an active car can open the garage. Adding `--bench-map` to that
 request exits with code 12 before entering the map.
 
+With both `--bench-map` and `--bench-drive`, the host acknowledges a
+waiting, single-button `WarningDialog` during map entry. This lets a new
+career pass its first-visit hint in a timed run. Other dialogs still need
+input. Normal play and a map opened without a timed drive keep the hint.
+
 To exercise the scripted demo from the menu, run
 `./slrr_host --game --window --root game --auto-cmd demo --bench-drive 3 --seed 42`.
 For a bounded run without a display, replace `--window` with

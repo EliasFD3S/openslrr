@@ -106,6 +106,15 @@ before entering the map. Both systems opened the garage and rejected
 the direct drive with status 12. The copied profile files were unchanged
 after rejection.
 
+A separate test fixture initialized a new career and installed an
+80-part stock Baiern, then let the game's scripts save it. Windows
+loaded the Linux files through a mixed-case path and entered Valo City.
+Linux loaded the Windows autosave and repeated the drive. Both runs
+acknowledged one first-visit notice, completed four seconds in 364
+frames at 52.37 km/h and left the career and vehicle files byte-identical
+to the originals. See the [map entry notes](../scripting/notes.md#map-entry-during-a-timed-drive-55)
+and [stock paint check](../vehicles/notes.md#stock-body-colour-after-a-save-and-reload-55).
+
 ### Private test programs (#55)
 
 GCC 15 exposed a missing `<algorithm>` include in the car selector test.

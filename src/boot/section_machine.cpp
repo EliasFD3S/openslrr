@@ -1,5 +1,7 @@
 #include "slrr/section_machine.hpp"
 #include "slrr/host_game_options.hpp"
+#include "slrr/natives_boot.hpp"
+#include "slrr/osd_registry.hpp"
 
 #include <cstdio>
 
@@ -124,6 +126,25 @@ void SectionMachine::dispatch_osd_command(Object* handler, int32_t command) {
   if (host_commit_video_dialog(*jvm_, handler, command)) return;
   jvm_->invoke(handler->class_name, "osdCommand", "(I)V",
                {Value::make_obj(handler), Value::make_int(command)}, false);
+}
+
+bool SectionMachine::acknowledge_drive_notice() {
+  // WarningDialog has a single OK button. Check the live wait and the
+  // actual controls too, since a mod can change the button set.
+  Object* notice = nullptr;
+  for (const auto& w : osd_widgets()) {
+    if (!w.handler || !host_wait_pending(w.handler) || w.dead || w.hidden ||
+        w.group_hidden || w.background || w.no_hit || !w.button)
+      continue;
+    if (notice || w.disabled || w.cmd != 0 ||
+        w.handler->class_name != "java.render.osd.dialog.WarningDialog")
+      return false;
+    notice = w.handler;
+  }
+  if (!notice) return false;
+  // The handler can remove the widgets, so dispatch after the scan.
+  dispatch_osd_command(notice, 0);
+  return true;
 }
 
 void SectionMachine::change_active_section(Object* next) {

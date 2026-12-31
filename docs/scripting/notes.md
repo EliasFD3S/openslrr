@@ -5,6 +5,42 @@ lookup and GameRef handles, moved from the knowledge base. Garbage
 collection is in [vm-gc.md](vm-gc.md); native coverage in
 [natives.md](natives.md).
 
+## Numeric arrays and saved gear ratios (#55)
+
+The TREE interpreter filled a new `float[]` with integer zeros and kept
+the tag of each assigned expression. In a stock Baiern, assigning `1`
+to a ratio made `File.write` select its integer overload. The transmission
+then read the bits as a float and got about `1.4e-45` in fifth gear.
+
+Array stores now use the same numeric conversions as typed locals. The
+element descriptor determines the zero value when allocating or growing
+the array. Direct and compound stores share the bounded write path.
+This follows the element-type handling in
+[SLRR_rev's JavaSourceMachine](https://github.com/nedobylskiy/SLRR_rev/blob/cb3820b6323e86b95b462e05f0c7ddf831ed87ef/packages/slrr-jvm/src/java-source.ts#L236-L244).
+OpenSLRR retains the existing growth limit and Java float-to-int rules.
+
+`script_safety` checks float and integer arrays, including gaps after a
+store beyond the original length. `engine_boot` writes a whole number
+from a float array and reads it back in a second process. Both passed
+on Windows and Linux x64. A fresh MWM save kept all eight gear ratios
+after reload. Existing files keep their original typed values. A ratio
+already saved with incorrect bits cannot be inferred safely from its
+magnitude.
+
+## Map entry during a timed drive (#55)
+
+A fresh career with a stock car could open the garage, then spend its
+entire headless frame budget in the first-visit notice during
+`MapRegistry.enter`. Increasing the limit from 1,600 to 5,000 frames
+only prolonged the wait.
+
+During timed map entry the host looks for the waiting `WarningDialog`
+and its single live OK button. It dispatches the ordinary OSD command,
+so the script performs the notification and removes the modal shield.
+The VM's wait rules and the player's stored hint flags are unchanged by
+the host. `menu_debounce` checks hidden and disabled buttons, extra
+choices, a yes/no dialog and a notice with no active wait.
+
 ## Cooperative shutdown on desktop hosts (#55)
 
 Stopping a script must unwind its native scopes before releasing the

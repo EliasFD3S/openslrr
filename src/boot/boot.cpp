@@ -546,7 +546,9 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     return fixed_step_bench ? 1.0 / 60 : real;
   };
   int32_t frames = 0;
-  host_set_script_pump([&jvm, &render, &sections, &frame_step, &frames, &opt, headless]() -> bool {
+  bool entering_timed_map = false;
+  host_set_script_pump([&jvm, &render, &sections, &frame_step, &frames, &opt,
+                        &entering_timed_map, headless]() -> bool {
     // A modal script can pump another frame recursively. Without a display
     // nobody can click to end the wait, so reserve each frame before dispatch.
     if (headless) {
@@ -558,6 +560,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       std::printf("[boot] script pump stop window\n");
       return false;
     }
+    if (entering_timed_map && sections.acknowledge_drive_notice())
+      std::puts("[bench] acknowledged map notice");
     mainloop_sync_section_render(render, sections);
     const MainLoopFrameResult fr =
         mainloop_frame(jvm, render, sections, frame_step());
@@ -749,9 +753,11 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           std::printf("[bench] start map %s\n", text_field(map, "sceneClass").c_str());
           // A scripted introduction can pump many seconds of physics on
           // a slope. Hold the car until the benchmark loop has control.
-          host_input().bench_hold_brake = bench_seconds > 0.f;
+          entering_timed_map = bench_seconds > 0.f;
+          host_input().bench_hold_brake = entering_timed_map;
           jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
                      {Value::make_obj(map)}, true);
+          entering_timed_map = false;
           mainloop_adopt_section(jvm, sections);
           mainloop_sync_section_render(render, sections);
           host_input().bench_hold_brake = false;
@@ -1014,6 +1020,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   }
   std::printf("[boot] game exit=%d frames=%d section=%s\n", exit_code, frames,
               sections.actual_name().c_str());
+  std::fflush(stdout);  // publish the result before renderer and VM teardown
   return exit_code;
 }
 

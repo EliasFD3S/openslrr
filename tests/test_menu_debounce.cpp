@@ -1,10 +1,67 @@
 #include "save_io_fixture.hpp"
 #include "slrr/script_compiler.hpp"
 #include "slrr/host_input.hpp"
+#include "slrr/osd_registry.hpp"
 #include "slrr/scene_presentation.hpp"
 #include <cmath>
 #include <thread>
 using namespace slrr;
+
+void drive_notices() {
+  Fixture f;
+  fs::create_directories(f.root / "probe/src");
+  std::ofstream(f.root / "probe/src/WarningDialog.java") << R"JAVA(
+    package java.render.osd.dialog;
+    public class WarningDialog {
+      public native void osdCommand(int command);
+    }
+  )JAVA";
+  SLRR_REQUIRE(script_compile_all(f.root.string(), "probe").failed == 0);
+  SLRR_REQUIRE(f.vm.load_class_file((f.root / "probe/WarningDialog.class").string()));
+  Object dialog, button;
+  dialog.class_name = "java.render.osd.dialog.WarningDialog";
+  int calls = 0;
+  f.registry.register_method(dialog.class_name, "osdCommand", "(I)V",
+      [&](Object* self, const std::vector<Value>& args) {
+        SLRR_REQUIRE(self == &dialog && args.size() == 1 && args[0].v.i == 0);
+        ++calls;
+        object_notify(self);
+        return Value::make_void();
+      });
+  OsdWidget ok;
+  ok.handler = &dialog;
+  ok.button = &button;
+  ok.hit_only = true;
+  const auto try_notice = [&](OsdWidget w, bool choice = false) {
+    osd_clear_widgets();
+    osd_add_widget(w);
+    if (choice) {
+      w.cmd = 1;
+      osd_add_widget(w);
+    }
+    SLRR_REQUIRE(!f.sections.acknowledge_drive_notice());  // not waiting
+    bool handled = false;
+    host_set_script_pump([&] {
+      handled = f.sections.acknowledge_drive_notice();
+      return false;  // one pump, including for dialogs left unanswered
+    });
+    object_wait(&dialog);
+    host_set_script_pump({});
+    osd_clear_widgets();
+    return handled;
+  };
+  auto hidden = ok;
+  hidden.hidden = true;
+  auto disabled = ok;
+  disabled.disabled = true;
+  SLRR_REQUIRE(!try_notice(hidden) && !try_notice(disabled));
+  SLRR_REQUIRE(!try_notice(ok, true));
+  dialog.class_name = "java.render.osd.dialog.YesNoDialog";
+  SLRR_REQUIRE(!try_notice(ok) && calls == 0);
+  dialog.class_name = "java.render.osd.dialog.WarningDialog";
+  SLRR_REQUIRE(try_notice(ok) && calls == 1);
+}
+
 void debounce(){
  Fixture f;fs::create_directories(f.root/"probe/src");
  std::ofstream(f.root/"probe/src/Handler.java")<<"package probe; public class Handler { public native void osdCommand(int command); }";
@@ -70,4 +127,4 @@ void camera_look_axes(){
  std::puts("PASS look keys follow controller bindings");
 }
 
-int main(){const standalone::Test tests[]={debounce,pointer_gestures,camera_look_axes};return standalone::run("menu_debounce",tests);}
+int main(){const standalone::Test tests[]={debounce,pointer_gestures,camera_look_axes,drive_notices};return standalone::run("menu_debounce",tests);}
