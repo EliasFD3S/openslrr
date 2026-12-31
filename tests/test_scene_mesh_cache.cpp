@@ -1,6 +1,9 @@
 #include "../src/render/bgfx_lib_backend.hpp"
 #include "../src/render/scene_mesh_data.hpp"
 #include "save_io_fixture.hpp"
+#include <bx/math.h>
+#include <algorithm>
+#include <array>
 #include <string_view>
 using namespace slrr;
 
@@ -116,7 +119,64 @@ static void real_asset_metadata() {
 namespace slrr {
 struct SceneMeshCacheRegression {
   static void gpu(LibBgfxBackend &b) {
-    b.run_submission([&b] { check_cache(b); });
+    b.run_submission([&b] {
+      check_scene_uvs(b);
+      check_cache(b);
+    });
+  }
+  static void check_scene_uvs(LibBgfxBackend &b) {
+    // The garage shell goes through draw_scene instead of draw_instance.
+    auto scene = fixture();
+    scene.groups.resize(1);
+    scene.groups[0].base_map.scale_v = 2.f;
+    scene.groups[0].base_map.offset_u = .25f;
+    scene.groups[0].mix_map.scale_u = .5f;
+    scene.groups[0].mix_map.offset_v = -.5f;
+    b.set_scx_geometry(std::move(scene));
+    constexpr auto view = LibBgfxBackend::kWorldView;
+    b.set_view_sequential(view);
+    const auto draws = b.view_draws_[view];
+    {
+      LibBgfxBackend::BindingScope scope(b, view);
+      b.draw_scene(view);
+      const auto &state = b.main_bind_;
+      const auto check = [&](bgfx::UniformHandle handle, std::array<float, 4> expected) {
+        SLRR_REQUIRE(handle.idx < state.uniform_values.size());
+        const auto &slot = state.uniform_values[handle.idx];
+        SLRR_REQUIRE(slot.generation == state.uniform_generation);
+        SLRR_REQUIRE(std::equal(expected.begin(), expected.end(), slot.value.begin()));
+      };
+      SLRR_REQUIRE(b.view_draws_[view] == draws + 1);
+      check(b.u_mesh_base_uv_, {1.f, 2.f, .25f, 0.f});
+      check(b.u_mesh_mix_uv_, {.5f, 1.f, 0.f, -.5f});
+    }
+    b.clear_scene();
+  }
+  static void check_implicit_group(LibBgfxBackend &b, LibBgfxBackend::ScenePart &part) {
+    constexpr auto view = LibBgfxBackend::kWorldView;
+    SceneInstance instance;
+    instance.geometry = part.source;
+    bx::mtxIdentity(instance.transform.data());
+    SLRR_REQUIRE(bgfx::isValid(b.u_mesh_base_uv_) && bgfx::isValid(b.u_mesh_mix_uv_));
+    // An implicit group needs the same two UV writes as an explicit identity
+    // group. Disable skipping so duplicate writes are visible in Release too.
+    const bool cache = b.uniform_cache_;
+    b.uniform_cache_ = false;
+    const auto draws = b.view_draws_[view];
+    const auto before = b.main_bind_.uniform_sets;
+    b.draw_instance(view, instance, instance.transform.data(), false, 0);
+    const auto after_implicit = b.main_bind_.uniform_sets;
+    const auto implicit_draws = b.view_draws_[view] - draws;
+    auto &group = part.geo.groups.emplace_back();
+    group.index_count = static_cast<uint32_t>(part.geo.index_count);
+    group.texture_index = 0;
+    b.draw_instance(view, instance, instance.transform.data(), false, 0);
+    part.geo.groups.pop_back();
+    b.uniform_cache_ = cache;
+    const auto implicit_sets = after_implicit - before;
+    const auto explicit_sets = b.main_bind_.uniform_sets - after_implicit;
+    SLRR_REQUIRE(implicit_draws == 1 && b.view_draws_[view] == draws + 2);
+    SLRR_REQUIRE(implicit_sets > 0 && implicit_sets == explicit_sets);
   }
   static void check_cache(LibBgfxBackend &b) {
     auto source = std::make_shared<ScxGeometry>(fixture());
@@ -156,6 +216,8 @@ struct SceneMeshCacheRegression {
       SLRR_REQUIRE(bgfx::getStats()->numVertexBuffers == base_vb + 2 &&
                    bgfx::getStats()->numIndexBuffers == base_ib + 1);
     }
+    check_implicit_group(b, part);
+    settle();
     // Replaced deformed sources retain their already-loaded texture bindings.
     Object owner;
     auto *node = gameref_upsert(&owner, GameRefKind::RenderRef);
@@ -186,7 +248,8 @@ int main(int argc, char** argv) {
   try {
     metadata_and_materials();
     shadow_material_ranges();
-    if (argc < 2 || std::string_view(argv[1]) != "--synthetic") real_asset_metadata();
+    if (argc < 2 || std::string_view(argv[1]) != "--synthetic")
+      real_asset_metadata();
     SLRR_REQUIRE(backend.open(640, 480, "Shared mesh cache regression"));
 #ifdef _WIN32
     ShowWindow(static_cast<HWND>(backend.native_hwnd()), SW_HIDE);
@@ -194,7 +257,7 @@ int main(int argc, char** argv) {
     SceneMeshCacheRegression::gpu(backend);
     backend.close();
     std::puts("PASS source/index ownership, material ordering/blends, skin + "
-              "16 revisions, GPU cleanup");
+              "16 revisions, implicit group UV writes, GPU cleanup");
     return 0;
   } catch (const std::exception &e) {
     std::fprintf(stderr, "scene_mesh_cache: %s\n", e.what());

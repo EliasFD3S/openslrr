@@ -2,7 +2,9 @@
 #include "slrr/boot.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/native_registry.hpp"
+#include "slrr/osd_registry.hpp"
 #include "slrr/section_machine.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <string_view>
 using namespace slrr;
@@ -49,7 +51,19 @@ void boot_renders_splash_and_menu() {
   const auto dialog = actual.v.o->fields.at("mmd");
   SLRR_REQUIRE(dialog.tag == ValueTag::Obj && dialog.v.o);
   SLRR_REQUIRE(dialog.v.o->class_name == "java.game.MainMenuDialog");
-  std::puts("PASS windowed Init reached the main menu dialog after the splash");
+  // MainMenu.enter assigns mmd before show() activates the menu's OSD.
+  // Require its textured background, since hit boxes alone draw nothing.
+  const auto osd = dialog.v.o->fields.at("osd");
+  SLRR_REQUIRE(osd.tag == ValueTag::Obj && osd.v.o);
+  const bool visible_menu_background = std::ranges::any_of(
+      osd_widgets(), [owner = osd.v.o](const OsdWidget& w) {
+        return w.owner == owner && w.background && !w.dead && !w.hidden &&
+               !w.disabled && !w.icon_path.empty();
+      });
+  SLRR_REQUIRE(visible_menu_background);
+  SLRR_REQUIRE(!osd_loading_dialog());
+  SLRR_REQUIRE(osd_loading_overlay().empty());
+  std::puts("PASS windowed Init reached a visible main menu OSD after the splash");
 }
 
 int main(int argc, char** argv) {

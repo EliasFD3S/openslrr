@@ -58,7 +58,7 @@ With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
 write. The OSD now binds the plate's tint and alpha once. The lighting
 pass chooses the sun or point light before writing direction and ambient.
 
-Following the splash into Valo City and the garage exposed four more cases.
+Valo City, the garage and the mesh cache test exposed five more cases.
 
 - An empty depth pass could leave `u_apertureParams` on the encoder.
   Bind it with the shadow parameters of each submitted caster. The AO
@@ -77,6 +77,14 @@ Following the splash into Valo City and the garage exposed four more cases.
   receivers stay disabled for this draw. With the clock at 16:00, a
   focused Vulkan readback through a stock garage window showed the flare.
   The same test through the roof and the window frame returned black.
+- A mesh without material groups set the identity UV transform twice.
+  bgfx stopped on `u_meshBaseUv` when uniform caching was disabled.
+  The garage shell had the opposite problem. Explicit groups could
+  inherit another draw's transforms. Lighting now binds both UVs once
+  for each mesh draw, using the group's scale and offset or the identity
+  transform. This also covers the garage window mask. `scene_mesh_cache`
+  checks the actual base and mix values of a garage draw and compares
+  the uncached uniform counts of implicit and explicit identity groups.
 
 The Vulkan readback test also covers text requests during font loading.
 The shadow test switches from interior to exterior on bgfx's API thread.
@@ -86,10 +94,12 @@ binding in a pixel readback. Removing the mask hides the overlay and
 switching back to an unmasked material restores the original pixels.
 
 On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
-reached the menu dialog and completed three-second hardware Vulkan drives
+reached a visible menu and completed three-second hardware Vulkan drives
 at 13:00 and 23:00 without an assertion or a leaked bgfx handle. The
-windowed test samples the installed intros and advances the splash at
-60 Hz. Run from the checkout with a writable game copy in `game/`.
+windowed test samples the installed intros, advances the splash at
+60 Hz and checks the menu's active textured background and absence of
+loading overlays. Run from the checkout with a writable game copy in
+`game/`.
 
 ```powershell
 cmake --build build --config Release --target splash_boot_test slrr_host

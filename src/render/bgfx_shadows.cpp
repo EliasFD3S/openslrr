@@ -1113,10 +1113,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
          tex_for_osd_icon(part.geo.textures[group.texture_index]).idx!=window_texture.idx) continue;
       bind_baked_light(&group);
       const float mode[4]={0,4,0,0};
-      const auto& uv=group.base_map;
-      const float transform[4]={uv.scale_u,uv.scale_v,uv.offset_u,uv.offset_v};
       enc()->setUniform(u_alpha_test_,mode);
-      set_uniform(u_mesh_base_uv_,transform);
       enc()->setTexture(0,s_tex_,window_texture);
       enc()->setTransform(stamp.transform.data());
       enc()->setVertexBuffer(0,part.vbh);enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
