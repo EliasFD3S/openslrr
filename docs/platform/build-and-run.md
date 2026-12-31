@@ -188,7 +188,10 @@ font loading, text drawing, and the return to a clean frame after hiding it.
 geometry, including headlights, street lamps, shadows on vertical surfaces,
 distance cascades and ambient occlusion. The longer timing and retail
 scene checks remain available by running that program without the flag
-from a directory containing a prepared `game/`.
+from a directory containing a prepared `game/`. For software Vulkan,
+`scene_shadow_gpu --skip-light-timings` omits the dedicated lighting
+benchmarks. It keeps the pixel comparisons, garage and desert scenes,
+and all six city runs including the cache and worker comparisons.
 
 In both configurations `engine_boot` compiles a minimal classpath, runs the
 GC probe and starts a section with a thread that yields twice and requests

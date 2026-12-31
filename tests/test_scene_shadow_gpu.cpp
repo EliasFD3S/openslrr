@@ -1,5 +1,7 @@
 // Real GPU pixels through production vehicle/scenery shaders and bindings.
 // Pass --synthetic for the asset-free pixel and binding checks.
+// Pass --skip-light-timings to keep the installed scenes and omit the
+// long lighting benchmarks, e.g. on software Vulkan.
 #include "../src/render/bgfx_lib_backend.hpp"
 #include "../src/render/reflection_capture.hpp"
 #include "../src/render/point_shadows.hpp"
@@ -4293,7 +4295,13 @@ struct SceneShadowRegression {
 };
 } // namespace slrr
 int main(int argc, char** argv) {
-  const bool synthetic = argc > 1 && std::string_view(argv[1]) == "--synthetic";
+  const std::string_view mode = argc > 1 ? argv[1] : "";
+  const bool synthetic = mode == "--synthetic";
+  if (argc > 2 || (argc == 2 && !synthetic && mode != "--skip-light-timings")) {
+    std::fputs("usage: scene_shadow_gpu [--synthetic | --skip-light-timings]\n", stderr);
+    return 2;
+  }
+  const bool time_lights = argc == 1;
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   LibBgfxBackend backend;
   try {
@@ -4337,19 +4345,19 @@ int main(int argc, char** argv) {
       SLRR_CASE(garage_fixtures(backend));
     }
     SLRR_CASE(vehicle_wall(backend));
-    SLRR_CASE(ambient_occlusion(backend, !synthetic));
+    SLRR_CASE(ambient_occlusion(backend, time_lights));
     SLRR_CASE(point_lifetime(backend));
     SLRR_CASE(emissive_overlay_flush(backend));
     SLRR_CASE(scenery_lamps(backend));
     SLRR_CASE(car_lights(backend));
     if (!synthetic) SLRR_CASE(nitro_flares(backend));
     SLRR_CASE(headlight_shadows(backend));
-    if (!synthetic) SLRR_CASE(lamp_cost(backend));
-    SLRR_CASE(lamp_shadows(backend, !synthetic));
+    if (time_lights) SLRR_CASE(lamp_cost(backend));
+    SLRR_CASE(lamp_shadows(backend, time_lights));
     SLRR_CASE(lamp_shadow_stability(backend));
-    SLRR_CASE(car_lamp_shadows(backend, !synthetic));
+    SLRR_CASE(car_lamp_shadows(backend, time_lights));
     if (!synthetic) SLRR_CASE(render_debug_overrides(backend));
-    SLRR_CASE(per_view_light_uniforms(backend, !synthetic));
+    SLRR_CASE(per_view_light_uniforms(backend, time_lights));
     if (!synthetic) {
       SLRR_CASE(city_submission(backend,640,360));
       SLRR_CASE(city_submission(backend,2560,1440));
