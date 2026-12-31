@@ -309,11 +309,11 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
                         alpha * float((flare.color >> 16) & 255) / 255.f,
                         alpha * float((flare.color >> 8) & 255) / 255.f, 1.f};
   const float settings[] = {0.f, 1.f, 0.f, interior_sun_active_ ? -4.f : 0.f};
-  bind_baked_light(nullptr, BGFX_INVALID_HANDLE, false, nullptr,
-                   interior_sun_active_ ? camera_position : nullptr);
   // Gate every ghost/ray with the same camera-to-sun visibility, not its own
-  // screen position. This includes the alpha window/frame and room occluders.
-  bind_interior_sun(interior_sun_active_, 5);
+  // screen position. Select the aperture before binding the shadow uniforms
+  // so the flare never rebinds the interior sun in the same draw (#728).
+  bind_baked_light(nullptr, BGFX_INVALID_HANDLE, false, nullptr, nullptr,
+                   BGFX_INVALID_HANDLE, interior_sun_active_ ? camera_position : nullptr);
   enc()->setUniform(u_color_, tint);
   enc()->setUniform(u_alpha_test_, settings);
   enc()->setTransform(identity);
@@ -1072,7 +1072,7 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
       BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
 }
 
-  void LibBgfxBackend::bind_scene_shadow(bool enabled, uint8_t stage)
+  void LibBgfxBackend::bind_scene_shadow(bool enabled, uint8_t stage, bool interior_flare)
 {
     const float filter[4]={float(std::clamp(frame_graphics().shadow_smoothing,0,2)),0,0,0};
     set_uniform(u_shadow_filter_,filter);
@@ -1092,7 +1092,7 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
       bind().light_arrays_frame = frames_;
       bind().light_arrays_revision = light_uniform_revision_;
     }
-    bind_interior_sun(enabled, stage == 5 ? 6 : 5);
+    bind_interior_sun(enabled || interior_flare, stage == 5 ? 6 : 5);
     const bool receive = enabled && static_shadow_active_ &&
                          debug_overlay_.render_options().map_shadows;
     const float params[4] = {receive ? 1.f : 0.f,
@@ -1172,7 +1172,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
 
 void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix,
                                       bool receive_static_shadow, const SceneSun* sun,
-                                      const float* sky, bgfx::TextureHandle emission_mask)
+                                      const float* sky, bgfx::TextureHandle emission_mask,
+                                      const float* flare_eye)
 {
     // UI draws must not inherit atlas transforms from the last world mesh.
     if (!group) {
@@ -1182,7 +1183,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     }
     // u_localLight is set once, by bind_point_light below (#725).
     const float no_sky[4]{};
-    set_uniform(u_cloud_sky_, sky ? sky : no_sky);
+    set_uniform(u_cloud_sky_, flare_eye ? flare_eye : (sky ? sky : no_sky));
     if (sky) {
       // xy: cloud field offset (noon is the reference field of the early
       // procedural sky); zw: cloud cover and haze from the weather (#612).
@@ -1234,7 +1235,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     set_uniform(u_lightmap_uv_, xf);
     set_texture(1, s_lightmap_, lm);
     set_texture(2, s_mesh_mix_, bgfx::isValid(mix) ? mix : white_tex_, receive_static_shadow ? world_sampler() : BGFX_SAMPLER_NONE);
-    bind_scene_shadow(receive_static_shadow, 3);
+    bind_scene_shadow(receive_static_shadow, 3, flare_eye != nullptr);
     const bool receive_car = receive_static_shadow && car_depth_active_;
     const float car_params[4] = {receive_car ? 1.f : 0.f, 1.f / car_depth_size_, .0006f, 0.f};
     set_uniform(u_car_depth_params_, car_params);

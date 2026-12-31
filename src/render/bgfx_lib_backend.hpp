@@ -472,7 +472,7 @@ class LibBgfxBackend final : public IRenderBackend {
     BindingScope(const BindingScope&) = delete;
     BindingScope& operator=(const BindingScope&) = delete;
   };
-  void bind_scene_shadow(bool receive, uint8_t stage);
+  void bind_scene_shadow(bool receive, uint8_t stage, bool interior_flare = false);
   void bind_fixture_lights(bool enabled, bool upload_arrays);
   // Per-frame light data texture (#254), see shaders/scene_shadow.sh.
   static constexpr uint16_t kLightDataWidth = 256, kLightDataRows = 3;
@@ -483,7 +483,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void upload_light_data();
   void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
                         bool receive_static_shadow = false, const SceneSun* sun = nullptr,
-                        const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE);
+                        const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE,
+                        const float* flare_eye = nullptr);
 
 
   // Car draw reduction: the same car part (mesh, paint texture, texture
