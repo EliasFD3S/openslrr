@@ -5,6 +5,20 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Physics shutdown in short sessions (#55)
+
+On Windows the two-frame dialog fixture intermittently hung after
+logging a successful exit. The same input completed 16 consecutive
+runs in each of the batch and inline modes. In the default mode the
+physics clock can keep taking steps after `part_physics_end`, even in
+an empty scene. It could still be using the solver team at teardown.
+
+`close_game` now calls `part_physics_join` after disabling the script
+pump, before shutting down script threads and the renderer. This waits
+for the active step and leaves the clock paused. The previously failing
+fixture completed 60 consecutive runs with the default clock and the
+original timeout. The full `engine_boot` test passed on Windows and Linux.
+
 ## Stock body colour after a save and reload (#55)
 
 `Part.addPart` assigned the descriptor's body colour to all attached

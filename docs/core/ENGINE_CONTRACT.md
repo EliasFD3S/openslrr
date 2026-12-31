@@ -296,7 +296,9 @@ which applies them in solver order with the chassis as it was when hit. Host
 code that may run while a batch is in flight and changes what a batch reads
 calls `part_physics_join()` first: the scene collision mutators,
 `part_destroy` and the debug overlay's tyre tuning do. In free-running mode
-the join pauses the thread until the next sync. `--physics-inline` runs the
+the join pauses the thread until the next sync. Boot must join physics
+on exit before shutting down the VM and the renderer, even if the last
+frame had no vehicles. `--physics-inline` runs the
 frame-locked batch on the host thread; from the same starting state the
 fixed-step benchmark gives the same states either way. The fixed-step
 benchmark is also repeatable from run to run (#772): code that the

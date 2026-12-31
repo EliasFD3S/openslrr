@@ -319,6 +319,10 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   // Disarm them on every return path, including an incomplete installation.
   const auto close_game = [&](bool save_options) {
     host_set_script_pump(nullptr);
+    // Free-running physics continues after part_physics_end(), even in
+    // an empty scene. Finish the active step before tearing down the VM,
+    // the renderer or the solver's worker team.
+    part_physics_join();
     script_threads_shutdown(jvm);
     video_fmv_close();
     host_set_loading_present({});
