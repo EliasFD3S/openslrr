@@ -124,12 +124,7 @@ void set_time(Jvm &vm, float seconds) {
 void stock_baiern_lights() {
   Fixture f;
   const auto game = fs::absolute("game");
-  for (const auto &e : fs::recursive_directory_iterator(game))
-    if (e.is_regular_file() && e.path().extension() == ".class") {
-      auto out = f.root / fs::relative(e.path(), game);
-      fs::create_directories(out.parent_path());
-      fs::copy_file(e.path(), out);
-    }
+  f.copy_game_classes(game);
   f.packs.set_root(game.string());
   f.packs.open_all();
   rpk_set_active(&f.packs);

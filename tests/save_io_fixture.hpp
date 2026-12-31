@@ -1,6 +1,7 @@
 #pragma once
 #include "standalone_test.hpp"
 #include "natives_internal.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/natives_boot.hpp"
 
 #include <filesystem>
@@ -33,6 +34,17 @@ struct Fixture {
     packs.set_root(root.string());
     slrr::register_io_natives(vm, packs, sections);
     file.fields["name"] = slrr::Value::make_obj(&name);
+  }
+  // Keep the VM and any file writes in this fixture. Preserve the domain
+  // directories and original spelling of installed classes on every host.
+  void copy_game_classes(const fs::path& game) const {
+    for (const auto& entry : fs::recursive_directory_iterator(game)) {
+      if (!entry.is_regular_file() || slrr::game_lower(entry.path().extension().string()) != ".class")
+        continue;
+      const auto out = root / entry.path().lexically_relative(game);
+      fs::create_directories(out.parent_path());
+      fs::copy_file(entry.path(), out);
+    }
   }
   ~Fixture() {
     slrr::g_host_files.erase(&file);

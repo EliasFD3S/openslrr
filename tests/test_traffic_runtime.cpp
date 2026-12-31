@@ -1,5 +1,6 @@
 #include "race_fixture.hpp"
 #include "slrr/host_game_options.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -485,11 +486,18 @@ void native_day_racer_staging() {
                 .v.i;
   SLRR_REQUIRE(id > 0);
   auto *n = gameref_get(dummy);
+  SLRR_REQUIRE(n);
+  // A racer with no explicit position starts anywhere on the road
+  // network (#711). Move the observer inside the 300 m show radius.
+  traffic_step(f.vm, 1.f / 60);
+  SLRR_REQUIRE(n->pos[1] > -100);
+  if (n->streamed_hidden)
+    gameref_set_matrix(f.player, n->pos[0] + 60, n->pos[1], n->pos[2], 0, 0, 0);
   for (int tick = 0; tick < 600 && n->streamed_hidden; ++tick)
     traffic_step(f.vm, 1.f / 60);
   std::printf("DAY initial hidden=%d x=%.3f y=%.3f z=%.3f id=%d\n",
               n->streamed_hidden, n->pos[0], n->pos[1], n->pos[2], id);
-  SLRR_REQUIRE(n && !n->streamed_hidden && n->pos[1] > -100);
+  SLRR_REQUIRE(!n->streamed_hidden && n->pos[1] > -100);
   SceneFloorHit floor;
   SLRR_REQUIRE(scene_instances_sample_floor(n->pos[0], n->pos[2], n->pos[1] + 4,
                                             chassis, floor));
@@ -613,13 +621,27 @@ void inline_wheel_contact_and_population() {
   f.call("addTrafficN", "(Ljava.util.resource.GameRef;IFFF)I",
          {Value::make_obj(&model), Value::make_int(1000), Value::make_float(2),
           Value::make_float(5), Value::make_float(2)});
+  // Keep enough racers in range to exercise the density cap without
+  // assuming a random sample of the whole map starts beside the player.
+  std::vector<RoadPoint> nearby;
+  for (const auto &edge : graph->traffic_edges()) {
+    if (edge.crossing || edge.points.empty()) continue;
+    const auto &point = edge.points.front();
+    const auto distance = road_distance(point, focus);
+    if (distance > 45 && distance < 180 &&
+        std::none_of(nearby.begin(), nearby.end(), [&](const auto &p) { return road_distance(p, point) < 10; }))
+      nearby.push_back(point);
+    if (nearby.size() == 12) break;
+  }
+  SLRR_REQUIRE(nearby.size() == 12);
   std::vector<Object *> rivals;
-  for (int i = 0; i < 100; ++i) {
+  for (size_t i = 0; i < 100; ++i) {
     auto *car = f.car();
     rivals.push_back(car);
+    auto *where = i < nearby.size() ? vec(f.vm, nearby[i]) : nullptr;
     f.call("addTrafficCar",
            "(Ljava.util.resource.GameRef;Ljava.lang.Vector3;)I",
-           {Value::make_obj(car), Value::make_obj(nullptr)});
+           {Value::make_obj(car), Value::make_obj(where)});
   }
   auto count = [&]() {
     size_t total = 0, days = 0;
@@ -635,25 +657,26 @@ void inline_wheel_contact_and_population() {
     f.vm.set_static("java.util.Config", "trafficDensity",
                     Value::make_float(density));
     host_game_options_load(f.vm);
-    for (int tick = 0; tick < 20; ++tick)
+    // The spawn search stops after eight misses per tick (#660). Give the
+    // busiest setting two seconds to find enough open road.
+    for (int tick = 0; tick < 120; ++tick)
       race_traffic_tick(f.vm, 1.f / 60);
     auto [total, days] = count();
-    size_t local = 0;
-    for (const auto &vehicle : part_vehicle_positions())
-      if (race_traffic_pointer(vehicle.chassis) &&
-          road_distance(
-              {vehicle.position[0], vehicle.position[1], vehicle.position[2]},
-              focus) <= 165)
-        ++local;
-    SLRR_REQUIRE(local == total);
+    for (const auto &vehicle : part_vehicle_positions()) {
+      if (!race_traffic_pointer(vehicle.chassis)) continue;
+      const bool rival = std::find(rivals.begin(), rivals.end(), vehicle.chassis) != rivals.end();
+      const auto distance = road_distance(
+          {vehicle.position[0], vehicle.position[1], vehicle.position[2]}, focus);
+      SLRR_REQUIRE(distance <= (rival ? 300 : 165));
+    }
     // #620: 0 to 100 streamed cars, and apart from them, whatever the
     // density, 6 to 12 script-registered racers and 2 to 4 police.
     const size_t streamed_cap = size_t(std::lround(density * 100));
     const size_t rival_cap = 6 + size_t(std::lround(density * 6));
     std::printf("DENSITY %.1f total=%zu day=%zu normal=%zu\n", density, total,
                 days, total - days);
-    SLRR_REQUIRE(days <= rival_cap && total - days <= streamed_cap + rival_cap);
-    SLRR_REQUIRE(days >= 6);  // racers whatever the density
+    const size_t police_cap = 2 + size_t(std::lround(density * 2));
+    SLRR_REQUIRE(days == rival_cap && total - days <= streamed_cap + police_cap);
     if (streamed_cap)
       SLRR_REQUIRE(total - days >= streamed_cap / 2);
     if (density > .5f)
@@ -875,7 +898,14 @@ void slow_frames_preserve_signal_period() {
 void native_stock_car_uses_native_drive() {
   FullPhysicsTraffic full_physics;
   RaceFixture f;
+  const auto game = fs::absolute("game");
+  f.copy_game_classes(game);
   f.packs.open_all();
+  rpk_set_active(&f.packs);
+  SLRR_REQUIRE(f.vm.bootstrap_classpath());
+  register_lang_natives(f.vm, f.packs, f.sections);
+  register_resref_natives(f.vm, f.packs, f.sections);
+  register_renderref_natives(f.vm, f.packs, f.sections);
   f.ground.class_name = "java.util.resource.GroundRef";
   spawn_ground_shell(f.vm, f.packs, &f.ground);
   gameref_get(&f.ground)->kind = GameRefKind::GameType;
@@ -924,6 +954,7 @@ void native_stock_car_uses_native_drive() {
   part_destroy(f.player);
 }
 int main() {
+  natives_fix_random_seed(42);
   const standalone::Test tests[] = {
       native_stock_car_uses_native_drive, slow_frames_preserve_signal_period, unavailable_spawn_does_not_allocate,
       missing_lamp_stop_releases, rails_contact_body, inline_wheel_contact_and_population,

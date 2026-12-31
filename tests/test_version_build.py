@@ -40,7 +40,12 @@ def windows_tools(env):
     cmake_root = vs / "Common7/IDE/CommonExtensions/Microsoft/CMake"
     env["PATH"] = os.pathsep.join(map(str, [tools / "bin" / ("Host" + arch) / arch, sdk / "bin" / version / arch,
         cmake_root / "Ninja", Path(env.get("SystemRoot", r"C:\Windows")) / "System32"])) + os.pathsep + env["PATH"]
-    cmake = str(cmake_root / "CMake/bin/cmake.exe")
+    # The Visual Studio C++ workload also works with a standalone CMake
+    # installation. The IDE's optional CMake component may be absent.
+    bundled = cmake_root / "CMake/bin/cmake.exe"
+    cmake = str(bundled) if bundled.is_file() else shutil.which("cmake", path=env["PATH"])
+    if not cmake:
+        raise RuntimeError("Install CMake with Visual Studio or add it to PATH")
     # VS 18 reports its product line as "18", while CMake uses "2026".
     # Match the installed toolchain by major version and let CMake name it.
     capabilities = json.loads(subprocess.check_output([cmake, "-E", "capabilities"]))

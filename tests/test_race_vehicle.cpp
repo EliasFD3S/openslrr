@@ -3,6 +3,7 @@
 #include "slrr/part_runtime.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/scene_instances.hpp"
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 namespace slrr {
@@ -13,12 +14,7 @@ void physical_stock_opponent(const char *pack_name) {
   Fixture f;
   const auto game = fs::absolute("game");
   // Copy bytecode only; file natives remain confined to the temporary root.
-  for (const auto &e : fs::recursive_directory_iterator(game))
-    if (e.is_regular_file() && e.path().extension() == ".class") {
-      auto out = f.root / fs::relative(e.path(), game);
-      fs::create_directories(out.parent_path());
-      fs::copy_file(e.path(), out);
-    }
+  f.copy_game_classes(game);
   f.packs.set_root(game.string());
   f.packs.open_all();
   rpk_set_active(&f.packs);

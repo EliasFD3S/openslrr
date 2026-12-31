@@ -236,6 +236,12 @@ the dependency table, as in `src/resources/rpk_index.cpp:RpkIndex::parse_rpak`):
   `tests/test_vehicle_dynamics.cpp`, `tests/test_script_lights.cpp` and the
   `scene_shadow_gpu` nitrous case. Compilation and actual gameplay captures
   must still be reported separately; these sources alone are not pixel acceptance.
+- In the private MWM test run (#55), `start` released the chassis but left
+  the ignition off. The test now selects `engine auto` (#504). Its separate
+  solver prediction includes the cold idle offset (#553), which affects
+  pumping loss. The stock injector consumed 0.000254386933 over the 17
+  solver steps in the Linux check, matching the prediction. The full
+  lifecycle test also passed on Windows with the original tolerances.
 
 ## Doors and hoods open with build 606's spring (#327, from #204)
 

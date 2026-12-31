@@ -1,4 +1,5 @@
 #include "race_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include <cmath>
 #include <string_view>
 using namespace slrr;
@@ -9,7 +10,7 @@ void spline_wait_and_arbitration() {
   gameref_upsert(&brain);
   race_brain_command(f.packs, &brain,
                      "controllable " + std::to_string(gameref_make_live(car)));
-  std::ifstream in(fs::absolute("game/maps/ROC_Track/race.spl"));
+  std::ifstream in(game_path(fs::absolute("game/maps/ROC_Track/race.spl")));
   RoadPoint start;
   SLRR_REQUIRE(bool(in >> start[0] >> start[1] >> start[2]));
   gameref_set_matrix(car, start[0], start[1], start[2], 0, 0, 0);

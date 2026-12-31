@@ -3,6 +3,7 @@
 #include "slrr/job_system.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/road_routes.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <string_view>

@@ -4,6 +4,33 @@ Verified notes on map placement, garage shells, pedestrians and shared
 races, moved from the knowledge base. The traffic and race audit is in
 [traffic-races.md](traffic-races.md).
 
+## Desktop game checks (#55)
+
+The demo shortcut sent command 59 to `MainMenu`. Its dialog owns the
+button, so the VM logged a missing method and the benchmark stayed at
+the menu. The host now uses the same command dispatch as a click and
+adopts the script's next section. A fixture checks for exactly one call.
+On patched MWM, Windows and Linux both completed the two-second headless
+race in 423 frames. A Windows Vulkan run also played both installed
+intro movies and completed a three-second race.
+
+During the Test Track introduction, the script pumps about 14 seconds
+of physics before returning control to the host. On MWM the Baiern rolled
+down the slope into the garage exit at tick 617. Its confirmation dialog
+consumed the remaining headless frames. Timed map launches now hold the
+service brake during scripted entry and release it before settling. The
+same four-second drive on Windows and Linux finished in 1,204 frames at
+44.77 km/h. A 300-frame limit returned 13 on both systems. The SDL input
+test covers brake hold, throttle takeover and return to manual controls.
+
+The optional `traffic_runtime` test assumed the older spawn rules. A racer
+without an explicit location can start anywhere on the map (#711). The
+test now moves the observer into range for the staging check and places
+enough racers nearby to test the density caps. It allows two seconds for
+the bounded search for free lanes (#660). The native car test loads the
+installed classes in its temporary VM so the Baiern's constructors can
+call their inherited methods.
+
 ## Garage lifetime correction (#122)
 
 Boot no longer loads G1 meshes unconditionally into the renderer's permanent
@@ -533,9 +560,8 @@ Validation:
   the car lot (111), new (112) and used (122) dealers open and close; TEST
   TRACK goes through `load` and `StartMap`. `--bench-map Flat` 93.6 km/h and
   `Tsukuba` 86.8 km/h at 8 s.
-- Test Track's bench stops on the stock "Go back to the garage?" question
-  at the start, on `main` too. `--auto-cmd demo` misses
-  `MainMenu.osdCommand` with the stock scripts on `main` too.
+- The Test Track exit prompt and demo dispatch failures originally seen
+  here are covered by the [desktop checks](#desktop-game-checks-55).
 - Third round: the game data keeps four add-on maps (Valo City, Test
   Track, Flat Test, Tsukuba Circuit, now with its split); the MWM add-ons
   without sources, their MW_Mod scripts and `maps/DamageTrack`,

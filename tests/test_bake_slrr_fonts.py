@@ -446,8 +446,8 @@ class BakingTests(unittest.TestCase):
 
 class CLISafetyTests(unittest.TestCase):
     def test_missing_dependencies_clear_error_and_help_still_works(self):
-        # -S disables site-packages even in the dependency-equipped test venv.
-        command = [sys.executable, "-S", str(Path(bake.__file__))]
+        # Ignore both site-packages and dependencies supplied via PYTHONPATH.
+        command = [sys.executable, "-I", "-S", str(Path(bake.__file__))]
         help_result = subprocess.run(command + ["--help"], capture_output=True, text=True)
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         result = subprocess.run(command + ["--root", "."], capture_output=True, text=True)
@@ -456,14 +456,16 @@ class CLISafetyTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
 
     def test_pristine_output_and_root_rejected_without_asset_reads(self):
-        for path in (Path("/mnt/c/openslrr/open-SL/game"),
-                     Path("/mnt/c/openslrr/open-SL/game/frontend/fonts")):
+        root = Path("C:/openslrr/open-SL/game" if sys.platform == "win32"
+                    else "/mnt/c/openslrr/open-SL/game")
+        fonts = root / "frontend/fonts"
+        for path in (root, fonts):
             self.assertTrue(bake.pristine_path(path))
         with patch.object(Path, "iterdir", side_effect=AssertionError("must not inspect pristine assets")):
             with self.assertRaisesRegex(bake.BakeError, "Refusing pristine"):
-                bake.bake_all(Path("/mnt/c/openslrr/open-SL/game"))
+                bake.bake_all(root)
             with self.assertRaisesRegex(bake.BakeError, "Refusing pristine"):
-                bake.bake_all(Path("."), Path("/mnt/c/openslrr/open-SL/game/frontend/fonts"))
+                bake.bake_all(Path("."), fonts)
 
 
 if __name__ == "__main__":

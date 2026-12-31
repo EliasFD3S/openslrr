@@ -75,7 +75,57 @@ Linux timeout for that suite includes extra time for slower machines.
 Validation includes Metal on Apple Silicon and Vulkan on Linux ARM64 with
 X11 and Wayland, a synthesized classpath and movie, game-path and save
 round trips, suspension and cancellation of native calls, and physics tests.
-No stock gameplay session was used to validate the port.
+
+With a patched 2.2.1 MWM copy, Windows x64 and Linux x64 (WSL2) booted
+the game, opened an empty career garage and completed the scripted demo.
+Each host ran the same ten-second seed-42 Baiern drive in Valo City
+three times with the physics thread and once with `--physics-inline`.
+All eight drives matched through five seconds, with 21 cars, 58.95 km/h
+and fingerprint `f15dbe82434cc2bf` at t=5 s. After the collision, samples
+at t=6, 9 and 10 s varied, including between runs on the same host.
+The final speed ranged from 1.39 to 1.40 km/h. Windows hardware Vulkan
+and Linux software Vulkan both rendered the HUD and the city. On Windows,
+SDL_mixer opened WASAPI and streamed all four music sets with playback
+muted. These short drives do not establish full career compatibility or
+cross-platform physics determinism.
+
+### Unattended game startup (#55)
+
+`--auto-new` sent the interactive New Career command before the input
+pump existed. The name dialog returned without a response and the host
+exited with code 10. The shortcut now initializes the player's garage
+with `GameLogic.loadDefaults` and applies the requested name after the
+script sets up its default portrait. It retains the main menu as the
+garage's return section and skips the immediate career save. The normal
+interactive button still runs the Java dialogs.
+
+The career loader can succeed with no active car. Starting a driving
+benchmark then bypassed the garage checks, let the map autosave and
+failed in `City.startNightRace`. The host now rejects that combination
+before entering the map. Both systems opened the garage and rejected
+the direct drive with status 12. The copied profile files were unchanged
+after rejection.
+
+### Private test programs (#55)
+
+GCC 15 exposed a missing `<algorithm>` include in the car selector test.
+The test programs now include the algorithms they use. The race brain
+test reads its starting point through `game_path` because MWM spells the
+folder `ROC_track` and the script uses `ROC_Track`. Tests with temporary
+VM roots share the code for copying classes, including mixed-case extensions.
+
+All 25 stock-data programs listed under `game_test_programs` or built
+with a separate `--synthetic` mode passed when run directly on Windows
+and Linux x64 with a patched MWM copy. The optional Tsukuba check in
+`map_props` skipped because that pack was absent. The font check used
+locally baked TTFs and the generated CFF fixture. The sway bar comparison
+also used an unpatched copy.
+
+Windows builds with a standalone CMake installation no longer need the
+Visual Studio CMake extension to run the version and dependency tests.
+The test helper tries the bundled executable, then CMake on `PATH`.
+The font tests now use the native spelling of the protected game path
+and isolate the missing-dependencies probe from `PYTHONPATH`.
 
 ### Windows on Arm
 

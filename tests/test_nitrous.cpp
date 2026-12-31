@@ -61,12 +61,7 @@ struct NitroFixture : Fixture {
   NitroFixture() {
     const auto game = fs::absolute("game");
     SLRR_REQUIRE(fs::is_directory(game));
-    for (const auto &entry : fs::recursive_directory_iterator(game))
-      if (entry.is_regular_file() && entry.path().extension() == ".class") {
-        const auto out = root / fs::relative(entry.path(), game);
-        fs::create_directories(out.parent_path());
-        fs::copy_file(entry.path(), out);
-      }
+    copy_game_classes(game);
     packs.set_root(game.string());
     packs.open_all();
     rpk_set_active(&packs);
@@ -175,6 +170,8 @@ struct NitroFixture : Fixture {
     throw std::runtime_error("stock Baiern engine has no dynodata");
   }
   void start_engine() {
+    // "start" releases the chassis. This fixture has no ignition keys (#504).
+    SLRR_REQUIRE(part_command(car, "engine auto"));
     host_input().drive_nitro = false;
     host_input().drive_throttle = .2f;
     for (unsigned i = 0; i < 600; ++i) {
@@ -252,7 +249,7 @@ void stock_nitrous_lifecycle() {
   f.expect_hud(1);
   f.refresh();
   SLRR_REQUIRE(f.state().nitro_remaining == capacity);
-  // Restart at a known moderate RPM before the exact two-substep witness.
+  // Restart at a known moderate RPM before the exact fuel check.
   SLRR_REQUIRE(part_command(f.car, "reset"));
   SLRR_REQUIRE(f.state().nitro_remaining == capacity);
   SLRR_REQUIRE(part_command(f.car, "start"));
@@ -266,9 +263,8 @@ void stock_nitrous_lifecycle() {
   SLRR_REQUIRE(rate > 0 && rate < 3); // real stock injector, not a mock dyno
   SLRR_REQUIRE(before.gear == 0 && before.rpm < number(f.car, "RPM_limit") * .7);
 
-  // Predict only the uncoupled engine's middle RPM using the public solver.
-  // Fuel integration is independently checked as RPM*.0002*input*limiter*dt*rate
-  // for EACH 120-Hz step, not final RPM*host dt, and not curve-call count.
+  // Predict the uncoupled engine speed with the public solver. Integrate
+  // RPM*.0002*input*limiter*dt*rate separately at each configured step.
   physics::VehicleDynamics predictor;
   predictor.body.configure(1000, {-1, -.5, -2}, {1, .5, 2}, {});
   predictor.engine_running = true;
@@ -278,7 +274,9 @@ void stock_nitrous_lifecycle() {
   drive.automatic_shift = drive.auto_clutch = false;
   drive.clutch = 0;
   drive.throttle = host_input().drive_throttle;
-  drive.idle = std::max(400.f, number(f.car, "engine_rpm_idle"));
+  // Cold idle (#553) changes pumping losses even above the idle speed.
+  const double cold = std::clamp((70. - before.coolant) / 50., 0., 1.);
+  drive.idle = std::max(400.f, number(f.car, "engine_rpm_idle")) + 250 * cold;
   drive.limit = std::max(drive.idle + 100., double(number(f.car, "RPM_limit")));
   drive.inertia = std::max(.10, .02 * std::max(0.f, number(f.car, "engine_inertia")));
   drive.torque = [&](double rpm) { return dyno_sample(f.dyno(), float(rpm), 0, false); };
