@@ -30,9 +30,16 @@ float rd_f32(const uint8_t* p) {
 }
 
 std::string norm_key(std::string p) {
-  for (char& c : p)
+  // A script directory can end in '\' before a native '/' join. Fold
+  // repeated separators in the lookup key, preserving a leading UNC pair
+  // and the original spelling stored in RpkPack for disk reads and saves.
+  size_t n = 0;
+  for (char c : p) {
     if (c == '/') c = '\\';
-  for (auto& c : p) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (c == '\\' && n >= 2 && p[n - 1] == '\\') continue;
+    p[n++] = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  p.resize(n);
   return p;
 }
 

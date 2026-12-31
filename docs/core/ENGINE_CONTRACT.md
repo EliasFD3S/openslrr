@@ -468,6 +468,9 @@ not just widening the host's pack counter.
 Indexing reads only the header, dependencies and TOC; payloads are read on
 demand. Payload streams use a 64-entry LRU, independent of installed pack
 count, so visiting many packs does not retain a CRT file stream for each.
+Pack lookup keys ignore case, slash direction and repeated internal
+separators. Keep the spelling of the registered path for disk access and
+saves. Script scans of an indexed pack must reuse its ID and children.
 Pack basename lookup and the generation-scoped parent/child index avoid
 repeated global scans during resource traversal. Exact path lookup still
 wins over the first-opened basename match, and children retain pack/TOC

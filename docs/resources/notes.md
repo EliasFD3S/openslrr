@@ -17,6 +17,20 @@ and the child cache uses the epoch from before its snapshot so a concurrent
 name lookup can invalidate it. `resource_cache` exercises two installations,
 mixed-case names, nested packs, late dependencies and 1,024 pack streams.
 
+The MWM scripts pass directories with a final backslash to `System.rpkScan`.
+Joining a filename on POSIX added a second separator. The disk lookup
+succeeded but the key differed from the one created by `open_all`. On a
+patched 2.2.1 MWM copy, Linux parsed 126 packs from 81 files. The three
+startup child lists contained 10, 50 and 14 entries, including duplicate
+cars and maps.
+
+`norm_key` now collapses repeated internal separators, keeping an initial
+UNC pair and leaving the stored path intact. Linux and Windows both
+parsed 81 packs and returned 9, 26 and 13 children. The `resource_cache`
+test rescans an add-on through the native, checks the original ID and
+generation, and resolves an older mixed-separator path in the presence
+of another pack with the same basename.
+
 The shared Cinepak path decodes AVI frames and mixes PCM audio on every
 desktop. `video_safety` constructs silent RIFF fixtures with stereo 16-bit
 and odd-length mono 8-bit PCM. The suite checks cancellation, looping,

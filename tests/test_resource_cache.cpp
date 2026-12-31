@@ -31,6 +31,45 @@ void pack(const fs::path& path,const std::string& payload,
   std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<const char*>(b.data()),b.size());
 }
 
+void scan_indexed_packs(Fixture& f) {
+  const auto root = f.root / "rescan";
+  fs::create_directories(root / "Maps/AddOns");
+  pack(root / "base.rpk", "flags 1");
+  pack(root / "Loop.rpk", "flags 2");
+  pack(root / "Maps/AddOns/Loop.RPK", "flags 4", 0x1004c, "base.rpk");
+  f.vm.set_game_root(root.string());
+  auto& index = f.packs;
+  index.set_root(root.string());
+  SLRR_REQUIRE(index.open_all() == 3);
+  const auto generation = index.generation();
+  const auto* base = index.pack_by_path("base.rpk");
+  const auto* addon = index.pack_by_path("maps/addons/loop.rpk");
+  SLRR_REQUIRE(base && addon);
+  const auto parent = RpkIndex::make_full_id(base->pack_id, 0x4c);
+  const auto loop = addon->pack_id;
+  const auto child = RpkIndex::make_full_id(loop, 0x4c);
+  SLRR_REQUIRE(index.children_of(parent).empty());
+
+  // The stock scripts include a final backslash. On POSIX the native
+  // filesystem join can put a forward slash immediately after it.
+  for (const auto* path : {R"(maps\addons\)", "Maps/AddOns/", R"(MAPS\\AddOns\/)"}) {
+    Object dir;
+    dir.str = path;
+    const auto count = f.registry.invoke("java.lang.System", "rpkScan", "(Ljava.lang.String;)I",
+                                         nullptr, {Value::make_obj(&dir)});
+    SLRR_REQUIRE(count.v.i == 1 && index.generation() == generation);
+    SLRR_REQUIRE(index.children_of(parent) == std::vector<uint32_t>{child});
+  }
+  SLRR_REQUIRE(index.open_lib(R"(maps\addons\/LOOP.rpk)") == loop);
+  SLRR_REQUIRE(index.pack_by_path(R"(Maps//AddOns\\Loop.RPK)") == index.pack_by_id(loop));
+  // The first basename match is a different pack. Saved paths from older
+  // builds must still resolve to the exact nested pack on reload.
+  SLRR_REQUIRE(index.pack_by_name(R"(maps\addons\/loop.rpk)") == index.pack_by_id(loop));
+  SLRR_REQUIRE(index.pack_by_name("loop.rpk") != index.pack_by_id(loop));
+  SLRR_REQUIRE(index.generation() == generation);
+  std::puts("PASS script scans with trailing Windows separators reuse the indexed pack and child");
+}
+
 void many_packs(Fixture& f) {
   constexpr int count=1024;
   const auto root=f.root/"many";
@@ -217,6 +256,7 @@ int main() try {
   std::puts("PASS root switch invalidates RPK, frontend CFG and shadow metadata");
   std::puts("PASS active index does not dangle after destruction");
   switched_root_and_order(f);
+  scan_indexed_packs(f);
   many_packs(f);
   late_dependency(f);
   pack_capacity(f);
