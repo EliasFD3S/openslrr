@@ -30,10 +30,12 @@ Valo City, the garage and the mesh cache test exposed five more cases.
   The same test through the roof and the window frame returned black.
 - A mesh without material groups set the identity UV transform twice.
   bgfx stopped on `u_meshBaseUv` when uniform caching was disabled.
-  Lighting owns the identity transforms for the implicit group. Only
-  explicit groups supply transforms in the individual, instanced and
-  batched draw paths. `scene_mesh_cache` disables caching and compares
-  the uniform counts for one implicit and one explicit identity group.
+  The garage shell had the opposite problem. Explicit groups could
+  inherit another draw's transforms. Lighting now binds both UVs once
+  for each mesh draw, using the group's scale and offset or the identity
+  transform. This also covers the garage window mask. `scene_mesh_cache`
+  checks the actual base and mix values of a garage draw and compares
+  the uncached uniform counts of implicit and explicit identity groups.
 
 On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
 reached a visible menu and completed three-second hardware Vulkan drives

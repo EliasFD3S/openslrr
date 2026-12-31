@@ -2,6 +2,8 @@
 #include "../src/render/scene_mesh_data.hpp"
 #include "save_io_fixture.hpp"
 #include <bx/math.h>
+#include <algorithm>
+#include <array>
 #include <string_view>
 using namespace slrr;
 
@@ -117,7 +119,38 @@ static void real_asset_metadata() {
 namespace slrr {
 struct SceneMeshCacheRegression {
   static void gpu(LibBgfxBackend &b) {
-    b.run_submission([&b] { check_cache(b); });
+    b.run_submission([&b] {
+      check_scene_uvs(b);
+      check_cache(b);
+    });
+  }
+  static void check_scene_uvs(LibBgfxBackend &b) {
+    // The garage shell goes through draw_scene instead of draw_instance.
+    auto scene = fixture();
+    scene.groups.resize(1);
+    scene.groups[0].base_map.scale_v = 2.f;
+    scene.groups[0].base_map.offset_u = .25f;
+    scene.groups[0].mix_map.scale_u = .5f;
+    scene.groups[0].mix_map.offset_v = -.5f;
+    b.set_scx_geometry(std::move(scene));
+    constexpr auto view = LibBgfxBackend::kWorldView;
+    b.set_view_sequential(view);
+    const auto draws = b.view_draws_[view];
+    {
+      LibBgfxBackend::BindingScope scope(b, view);
+      b.draw_scene(view);
+      const auto &state = b.main_bind_;
+      const auto check = [&](bgfx::UniformHandle handle, std::array<float, 4> expected) {
+        SLRR_REQUIRE(handle.idx < state.uniform_values.size());
+        const auto &slot = state.uniform_values[handle.idx];
+        SLRR_REQUIRE(slot.generation == state.uniform_generation);
+        SLRR_REQUIRE(std::equal(expected.begin(), expected.end(), slot.value.begin()));
+      };
+      SLRR_REQUIRE(b.view_draws_[view] == draws + 1);
+      check(b.u_mesh_base_uv_, {1.f, 2.f, .25f, 0.f});
+      check(b.u_mesh_mix_uv_, {.5f, 1.f, 0.f, -.5f});
+    }
+    b.clear_scene();
   }
   static void check_implicit_group(LibBgfxBackend &b, LibBgfxBackend::ScenePart &part) {
     constexpr auto view = LibBgfxBackend::kWorldView;

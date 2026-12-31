@@ -1179,13 +1179,11 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
                                       const float* sky, bgfx::TextureHandle emission_mask,
                                       const float* flare_eye)
 {
-    // Own both identity transforms for UI and meshes without material groups.
-    // Callers only bind authored transforms when a group is present.
-    if (!group) {
-      const float identity_uv[4]={1.f,1.f,0.f,0.f};
-      set_uniform(u_mesh_base_uv_,identity_uv);
-      set_uniform(u_mesh_mix_uv_,identity_uv);
-    }
+    // Every mesh draw needs the authored UVs, including garage shells and
+    // aperture masks. UI and ungrouped meshes use the identity transform.
+    constexpr ScxTextureMap identity{};
+    set_uniform(u_mesh_base_uv_, mesh_uv_transform(group ? group->base_map : identity).data());
+    set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group ? group->mix_map : identity).data());
     // u_localLight is set once, by bind_point_light below (#725).
     const float no_sky[4]{};
     set_uniform(u_cloud_sky_, flare_eye ? flare_eye : (sky ? sky : no_sky));
@@ -1551,10 +1549,6 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         scx_modulate_blend(part.geo.info.version, *group, tint, premultiplied);
       if (instance.emissive_overlay && group && group->emission_index == 0xffff)
         for (int c = 0; c < 3; ++c) tint[c] *= group->emission_color[c];
-      if (group) {
-        set_uniform(u_mesh_base_uv_, mesh_uv_transform(group->base_map).data());
-        set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group->mix_map).data());
-      }
       enc()->setUniform(u_alpha_test_,settings);enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
       {
         const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain(view_id) : 1.f;
@@ -1742,10 +1736,6 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
         dst[i].color[1] = tint[1];
         dst[i].color[2] = tint[2];
         dst[i].color[3] = emissive ? 2.f : 1.f;  // vs_mesh_inst: 2 = overlay offset
-      }
-      if (group) {
-        set_uniform(u_mesh_base_uv_, mesh_uv_transform(group->base_map).data());
-        set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group->mix_map).data());
       }
       enc()->setUniform(u_alpha_test_, settings);
       {
@@ -1940,10 +1930,6 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
               part.tex[group->mix_index].idx != white_tex_.idx)
             mix = part.tex[group->mix_index];
           const float white[4] = {1.f, 1.f, 1.f, 1.f};
-          if (group) {
-            set_uniform(u_mesh_base_uv_, mesh_uv_transform(group->base_map).data());
-            set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group->mix_map).data());
-          }
           enc()->setUniform(u_alpha_test_, settings);
           // The placement colour comes per instance; ColorMixTex multiplies
           // it by the section diffuse in fs_mesh, like draw_instance's tint.
