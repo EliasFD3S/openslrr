@@ -14,6 +14,19 @@ import prepare_game
 from test_bake_slrr_fonts import write_otf_fixture
 
 
+def mirror(source, target, *, patch=False):
+    # Use the installer's exclusions and validation. Keep the original spelling
+    # but leave read-only directory and file permissions behind.
+    entries = prepare_game.inventory(source, patch=patch)
+    target.mkdir()
+    for path in entries.values():
+        out = target / path.relative_to(source)
+        if path.is_dir():
+            out.mkdir()
+        else:
+            shutil.copyfile(path, out)
+
+
 def stage(stock, work):
     data = work / "data"
     game = data / "game"
@@ -23,9 +36,8 @@ def stage(stock, work):
         prepare_game.prepare(stock, patch, game)
     # Swaybar comparisons also need unpatched bytecode and the patch overlay.
     # Never give an executable a path to the original installation.
-    for source, target in ((stock, work / "stock"), (patch, data / "patch")):
-        shutil.copytree(source, target, copy_function=shutil.copyfile,
-                        ignore=shutil.ignore_patterns(".git"))
+    mirror(stock, work / "stock")
+    mirror(patch, data / "patch", patch=True)
     bake_slrr_fonts.bake_all(game)
     write_otf_fixture(data / "build" / "font-fixtures" / "test.otf")
 

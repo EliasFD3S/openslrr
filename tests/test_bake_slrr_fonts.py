@@ -340,10 +340,10 @@ class BakingTests(unittest.TestCase):
         with self.assertRaises(bake.BakeError):
             bake.bake_font(scx, png, "slii18", 18)
 
-    def make_private_root(self, base):
+    def make_private_root(self, base, frontend="frontend"):
         root = base / "private fixture game"
-        meshes = root / "frontend/meshes/Fonts"
-        textures = root / "frontend/textures/Fonts"
+        meshes = root / frontend / "meshes/Fonts"
+        textures = root / frontend / "textures/Fonts"
         meshes.mkdir(parents=True)
         textures.mkdir(parents=True)
         scx = scx_fixture({32: rectangle(0, 0, 3, 0), 65: rectangle()})
@@ -357,6 +357,27 @@ class BakingTests(unittest.TestCase):
                 (textures / (stem.upper() + ".PNG")).write_bytes(png)
                 (textures / (stem + ".tga")).write_bytes(b"not the charset")
         return root
+
+    def test_default_output_preserves_installed_directory_case(self):
+        with tempfile.TemporaryDirectory(prefix="bake-font-tests-") as tmp:
+            root = self.make_private_root(Path(tmp), frontend="FrontEnd")
+            out = root / "FrontEnd/Fonts"
+            out.mkdir()
+            for target in bake.bake_all(root):
+                self.assertEqual(target.parent.parts[-2:], ("FrontEnd", "Fonts"))
+            self.assertEqual({p.stem for p in out.iterdir()}, set(bake.FONT_HEIGHTS))
+
+    def test_existing_output_with_different_case_prevents_bake(self):
+        with tempfile.TemporaryDirectory(prefix="bake-font-tests-") as tmp:
+            root = self.make_private_root(Path(tmp))
+            out = root / "frontend/fonts"
+            out.mkdir()
+            existing = out / "SLII17.TTF"
+            existing.write_bytes(b"custom")
+            with self.assertRaisesRegex(bake.BakeError, "Refusing to overwrite"):
+                bake.bake_all(root)
+            self.assertEqual(list(out.iterdir()), [existing])
+            self.assertEqual(existing.read_bytes(), b"custom")
 
     def test_cli_all_nine_default_override_and_no_input_overwrite(self):
         with tempfile.TemporaryDirectory(prefix="bake-font-tests-") as tmp:

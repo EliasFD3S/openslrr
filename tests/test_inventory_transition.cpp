@@ -1,4 +1,5 @@
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/script_compiler.hpp"
 #include "slrr/tree_eval.hpp"
 #include <filesystem>
@@ -8,8 +9,8 @@ using namespace slrr;
 // sl/Scripts/game, the sorted layout (#763) in its domain folder.
 static std::string game_script(const std::string& name){
  for(const char* folder:{"game","menus","garage","shops","scenes","racing"}){
-  const auto path=std::string("game/sl/Scripts/")+folder+"/"+name+".class";
-  if(std::filesystem::exists(path))return path;
+  const auto path=game_path(std::string("game/sl/Scripts/")+folder+"/"+name+".class");
+  if(std::filesystem::exists(path))return path.string();
  }
  return "game/sl/Scripts/game/"+name+".class";
 }

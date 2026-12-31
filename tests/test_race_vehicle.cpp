@@ -1,4 +1,5 @@
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/race_runtime.hpp"
@@ -151,11 +152,13 @@ void physical_stock_opponent(const char *pack_name) {
   bot->fields["car"] = Value::make_obj(vehicle);
   racer->fields["car"] = Value::make_obj(vehicle);
   // Exercise the original MWM ROC command builder, including argument ordering.
-  std::ifstream spline_file(game / "cars/racers/ROC_cars/ROC_MC.spl");
+  constexpr auto roc_path = "cars/racers/ROC_cars/ROC_MC.spl";
+  const auto spline_path = game_path(game / roc_path);
+  std::ifstream spline_file(spline_path);
   RoadPoint roc;
   SLRR_REQUIRE(bool(spline_file >> roc[0] >> roc[1] >> roc[2]));
   gameref_set_matrix(car, roc[0], roc[1], roc[2], 0, 0, 0);
-  auto *path = f.vm.new_string("cars/racers/ROC_cars/ROC_MC.spl");
+  auto *path = f.vm.new_string(roc_path);
   f.vm.invoke("java.game.Bot", "followSplineTrack", "(FLjava.lang.String;I)V",
               {Value::make_obj(bot), Value::make_float(.5f),
                Value::make_obj(path), Value::make_int(0)},
@@ -172,7 +175,7 @@ void physical_stock_opponent(const char *pack_name) {
     RoadPoint p, d;
   };
   std::vector<Key> spline_keys;
-  std::ifstream authored(game / "cars/racers/ROC_cars/ROC_MC.spl");
+  std::ifstream authored(spline_path);
   std::string row;
   while (std::getline(authored, row)) {
     std::istringstream line(row);

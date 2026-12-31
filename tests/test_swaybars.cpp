@@ -1,6 +1,7 @@
 // #307: stock TUFA bars configure only the chassis mounts authored in CFG.
 // Assets are read-only; copied bytecode and save files stay in Fixture::root.
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/host_input.hpp"
 #include "slrr/osd_registry.hpp"
@@ -82,8 +83,8 @@ struct SwaybarFixture : Fixture {
   // (#770). SLRR_STOCK_GAME_ROOT names it, else `clean/game`.
   static fs::path stock_game() {
     const char *env = std::getenv("SLRR_STOCK_GAME_ROOT");
-    const auto game = fs::absolute(env && *env ? fs::path(env) : fs::path("clean/game"));
-    if (!fs::is_directory(game / "cars"))
+    const auto game = game_path(fs::absolute(env && *env ? fs::path(env) : fs::path("clean/game")));
+    if (!fs::is_directory(game_path(game / "cars")))
       throw std::runtime_error("needs the unpatched MWM: set SLRR_STOCK_GAME_ROOT or copy it to clean/game");
     return game;
   }
@@ -101,7 +102,8 @@ struct SwaybarFixture : Fixture {
       }
     for (const auto &entry : fs::recursive_directory_iterator(patch))
       if (entry.is_regular_file() && entry.path().parent_path().filename() != "src") {
-        const auto out = overlay / fs::relative(entry.path(), patch);
+        // Match the installer's spelling so system/ cannot shadow System/.
+        const auto out = game_path(overlay / fs::relative(entry.path(), patch));
         fs::create_directories(out.parent_path());
         fs::remove(out); // unlink first: never write through to the game
         fs::copy_file(entry.path(), out);

@@ -162,8 +162,12 @@ cmake --build build --config Release --target check_game_data --parallel 3
 
 On Linux or macOS use `export SLRR_STOCK_GAME_ROOT=/path/to/stock/game`
 and the same build command. The target creates stock and patched copies
-and font fixtures in a temporary folder under the build directory. It
-runs the programs serially, reports skipped checks for missing add-ons
+and font fixtures in a temporary folder under the build directory. The
+copies use the setup tool's file inventory and preserve folder spelling
+without copying read-only permissions or desktop metadata. The font
+baker reuses the existing frontend and fonts directories regardless of
+case and refuses to replace a font with a differently cased name.
+The target runs the programs serially, reports skipped checks for missing add-ons
 and removes the copies on exit. It needs no display. The separate
 `game_test_programs` build target only compiles the extra programs.
 Neither CTest nor CI runs private game tests automatically.
