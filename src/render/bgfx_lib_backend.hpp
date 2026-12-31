@@ -481,10 +481,9 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<float> light_data_;      // last uploaded contents
   uint64_t light_data_updates_ = 0;    // texture updates, for tests
   void upload_light_data();
-  void bind_baked_light(const ScxGroup* group,
-                        const std::vector<bgfx::TextureHandle>* tex,
-                        bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
-                        bool receive_static_shadow = false, const SceneSun* sun = nullptr, const float* sky = nullptr);
+  void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
+                        bool receive_static_shadow = false, const SceneSun* sun = nullptr,
+                        const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE);
 
 
   // Car draw reduction: the same car part (mesh, paint texture, texture

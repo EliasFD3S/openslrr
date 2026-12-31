@@ -1111,7 +1111,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
       if(group.name!="ablak" || !scx_surface(part.geo.info.version,group).blend ||
          group.texture_index>=part.geo.textures.size() ||
          tex_for_osd_icon(part.geo.textures[group.texture_index]).idx!=window_texture.idx) continue;
-      bind_baked_light(&group,nullptr);
+      bind_baked_light(&group);
       const float mode[4]={0,4,0,0};
       const auto& uv=group.base_map;
       const float transform[4]={uv.scale_u,uv.scale_v,uv.offset_u,uv.offset_v};

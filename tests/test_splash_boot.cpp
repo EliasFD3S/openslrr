@@ -3,6 +3,8 @@
 #include "slrr/gameref.hpp"
 #include "slrr/native_registry.hpp"
 #include "slrr/section_machine.hpp"
+#include <cstdio>
+#include <string_view>
 using namespace slrr;
 void boot_adopts_one_splash() {
  NativeRegistry natives; Jvm vm(&natives);
@@ -24,4 +26,38 @@ void boot_adopts_one_splash() {
  SLRR_REQUIRE(node->timers.size()==1);
  std::puts("PASS real Init boot creates one splash timer; repeated adoption preserves its OSD");
 }
-int main(){const standalone::Test tests[]={boot_adopts_one_splash};return standalone::run("splash_boot",tests);}
+
+// Run separately from the null-renderer check. Both start a fresh game
+// and the windowed test needs a writable game copy and a graphics driver.
+void boot_renders_splash_and_menu() {
+  NativeRegistry natives;
+  Jvm vm(&natives);
+  BootOptions options;
+  options.game_root = "game";
+  options.render = RenderBackendKind::Bgfx;
+  options.window = true;
+  // A bounded boot samples the intros. Use the benchmark's 60 Hz clock so
+  // the three-second splash expires on fast and slow GPUs alike. Without
+  // a car or a map the drive never starts and the normal Init path runs.
+  options.bench_drive_seconds = 1.f;
+  options.max_frames = 240;
+  auto render = create_render_backend(options.render);
+  SLRR_REQUIRE(boot_game(vm, *render, options) == 0);
+  const auto actual = vm.get_static("java.game.GameLogic", "actualState");
+  SLRR_REQUIRE(actual.tag == ValueTag::Obj && actual.v.o);
+  SLRR_REQUIRE(actual.v.o->class_name == "java.game.MainMenu");
+  const auto dialog = actual.v.o->fields.at("mmd");
+  SLRR_REQUIRE(dialog.tag == ValueTag::Obj && dialog.v.o);
+  SLRR_REQUIRE(dialog.v.o->class_name == "java.game.MainMenuDialog");
+  std::puts("PASS windowed Init reached the main menu dialog after the splash");
+}
+
+int main(int argc, char** argv) {
+  const bool window = argc == 2 && std::string_view(argv[1]) == "--window";
+  if (argc != 1 && !window) {
+    std::fprintf(stderr, "Usage: splash_boot [--window]\n");
+    return 2;
+  }
+  const standalone::Test tests[] = {window ? boot_renders_splash_and_menu : boot_adopts_one_splash};
+  return standalone::run("splash_boot", tests);
+}

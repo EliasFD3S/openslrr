@@ -577,10 +577,12 @@ void LibBgfxBackend::draw_prop_arrays(uint16_t view_id) {
     enc()->setVertexBuffer(0, prop_array_vbh_);
     enc()->setIndexBuffer(prop_array_ibh_);
     enc()->setInstanceDataBuffer(prop_instance_dvb_, 0, prop_array_instances_);
-    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, true,
+    // The array shader always samples an array, including the fallback.
+    // Give the lighting pass the final handle so it binds s_meshMix once.
+    const auto mix = key.mix != 0xffff ? prop_arrays_[key.mix] : prop_white_array_;
+    bind_baked_light(nullptr, mix, true,
                      outdoor_lighting_ && graphics.dynamic_lighting ? &prop_array_light_ : nullptr, nullptr);
     set_texture(0, s_tex_, prop_arrays_[key.base], world_sampler());
-    set_texture(2, s_mesh_mix_, key.mix != 0xffff ? prop_arrays_[key.mix] : prop_white_array_, world_sampler());
     set_texture(15, s_prop_materials_, prop_material_tex_,
                 BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
     bind_ambient_occlusion(ao_receiver_view(view_id));

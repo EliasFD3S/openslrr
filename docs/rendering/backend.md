@@ -31,21 +31,43 @@ The separate `engine_boot` test compiles generated script classes and, with
 
 ## Uniform ownership per draw (#728)
 
-Debug bgfx reported `u_color already set for this draw call` when the OSD
-supplied a default ahead of its first plate and then set the plate color
-on the same draw. The OSD and light passes now choose each uniform value
-once for the submission. The fallback property texture array lives until
-device shutdown. The Linux Vulkan readback test passed with bgfx debug
-uniform checks enabled, including a text request during font loading.
+With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
+write. The OSD now binds the plate's tint and alpha once. The lighting
+pass chooses the sun or point light before writing direction and ambient.
 
-Switching from an interior to an exterior in the shadow test surfaced a
-second duplicate uniform. A shadow pass could set `u_apertureParams` and
-return without drawing. The next pass would set it again on the same
-encoder. Each shadow caster now binds its depth and aperture parameters
-together. Empty passes leave no pending uniforms. The AO depth pass also
-no longer writes an unused alpha test. The regression runs each pass on
-bgfx's API thread and refreshes the same frame settings, lighting and
-environment data used during collection.
+Following the splash into Valo City exposed three more cases.
+
+- An empty depth pass could leave `u_apertureParams` on the encoder.
+  Bind it with the shadow parameters of each submitted caster. The AO
+  depth pass has no alpha uniform to reset.
+- The array pass replaced a white 2D `s_meshMix` with the prop array.
+  It now passes the final array, including the white array fallback, to
+  the lighting pass. That fallback survives map changes and is released
+  when the renderer closes.
+- Night overlays replaced `s_lightmap` and its UVs after lighting had
+  bound the defaults. Both individual and instanced draws now supply the
+  emission mask to lighting. A missing mask skips the overlay before
+  any draw state is written.
+
+The Vulkan readback test also covers text requests during font loading.
+The shadow test switches from interior to exterior on bgfx's API thread.
+It refreshes the same frame settings, lighting and environment data used
+during collection.
+
+On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
+reached the menu dialog and completed three-second hardware Vulkan drives
+at 13:00 and 23:00 without an assertion or a leaked bgfx handle. The
+windowed test samples the installed intros and advances the splash at
+60 Hz. Run from the checkout with a writable game copy in `game/`.
+
+```powershell
+cmake --build build --config Release --target splash_boot_test slrr_host
+build\Release\splash_boot_test.exe
+build\Release\splash_boot_test.exe --window
+foreach ($hour in 13, 23) {
+  build\Release\slrr_host.exe --game --window --root game --seed 42 --spawn-car cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-time $hour --bench-drive 3
+}
+```
 
 ## GPU mesh source ownership (#83)
 
