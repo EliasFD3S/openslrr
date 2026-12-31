@@ -2138,7 +2138,8 @@ struct SceneShadowRegression {
           if(relative.rfind("ped ",0)==0||relative.rfind("ped\t",0)==0) relative.erase(0,4);
           else relative=f.packs.payload_prop(type,"sourcefile");
           while(!relative.empty()&&(relative.front()==' '||relative.front()=='\t')) relative.erase(relative.begin());
-          std::ifstream file(game/relative,std::ios::binary);
+          std::ifstream file(game_path(game / relative), std::ios::binary);
+          SLRR_REQUIRE(file);
           std::ostringstream buffer;buffer<<file.rdbuf();text=buffer.str();
         }
         std::istringstream lines(text);

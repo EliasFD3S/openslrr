@@ -115,6 +115,13 @@ Vulkan, the six Valo City cases matched the serial transforms, colours
 and order at 640×360, 1280×720 and 2560×1440. Switching the caches on
 and off left the captured pixels identical.
 
+The crowded variants load five pedestrian definitions from `humans.rpk`.
+The test passed their backslash paths directly to a file stream and found
+no pedestrians on Linux. It now uses `game_path`, as the runtime does, and
+checks each file when opening it. The populated 2560×1440 scene with 80
+walkers then passed on Windows Vulkan and Linux software Vulkan. Both
+hosts matched their own serial placement lists and cache-off captures.
+
 ## GPU mesh source ownership (#83)
 
 `ScenePart` stores `SceneMeshData` (mesh info, groups, texture paths, scale and
