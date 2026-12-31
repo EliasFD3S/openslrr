@@ -166,7 +166,9 @@ Script integers are `int32_t`, even though the process is x64.
 `Object` carries, among other things, the class name, the fields, string
 contents, and array slots. An object's identity is not its contents.
 Arrays have `is_array`, `slots`, and a script `length` field that must be kept
-up to date.
+up to date. Numeric array slots use the declared element type for their
+initial value, growth and stores. Overloaded calls such as `File.write`
+depend on that runtime type, including for integral values in a `float[]`.
 
 ### Resolution and signatures
 
@@ -625,6 +627,9 @@ the hub and the mesh before multiplying the input by -1.
 Scripts choose the parts and call the natives. CFGs describe the slots,
 poses, bodies, wheels, and render rules. `part_runtime.cpp` connects the
 live objects to that description and to the simulation.
+
+A stock descriptor's colour applies only to a part with a CFG `texture`
+slot. Assembly, painting and reloading a vehicle must use the same rule.
 
 `attach`/`compatible` rules, slot IDs, and wheel indices have distinct roles.
 Suspension-to-wheel associations must not be inferred from mesh order alone.

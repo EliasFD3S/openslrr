@@ -4,6 +4,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/ui_time.hpp"
 #include <cmath>
+#include <iterator>
 #include <limits>
 using namespace slrr;
 int main() {
@@ -92,6 +93,22 @@ int main() {
 public class Safety {
  public static void store(int[] a,int i,int v){a[i]=v;}
  public static void compound(int[] a,int i,int v){a[i]+=v;}
+ public static int[] fees(float price){
+   int[] a;
+   a=new int[1];
+   a[0]=price;
+   a[0]+=1.5;
+   return a;
+ }
+ public static float[] ratios(){
+   float[] a;
+   a=new float[4];
+   a[1]=1;
+   a[2]=2.5;
+   a[3]+=2;
+   a[6]=-1;
+   return a;
+ }
 }
 )JAVA";
   auto report=script_compile_all(f.root.string(),"probe");
@@ -107,6 +124,18 @@ public class Safety {
     store("store",index,99);store("compound",index,99);
     SLRR_REQUIRE(array.slots.size()==4 && array.fields["length"].v.i==4 && array.slots[3].v.i==11);
   }
+  // A float[] stays typed when the expression assigned to it is integral.
+  // File.write chooses its overload from the value it gets from the array.
+  const auto ratios=f.vm.invoke("probe.Safety","ratios","()[F",{},true);
+  SLRR_REQUIRE(ratios.tag==ValueTag::Obj && ratios.v.o && ratios.v.o->is_array);
+  const auto &slots=ratios.v.o->slots;
+  const float expected[]{0.f,1.f,2.5f,2.f,0.f,0.f,-1.f};
+  SLRR_REQUIRE(slots.size()==std::size(expected));
+  for(size_t i=0;i<slots.size();++i)
+    SLRR_REQUIRE(slots[i].tag==ValueTag::Float && slots[i].v.f==expected[i]);
+  const auto fees=f.vm.invoke("probe.Safety","fees","(F)[I",{F(3.9f)},true);
+  SLRR_REQUIRE(fees.tag==ValueTag::Obj && fees.v.o && fees.v.o->slots.size()==1);
+  SLRR_REQUIRE(fees.v.o->slots[0].tag==ValueTag::Int && fees.v.o->slots[0].v.i==4);
   // The patched Math class: its constants and script helpers, read from a
   // caller compiled against it.
   const fs::path math_class=fs::path("patch/system/Scripts/lang/Math.class");

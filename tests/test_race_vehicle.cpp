@@ -50,10 +50,25 @@ void physical_stock_opponent(const char *pack_name) {
     }
   }
   SLRR_REQUIRE(type);
-  auto *vehicle = vehicle_spawn_stock(f.vm, f.packs, &ground, type);
+  const auto colour = RpkIndex::make_full_id(f.packs.open_lib("cars.rpk"), 0x2a);
+  const auto *paint = f.packs.resolve(colour);
+  SLRR_REQUIRE(paint && paint->typeof_ == 7);
+  auto *vehicle = vehicle_spawn_stock(f.vm, f.packs, &ground, type, colour);
   SLRR_REQUIRE(vehicle);
   auto *car = part_chassis(vehicle);
   SLRR_REQUIRE(car);
+  bool painted = false, unpaintable = false;
+  for (const auto &part : part_installed_tree(car)) {
+    uint32_t current = 0, source = 0;
+    SLRR_REQUIRE(part_paint_textures(part.object, &current, &source));
+    if (!source) {
+      unpaintable = true;
+      SLRR_REQUIRE(!current);
+    } else if (current == colour) {
+      painted = true;
+    }
+  }
+  SLRR_REQUIRE(painted && unpaintable);
   auto graph = race_ground_roads(f.packs, &ground);
   SLRR_REQUIRE(graph);
   const auto &e = graph->edges().front();

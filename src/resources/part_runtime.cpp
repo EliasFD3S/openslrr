@@ -1238,7 +1238,10 @@ Object *add_part(Jvm &jvm, Object *parent, uint32_t resource,
         : color->second.tag == ValueTag::Int
             ? static_cast<uint32_t>(color->second.v.i)
             : static_cast<uint32_t>(field("color", 0));
-    assign_texture(child, *rec, texture);
+    // Match paint_one and Part.setTexture. A descriptor supplies the body
+    // colour to every stock child, but only a CFG texture slot can use it
+    // or restore it from a save.
+    if (rec->config->texture) assign_texture(child, *rec, texture);
     stock_parts(jvm, child, descriptor);
   }
   return child;

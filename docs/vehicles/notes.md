@@ -5,6 +5,21 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Stock body colour after a save and reload (#55)
+
+`Part.addPart` assigned the descriptor's body colour to all attached
+parts. On the first reload, `Part.setTexture` ignored the colour on
+parts without a CFG texture slot. A Baiern kept all 80 parts but lost
+59 unused paint references. Reloading on the same operating system
+gave the same result as copying the save between Windows and Linux.
+
+Stock assembly now checks the CFG slot just as `paint_one` and
+`Part.setTexture` do. The private `race_vehicle` test checks both
+paintable panels and parts with no paint slot on the Baiern and Enula.
+It failed on each car before the change and passed on Windows and Linux
+x64 afterward. With the [numeric array fix](../scripting/notes.md#numeric-arrays-and-saved-gear-ratios-55),
+the Baiern's vehicle file survived both transfers byte for byte.
+
 ## Inertia on ARM64 (#55)
 
 The old diagonal terms subtracted the axial square from the total squared

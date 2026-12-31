@@ -121,13 +121,17 @@ file(WRITE "${lang}/Thread.java" [=[
       data = new File();
       data.name = "save/driver.01/session";
       if (data.open(0) == 1) {
-        if (data.readInt() == 7221 && data.readFloat() == 12.5)
+        if (data.readInt() == 7221 && data.readFloat() == 12.5 && data.readFloat() == 1.0)
           System.log(data.readString());
       } else {
         data.name = "SAVE\\DRIVER.01\\Session";
         data.open(1);
         data.write(7221);
         data.write(12.5);
+        float[] ratios;
+        ratios = new float[2];
+        ratios[1] = 1;
+        data.write(ratios[1]);
         data.write("fixture save restored");
         System.log("fixture save created");
       }
