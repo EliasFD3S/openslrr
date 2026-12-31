@@ -775,13 +775,26 @@ if(BUILD_TESTING)
   # Build additional integration programs on any desktop on request. They
   # access a private installation, so CTest must never launch them implicitly.
   add_custom_target(game_test_programs)
-  foreach(suite IN ITEMS car_lights driver_selector garage_shell map_props
-                         night_props nitrous outline_font ped_crossing race_vehicle
-                         splash_boot swaybars tooltip_render traffic_runtime vehicle_contacts_runtime)
+  set(_slrr_game_suites car_lights driver_selector garage_shell map_props
+                        night_props nitrous outline_font ped_crossing race_vehicle
+                        splash_boot swaybars tooltip_render traffic_runtime vehicle_contacts_runtime)
+  foreach(suite IN LISTS _slrr_game_suites)
     slrr_test_program(${suite} EXCLUDE_FROM_ALL)
     add_dependencies(game_test_programs ${suite}_test)
   endforeach()
   target_include_directories(outline_font_test PRIVATE "${BGFX_DIR}/3rdparty")
+  if(Python3_Interpreter_FOUND)
+    # Use the same executables, including the full mode of the synthetic suites.
+    # TARGET_FILE selects the requested configuration and adds build dependencies.
+    set(_slrr_game_programs)
+    foreach(suite IN LISTS _slrr_game_suites _slrr_synthetic_suites)
+      list(APPEND _slrr_game_programs "$<TARGET_FILE:${suite}_test>")
+    endforeach()
+    add_custom_target(check_game_data
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_game_tests.py"
+              ${_slrr_game_programs}
+      USES_TERMINAL VERBATIM)
+  endif()
   # These compiler and lighting checks exercise the bundled patch classes.
   # Stage only their inputs so tests also run with a read-only source tree.
   foreach(script IN ITEMS lang/Math render/LightSource render/PointLight render/SpotLight render/RectLight)

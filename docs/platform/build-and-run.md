@@ -149,14 +149,30 @@ in each extracted package. One checksum covers the synthetic class names
 and bytecode, the other covers the save loaded by a second process. These
 checksums exclude temporary paths and file timestamps.
 
-For work with a private installation, `cmake --build build --config Release
---target game_test_programs --parallel 3` builds the additional integration
-programs on all desktops. CI compiles these programs and leaves execution
-to machines with the matching data. Most use a writable `game/` under the
-working directory. The font and port-flow suites use `data/game/` and some
-comparisons need a second, unpatched tree. Check each test's setup before
-running it. The programs with a `--synthetic` mode run their full suite
-when invoked directly without arguments. For example, CTest checks lamp
+To run the 25 game integration programs on any desktop, configure with
+`BUILD_TESTING=ON` and Python 3.9+ available. Install Pillow and fontTools
+in that interpreter for the outline font tests. Set `SLRR_STOCK_GAME_ROOT`
+to an absolute path to **unpatched SLRR 2.2.1 MWM**. Use the folder
+containing `system/Scripts`. In PowerShell, for example, run
+
+```powershell
+$env:SLRR_STOCK_GAME_ROOT = (Resolve-Path .\game\game).Path
+cmake --build build --config Release --target check_game_data --parallel 3
+```
+
+On Linux or macOS use `export SLRR_STOCK_GAME_ROOT=/path/to/stock/game`
+and the same build command. The target creates stock and patched copies
+and font fixtures in a temporary folder under the build directory. It
+runs the programs serially, reports skipped checks for missing add-ons
+and removes the copies on exit. It needs no display. The separate
+`game_test_programs` build target only compiles the extra programs.
+Neither CTest nor CI runs private game tests automatically.
+
+When invoked directly without arguments, the programs with a
+`--synthetic` mode run their full suite. Most expect a writable `game/`
+under the working directory. The font and port-flow suites default to
+`data/game/` and some comparisons need a second, unpatched tree.
+For example, CTest checks lamp
 selection and fading, prop detail thresholds and material opacity without
 a game install. The full `scenery_lights`, `prop_lod` and `map_alpha` suites
 also examine the original resource packs and meshes.
