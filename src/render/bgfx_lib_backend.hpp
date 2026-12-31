@@ -844,7 +844,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bool garage_ = false;
   bool osd_overlay_ = false;
   bool garage_request_ = false, osd_overlay_request_ = false;
-  // Screenshots the game asked for, taken by the next submission (#676).
+  // A flush moves these to its frame before posting the submission (#676).
   std::mutex screenshot_mutex_;
   std::vector<std::string> screenshot_requests_;
   // Openingpic stays up after the boot movie. Once the menu or its movie
@@ -1080,6 +1080,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // collection of N+1 waits for it (step 2c).
   struct FrameCollect {
     VideoOptions video;
+    std::vector<std::string> screenshots;
     bool loading = false, covered = false;
     bool reset = false;  // the swap chain needs bgfx::reset
     uint32_t reset_flags = 0;

@@ -957,9 +957,11 @@ the collection's copies (`frame_graphics()`, `frame_debug()`); `garage_` and
 `osd_overlay_` take the game thread's requests at the start of the
 collection. Texture ids are resolved by the collection (`draws_.textures`),
 the OSD copy keeps the fonts it draws (`slrr_font_share`), the paint
-registry is read under its lock (`paint_texture_copy_shown`), screenshots
-are queued for the submission and the hidden window is shown by the next
-collection. The submission runs on the submission thread (step 2c): `open`
+registry is read under its lock (`paint_texture_copy_shown`) and the hidden
+window is shown by the next collection. Queue screenshots before `flush`.
+The next successful collection takes those requests with its scene, so
+an older submission cannot capture the following frame's requests.
+The submission runs on the submission thread (step 2c): `open`
 creates the window on the host thread, then `bgfx::init` and the GPU
 resources run there, as do `close`'s releases and `bgfx::shutdown`.
 `flush` waits for submission N, collects frame N+1 and posts its

@@ -14,6 +14,18 @@ triangle and two layered plates by reading back pixels across a resize.
 The text test uses a generated striped glyph, verifies 20 batches for
 1,000 glyphs and compares the frame before and after the text is hidden.
 
+The timed drive queued screenshots after the main loop had already
+posted its frame. The submission thread could pick up a request for
+another frame or miss the last request on shutdown. On a four-second
+Test Track drive with a two-second interval, only two images arrived.
+The benchmark now requests each shot before the frame and `flush` moves
+the requests into the same `FrameCollect` as the scene. The desktop test
+captures red and blue plates in successive frames, closes the renderer
+immediately and checks both files. Before this change Linux lost the
+blue frame. Afterward the test passed five times each on Windows, X11
+and Wayland. The Windows Test Track and Valo City drives saved all ten
+requested images between them, including each drive's final sample.
+
 The old desktop path required Win32. Linux now supplies the X11 display
 and XID or the Wayland display and surface from SDL3 to bgfx. Wayland
 maps the window before presentation so the compositor configures it.

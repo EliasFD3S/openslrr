@@ -36,6 +36,8 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <system_error>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -656,6 +658,34 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       const double real_dt = elapsed();
       const double frame_dt = fixed_step_bench ? 1.0 / kBenchRate : real_dt;
+      if (bench_running) {
+        if (opt.bench_realtime) {
+          bench_wall += real_dt;
+          bench_frames = int((bench_wall - 2) * kBenchRate);
+        } else
+          ++bench_frames;
+
+        // Queue the capture before mainloop_frame submits this frame.
+        // The last drive sample has no later flush to service it.
+        if (!opt.bench_shots.empty() && bench_frames >= 0 &&
+            bench_frames >= opt.bench_shot_every * kBenchRate * bench_shot) {
+          char name[32];
+          if (opt.bench_shot_every == 10.f)
+            std::snprintf(name, sizeof(name), "t%02d", bench_shot * 10);
+          else
+            std::snprintf(name, sizeof(name), "t%03d", bench_shot);
+          const std::filesystem::path folder(opt.bench_shots);
+          std::error_code error;
+          if (!bench_shot) std::filesystem::create_directories(folder, error);
+          if (error || !render.request_screenshot((folder / name).string())) {
+            std::fprintf(stderr, "[bench] cannot capture in %s: %s\n", opt.bench_shots.c_str(),
+                         error ? error.message().c_str() : "renderer unavailable");
+            exit_code = 13;
+            break;
+          }
+          ++bench_shot;
+        }
+      }
       ++frames;
       MainLoopFrameResult fr = mainloop_frame(jvm, render, sections, frame_dt);
       if (path_writer.is_open() && !bench_running) {
@@ -669,13 +699,6 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       perf::end_frame();
       dbg::end_frame(real_dt * 1000.);
-      if (bench_running) {
-        if (opt.bench_realtime) {
-          bench_wall += real_dt;
-          bench_frames = int((bench_wall - 2) * kBenchRate);
-        } else
-          ++bench_frames;
-      }
       if (fr.quit) break;
       if (!bench_map_started && sections.actual() &&
           sections.actual()->class_name.find("Garage") != std::string::npos) {
@@ -946,16 +969,6 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                       bench_frames / double(kBenchRate), print.cars, print.hidden,
                       static_cast<unsigned long long>(print.impacts),
                       static_cast<unsigned long long>(print.hash));
-        }
-        if (bench_running && !opt.bench_shots.empty() && bench_frames >= 0 &&
-            bench_frames >= opt.bench_shot_every * kBenchRate * bench_shot) {
-          char name[32];
-          // The default 10 s interval keeps its names (t00, t10, ...); another
-          // interval numbers the shots (t000, t001, ...).
-          if (opt.bench_shot_every == 10.f) std::snprintf(name, sizeof(name), "\\t%02d", bench_shot * 10);
-          else std::snprintf(name, sizeof(name), "\\t%03d", bench_shot);
-          render.request_screenshot(opt.bench_shots + name);
-          ++bench_shot;
         }
         if (bench_running && bench_car && !replay.empty()) {
           // From the settle on, the car follows the recording: held at its

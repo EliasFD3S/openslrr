@@ -32,6 +32,7 @@ class IRenderBackend {
 
   // GfxEngine.flush() — clear / draw queued work / present.
   virtual void flush() = 0;
+  // Capture the next submitted frame. Queue the request before flush().
   virtual bool request_screenshot(const std::string&) { return false; }
 
   virtual int32_t width() const = 0;

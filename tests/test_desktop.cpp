@@ -177,7 +177,9 @@ ScxGeometry triangle() {
   return geometry;
 }
 
-void verify_pixels(const fs::path& path, int width, int height, bool mesh = false) {
+enum class Capture { Mesh, Red, Blue };
+
+void verify_pixels(const fs::path& path, int width, int height, Capture expected) {
   std::ifstream in(path, std::ios::binary);
   unsigned char header[18]{};
   SLRR_REQUIRE(in.read(reinterpret_cast<char*>(header), sizeof(header)));
@@ -194,11 +196,14 @@ void verify_pixels(const fs::path& path, int width, int height, bool mesh = fals
   const auto corner = pixel(width / 8, height / 8);
   const auto second = pixel(width * 825 / 1000, height / 2);
   std::printf("[desktop] captured %dx%d center=%06x corner=%06x\n", width, height, center, corner);
-  if (mesh) {
+  if (expected == Capture::Mesh) {
     SLRR_REQUIRE(center != corner && center == pixel(width / 2 + 1, height / 2));
     return;
   }
-  SLRR_REQUIRE((center & 0xff0000) > 0xc00000 && (center & 0xffff) == 0);
+  if (expected == Capture::Red)
+    SLRR_REQUIRE((center & 0xff0000) > 0xc00000 && (center & 0xffff) == 0);
+  else
+    SLRR_REQUIRE((center & 0xff) > 0xc0 && (center & 0xffff00) == 0);
   SLRR_REQUIRE((second & 0xff00) > 0xc000 && (second & 0xff00ff) == 0);
   SLRR_REQUIRE(corner != center);
 }
@@ -206,7 +211,8 @@ void verify_pixels(const fs::path& path, int width, int height, bool mesh = fals
 void smoke() {
   const auto path = fs::absolute("desktop-" + std::to_string(standalone::process_id()) + ".tga");
   const auto mesh_path = fs::absolute("mesh-" + std::to_string(standalone::process_id()) + ".tga");
-  SLRR_REQUIRE(!fs::exists(path) && !fs::exists(mesh_path));
+  const auto last_path = fs::absolute("last-" + std::to_string(standalone::process_id()) + ".tga");
+  SLRR_REQUIRE(!fs::exists(path) && !fs::exists(mesh_path) && !fs::exists(last_path));
   Object owner, label, font;
 #ifndef _WIN32
   Object value;
@@ -256,8 +262,13 @@ void smoke() {
   window_events(*render, value);
 #endif
   const auto width = render->width(), height = render->height();
+  // The submission for red may still be running when we request blue.
+  // Each request belongs to its own flush, even when we close immediately.
   SLRR_REQUIRE(render->request_screenshot(path.string()));
-  frames(*render, 7);
+  render->flush();
+  osd_widget_mut(widget)->tint = 0xff0000ff;
+  SLRR_REQUIRE(render->request_screenshot(last_path.string()));
+  render->flush();
 #ifndef _WIN32
   SDL_Event quit{};
   quit.type = SDL_EVENT_QUIT;
@@ -269,10 +280,12 @@ void smoke() {
   SLRR_REQUIRE(render->quit_requested());
   render->close();
   SLRR_REQUIRE(!render->ready());
-  verify_pixels(mesh_path, mesh_width, mesh_height, true);
+  verify_pixels(mesh_path, mesh_width, mesh_height, Capture::Mesh);
   fs::remove(mesh_path);
-  verify_pixels(path, width, height);
+  verify_pixels(path, width, height, Capture::Red);
   fs::remove(path);
+  verify_pixels(last_path, width, height, Capture::Blue);
+  fs::remove(last_path);
 }
 }  // namespace
 

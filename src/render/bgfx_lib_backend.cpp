@@ -509,6 +509,10 @@ uint16_t requested_gpu_vendor() {
     // bgfx shuts down on its API thread; the window goes on its own thread.
     run_submission([this] { close_device(); });
     stop_submission();
+    {
+      std::lock_guard lock(screenshot_mutex_);
+      screenshot_requests_.clear();
+    }
     destroy_window();
     ready_ = false;
   }
@@ -853,6 +857,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // kept and the renderer's own state (#676).
     FrameCollect frame;
     if (!collect_frame(frame)) return;
+    {
+      // The game can already be asking for the following frame while
+      // this one is being drawn. Freeze the requests with their scene.
+      std::lock_guard lock(screenshot_mutex_);
+      frame.screenshots.swap(screenshot_requests_);
+    }
     submit_pending_ = std::move(frame);
     post_submission([this] {
       perf::Scope scope(perf::Zone::Submission);
@@ -1538,13 +1548,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
         bgfx::setDebug(profiler ? BGFX_DEBUG_PROFILER : BGFX_DEBUG_NONE);
       }
     }
-    {
-      // The screenshots the game asked for since the last frame.
-      std::lock_guard lock(screenshot_mutex_);
-      for (const auto& base : screenshot_requests_)
-        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, base.c_str());
-      screenshot_requests_.clear();
-    }
+    for (const auto& base : f.screenshots)
+      bgfx::requestScreenShot(BGFX_INVALID_HANDLE, base.c_str());
     {
       perf::Scope scope(perf::Zone::Present);
       bgfx::frame();
@@ -4121,7 +4126,7 @@ bool LibBgfxBackend::request_screenshot(const std::string& path) {
   // bgfx's built-in callback writes TGA and appends the extension itself.
   std::string base = path;
   if (base.size() >= 4 && base.substr(base.size()-4) == ".tga") base.resize(base.size()-4);
-  // The submission requests it before its bgfx::frame (#676).
+  // The next successful collection takes this request (#676).
   std::lock_guard lock(screenshot_mutex_);
   screenshot_requests_.push_back(std::move(base));
   return true;
