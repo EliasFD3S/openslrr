@@ -6,6 +6,7 @@
 #include "../src/render/shadow_cascades.hpp"
 #include "../src/render/shadow_quality.hpp"
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/mainloop.hpp"
 #include "slrr/script_lights.hpp"
 #include <bx/math.h>
@@ -42,6 +43,31 @@ struct SceneShadowRegression {
     b.capture_frame_options();
     b.capture_frame_env();
     b.collect_frame_scene(nullptr, VideoOptions{});
+    b.update_local_light();
+  }
+
+  static void update_sun_shadows(LibBgfxBackend& b, const float* eye,
+                                 const VideoOptions& video) {
+    b.capture_frame_options();
+    b.capture_frame_env();
+    b.outdoor_lighting_ = scene_instances_outdoor();
+    b.update_static_shadow(eye, video);
+  }
+
+  static void collect_world(LibBgfxBackend& b, const float* view, const float* projection) {
+    b.capture_frame_options();
+    b.capture_frame_env();
+    b.capture_frame_draws();
+    b.sync_instances(view, projection);
+    b.collect_frame_scene(nullptr, VideoOptions{});
+    b.capture_frame_textures();
+  }
+
+  static void prepare_world(LibBgfxBackend& b) {
+    // sync_instances gathers meshes. Submission makes them resident
+    // before the shadow and lighting passes read them.
+    if (b.outdoor_lighting_) b.ensure_depth_cells();
+    b.update_residency();
     b.update_local_light();
   }
 
@@ -1944,7 +1970,7 @@ struct SceneShadowRegression {
     std::puts("PASS per-view light uniforms: one upload per Sequential view and frame, same image");
   }
   // #262: main-thread cost of a real city frame. Valo City at night, street
-  // view: sync_instances (collection + residency) and world submission
+  // view: scene collection, mesh residency and world submission
   // (draw_dynamic_world into a Sequential view), plus the render thread, and
   // a byte capture compared with the previous build when one is on disk.
   // #264: `width` x `height` also drives the far-size filter, so 2560x1440
@@ -2002,8 +2028,8 @@ struct SceneShadowRegression {
       for(int frame=0;frame<4;++frame) {
         ++b.frames_;
         scene_instances_frame_cache(true);
-        b.sync_instances(view,projection);
-        update_lights(b);
+        collect_world(b, view, projection);
+        prepare_world(b);
         VideoOptions video;video.shadows=2;
         const float script_eye[3]={eye.x,eye.y,-eye.z};
         b.update_static_shadow(script_eye,video);
@@ -2243,9 +2269,9 @@ struct SceneShadowRegression {
         if(cold) std::memset(evict.data(),frame&0xff,evict.size());
         scene_instances_frame_cache(true);
         auto start=std::chrono::steady_clock::now();
-        b.sync_instances(view,projection);
+        collect_world(b, view, projection);
         const double sync=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        update_lights(b);
+        prepare_world(b);
         if(workers) {
           // The frame order of LibBgfxBackend::flush between update_local_light
           // and the world (#270).
@@ -2427,8 +2453,14 @@ struct SceneShadowRegression {
       scene_instances_frame_cache(true);
       scene_instances_set_size_filter(&LibBgfxBackend::screen_size_keep,&b);
       scene_instances_collect_batches(&frustum,pooled);
-      jobs_parallel_for(2,[&](size_t i){if(i==0) scene_instances_collect_batches(&frustum,serial);});
       scene_instances_set_size_filter(nullptr,nullptr);
+      jobs_parallel_for(2,[&](size_t i){
+        if(i!=0) return;
+        // The nested collection can run on a worker with its own filter.
+        scene_instances_set_size_filter(&LibBgfxBackend::screen_size_keep,&b);
+        scene_instances_collect_batches(&frustum,serial);
+        scene_instances_set_size_filter(nullptr,nullptr);
+      });
       scene_instances_frame_cache(false);
       bool same=pooled.size()==serial.size();size_t placements=0;
       for(size_t i=0;same&&i<pooled.size();++i){
@@ -3064,6 +3096,8 @@ struct SceneShadowRegression {
     const auto point_before = b.point_light_;
     const float old_time = scene_sun_time();
     scene_sun_set_time(15.f * 3600);
+    b.capture_frame_env();
+    b.capture_frame_textures();
     b.update_interior_sun(video);
     SLRR_REQUIRE(b.interior_sun_active_);
     SLRR_REQUIRE(b.point_light_ == point_before && b.point_shadow_active_);
@@ -3112,6 +3146,7 @@ struct SceneShadowRegression {
     bgfx::destroy(opaque_mask);
     const auto afternoon_matrix = b.interior_sun_matrix_;
     scene_sun_set_time(16.f * 3600);
+    b.capture_frame_env();
     b.update_interior_sun(video);
     SLRR_REQUIRE(b.interior_sun_matrix_ != afternoon_matrix);
     b.draw_previews();
@@ -3164,6 +3199,7 @@ struct SceneShadowRegression {
                 static_cast<unsigned long long>(blocked_flare));
     SLRR_REQUIRE(visible_flare > blocked_flare + 1000 && blocked_flare == 0);
     scene_sun_set_time(0);
+    b.capture_frame_env();
     b.update_interior_sun(video);
     SLRR_REQUIRE(!b.interior_sun_active_);
     scene_sun_set_time(old_time);
@@ -3308,6 +3344,7 @@ struct SceneShadowRegression {
     host_enhanced_graphics()=graphics;
     for(int quality=0;quality<3;++quality) {
       host_enhanced_graphics().shadow_quality=quality;
+      b.capture_frame_options();
       b.update_interior_sun(video);b.draw_previews();bgfx::frame();
       SLRR_REQUIRE(b.interior_sun_size_==(512u<<quality));
       SLRR_REQUIRE(bgfx::isValid(b.interior_sun_fb_));
@@ -3547,7 +3584,7 @@ struct SceneShadowRegression {
     }
   }
   static void addon_bounds(LibBgfxBackend& b) {
-    if (!fs::exists("game/maps/Addon_Maps/Drag_Track.rpk")) {
+    if (!fs::exists(game_path("game/maps/Addon_Maps/Drag_Track.rpk"))) {
       std::puts("SKIP optional Drag Track asset regression: addon not installed");
       return;
     }
@@ -3587,7 +3624,7 @@ struct SceneShadowRegression {
     }
     VideoOptions video;video.shadows=2;
     b.garage_=false;b.local_light_={};
-    b.update_static_shadow(eye,video);bgfx::frame();
+    update_sun_shadows(b, eye, video);bgfx::frame();
     SLRR_REQUIRE(b.static_shadow_active_ && b.shadow_meshes_.contains(&g));
     const auto children=gameref_get(&root)->children;
     for(auto child:children)gameref_remove(child);
@@ -3648,12 +3685,7 @@ struct SceneShadowRegression {
     VideoOptions video;
     video.shadows = 2;
     const float eye[3] = {0, 1, 4};
-    const auto shadow = [&] {
-      b.capture_frame_options();
-      b.capture_frame_env();
-      b.outdoor_lighting_ = scene_instances_outdoor();
-      b.update_static_shadow(eye, video);
-    };
+    const auto shadow = [&] { update_sun_shadows(b, eye, video); };
     b.instances_ = scene_instances_collect();
     shadow();
     SLRR_REQUIRE(!b.static_shadow_active_);
@@ -3723,14 +3755,14 @@ struct SceneShadowRegression {
     VideoOptions video;
     video.shadows = 2;
     const float eye[3] = {1000, 5, -2000};
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.static_shadow_active_);
     // One stable redraw establishes the caster snapshot after moving light.
-    b.update_static_shadow(eye,video);bgfx::frame();
+    update_sun_shadows(b, eye, video);bgfx::frame();
     SLRR_REQUIRE(b.shadow_cache_valid_);
     auto revision = b.shadow_atlas_revision_;
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision);
     // #371: the shadow light direction holds until the sun has moved
@@ -3740,22 +3772,22 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(sun_step > 0.f);
     const auto held = b.shadow_sun_direction_;
     scene_sun_set_time(scene_sun_time() + 2.f);
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision && b.shadow_sun_direction_ == held);
     // A larger move (about a degree) redraws it with the new direction.
     scene_sun_set_time(scene_sun_time() + 240.f);
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1 && b.shadow_sun_direction_ != held);
     revision = b.shadow_atlas_revision_;
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     revision = b.shadow_atlas_revision_;
     // Step 0 follows the sun every frame, as before #371.
     render_debug().shadow_sun_step = 0.f;
     scene_sun_set_time(scene_sun_time() + .01f);
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
     render_debug().shadow_sun_step = sun_step;
@@ -3768,27 +3800,27 @@ struct SceneShadowRegression {
       // Two continuous frames with a moved camera draw a complete atlas.
       const float moved[3] = {eye[0] + 7.f, eye[1], eye[2]};
       ++b.frames_;
-      b.update_static_shadow(moved, video);bgfx::frame();
+      update_sun_shadows(b, moved, video);bgfx::frame();
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       const auto old_texture = b.static_shadow_tex_;
       const auto old_matrices = b.shadow_cascade_matrices_;
       scene_sun_set_time(scene_sun_time() + 240.f);
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       SLRR_REQUIRE(b.shadow_blending_ && b.shadow_blend_ > .5f);
       SLRR_REQUIRE(b.static_shadow_prev_tex_.idx == old_texture.idx && b.static_shadow_tex_.idx != old_texture.idx);
       SLRR_REQUIRE(b.shadow_cascade_prev_matrices_ == old_matrices && b.shadow_cascade_matrices_ != old_matrices);
       std::this_thread::sleep_for(std::chrono::milliseconds(250));
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       SLRR_REQUIRE(!b.shadow_blending_ && b.shadow_blend_ == 0.f);
       // Crossfade 0: the step lands at once, without a second atlas swap.
       render_debug().shadow_crossfade = 0.f;
       const auto current = b.static_shadow_tex_;
       scene_sun_set_time(scene_sun_time() + 240.f);
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       SLRR_REQUIRE(!b.shadow_blending_ && b.static_shadow_tex_.idx == current.idx);
       render_debug().shadow_crossfade = saved_fade;
       revision = b.shadow_atlas_revision_;
@@ -3799,7 +3831,7 @@ struct SceneShadowRegression {
     auto *shell = gameref_get(children.front());
     shell->local_matrix[12] += .25f;
     shell->matrix_override = true;
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
     revision = b.shadow_atlas_revision_;
@@ -3810,7 +3842,7 @@ struct SceneShadowRegression {
         ++std::const_pointer_cast<ScxGeometry>(object.geometry)->revision;
         break;
       }
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
     {
@@ -3823,7 +3855,7 @@ struct SceneShadowRegression {
         moving[0] += dx;
         ++b.frames_;
         const auto before = b.shadow_cascade_matrices_;
-        b.update_static_shadow(moving, video);
+        update_sun_shadows(b, moving, video);
         bgfx::frame();
         std::array<bool, 4> drawn{};
         for (size_t c = 0; c < 4; ++c) drawn[c] = b.shadow_cascade_matrices_[c] != before[c];

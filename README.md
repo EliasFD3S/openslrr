@@ -22,8 +22,10 @@ A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs 
 
 OpenSLRR targets Windows, Linux and macOS on x64 and ARM64. The engine is in development.
 Use a separate, writable copy of SLRR 2.2.1 MWM with the matching OpenSLRR
-patch. The original game data is distributed separately. Engine tests use
-synthetic fixtures and do not establish full gameplay compatibility.
+patch. The original game data is distributed separately. CI uses synthetic
+fixtures. The [local integration tests](docs/platform/build-and-run.md#regression-tests)
+also exercise installed game data. Full gameplay compatibility is still
+being tested.
 
 ---
 

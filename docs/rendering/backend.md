@@ -83,6 +83,32 @@ foreach ($hour in 13, 23) {
 }
 ```
 
+## The camera used by batch workers (#55, #266, #676)
+
+On the Valo City map the serial and pooled collectors produced different
+placement lists for the same camera. The cell test used the caller's
+projected-size filter. The placement jobs looked up the filter and bound
+world on their own thread, so they could skip the cutoff or select LOD
+from the host's next camera.
+
+`scene_instances_collect_batches` now reads the filter, its context and
+the active LOD view once before dispatch. The same inputs apply to every
+run of cells, and the existing merge keeps placement order. The serial
+comparison sets the same filter inside its own job.
+
+The synthetic `prop_lod` test builds 96 cells with two placements each,
+freezes the high-detail view, and switches the live camera to a distant
+view. The frozen pass keeps one high-detail mesh per cell. The unfiltered
+live pass draws both low-detail meshes. On Windows and Linux x64 with
+20 logical processors the test reproduced the failure before the fix
+and passed afterward.
+
+The full `scene_shadow_gpu` test now captures the host's frame options,
+environment and textures when exercising individual passes. On Windows
+Vulkan, the six Valo City cases matched the serial transforms, colours
+and order at 640×360, 1280×720 and 2560×1440. Switching the caches on
+and off left the captured pixels identical.
+
 ## GPU mesh source ownership (#83)
 
 `ScenePart` stores `SceneMeshData` (mesh info, groups, texture paths, scale and

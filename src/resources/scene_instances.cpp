@@ -3241,32 +3241,31 @@ bool sphere_visible(const SceneFrustum* frustum, const std::array<float, 3>& wor
 // idempotent (the level it returns maps to itself for the same size), so a
 // job that reads a level another job has just stored still gets the same
 // answer, and the frame's choices match a serial loop's.
-const ScenePropLodView& active_lod_view();
-bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatrix& shell) {
-  const ScenePropLodView& g_lod_view = active_lod_view();
+bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatrix& shell,
+                      const ScenePropLodView& view) {
   if (prop.lod_min < 0 || prop.lod_index < 0 ||
       static_cast<size_t>(prop.lod_index) >= map.lods.size())
     return true;
   auto& entry = map.lods[static_cast<size_t>(prop.lod_index)];
   int level = static_cast<int>(entry.sizes.size());
-  if (g_lod_view.valid && !g_lod_view.force_highest) {
+  if (view.valid && !view.force_highest) {
     AtomicRef<int> stored_level(entry.level);
     AtomicRef<uint64_t> stored_epoch(entry.epoch);
     const uint64_t epoch = stored_epoch.load(std::memory_order_acquire);
     const int previous = stored_level.load(std::memory_order_relaxed);
-    if (previous >= 0 && (!g_lod_view.update || epoch == g_lod_epoch)) {
+    if (previous >= 0 && (!view.update || epoch == g_lod_epoch)) {
       // Chosen this frame (the other chain member, the other collection
       // path) or a non-updating pass reusing the main view's choice.
       level = previous;
     } else {
       const auto world = transform_point(shell, entry.center);
-      const float dx = world[0] - g_lod_view.eye[0], dy = world[1] - g_lod_view.eye[1],
-                  dz = world[2] - g_lod_view.eye[2];
+      const float dx = world[0] - view.eye[0], dy = world[1] - view.eye[1],
+                  dz = world[2] - view.eye[2];
       const float distance = std::sqrt(dx * dx + dy * dy + dz * dz) *
-                             std::clamp(g_lod_view.bias, .1f, 10.f);
+                             std::clamp(view.bias, .1f, 10.f);
       level = scene_prop_lod_level(previous, entry.radius / std::max(distance, .01f),
                                    entry.sizes);
-      if (g_lod_view.update) {
+      if (view.update) {
         stored_level.store(level, std::memory_order_relaxed);
         stored_epoch.store(g_lod_epoch, std::memory_order_release);
       }
@@ -3635,7 +3634,7 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
         for (const auto index : cell.unbatched) {
           const auto& prop = cell.props[index];
           if (prop_hidden(prop) || (prop.night_only && !frame.night)) continue;
-          if (!prop_lod_visible(map, prop, shell)) continue;
+          if (!prop_lod_visible(map, prop, shell, active_lod_view())) continue;
           if (!sphere_visible(frustum, prop.world_center, prop.radius)) continue;
           if (g_size_filter &&
               !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) continue;
@@ -3742,6 +3741,12 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
       draw.instances.clear();
       draw.lighting = *entry.lighting;
     }
+  // The size filter and the bound submission world are thread-local. Read
+  // them here so pool jobs use the same view as the caller, even when the
+  // host has already set up the next camera (#266, #676).
+  const auto size_filter = g_size_filter;
+  auto* const size_filter_user = g_size_filter_user;
+  const auto lod_view = active_lod_view();
   // Visible cells in serial order (#266). The placement loop runs on the
   // job pool over contiguous runs of this list, and the runs are appended in
   // order, so every batch lists its placements as the serial loop did.
@@ -3757,8 +3762,8 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
     for (const auto& [key, cell] : entry.map->cells) {
       (void)key;
       if (cell.batches.empty() || !sphere_visible(frustum, cell.world_center, cell.radius)) continue;
-      if (g_size_filter &&
-          !g_size_filter(cell.world_center.data(), cell.radius, g_size_filter_user)) continue;
+      if (size_filter &&
+          !size_filter(cell.world_center.data(), cell.radius, size_filter_user)) continue;
       cells.push_back({&entry, &cell});
     }
   if (cells.empty()) return;
@@ -3816,10 +3821,10 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
         }
         // LOD first (#257): the non-selected chain member costs one cached
         // lookup instead of a frustum test.
-        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell) ||
+        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view) ||
             !sphere_visible(frustum, prop.world_center, prop.radius)) return;
-        if (g_size_filter &&
-            !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) return;
+        if (size_filter &&
+            !size_filter(prop.world_center.data(), prop.radius, size_filter_user)) return;
         const auto& matrix = prop.render_matrix;
         if (reflection_origin && extent > 0.f) {
           const float dx = matrix[12] - reflection_origin[0];

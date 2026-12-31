@@ -336,7 +336,11 @@ the frame mutates; [MILESTONES.md M7](../planning/MILESTONES.md#m7--multicore-fr
 how to spread it. The first exception (#266) is the placement loop of
 `scene_instances_collect_batches`: it reads data no one writes during the
 batch, its jobs list placements per run of visible cells, and the host
-thread appends the runs in order. Map prop LOD levels are the one value it
+thread appends the runs in order. The caller passes its size filter,
+filter context and active LOD view to the jobs. Worker threads have their
+own thread-local state and may have no bound submission world. The
+filter must support concurrent reads until collection returns.
+Map prop LOD levels are the one value it
 writes, through `std::atomic_ref` (see [KNOWLEDGE_BASE.md §5.10](KNOWLEDGE_BASE.md#510-threads-and-the-worker-pool)). Walker
 skin palettes (#268) are the second: the host thread prepares each
 character, jobs rebuild different characters, and the host publishes them.
