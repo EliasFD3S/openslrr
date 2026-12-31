@@ -1352,6 +1352,11 @@ present wait, with bgfx render-thread and GPU time and draw counts. The
 `--bench-map ValoCity --bench-drive N` run advances a fixed 1/60 s per frame,
 so builds compare row by row on the same street until the car's first
 crash (README, [KNOWLEDGE_BASE §3](KNOWLEDGE_BASE.md#3-build-run-and-diagnostics)).
+For a timed map launch, hold the brakes through scripted map entry.
+Scripts can pump physics for several seconds before the benchmark has
+control. Release the brakes before the usual settling period. An unknown
+map or an unfinished timed headless drive returns status 13. Frame-limited
+smoke tests without a timed drive can still succeed at the frame limit.
 
 A diagnostic can modify options or a save. Use a copy, or preserve and
 restore the files involved. A headless probe does not replace a visual

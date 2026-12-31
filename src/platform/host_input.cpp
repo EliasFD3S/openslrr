@@ -484,9 +484,9 @@ void host_input_update_controller(Object* controller, float dt) {
     in.drive_clutch = in.drive_shift = 0.f;
     in.drive_horn = in.drive_reverse = false;
   }
-  if (in.bench_throttle >= 0.f) {
-    in.drive_throttle = in.bench_throttle;
-    in.drive_brake = 0.f;
+  if (in.bench_hold_brake || in.bench_throttle >= 0.f) {
+    in.drive_throttle = in.bench_hold_brake ? 0.f : in.bench_throttle;
+    in.drive_brake = in.bench_hold_brake ? 1.f : 0.f;
     in.drive_steer = 0.f;
     in.drive_steer_analog = false;
     in.drive_steer_kind = InputKind::None;

@@ -53,6 +53,12 @@ bool start_init(Jvm& jvm);
 
 namespace {
 
+Object* object_field(Object* owner, const char* name) {
+  if (!owner) return nullptr;
+  const auto it = owner->fields.find(name);
+  return it != owner->fields.end() && it->second.tag == ValueTag::Obj ? it->second.v.o : nullptr;
+}
+
 int run_tree_smokes(Jvm& jvm, SectionMachine& sections) {
   if (!jvm.load_class("java.lang.System")) return 4;
   if (!jvm.load_class("java.lang.Object")) return 4;
@@ -386,8 +392,6 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     const std::string pname =
         opt.player_name.empty() ? "Player" : opt.player_name;
     sections.seed_player(pname);
-    jvm.set_static("java.game.GameLogic", "_autoNewPlayerName",
-                   Value::make_obj(jvm.new_string(pname)));
     if (!start_init(jvm)) {
       close_game(false);
       return 4;
@@ -416,6 +420,15 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     }
   }
 
+  // A career can legitimately start in an empty garage. Direct map
+  // entry bypasses its driving checks and can autosave on the way out.
+  const auto can_start_map = [&] {
+    if (opt.bench_map.empty()) return true;
+    const auto player = jvm.get_static("java.game.GameLogic", "player");
+    if (player.tag == ValueTag::Obj && object_field(player.v.o, "car")) return true;
+    std::fprintf(stderr, "[bench] career has no active car for --bench-map\n");
+    return false;
+  };
   if (!opt.bench_career.empty()) {
     std::string path = opt.bench_career;
     if (path.back() != '/' && path.back() != '\\')
@@ -425,6 +438,10 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                    {Value::make_obj(jvm.new_string(path))}, true);
     if (result.tag != ValueTag::Int || result.v.i != 0) {
       std::fprintf(stderr, "[bench] career load failed\n");
+      close_game(false);
+      return 12;
+    }
+    if (!can_start_map()) {
       close_game(false);
       return 12;
     }
@@ -454,13 +471,15 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     sections.change_active_section(sections.garage());
     std::printf("[boot] spawned %s parts=%zu\n",opt.spawn_car.c_str(),part_installed_tree(car).size());
   } else if (opt.auto_new) {
-    std::fprintf(stderr,
-                 "[boot] WARN --auto-new bypasses Splash→MainMenu (stock "
-                 "loop). Use --game without --auto-new for Soft path.\n");
+    std::printf("[boot] auto-new using the default character\n");
     if (!sections.auto_new_career(opt.player_name)) {
       std::fprintf(stderr, "[boot] FAIL auto-new → Garage\n");
       close_game(false);
       return 10;
+    }
+    if (!can_start_map()) {
+      close_game(false);
+      return 12;
     }
   }
 
@@ -572,6 +591,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       sections.actual_name().c_str(), osd_n, scx_verts);
       (void)scx_tris;
 
+  int exit_code = 0;
   if (render.ready()) {
 #ifdef _WIN32
     // Keep the loop's short yield from becoming a whole Windows timer tick.
@@ -586,6 +606,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     // Development benchmark: a straight full-throttle run from the spot
     // where the player first drives an outdoor world.
     bool bench_running = false;
+    bool bench_complete = false;
     int bench_frames = 0;
     double bench_wall=0;bool bench_profile_started=false;
     constexpr int kBenchRate = 60;
@@ -596,7 +617,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     // A track without ground props (Test Track, drag strip) never reports
     // them; there the car resting on all its wheels for 5 s is the cue.
     int bench_supported_frames = 0;
-    // --auto-cmd demo: MainMenu.CMD_DEMO once the main menu is up; the race
+    // --auto-cmd demo: MainMenuDialog.CMD_DEMO once the main menu is up; the race
     // is then measured like the benchmark drive (#358).
     constexpr int kMainMenuDemo = 59;
     bool demo_requested = false;
@@ -703,21 +724,31 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         }
         if (map) {
           std::printf("[bench] start map %s\n", text_field(map, "sceneClass").c_str());
+          // A scripted introduction can pump many seconds of physics on
+          // a slope. Hold the car until the benchmark loop has control.
+          host_input().bench_hold_brake = bench_seconds > 0.f;
           jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
                      {Value::make_obj(map)}, true);
           mainloop_adopt_section(jvm, sections);
           mainloop_sync_section_render(render, sections);
+          host_input().bench_hold_brake = false;
         } else {
           std::fprintf(stderr, "[bench] no map matches %s\n", opt.bench_map.c_str());
+          exit_code = 13;
+          break;
         }
       }
       if (opt.auto_demo && !demo_requested && sections.actual() &&
           sections.actual()->class_name.find("MainMenu") != std::string::npos) {
         demo_requested = true;
-        std::printf("[demo] MainMenu.osdCommand(%d)\n", kMainMenuDemo);
-        jvm.invoke("java.game.MainMenu", "osdCommand", "(I)V",
-                   {Value::make_obj(sections.actual()), Value::make_int(kMainMenuDemo)},
-                   false);
+        // MainMenu.enter creates the dialog that owns the buttons. A menu
+        // without a separate dialog can still handle the command directly.
+        auto* handler = object_field(sections.actual(), "mmd");
+        if (!handler) handler = sections.actual();
+        std::printf("[demo] %s.osdCommand(%d)\n", handler->class_name.c_str(), kMainMenuDemo);
+        sections.dispatch_osd_command(handler, kMainMenuDemo);
+        mainloop_adopt_section(jvm, sections);
+        mainloop_sync_section_render(render, sections);
       }
       if (demo_requested && !bench_running && bench_seconds > 0.f && sections.actual() &&
           sections.actual()->class_name.find("Valocity") != std::string::npos &&
@@ -935,6 +966,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           part_set_external_pose(bench_car, pose.data(), 1.0 / kBenchRate);
         }
         if (bench_running && bench_frames >= bench_seconds * kBenchRate) {
+          bench_complete = true;
           std::printf("[bench] drive done\n");
           break;
         }
@@ -950,6 +982,11 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
 #endif
       }
     }
+    if (headless && !exit_code && bench_seconds > 0.f && !bench_complete) {
+      std::fprintf(stderr, "[bench] headless run ended before the drive finished (%d frames)\n",
+                   frames);
+      exit_code = 13;
+    }
     if (!opt.debug_report_path.empty()) {
       if (std::FILE* file = std::fopen(opt.debug_report_path.c_str(), "wb")) {
         const std::string text = dbg::report_text();
@@ -962,9 +999,9 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     if (precise_sleep) timeEndPeriod(1);
 #endif
   }
-  std::printf("[boot] game exit=0 frames=%d section=%s\n", frames,
+  std::printf("[boot] game exit=%d frames=%d section=%s\n", exit_code, frames,
               sections.actual_name().c_str());
-  return 0;
+  return exit_code;
 }
 
 }  // namespace slrr

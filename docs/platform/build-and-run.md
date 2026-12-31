@@ -161,6 +161,12 @@ selection and fading, prop detail thresholds and material opacity without
 a game install. The full `scenery_lights`, `prop_lod` and `map_alpha` suites
 also examine the original resource packs and meshes.
 
+For the `outline_font` integration test, [bake the fonts](#outline-fonts)
+and run `python tests/test_bake_slrr_fonts.py --write-otf build/font-fixtures/test.otf`
+from the checkout. Set `SLRR_GAME_ROOT` to the baked copy if it lives outside
+`data/game`. The [windowed splash check](../rendering/backend.md#uniform-ownership-per-draw-728)
+uses a writable `game/` and samples two frames per installed intro.
+
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=ON
 cmake --build build --config Release --parallel 4
@@ -206,6 +212,12 @@ and may change saves or options. Use an external timeout for unattended
 tests since a frame limit cannot interrupt arbitrary script code. Omit
 `--window` and `--no-wait` in this mode.
 
+Add `--auto-new` to test the garage with script defaults and the default
+portrait. A positional player name overrides the default name. The windowed
+`--no-wait` shortcut does the same and stops after three frames. Both skip
+the name and character dialogs. Neither requests a save when starting, but
+leaving the garage can trigger the usual autosave. Use a disposable copy.
+
 Audio regressions (muted, through the real SDL audio device):
 
 ```powershell
@@ -229,6 +241,9 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 ```
 
 `--bench-map NAME` enters the first map whose class name or selector name contains NAME, without case, through `MapRegistry.enter`, without the map's own options (#765, docs/world/maps.md).
+During a timed drive the host holds the brake through the map introduction.
+Allow time for it in the headless frame limit. For example, Test Track
+spends about 14 simulated seconds in the introduction.
 
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
@@ -256,11 +271,21 @@ E-cores, with the saved settings and a low preset, and writes a summary.
 (racers and police patrols).
 
 For career-only performance issues, use `--bench-career save/carrer/NAME`
-instead of `--spawn-car`, with `--bench-map ValoCity`. This invokes the original
-career loader; use a copied game/save root for repeatable measurements because
-normal career working files and options can be written. `--bench-realtime` keeps
-wall-clock frame deltas, including stalls/catch-up, rather than the default
-fixed 1/60 s simulation benchmark. Its two-second warm-up and drive duration are
+with `--bench-map ValoCity`. The original career loader can write working
+files and options, so measure on a copied game and save tree. A career
+without an active car can open the garage. Adding `--bench-map` to that
+request exits with code 12 before entering the map.
+
+To exercise the scripted demo from the menu, run
+`./slrr_host --game --window --root game --auto-cmd demo --bench-drive 3 --seed 42`.
+For a bounded run without a display, replace `--window` with
+`--headless-frames 1200`. A completed measurement prints `[bench] drive done`.
+An unknown map or a headless run that ends before the requested drive
+finishes returns exit code 13.
+
+The benchmark defaults to a fixed 1/60 s simulation step. With
+`--bench-realtime`, the host keeps wall-clock frame deltas, including
+stalls and catch-up. Its two-second warm-up and drive duration are
 wall-clock durations. `--bench-traffic 0..1` sets the city traffic density for
 the run (the perf roots have none); with 1, about 100 cars share the physics
 thread.

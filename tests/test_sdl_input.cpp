@@ -162,6 +162,18 @@ void multi_peripheral_input() {
   host_input_update_controller(&controller, 1.f / 60);
   SLRR_REQUIRE(host_input().drive_steer_analog && host_input().drive_shift == 1);
   SLRR_REQUIRE(host_input().drive_steer_kind == InputKind::Wheel);
+  // The map entry can pump frames before the timed drive has a throttle.
+  auto& in = host_input();
+  in.bench_hold_brake = true;
+  host_input_update_controller(&controller, 1.f / 60);
+  SLRR_REQUIRE(in.drive_brake == 1 && in.drive_throttle == 0 && in.drive_steer == 0);
+  in.bench_hold_brake = false;
+  in.bench_throttle = 1.f;
+  host_input_update_controller(&controller, 1.f / 60);
+  SLRR_REQUIRE(in.drive_brake == 0 && in.drive_throttle == 1 && in.drive_steer == 0);
+  in.bench_throttle = -1.f;
+  host_input_update_controller(&controller, 1.f / 60);
+  SLRR_REQUIRE(close_to(in.drive_throttle, .75f) && in.drive_steer_analog);
   // Keyboard override stays digital while the wheel's physical channel is analog.
   host_input_key(30, true);
   add(1, 0, 30, 0, 1, 0, 1);

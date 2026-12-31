@@ -41,7 +41,7 @@ endfunction()
 file(WRITE "${lang}/Object.java" "public class Object { public Object() {} public native void finalize(); public native void wait(); }")
 file(WRITE "${lang}/String.java" "public class String { public native void finalize(); }")
 file(WRITE "${game}/Garage.java" "public class Garage { public Garage() {} }")
-file(WRITE "${game}/Player.java" "public class Player {}")
+file(WRITE "${game}/Player.java" "import java.lang.*; public class Player { public String name; }")
 file(WRITE "${root}/SYSTEM/sCrIpTs/util/src/Config.java" "public class Config { public Config(int value) {} }")
 file(WRITE "${root}/SYSTEM/sCrIpTs/io/src/Controller.java" "public class Controller {}")
 file(WRITE "${root}/SYSTEM/sCrIpTs/io/src/Input.java" "public class Input {}")
@@ -73,11 +73,22 @@ file(WRITE "${root}/SYSTEM/sCrIpTs/io/src/File.java" [=[
     public native void close();
   }
 ]=])
+run("${COMPILER}" "${root}" ".")
 file(WRITE "${game}/GameLogic.java" [=[
+  import java.lang.*;
   public class GameLogic {
     public static Garage actualState;
     public static Garage garage;
     public static Player player;
+    public static int gameMode;
+    public static int carrerInProgress;
+    public static int load(String directory) { return 0; }
+    public static void loadDefaults() {
+      player = new Player();
+      player.name = "Player";
+      gameMode = 1;
+      System.log("fixture defaults loaded");
+    }
   }
 ]=])
 run("${COMPILER}" "${root}" ".")
@@ -249,6 +260,91 @@ endif()
 if(WINDOW)
   message(STATUS "Checking windowed startup and shutdown")
   test_boot(--window)
+endif()
+
+function(expect_bench_failure code reason)
+  execute_process(COMMAND "${HOST}" --game --root "${root}" ${ARGN}
+    WORKING_DIRECTORY "${root}" RESULT_VARIABLE status
+    OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 20)
+  if(NOT status STREQUAL "${code}" OR NOT err MATCHES "${reason}" OR
+     out MATCHES "drive done|game exit=0|TREE fail")
+    message(FATAL_ERROR "Expected benchmark failure '${reason}' (${status})\n${out}\n${err}")
+  endif()
+  set(output "${out}" PARENT_SCOPE)
+endfunction()
+
+# A successful career load can leave the player without a car. The garage
+# remains usable, but a direct map launch would bypass its driving checks.
+test_boot(--headless-frames 8 --bench-career save/driver.01)
+expect_bench_failure(12 "career has no active car" --headless-frames 8
+  --bench-career save/driver.01 --bench-map Fixture)
+if(output MATCHES "career loaded|fixture thread resumed")
+  message(FATAL_ERROR "Carless career entered a driving benchmark\n${output}")
+endif()
+expect_bench_failure(13 "no map matches Absent" --headless-frames 8 --bench-map Absent --bench-drive 1)
+
+# The menu section owns the dialog, but the dialog handles the button.
+file(WRITE "${game}/MainMenu.java" [=[
+  import java.lang.*;
+  public class MainMenu extends Garage {
+    public MainMenuDialog mmd;
+    public MainMenu() { mmd = new MainMenuDialog(); }
+  }
+  public class MainMenuDialog {
+    public void osdCommand(int command) {
+      if (command == 59) System.log("fixture demo received");
+    }
+  }
+]=])
+run("${COMPILER}" "${root}" ".")
+file(WRITE "${game}/Init.java" [=[
+  public class Init {
+    public Init(int value) {
+      GameLogic.garage = new Garage();
+      GameLogic.actualState = new MainMenu();
+    }
+  }
+]=])
+run("${COMPILER}" "${root}" ".")
+run("${HOST}" --game --headless-frames 3 --auto-cmd demo --root "${root}")
+string(REGEX MATCHALL "fixture demo received" demo_calls "${output}")
+list(LENGTH demo_calls demo_count)
+if(NOT demo_count EQUAL 1 OR output MATCHES "TREE fail|invoke miss java.game.MainMenu")
+  message(FATAL_ERROR "Expected one demo command on the menu dialog\n${output}")
+endif()
+
+# Receiving the command is insufficient for a timed benchmark. Here the
+# fixture stays on the menu until the frame limit ends the run.
+expect_bench_failure(13 "before the drive finished" --headless-frames 1 --auto-cmd demo --bench-drive 1)
+if(NOT output MATCHES "fixture demo received")
+  message(FATAL_ERROR "Unfinished demo never received the command\n${output}")
+endif()
+
+# Startup shortcuts must work before modal input is available. A command
+# received in the garage verifies the name survived the script defaults.
+file(WRITE "${game}/Garage.java" [=[
+  import java.lang.*;
+  public class Garage {
+    public Garage() {}
+    public void osdCommand(int command) {
+      if (command == 101 && GameLogic.carrerInProgress == 1)
+        System.log(GameLogic.player.name);
+    }
+  }
+]=])
+run("${COMPILER}" "${root}" ".")
+function(test_auto_new)
+  run("${HOST}" --game --root "${root}" ${ARGV} --auto-cmd mainmenu FixtureDriver)
+  if(NOT output MATCHES "fixture defaults loaded" OR NOT output MATCHES "FixtureDriver" OR
+     NOT output MATCHES "game exit=0 frames=3 section=java.game.Garage" OR
+     output MATCHES "TREE fail|Object.wait|FAIL auto-new")
+    message(FATAL_ERROR "Automatic startup did not enter the garage\n${output}")
+  endif()
+endfunction()
+test_auto_new(--headless-frames 3 --auto-new)
+expect_bench_failure(12 "career has no active car" --headless-frames 3 --auto-new --bench-map Fixture)
+if(WINDOW)
+  test_auto_new(--no-wait)
 endif()
 
 # A timer can open a modal dialog inside a frame. There is no input in

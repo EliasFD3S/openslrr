@@ -142,7 +142,7 @@ int main(int argc, char** argv) {
       else if (std::strcmp(c, "escape") == 0)
         opt.auto_cmd = 119;
       else if (std::strcmp(c, "demo") == 0) {
-        opt.auto_cmd = 101;  // to the main menu, then MainMenu.CMD_DEMO
+        opt.auto_cmd = 101;  // to the main menu, then MainMenuDialog.CMD_DEMO
         opt.auto_demo = true;
       } else
         opt.auto_cmd = static_cast<int32_t>(std::atoi(c));
