@@ -3414,9 +3414,9 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     const bool split = world_view == kWorldView && parallel_submission_ready();
     if (split) {
       // The opaque world in serial order, cut into consecutive views run in
-      // that order: prop batches and sky; then pass 0 over three equal runs
-      // of instances_, the last also drawing the blended groups' opaque
-      // sections. Only the first view clears.
+      // that order: prop batches, then pass 0 over three equal runs of
+      // instances_. The sky goes immediately before the first car. The
+      // last run includes the blended groups' opaque sections.
       for (uint16_t k = 0; k < kWorldOpaqueViews; ++k) {
         const uint16_t id = uint16_t(kWorldOpaqueView + k);
         bgfx::setViewFrameBuffer(id, target);
@@ -3427,20 +3427,20 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       }
       bgfx::setViewClear(world_view, BGFX_CLEAR_NONE);
       build_blended_groups();
-      worker_jobs_.push_back([this, sky, sky_eye] {
+      worker_jobs_.push_back([this] {
         enc()->touch(kWorldOpaqueView);
         draw_prop_batches(kWorldOpaqueView, prop_batches_, false);
-        if (sky) draw_sky(kWorldOpaqueView, sky_eye.data());
       });
+      const auto sky_before = sky ? sky_boundary() : SIZE_MAX;
       constexpr size_t kRuns = kWorldOpaqueViews - 1;
       const size_t count = instances_.size();
       for (size_t run = 0; run < kRuns; ++run) {
         const uint16_t id = uint16_t(kWorldOpaqueView + 1 + run);
         const size_t begin = count * run / kRuns, end = count * (run + 1) / kRuns;
         const bool last = run + 1 == kRuns;
-        worker_jobs_.push_back([this, id, begin, end, last] {
+        worker_jobs_.push_back([this, id, begin, end, last, sky_before, sky_eye] {
           enc()->touch(id);
-          draw_world_pass(id, 0, begin, end, last);
+          draw_opaque_run(id, begin, end, last, sky_before, sky_eye.data());
         });
       }
     }
@@ -3456,7 +3456,12 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   }
   void LibBgfxBackend::draw_dynamic_world(uint16_t view_id, const float* sky_eye) {
     build_blended_groups();
-    draw_world_opaque(view_id, sky_eye);
+    {
+      perf::Scope perf_scope(perf::Zone::World);
+      draw_prop_batches(view_id, prop_batches_, false);
+    }
+    draw_opaque_run(view_id, 0, instances_.size(), true,
+                    sky_eye ? sky_boundary() : SIZE_MAX, sky_eye);
     draw_world_blended(view_id);
   }
   void LibBgfxBackend::build_blended_groups() {
@@ -3489,15 +3494,23 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     }
     blended_group_count_ = groups;
   }
-  void LibBgfxBackend::draw_world_opaque(uint16_t view_id, const float* sky_eye) {
-    {
-      perf::Scope perf_scope(perf::Zone::World);
-      draw_prop_batches(view_id, prop_batches_, false);
+  // Scenery in pass 0 writes depth, including the ground shells.
+  // A vehicle section can already blend in this pass (diffuse alpha).
+  // Let the intervening opaque scenery reject sky samples first.
+  size_t LibBgfxBackend::sky_boundary() const {
+    const auto first = std::find_if(instances_.begin(), instances_.end(),
+        [](const auto& i) { return i.vehicle_material; });
+    return size_t(first - instances_.begin());
+  }
+  void LibBgfxBackend::draw_opaque_run(uint16_t view_id, size_t begin, size_t end, bool last,
+                                       size_t sky_before, const float* eye) {
+    if (begin <= sky_before && sky_before < end) {
+      if (begin < sky_before) draw_world_pass(view_id, 0, begin, sky_before, false);
+      draw_sky(view_id, eye);
+      begin = sky_before;
     }
-    // Instance pass 0 can still contain translucent vehicle materials.
-    if (sky_eye) draw_sky(view_id, sky_eye);
-    perf::Scope perf_scope(perf::Zone::World);
-    draw_world_pass(view_id, 0);
+    draw_world_pass(view_id, 0, begin, end, last);
+    if (last && sky_before == end) draw_sky(view_id, eye);
   }
   void LibBgfxBackend::draw_world_blended(uint16_t view_id) {
     perf::Scope perf_scope(perf::Zone::World);

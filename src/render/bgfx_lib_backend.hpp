@@ -699,7 +699,9 @@ class LibBgfxBackend final : public IRenderBackend {
                     uint32_t clear_color, const float* view, const float* proj, bool sky,
                     const std::function<void()>& host_after = {});
   void build_blended_groups();
-  void draw_world_opaque(uint16_t view_id, const float* sky_eye);
+  size_t sky_boundary() const;
+  void draw_opaque_run(uint16_t view_id, size_t begin, size_t end, bool last,
+                       size_t sky_before, const float* eye);
   void draw_world_blended(uint16_t view_id);
   // One pass over instances_[begin, end) (pass 1 adds the night overlays);
   // `groups` also draws the blended prop groups' sections of that pass.

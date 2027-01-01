@@ -4277,6 +4277,39 @@ struct SceneShadowRegression {
     b.draw_instance(sky_view, instance, identity, false, 0);
     b.draw_sky(sky_view, eye);
     SLRR_REQUIRE(read_center() == wall);
+    {
+      // A pass-zero car can still blend. The sky must precede it, even
+      // when the first car falls exactly on the start of another run.
+      auto saved = std::move(b.instances_);
+      auto& section = b.instance_meshes_.at(geo.get()).geo.groups.front();
+      const auto opacity = section.diffuse[3];
+      section.diffuse[3] = .5f;
+      auto car = instance;
+      car.vehicle_material = true;
+      bx::mtxIdentity(car.transform.data());
+      b.draw_sky(sky_view, eye);
+      b.draw_instance(sky_view, car, identity, false, 0);
+      const auto reference = read_image();
+      b.draw_instance(sky_view, car, identity, false, 0);
+      b.draw_sky(sky_view, eye);
+      SLRR_REQUIRE(read_image() != reference);
+      auto offscreen = instance;
+      bx::mtxTranslate(offscreen.transform.data(), 5.f, 0.f, 0.f);
+      b.instances_ = {offscreen, car};
+      b.build_blended_groups();
+      const size_t before = b.sky_boundary();
+      SLRR_REQUIRE(before == 1);
+      b.draw_opaque_run(sky_view, 0, 1, false, before, eye);
+      b.draw_opaque_run(sky_view, 1, 2, true, before, eye);
+      SLRR_REQUIRE(read_image() == reference);
+      b.draw_opaque_run(sky_view, 0, 2, true, before, eye);
+      SLRR_REQUIRE(read_image() == reference);
+      b.instances_.clear();
+      b.draw_opaque_run(sky_view, 0, 0, true, b.sky_boundary(), eye);
+      SLRR_REQUIRE(read_center() == clear_sky);
+      b.instances_ = std::move(saved);
+      section.diffuse[3] = opacity;
+    }
     if (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA32F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) {
       const auto env = b.env_;
       const auto options = b.frame_graphics_;

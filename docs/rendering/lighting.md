@@ -1099,11 +1099,16 @@ and chose two shadows per object.
   triangle reconstructs camera-relative rays from the inverse projection
   and view rotation. This avoids losing precision at large map coordinates.
   It fills only reverse-Z clear samples after the opaque prop batches and
-  before vehicle transparency. Outdoor reflection faces use the same depth
+  the initial opaque scenery, including the city ground. The first
+  vehicle is the limit because some vehicle sections with diffuse alpha
+  already blend in pass zero. With no vehicle the last opaque run fills
+  the sky. Worker submission uses the same boundary as serial submission.
+  Outdoor reflection faces use the same depth
   test after opaque scenery. Garage shells can contain blended surfaces,
   so their background still draws first. Explicit skydomes in script
   viewports retain their authored transforms. The synthetic GPU test
-  checks both clear pixels and an opaque wall.
+  checks an empty run, an opaque wall and a semitransparent vehicle at
+  a run boundary against an explicit sky-first reference.
 - The cloud march skips the fully faded horizon and noise samples outside
   the layer. When the first octave cannot reach the cover threshold even
   at maximum detail, density is already zero.
