@@ -4431,8 +4431,9 @@ struct SceneShadowRegression {
       for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return depth;
       throw std::runtime_error("sun overlay depth readback timeout");
     };
-    const Pose poses[] = {{-6, 0, 0, true}, {0, 0, 0, true}, {0, 6, 0, true},
-                          {0, 6, 0, false}, {0, 6, 0, true}, {0, 6, 5, true}};
+    // A bone alone moves the silhouette well outside the rest cube.
+    const Pose poses[] = {{-6, 0, 0, true}, {0, 0, 0, true}, {0, 12, 0, true},
+                          {0, 12, 0, false}, {0, 12, 0, true}, {0, 12, 5, true}};
     debug.shadow_caching = false;
     std::vector<std::vector<uint32_t>> reference;
     for (const auto& pose : poses) {
@@ -4453,11 +4454,22 @@ struct SceneShadowRegression {
         for (size_t v = kSunBackdropView; v < kSunBackdropView + kSunBackdropViews; ++v)
           SLRR_REQUIRE(b.view_draws_[v] == before[v]);
       }
-      if (i == 2) SLRR_REQUIRE(capture(poses[i], Layer::Backdrop) == reference[3]);
+      if (i == 2) {
+        SLRR_REQUIRE(b.sun_skin_radius_ >= 15.f && b.sun_skin_radius_ < 60.f);
+        SLRR_REQUIRE(capture(poses[i], Layer::Backdrop) == reference[3]);
+      }
     }
     // A partial instance allocation must invalidate both layers.
     SLRR_REQUIRE(capture(poses[0]) == reference[0]);
     SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.sun_backdrop_valid_);
+    // An unbounded pose must restore the entire tile on disappearance.
+    auto& extent = b.instance_meshes_.at(actor.get()).skin_extent;
+    const float saved_extent = extent;
+    extent = -1.f;
+    SLRR_REQUIRE(capture(poses[2]) == reference[2] && std::isinf(b.sun_skin_radius_));
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    extent = saved_extent;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
     const auto revision = b.shadow_atlas_revision_;
     b.sun_submission_incomplete_.store(true);
     SLRR_REQUIRE(capture(poses[1]) == reference[1] && !b.sun_backdrop_valid_);

@@ -197,6 +197,7 @@ class LibBgfxBackend final : public IRenderBackend {
     std::shared_ptr<const ScxGeometry> source;
     bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle skin_vbh = BGFX_INVALID_HANDLE;
+    float skin_extent = -1.f; // half-width of the rest cube, or -1 for a full depth restore
     bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
     // Depth-pass order (#613): shadow_groups index this buffer when it is
     // valid (opaque sections in one run, cutouts by texture), else ibh.
@@ -957,6 +958,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::FrameBufferHandle sun_backdrop_fb_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle sun_backdrop_tex_ = BGFX_INVALID_HANDLE;
   bool sun_backdrop_valid_ = false;
+  float sun_skin_radius_ = 0.f; // covers the preceding frame's silhouettes
   std::atomic<bool> sun_submission_incomplete_{false};
   double shadow_blend_start_ = 0.;    // seconds, steady clock
   std::array<float,3> atlas_sun_direction_{};

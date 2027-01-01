@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <utility>
 #include <cstring>
@@ -1159,6 +1160,35 @@ bool sun_depth_copy(uint16_t size) {
          bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::D32F, kSunDepthFlags | BGFX_TEXTURE_BLIT_DST);
 }
 
+// vs_skin normalizes nonnegative weights, so every vertex is inside
+// the union's bounding box, including unweighted rest positions. Bound
+// each bone's image of the rest cube. Account for the instance transform
+// after skinning and fall back to a full restore on unbounded input.
+float skin_shadow_radius(const SceneInstance& skin, float extent, float distance) {
+  constexpr float full = std::numeric_limits<float>::infinity();
+  const auto& m = skin.transform;
+  if (!(extent >= 0.f) || !std::isfinite(distance) ||
+      m[3] != 0.f || m[7] != 0.f || m[11] != 0.f || m[15] != 1.f) return full;
+  const auto row_norm = [](const float* p) {
+    return std::abs(p[0]) + std::abs(p[4]) + std::abs(p[8]);
+  };
+  float local = extent;
+  for (int i = 0; i < 48; ++i) {
+    for (int axis = 0; axis < 3; ++axis) {
+      const auto* row = skin.skin.data() + 16 * i + axis;
+      const float bound = std::abs(row[12]) + extent * row_norm(row);
+      if (!std::isfinite(bound)) return full;
+      local = std::max(local, bound);
+    }
+  }
+  float length2 = 0.f;
+  for (int axis = 0; axis < 3; ++axis) {
+    const float d = local * row_norm(m.data() + axis);
+    length2 += d * d;
+  }
+  return std::isfinite(length2) ? distance + std::sqrt(length2) : full;
+}
+
 bool ensure_sun_atlas(uint16_t size, bgfx::FrameBufferHandle& fb, bgfx::TextureHandle& tex) {
   if (bgfx::isValid(fb)) return true;
   const auto depth = bgfx::createTexture2D(size, size, false, 1, bgfx::TextureFormat::D32F,
@@ -1919,10 +1949,28 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   const bool restore_only = layered && same_scenery && sun_backdrop_valid_;
   sun_backdrop_valid_ = layered;
   if (layered) {
-    bgfx::TextureRegion src, dst;
-    src.init(sun_backdrop_tex_);
-    dst.init(static_shadow_tex_);
-    bgfx::blit(shadow_views.front(), dst, src);
+    // Only the previous poses can have changed clean pixels. Each tile
+    // is centred on the eye within half a texel. Pad for snapping,
+    // conservative rasterization and floating-point projection.
+    const auto radii = cascade_radii();
+    for (uint16_t i = 0; i < radii.size(); ++i) {
+      const int half = resolution / 2;
+      const float pixels = sun_skin_radius_ * half / (1.1f * radii[i]);
+      const int pad = restore_only ? half - int(std::min(float(half), std::ceil(pixels) + 4.f)) : 0;
+      const auto x = uint16_t(i % 2 * resolution + pad);
+      const auto y = uint16_t(i / 2 * resolution + pad);
+      const auto side = uint16_t(resolution - 2 * pad);
+      bgfx::TextureRegion src, dst;
+      src.init(sun_backdrop_tex_, x, y, side, side);
+      dst.init(static_shadow_tex_, x, y, side, side);
+      bgfx::blit(shadow_views.front(), dst, src);
+    }
+    sun_skin_radius_ = 0.f;
+    for (const auto& caster : skinned_casters) {
+      const auto& skin = *caster.instance;
+      const auto& part = instance_meshes_.at(skin.geometry.get());
+      sun_skin_radius_ = std::max(sun_skin_radius_, skin_shadow_radius(skin, part.skin_extent, caster.distance));
+    }
   }
   // #361: while the camera moves, the two far cascades (320 m and 1000 m by
   // default) redraw on alternate frames. The skipped one keeps its tile and

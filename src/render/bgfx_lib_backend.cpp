@@ -3897,11 +3897,15 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     const size_t n = source.positions.size() / 3;
     if (n == 0 || !bgfx::isValid(part.ibh)) return;
     std::vector<MeshVertex> verts(n);
+    bool bounded = true;
+    float extent = 0.f;
     for (size_t i = 0; i < n; ++i) {
       const float unit = source.position_scale;
       verts[i].x = source.positions[i * 3 + 0] * unit;
       verts[i].y = source.positions[i * 3 + 1] * unit;
       verts[i].z = -source.positions[i * 3 + 2] * unit;
+      bounded &= std::isfinite(verts[i].x) && std::isfinite(verts[i].y) && std::isfinite(verts[i].z);
+      extent = std::max({extent, std::abs(verts[i].x), std::abs(verts[i].y), std::abs(verts[i].z)});
       if (source.normals.size() >= (i + 1) * 3) {
         verts[i].nx = source.normals[i * 3 + 0];
         verts[i].ny = source.normals[i * 3 + 1];
@@ -3922,6 +3926,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
           bone = 0;
           weight = 0.f;
         }
+        bounded &= weight >= 0.f && weight <= 1.f;
         packed |= static_cast<uint32_t>(bone & 255) << (8 * influence);
         if (influence == 0) verts[i].u2 = weight;
         else if (influence == 1) verts[i].v2 = weight;
@@ -3933,6 +3938,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     const bgfx::Memory* vmem = bgfx::copy(
         verts.data(), static_cast<uint32_t>(verts.size() * sizeof(MeshVertex)));
     part.skin_vbh = bgfx::createVertexBuffer(vmem, layout_);
+    part.skin_extent = bounded ? extent : -1.f;
   }
   bool LibBgfxBackend::is_logo_texture_slot(const ScxGeometry& geo, uint16_t tex_i)
 {

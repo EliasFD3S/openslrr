@@ -80,6 +80,15 @@ An unchanged pose needs neither the copy nor the draws. A held sun step
 over a parked camera refreshes the backdrop in the same redraw. This
 avoids two extra full redraws after each step.
 
+Only the first copy needs every texel. For later poses the renderer
+bounds the previous silhouettes by a sphere around the eye. The upload
+records a cube containing all rest positions. Applying each bone to
+that cube bounds every normalized nonnegative blend in `vs_skin`,
+including unweighted vertices left at rest. Include the instance scale
+and camera distance, then expand by four texels for the snapped centre,
+precision and conservative rasterization. Each tile restores its own
+square. Invalid weights and unbounded transforms use the full tile.
+
 The cache compares the unsnapped eye, projection, origin, world, caster
 settings, depth cell readiness and draw records. Character records
 include the skin buffer, transform and the 48 bone matrices sent to
@@ -93,6 +102,14 @@ restoring the character, simulating a partial submission and changing
 the sun direction during animation. It separately reads the clean floor
 and the previous angle. Use total frame and GPU time to evaluate this
 path. Per-view shadow timers exclude the copy before the first draw.
+
+A stationary Valo City replay at 1080p with pedestrians, zero traffic,
+2K tiles and the normal sun crossfade measured 91–92 fps with full
+redraws, 133 fps with full copies and 139 fps with bounded copies.
+These are warmed rates from simulation frames 1,201–4,500 on an RTX
+4060 Laptop GPU. The 99th-percentile frame time with bounded copies
+was 8.3–8.4 ms. The test isolates a stopped camera. It does not predict
+the frame rate while driving.
 
 ## Sun shadow placement filtering (#713)
 
