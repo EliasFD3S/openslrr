@@ -376,7 +376,7 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highl
             visibility*=lampTileVisibilityFast(lightMatrix(120+4*s,1),lightData(216+s,1),
                                                vec2(0.125,1.0/6.0),world,toward,false,dwx,dwy,face);
         vec3 incident = lampRadiance(s,n,delta,d2) * visibility;
-        sum += incident;
+        sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0) {
             float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
             highlight += incident * coatResponse(n, view, toward, alpha);
@@ -398,7 +398,7 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highl
             visibility*=lampTileVisibility(lightMatrix(120+4*s,1),lightData(216+s,1),
                                            vec2(0.125,1.0/6.0),world,toward,false,face);
         vec3 incident = lampRadiance(s,n,delta,d2) * visibility;
-        sum += incident;
+        sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0) {
             float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
             highlight += incident * coatResponse(n, view, toward, alpha);
@@ -434,11 +434,15 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highl
         vec4 colour=lightData(64+i,0);
         float visibility=colour.w>0.5?headlightVisibility(int(colour.w-0.5),world,delta*inv):1.0;
         vec3 incident = colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
-        sum += incident;
+        sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0)
             highlight += incident * coatResponse(n, view, delta * inv, min(0.5, coatAlpha + 0.16 * inv));
     }
-    return sum;
+    // Approximate linear light for overlapping lamps in a gamma-encoded
+    // scene. Decode as (x + 0.1)^2 - 0.01, then invert after summation.
+    // One lamp is unchanged. The linear term preserves dim beam edges
+    // and keeps a fading lamp responsive all the way to zero.
+    return max(sqrt(sum + 0.01) - 0.1, vec3(0.0, 0.0, 0.0));
 }
 
 // Scenery uses diffuse lighting only. The constant zero lets shaderc
@@ -545,10 +549,17 @@ float pointShadowVisibility(vec3 world)
             shadow2D(s_staticShadow,vec3(uv+vec2(offset.x,-offset.y),p.z))+
             shadow2D(s_staticShadow,vec3(uv+vec2(-offset.x,offset.y),p.z)))*0.25;
 }
-float shadowCubicWeight(float distance) {
-    float x=abs(distance);
-    return x<1.0?(4.0-6.0*x*x+3.0*x*x*x)/6.0:
-           x<2.0?pow(2.0-x,3.0)/6.0:0.0;
+// The four samples span offsets -1, 0, 1 and 2 from the base texel.
+// Their distances depend only on the fractional phase along this axis.
+vec4 shadowAxisWeights(float t, bool wide)
+{
+    float r = 1.0 - t;
+    vec4 tent = vec4(r, 2.0 - t, 1.0 + t, t) * 0.25;
+    if (wide) return tent;
+    float r3 = r * r * r, t3 = t * t * t;
+    vec4 cubic = vec4(r3, 4.0 - 6.0 * t * t + 3.0 * t3,
+                      4.0 - 6.0 * r * r + 3.0 * r3, t3) / 6.0;
+    return mix(cubic, tent, 0.25);
 }
 SAMPLER2DSHADOW(s_staticShadowPrev, 13);
 uniform mat4 u_shadowCascadesPrev[4];

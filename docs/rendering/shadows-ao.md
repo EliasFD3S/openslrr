@@ -3,6 +3,15 @@
 Shadow cascades and receivers, pedestrian and lamp shadows, and AO.
 Contract: [contract.md](contract.md#shadows).
 
+## Sun shadow filter cost (#713)
+
+The 4 by 4 soft filter used to evaluate both axes of a cubic basis for
+every tap. `shadowAxisWeights` now computes four weights once per axis
+from the sub-texel phase. The shader also clamps four coordinates per
+axis to the atlas tile. Each of the 16 samples still has its own
+receiver-plane depth adjustment. The wide tent, cubic blend, previous
+atlas and cascade transition use the same kernels as before.
+
 ## Shared shadow receivers (#201, first increment)
 
 - `src/render/bgfx_lighting.cpp:LibBgfxBackend::bind_scene_shadow` binds the

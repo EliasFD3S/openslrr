@@ -18,16 +18,22 @@ float SHADOW_TAP_FIELD(vec3 p,vec2 tile,float scale,float bias,vec2 gradient)
     vec2 base=(floor(grid)+vec2(0.5,0.5))*atlasTexel;
     vec2 phase=fract(grid);
     if(u_shadowFilter.x>0.5) {
-        bool wide=u_shadowFilter.x>1.5;
-        float result=0.0;
-        for(int y=-1;y<=2;++y) for(int x=-1;x<=2;++x) {
-            vec2 offset=vec2(float(x),float(y));
-            vec2 delta=offset-phase;
-            vec2 tent=max(vec2(2.0,2.0)-abs(delta),vec2(0.0,0.0))*0.25;
-            vec2 cubic=vec2(shadowCubicWeight(delta.x),shadowCubicWeight(delta.y));
-            vec2 weight=wide?tent:mix(cubic,tent,0.25);
-            vec2 q=clamp(base+offset*atlasTexel,tile+atlasTexel*0.5,tile+vec2(scale,scale)-atlasTexel*0.5);
-            result+=weight.x*weight.y*SHADOW_FIELD_TAP(q,p,uv,gradient,scale,bias);
+        // Reuse coordinates and filter weights along each axis. Each tap
+        // still has its own receiver-plane depth, including at a tile edge.
+        bool wide = u_shadowFilter.x > 1.5;
+        vec4 wx = shadowAxisWeights(phase.x, wide);
+        vec4 wy = shadowAxisWeights(phase.y, wide);
+        vec4 offsets = vec4(-1.0, 0.0, 1.0, 2.0);
+        vec2 lo = tile + atlasTexel * 0.5;
+        vec2 hi = tile + vec2(scale, scale) - atlasTexel * 0.5;
+        vec4 u = clamp(base.x + offsets * atlasTexel.x, lo.x, hi.x);
+        vec4 v = clamp(base.y + offsets * atlasTexel.y, lo.y, hi.y);
+        float result = 0.0;
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                vec2 q = vec2(u[x], v[y]);
+                result += wx[x] * wy[y] * SHADOW_FIELD_TAP(q,p,uv,gradient,scale,bias);
+            }
         }
         return result;
     }

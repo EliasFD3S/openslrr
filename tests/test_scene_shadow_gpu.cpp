@@ -1025,6 +1025,20 @@ struct SceneShadowRegression {
     std::printf("SCENERY lamp lit pixels=%u of %u, centre gain=%d, corner gain=%d\n",
                 lit,unsigned(width*height),centre_gain,edge_gain);
     SLRR_REQUIRE(lit>2000 && centre_gain>40 && centre_gain>edge_gain);
+    // This white receiver shows the decoded sum of two identical
+    // lamps. Check both dim beam edges and bright overlaps.
+    for (float strength : {.1f, .5f}) {
+      LampLight scaled = street;
+      scaled.intensity *= strength;
+      b.scenery_lamps_ = {scaled};
+      const int base_level = at(unlit, width / 2, height / 2);
+      const int one = at(capture(), width / 2, height / 2) - base_level;
+      b.scenery_lamps_ = {scaled, scaled};
+      const int two = at(capture(), width / 2, height / 2) - base_level;
+      const float x = one / 255.f;
+      const float expected = (std::sqrt(2.f * x * (x + .2f) + .01f) - .1f) * 255.f;
+      SLRR_REQUIRE(one > 10 && std::abs(two - expected) < 3.f);
+    }
     // A lamp that fades to zero (entering or leaving the set) adds nothing.
     LampLight faded=street;faded.intensity=0;b.scenery_lamps_={faded};
     SLRR_REQUIRE(capture()==unlit);

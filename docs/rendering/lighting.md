@@ -3,6 +3,22 @@
 Night overlays, script and scenery light sources, car lights, street lamps
 and sky/daylight. Contract: [contract.md](contract.md).
 
+## Overlapping light sources (#713)
+
+The lighting shader added local lights directly in scene colour space.
+The overlapping street lamps in the Valo City parking lot turned the road
+and red paint nearly white. Both lamp loops now accumulate diffuse light
+as `x * (x + 0.2)` per channel and convert back with
+`sqrt(sum + 0.01) - 0.1`. This is a local approximation to linear light.
+It leaves a single lamp unchanged and does not convert the rest of the
+legacy lighting pipeline. The linear term keeps dim beam edges responsive.
+The angular clear coat response remains separate.
+
+The GPU road fixture checks two brightness levels against the transfer
+curve, including the original tests for zero intensity, shadow contrast,
+one broken headlight and overlapping cones. The binned and unbinned
+paths still have to agree byte for byte.
+
 ## Vehicle lights in heavy traffic (#713)
 
 The host selects the current camera's followed car or the controlled
