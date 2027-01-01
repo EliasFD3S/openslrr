@@ -1550,7 +1550,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         const float emissive[4] = {gain, 0.f, 0.f, 0.f};
         enc()->setUniform(u_emissive_, emissive);
       }
-      const bool skinned = instance.gpu_skin && bgfx::isValid(part.skin_vbh) &&
+      const bool skinned = instance.gpu_skin && !instance.sky && bgfx::isValid(part.skin_vbh) &&
           bgfx::isValid(skin_program_) && instance.skin.size() >= 48u * 16u;
       if (skinned) enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
       enc()->setVertexBuffer(0, skinned ? part.skin_vbh : part.vbh);
@@ -1593,7 +1593,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         state |= BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER;
       }
       enc()->setState(state);
-      submit_bound(view_id, skinned ? skin_program_ : program_, count);
+      submit_bound(view_id, procedural_sky ? sky_program_ : skinned ? skin_program_ : program_, count);
     };
     if(part.geo.groups.empty())draw(0,static_cast<uint32_t>(part.geo.index_count),0,0,nullptr);
     else for(const auto&g:part.geo.groups)draw(g.index_start,g.index_count,g.texture_index,g.material_flags,&g);

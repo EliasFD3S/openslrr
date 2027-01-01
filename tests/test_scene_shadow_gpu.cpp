@@ -2062,8 +2062,8 @@ struct SceneShadowRegression {
         bgfx::setViewFrameBuffer(view_id,fb);bgfx::setViewRect(view_id,0,0,width,height);
         bgfx::setViewClear(view_id,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0x8090a0ff),0.f);
         bgfx::setViewTransform(view_id,view,render);
-        b.draw_sky(view_id,view,render);
-        b.draw_dynamic_world(view_id);
+        const float sky_eye[3] = {eye.x, eye.y, eye.z};
+        b.draw_dynamic_world(view_id, sky_eye);
         scene_instances_frame_cache(false);
         bgfx::TextureRegion dst,src;
         if(frame==3){dst.init(readback);src.init(color);bgfx::blit(100,dst,src);}
@@ -3979,6 +3979,24 @@ struct SceneShadowRegression {
     int darkTile = -1;
     int stripeX = -1;
     bool sloped_self_receiver=false;
+    auto read_center = [&] {
+      bgfx::TextureRegion dst, src;
+      dst.init(readback);
+      src.init(color);
+      bgfx::blit(b.kWorldOpaqueView + b.kWorldOpaqueViews, dst, src);
+      bgfx::frame();
+      std::vector<uint8_t> bytes(size * size * 4);
+      const auto ready = bgfx::read(dst, bytes.data());
+      bool completed = false;
+      for (int i = 0; i < 16; ++i)
+        if (bgfx::frame() >= ready) {
+          completed = true;
+          break;
+        }
+      SLRR_REQUIRE(completed);
+      const auto pos = (size / 2 * size + size / 2) * 4;
+      return int(bytes[pos]) + bytes[pos + 1] + bytes[pos + 2];
+    };
     auto pixel = [&](bool vehicle, bool enabled, float shadowDepth,
                      uint16_t view, bool preview = false, bool lamp = false, int pass = 0) {
       instance.vehicle_material = vehicle;
@@ -4025,22 +4043,7 @@ struct SceneShadowRegression {
       bgfx::setViewTransform(view, identity, identity);
       bgfx::touch(view);
       b.draw_instance(view, instance, identity, preview, pass);
-      bgfx::TextureRegion dst, src;
-      dst.init(readback);
-      src.init(color);
-      bgfx::blit(b.kWorldOpaqueView + b.kWorldOpaqueViews, dst, src);
-      bgfx::frame();
-      std::vector<uint8_t> bytes(size * size * 4);
-      const auto ready = bgfx::read(dst, bytes.data());
-      bool completed = false;
-      for (int i = 0; i < 16; ++i)
-        if (bgfx::frame() >= ready) {
-          completed = true;
-          break;
-        }
-      SLRR_REQUIRE(completed);
-      const auto pos = (size / 2 * size + size / 2) * 4;
-      return int(bytes[pos]) + bytes[pos + 1] + bytes[pos + 2];
+      return read_center();
     };
     const auto lit = pixel(true, true, .9f, 2);
     const auto shaded = pixel(true, true, .2f, 2);
@@ -4050,6 +4053,28 @@ struct SceneShadowRegression {
     const auto meshLit = pixel(false, true, .9f, 2);
     const auto meshShadow = pixel(false, true, .2f, 2);
     const auto captureShadow = pixel(false, true, .2f, 72);
+    // Render the sky over clear depth, then behind a depth-writing wall.
+    // Both paths run on the same sequential view as the prop pass.
+    const auto sky_view = b.kWorldOpaqueView;
+    b.set_view_sequential(sky_view);
+    bgfx::setViewFrameBuffer(sky_view, output);
+    bgfx::setViewRect(sky_view, 0, 0, size, size);
+    bgfx::setViewClear(sky_view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, uint32_t(0x000000ff), 0.f);
+    bgfx::setViewTransform(sky_view, identity, identity);
+    const float eye[3]{};
+    b.static_shadow_active_ = false;
+    b.draw_sky(sky_view, eye);
+    const int clear_sky = read_center();
+    SLRR_REQUIRE(clear_sky > 0);
+    b.draw_instance(sky_view, instance, identity, false, 0);
+    const int wall = read_center();
+    SLRR_REQUIRE(wall != clear_sky);
+    b.draw_instance(sky_view, instance, identity, false, 0);
+    b.draw_sky(sky_view, eye);
+    SLRR_REQUIRE(read_center() == wall);
+    b.sequential_views_.reset(sky_view);
+    bgfx::setViewMode(sky_view, bgfx::ViewMode::Default);
+    std::puts("PASS procedural sky fills reverse-Z clear pixels and preserves opaque depth");
     // The first vehicle draw after a reflection must bind its own fog.
     // The triangle is 0.5 m away. At this density only fog light survives.
     const auto old_colour = std::to_array(b.fog_color_);

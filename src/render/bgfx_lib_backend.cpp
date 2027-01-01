@@ -64,6 +64,7 @@
 #include "vs_osd_text.sc.bin.h"
 #include "fs_osd_text.sc.bin.h"
 #include "vs_mesh.sc.bin.h"
+#include "vs_sky.sc.bin.h"
 #include "vs_mesh_inst.sc.bin.h"
 #if BGFX_PLATFORM_SUPPORTS_SPIRV
 #include "vs_mesh_grid16.sc.bin.h"
@@ -71,6 +72,7 @@
 #endif
 #include "vs_skin.sc.bin.h"
 #include "fs_mesh.sc.bin.h"
+#include "fs_sky.sc.bin.h"
 #include "vs_vehicle.sc.bin.h"
 #include "vs_vehicle_inst.sc.bin.h"
 #include "fs_vehicle.sc.bin.h"
@@ -100,6 +102,7 @@ static const bgfx::EmbeddedShader k_text[] = {
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_vs[] = {
     BGFX_EMBEDDED_SHADER(vs_mesh),
+    BGFX_EMBEDDED_SHADER(vs_sky),
     BGFX_EMBEDDED_SHADER(vs_mesh_inst),
 #if BGFX_PLATFORM_SUPPORTS_SPIRV
     BGFX_EMBEDDED_SHADER(vs_mesh_grid16),
@@ -113,6 +116,7 @@ static const bgfx::EmbeddedShader k_skin[] = {
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_fs[] = {
     BGFX_EMBEDDED_SHADER(fs_mesh),
+    BGFX_EMBEDDED_SHADER(fs_sky),
     BGFX_EMBEDDED_SHADER(fs_static_shadow),
     BGFX_EMBEDDED_SHADER(fs_depth),
     BGFX_EMBEDDED_SHADER_END()};
@@ -294,6 +298,9 @@ uint16_t requested_gpu_vendor() {
       { bgfx::shutdown(); host_encoder_ = nullptr; }
       return false;
     }
+    sky_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vs, rt, "vs_sky"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_sky"));
     text_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_text, rt, "vs_osd_text"),
         bgfx::createEmbeddedShader(k_text, rt, "fs_osd_text"));
@@ -447,7 +454,7 @@ uint16_t requested_gpu_vendor() {
     // fragment $input list differs from the vertex $output list. The features
     // behind these programs then switch themselves off silently.
     const std::pair<const char*, bgfx::ProgramHandle> programs[] = {
-        {"mesh", program_}, {"osd_text", text_program_}, {"skin", skin_program_},
+        {"mesh", program_}, {"sky", sky_program_}, {"osd_text", text_program_}, {"skin", skin_program_},
         {"ao",ao_program_},{"ao_geometry",ao_geometry_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"inst_shadow", inst_shadow_program_}, {"depth", depth_program_}, {"vehicle", vehicle_program_},
@@ -615,6 +622,10 @@ uint16_t requested_gpu_vendor() {
     if (bgfx::isValid(program_)) {
       bgfx::destroy(program_);
       program_ = BGFX_INVALID_HANDLE;
+    }
+    if (bgfx::isValid(sky_program_)) {
+      bgfx::destroy(sky_program_);
+      sky_program_ = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(inst_program_)) {
       bgfx::destroy(inst_program_);
@@ -2800,15 +2811,10 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       auto face_batches = std::make_shared<std::vector<SceneBatch>>();
       scene_instances_collect_batches(&frustum, *face_batches, reflection_origin_.data());
       const bool face_sky = frame_sky;
-      std::array<float, 16> face_view, face_proj;
-      std::copy(view, view + 16, face_view.begin());
-      std::copy(proj, proj + 16, face_proj.begin());
       const std::array<float, 3> face_origin = reflection_origin_;
-      queue_or_run([this, reflection_view, face_objects, face_batches, face_sky, face_view,
-                    face_proj, face_origin, frustum] {
+      queue_or_run([this, reflection_view, face_objects, face_batches, face_sky, face_origin, frustum] {
       enc()->touch(reflection_view);
-      if (face_sky)
-        draw_sky(reflection_view, face_view.data(), face_proj.data());
+      if (face_sky && garage_) draw_sky(reflection_view, face_origin.data());
       // The garage shell is preloaded SCX geometry outside the instance list.
       // Without it the paint and glass mirror the clear colour, not the room.
       if (garage_ && !parts_.empty()) draw_scene(reflection_view);
@@ -2835,6 +2841,7 @@ void LibBgfxBackend::update_reflections(const float* eye) {
         draw_instance(reflection_view, object, object.transform.data(), false, 0);
       }
       draw_prop_batches(reflection_view, *face_batches, false);
+      if (face_sky && !garage_) draw_sky(reflection_view, face_origin.data());
       });
       // Blits run before draws within a view, so copy in the following view
       // before the next face clears the shared 2D target.
@@ -3000,40 +3007,32 @@ void LibBgfxBackend::run_worker_submits(const std::function<void()>& host_work) 
   }
 }
 
-void LibBgfxBackend::draw_sky(uint16_t view_id, const float* view, const float* projection) {
+void LibBgfxBackend::draw_sky(uint16_t view_id, const float* eye) {
     perf::Scope perf_scope(perf::Zone::World);
     // The view of this draw: fog_view() and the per-view caches read it.
     BindingScope binding(*this, view_id);
     set_draw_kind(DrawKind::Other);
-    if (bgfx::getAvailTransientVertexBuffer(6, layout_) < 6) return;
+    if (bgfx::getAvailTransientVertexBuffer(3, layout_) < 3) return;
     bgfx::TransientVertexBuffer vertices;
-    bgfx::allocTransientVertexBuffer(&vertices, 6, layout_);
+    bgfx::allocTransientVertexBuffer(&vertices, 3, layout_);
     // Another encoder may allocate in between (#270).
-    if (vertices.size < 6u * layout_.getStride()) return;
+    if (vertices.size < 3u * layout_.getStride()) return;
     auto* output = reinterpret_cast<MeshVertex*>(vertices.data);
-    float view_projection[16], inverse[16], camera[16], identity[16];
-    bx::mtxMul(view_projection, view, projection);
-    bx::mtxInverse(inverse, view_projection);
-    bx::mtxInverse(camera, view);
-    bx::mtxIdentity(identity);
-    constexpr bx::Vec3 corners[] = {
-        {-1,-1,.5f}, {1,-1,.5f}, {1,1,.5f},
-        {-1,-1,.5f}, {1,1,.5f}, {-1,1,.5f}};
-    for (size_t i = 0; i < std::size(corners); ++i) {
-      const auto point = bx::mulH(corners[i], inverse);
-      output[i] = {point.x, point.y, point.z, 0.f, 1.f, 0.f, 0.f, 0.f};
-    }
+    output[0] = {-1.f, -1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f};
+    output[1] = { 3.f, -1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f};
+    output[2] = {-1.f,  3.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f};
     auto sun = outdoor_lighting_ ? env_.light : env_.day_light;
-    const float sky[4] = {camera[12], camera[13], camera[14],
+    const float sky[4] = {eye[0], eye[1], eye[2],
                           frame_graphics().volumetric_clouds && frame_debug().clouds ? 2.f : 1.f};
     // The sun's shadow cascades are bound for the sky too: its fog shafts
     // (fog_shafts.sh) read them toward the sun.
     bind_baked_light(nullptr, BGFX_INVALID_HANDLE, true, &sun, sky);
-    const float sky_mode[4]={0,1,0,0};enc()->setUniform(u_alpha_test_,sky_mode);
-    enc()->setTransform(identity);
+    const float sky_mode[4] = {0.f, -1.f, 0.f, 0.f};
+    enc()->setUniform(u_alpha_test_, sky_mode);
     enc()->setVertexBuffer(0, &vertices);
-    enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA);
-    submit_counted(view_id, program_);
+    enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA |
+                    BGFX_STATE_DEPTH_TEST_EQUAL);
+    submit_counted(view_id, sky_program_);
 }
 
 void LibBgfxBackend::capture_frame_env() {
@@ -3281,7 +3280,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
                                   const std::array<uint16_t, 4>& rect, uint16_t clear_flags,
                                   uint32_t clear_color, const float* view, const float* proj,
                                   bool sky, const std::function<void()>& host_after) {
-    // #359: the opaque world (sky, prop batches, pass 0) goes to its own
+    // #359: the opaque world (prop batches, sky, pass 0) goes to its own
     // Sequential view on a worker, ordered just before the world view and
     // drawing into the same target; it takes over the world view's clear.
     // The host submits the blended part (pass 1, night overlays) to the world
@@ -3289,10 +3288,16 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     // Map props from texture arrays (#619): this frame's instances and
     // indirect arguments, on the host before any pass draws them.
     if (world_view == kWorldView) prepare_prop_arrays();
+    std::array<float, 3> sky_eye{};
+    if (sky) {
+      float camera[16];
+      bx::mtxInverse(camera, view);
+      std::copy_n(camera + 12, 3, sky_eye.begin());
+    }
     const bool split = world_view == kWorldView && parallel_submission_ready();
     if (split) {
       // The opaque world in serial order, cut into consecutive views run in
-      // that order: sky and prop batches; then pass 0 over three equal runs
+      // that order: prop batches and sky; then pass 0 over three equal runs
       // of instances_, the last also drawing the blended groups' opaque
       // sections. Only the first view clears.
       for (uint16_t k = 0; k < kWorldOpaqueViews; ++k) {
@@ -3305,13 +3310,10 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       }
       bgfx::setViewClear(world_view, BGFX_CLEAR_NONE);
       build_blended_groups();
-      std::array<float, 16> view_copy, proj_copy;
-      std::copy_n(view, 16, view_copy.begin());
-      std::copy_n(proj, 16, proj_copy.begin());
-      worker_jobs_.push_back([this, sky, view_copy, proj_copy] {
+      worker_jobs_.push_back([this, sky, sky_eye] {
         enc()->touch(kWorldOpaqueView);
-        if (sky) draw_sky(kWorldOpaqueView, view_copy.data(), proj_copy.data());
         draw_prop_batches(kWorldOpaqueView, prop_batches_, false);
+        if (sky) draw_sky(kWorldOpaqueView, sky_eye.data());
       });
       constexpr size_t kRuns = kWorldOpaqueViews - 1;
       const size_t count = instances_.size();
@@ -3329,15 +3331,14 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       if (split) {
         draw_world_blended(world_view);
       } else {
-        if (sky) draw_sky(world_view, view, proj);
-        draw_dynamic_world(world_view);
+        draw_dynamic_world(world_view, sky ? sky_eye.data() : nullptr);
       }
       if (host_after) host_after();
     });
   }
-  void LibBgfxBackend::draw_dynamic_world(uint16_t view_id) {
+  void LibBgfxBackend::draw_dynamic_world(uint16_t view_id, const float* sky_eye) {
     build_blended_groups();
-    draw_world_opaque(view_id);
+    draw_world_opaque(view_id, sky_eye);
     draw_world_blended(view_id);
   }
   void LibBgfxBackend::build_blended_groups() {
@@ -3370,9 +3371,14 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     }
     blended_group_count_ = groups;
   }
-  void LibBgfxBackend::draw_world_opaque(uint16_t view_id) {
+  void LibBgfxBackend::draw_world_opaque(uint16_t view_id, const float* sky_eye) {
+    {
+      perf::Scope perf_scope(perf::Zone::World);
+      draw_prop_batches(view_id, prop_batches_, false);
+    }
+    // Instance pass 0 can still contain translucent vehicle materials.
+    if (sky_eye) draw_sky(view_id, sky_eye);
     perf::Scope perf_scope(perf::Zone::World);
-    draw_prop_batches(view_id, prop_batches_, false);
     draw_world_pass(view_id, 0);
   }
   void LibBgfxBackend::draw_world_blended(uint16_t view_id) {

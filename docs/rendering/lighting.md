@@ -1039,7 +1039,19 @@ and chose two shadows per object.
   13:00 scattered, 15:00 broken, 07:00 and 16:30 scattered, 13:00 clear.
   Close clouds keep soft edges (detail noise about 80 m); finer detail and
   performance are for later.
-- Fog light shafts (`shaders/fog_shafts.sh`, fs_mesh world and sky, fs_vehicle):
+- The sky uses a separate vertex and fragment program (#713). A single
+  triangle reconstructs camera-relative rays from the inverse projection
+  and view rotation. This avoids losing precision at large map coordinates.
+  It fills only reverse-Z clear samples after the opaque prop batches and
+  before vehicle transparency. Outdoor reflection faces use the same depth
+  test after opaque scenery. Garage shells can contain blended surfaces,
+  so their background still draws first. Explicit skydomes in script
+  viewports retain their authored transforms. The synthetic GPU test
+  checks both clear pixels and an opaque wall.
+- The cloud march skips the fully faded horizon and noise samples outside
+  the layer. When the first octave cannot reach the cover threshold even
+  at maximum detail, density is already zero.
+- Fog light shafts (`shaders/fog_shafts.sh`, fs_mesh, fs_sky and fs_vehicle)
   the sun light the fog scatters (`fogInscatter`'s `lit`) is weighted by the
   sunlit share of the view ray: twelve jittered single taps of the sun's
   shadow cascades (`fogShadowTap`, no receiver gradient) over the shadowed

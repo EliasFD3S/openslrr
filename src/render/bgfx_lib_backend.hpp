@@ -671,13 +671,13 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<PropPlacement> placement_scratch_;
   void refresh_distance_fog(const float render_eye[3]);
 
-  void draw_sky(uint16_t view_id, const float* view, const float* projection);
+  void draw_sky(uint16_t view_id, const float* eye);
   // The world in one Sequential view: build_blended_groups, then the opaque
   // part (prop batches, pass 0), then the blended part (pass 1, night
   // overlays). With worker encoders, flush gives the opaque part its own
   // view (kWorldOpaqueView, ordered just before the world view, which it
   // clears) on a worker while the host submits the blended part (#359).
-  void draw_dynamic_world(uint16_t view_id);
+  void draw_dynamic_world(uint16_t view_id, const float* sky_eye = nullptr);
   // Runs the queued worker passes and submits the world (sky when `sky`),
   // split as above when worker encoders are on; host_after runs on the host
   // after the world, inside the same window (#359).
@@ -686,7 +686,7 @@ class LibBgfxBackend final : public IRenderBackend {
                     uint32_t clear_color, const float* view, const float* proj, bool sky,
                     const std::function<void()>& host_after = {});
   void build_blended_groups();
-  void draw_world_opaque(uint16_t view_id);
+  void draw_world_opaque(uint16_t view_id, const float* sky_eye);
   void draw_world_blended(uint16_t view_id);
   // One pass over instances_[begin, end) (pass 1 adds the night overlays);
   // `groups` also draws the blended prop groups' sections of that pass.
@@ -870,6 +870,7 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<OsdTextVertex> text_vertices_;
   std::vector<uint16_t> text_indices_;
   bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle sky_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle inst_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle inst_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle skin_program_ = BGFX_INVALID_HANDLE;

@@ -28,9 +28,14 @@ float cloudNoise(vec3 p)
 
 float cloudDensityAt(vec3 p, vec2 wind, float cover)
 {
+	// Light samples along the sun ray often leave the finite layer.
+	if (p.y <= 650.0 || p.y >= 1130.0) return 0.0;
 	vec3 samplePos = (p - vec3(wind.x, 0.0, wind.y)) * vec3(0.0019, 0.0032, 0.0019);
-	float shape = cloudNoise(samplePos) * 0.72 + cloudNoise(samplePos * 2.7) * 0.28;
 	float low = 0.86 - 0.75 * cover;
+	float base = cloudNoise(samplePos) * 0.72;
+	// No value of the finer octave can raise this sample above the threshold.
+	if (base + 0.28 <= low) return 0.0;
+	float shape = base + cloudNoise(samplePos * 2.7) * 0.28;
 	return smoothstep(low, low + 0.2, shape) * sin(3.14159 * saturate((p.y - 650.0) / 480.0));
 }
 
@@ -41,11 +46,14 @@ float cloudDensityAt(vec3 p, vec2 wind, float cover)
 float cloudDetailDensity(vec3 p, vec2 wind, float cover)
 {
 	float h = saturate((p.y - 650.0) / 480.0);
-	vec3 samplePos = (p - vec3(wind.x, 0.0, wind.y)) * vec3(0.0019, 0.0032, 0.0019);
-	float shape = cloudNoise(samplePos) * 0.72 + cloudNoise(samplePos * 2.7) * 0.28;
-	float low = 0.86 - 0.75 * cover;
 	// Wider bases, rounded tops; heavy cover fills the whole layer.
 	float profile = smoothstep(0.0, 0.1, h) * (1.0 - smoothstep(mix(0.45, 0.85, cover), 1.0, h));
+	if (profile <= 0.001) return 0.0;
+	vec3 samplePos = (p - vec3(wind.x, 0.0, wind.y)) * vec3(0.0019, 0.0032, 0.0019);
+	float low = 0.86 - 0.75 * cover;
+	float base = cloudNoise(samplePos) * 0.72;
+	if (base + 0.28 <= low) return 0.0;
+	float shape = base + cloudNoise(samplePos * 2.7) * 0.28;
 	float coverage = saturate((shape - low) / 0.15) * profile;
 	if (coverage <= 0.001) return 0.0;
 	vec3 detailPos = (p - vec3(wind.x * 1.3, -wind.x * 0.05, wind.y * 1.3)) * 0.012;
