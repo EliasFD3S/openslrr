@@ -6,7 +6,7 @@ namespace slrr {
 // Environment probes omit the vehicle subtree, including seated occupants.
 // Independent walkers/people remain part of the reflected environment.
 // The faces run on the submission thread and pool workers (#676), so this
-// reads the frozen world's flag (scene_instances_freeze_world), never the
+// reads the frozen world's flag (scene_instances_freeze_passes), never the
 // GameRef tree.
 inline bool reflection_capture_visible(const SceneInstance &object) {
   return !(object.sky || object.vehicle_material || object.vehicle_subtree);

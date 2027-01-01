@@ -3,7 +3,6 @@ $input v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_viewPos, v_worldPos, v
 SAMPLER2D(s_texColor, 0);
 SAMPLER2D(s_vehicleMix, 1);
 SAMPLER2D(s_vehicleEnv, 2);
-SAMPLER2D(s_vehicleBake, 3);
 SAMPLERCUBE(s_sceneReflection, 4);
 SAMPLER2DSHADOW(s_staticShadow, 5);
 SAMPLER2DSHADOW(s_interiorSun, 6);
@@ -22,7 +21,6 @@ uniform vec4 u_reflectionProbe;
 uniform vec4 u_reflectionBoxMin;
 uniform vec4 u_reflectionBoxMax;
 uniform vec4 u_lightmap;
-uniform vec4 u_lightmapUv;
 uniform vec4 u_vehicleLayers; // mix enabled, reflection weight, complemented alpha, painted
 uniform vec4 u_vehicleChannels; // base, mix, reflection, generated reflection
 uniform vec4 u_vehicleBaseUv;
@@ -231,16 +229,11 @@ void main()
     vec3 illum = u_sunDir.w < -0.5 ? u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) : u_sunDiff.a > 0.5
         ? (u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb*ndl*sunVisibility)
         : vec3(shade, shade, shade);
-    vec2 raw = channelUv(u_lightmap.z, v_texcoord0, v_texcoord1, v_texcoord2);
-    vec2 luv = vec2(((raw.x - 0.5) - u_lightmapUv.z) * u_lightmapUv.x + 0.5,
-                    0.5 - ((0.5 - raw.y) - u_lightmapUv.w) * u_lightmapUv.y);
-    vec3 bake = texture2D(s_vehicleBake, luv).rgb;
     float use = step(0.5, u_lightmap.x);
     // A switched-on lamp is full bright; with the HDR scene target (#599) the
     // CPU raises u_lightmap.x above 1 so the glass exceeds the bloom
     // threshold. The present pass still clamps it to 1 without a tonemap.
     illum = mix(illum, vec3(u_lightmap.x, u_lightmap.x, u_lightmap.x), use);
-    bake = mix(vec3(1.0, 1.0, 1.0), bake, use);
     vec3 localRadiance=vec3(0.0,0.0,0.0),localDir=vec3(0.0,1.0,0.0);
     if (u_localLight.w > 0.0) {
         vec3 delta=mul(u_view,vec4(u_localLight.xyz,1.0)).xyz-v_viewPos;
@@ -258,7 +251,7 @@ void main()
     fixtureLighting(fixtureNormal,fixtureView,v_worldPos,max(u_vehicleSpec.a,1.0),true,fixtureDiffuse,fixtureHighlight);
     illum+=fixtureDiffuse;
     illum+=lampLighting(fixtureNormal,v_worldPos);
-    vec3 color = albedo*illum*bake;
+    vec3 color = albedo*illum;
     vec3 viewDir = normalize(-v_viewPos);
     vec3 halfDir = normalize(lightDir + viewDir);
     float ndh = max(dot(n, halfDir), 0.0);
@@ -275,15 +268,7 @@ void main()
     localSpecular+=u_vehicleSpec.rgb*fixtureHighlight;
     color += (u_sunDir.w < -0.5 ? vec3(0.0,0.0,0.0)
               : u_vehicleSpec.rgb*(spec+sheen*0.35)*(1.0-use)*sunHighlight)+localSpecular;
-    vec2 envUv = channelUv(u_vehicleChannels.z, v_texcoord0, v_texcoord1, v_texcoord2);
-    if (u_vehicleChannels.w > 0.5) {
-        vec3 ray = reflect(normalize(v_viewPos), n);
-        // Stock view-space spheremap with camera heading compensation.
-        vec3 look = mtxGetRow(u_view, 2).xyz;
-        float yaw = atan2(look.x, look.z);
-        envUv = vec2(ray.x*0.5-yaw/3.1415927, -ray.y*0.5+0.5);
-    }
-    vec3 environment = texture2D(s_vehicleEnv, envUv*u_vehicleEnvUv.xy+u_vehicleEnvUv.zw).rgb;
+    vec3 environment;
     if (u_dynamicReflection.x > 0.5) {
         vec3 ray = reflect(normalize(v_viewPos), n);
         vec3 worldRay = mul(u_invView, vec4(ray, 0.0)).xyz;
@@ -306,6 +291,16 @@ void main()
         // Keep dark parts of the scene visible in the reflection without
         // flattening the brighter shapes captured by the cubemap.
         environment = capture + u_sunAmb.rgb * 0.15;
+    } else {
+        vec2 envUv = channelUv(u_vehicleChannels.z, v_texcoord0, v_texcoord1, v_texcoord2);
+        if (u_vehicleChannels.w > 0.5) {
+            vec3 ray = reflect(normalize(v_viewPos), n);
+            // Stock view-space spheremap with camera heading compensation.
+            vec3 look = mtxGetRow(u_view, 2).xyz;
+            float yaw = atan2(look.x, look.z);
+            envUv = vec2(ray.x*0.5-yaw/3.1415927, -ray.y*0.5+0.5);
+        }
+        environment = texture2D(s_vehicleEnv, envUv*u_vehicleEnvUv.xy+u_vehicleEnvUv.zw).rgb;
     }
     float weight = u_vehicleLayers.y;
     if (u_vehicleLayers.z > 0.5) weight *= 1.0-detail.a;
@@ -318,7 +313,7 @@ void main()
         if (u_lightmap.w > 0.5 && alpha < 4.0/255.0) discard;
         // A shattered lens is gone; the housing behind it stays.
         if (u_glassCrack.w > 1.5) discard;
-        vec3 pane = mixed*illum*bake;
+        vec3 pane = mixed*illum;
         pane += (u_vehicleSpec.rgb*spec*sunHighlight+localSpecular);
         if (u_vehicleLayers.w > 4.5) pane += environment*weight;
         if (u_glassCrack.w > 0.0) {

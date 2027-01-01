@@ -385,7 +385,6 @@ uint16_t requested_gpu_vendor() {
     s_particle_depth_ = bgfx::createUniform("s_particleDepth", bgfx::UniformType::Sampler);
     s_mix_ = bgfx::createUniform("s_vehicleMix", bgfx::UniformType::Sampler);
     s_env_ = bgfx::createUniform("s_vehicleEnv", bgfx::UniformType::Sampler);
-    s_bake_ = bgfx::createUniform("s_vehicleBake", bgfx::UniformType::Sampler);
     u_layers_ = bgfx::createUniform("u_vehicleLayers", bgfx::UniformType::Vec4);
     u_channels_ = bgfx::createUniform("u_vehicleChannels", bgfx::UniformType::Vec4);
     u_base_uv_ = bgfx::createUniform("u_vehicleBaseUv", bgfx::UniformType::Vec4);
@@ -739,7 +738,7 @@ uint16_t requested_gpu_vendor() {
       if (bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
-    for (auto* handle : {&s_mix_, &s_env_, &s_bake_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_vehicle_fade_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &u_fog_sun_, &u_fog_sun_dir_, &u_cloud_shadow_, &u_cloud_params_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &u_glass_crack_, &u_glass_axis_, &s_glass_crack_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
+    for (auto* handle : {&s_mix_, &s_env_, &u_layers_, &u_channels_, &u_base_uv_, &u_mix_uv_, &u_env_uv_, &u_diffuse_, &u_vehicle_fade_, &u_spec_, &u_sun_diff_, &u_sun_amb_, &u_sun_spec_, &u_sun_dir_, &u_cloud_sky_, &u_cloud_wind_, &u_fog_color_, &u_fog_range_, &u_fog_eye_, &u_fog_sun_, &u_fog_sun_dir_, &u_cloud_shadow_, &u_cloud_params_, &s_reflection_cube_, &u_dynamic_reflection_, &u_reflection_probe_, &u_reflection_box_min_, &u_reflection_box_max_, &u_local_light_, &u_glass_crack_, &u_glass_axis_, &s_glass_crack_, &s_car_depth_, &u_car_depth_mtx_, &u_car_depth_params_}) {
       if(bgfx::isValid(*handle)) bgfx::destroy(*handle);
       *handle = BGFX_INVALID_HANDLE;
     }
@@ -2821,6 +2820,10 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       const float origin_x = face_origin[0];
       const float origin_y = face_origin[1];
       const float origin_z = face_origin[2];
+      // A face shares its frozen objects with the other capture jobs.
+      // Gather its own visible window and signal masks for the additive
+      // pass, after the day facades and the background have drawn.
+      std::vector<const SceneInstance*> overlays;
       for (const auto& object : *face_objects) {
         if (!reflection_capture_visible(object) ||
             (object.gpu_skin && object.skin.empty()) ||
@@ -2838,10 +2841,15 @@ void LibBgfxBackend::update_reflections(const float* eye) {
         const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (dist > 12.f && extent > 0.f && extent / dist * 128.f < 4.f) continue;
         if (!reflection_face_visible(object, frustum)) continue;
-        draw_instance(reflection_view, object, object.transform.data(), false, 0);
+        if (object.emissive_overlay)
+          overlays.push_back(&object);
+        else
+          draw_instance(reflection_view, object, object.transform.data(), false, 0);
       }
       draw_prop_batches(reflection_view, *face_batches, false);
       if (face_sky && !garage_) draw_sky(reflection_view, face_origin.data());
+      for (const auto* overlay : overlays)
+        draw_instance(reflection_view, *overlay, overlay->transform.data(), false, 1);
       });
       // Blits run before draws within a view, so copy in the following view
       // before the next face clears the shared 2D target.

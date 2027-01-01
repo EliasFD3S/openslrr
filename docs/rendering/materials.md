@@ -2,6 +2,28 @@
 
 Alpha, colour mixing, culling, emissive overlays and lamp glass.
 
+## Emission and material passes (#713)
+
+The reflection capture used only the opaque pass for every instance.
+A night window or signal mask is additive, so the pass filter rejected it.
+Each reflection face now holds its own list of visible masks from the
+frozen scene and draws them over the finished opaque scene. Frame workers
+never share this list. Masks still require their authored material and
+resident texture and receive the atmospheric transmission once.
+
+An additive mask replaces the surface lighting calculation with its
+emission. The mesh shader exits after that operation. Only sunlit
+surfaces evaluate procedural cloud shadows. Stock baked sunlight stays
+disabled and the mesh lightmap sampler still supplies the emission mask.
+The redundant white vehicle bake and its UV transform have been removed.
+Live reflections also skip the stock spheremap lookup.
+
+Vehicle sections check the pass and shattered lens state before allocating
+instance data or resolving textures. Opaque housings and damaged solid
+sections retain their material. The GPU test covers missing masks, lit
+pixels, alpha, fog, previews and scene shadows. The installed car and
+night prop tests check light ownership and the source emission data.
+
 ## Issue #129: foliage alpha-to-coverage erosion
 
 Valo tree ICFGs use detailed `fa_tibi` renders at LOD 2; the prop selector

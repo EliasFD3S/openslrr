@@ -186,16 +186,18 @@ void main()
 	} else if (alphaTest.w > 0.5) {
 		tint = mix(matColor.rgb, vec3(1.0, 1.0, 1.0), tex.a);
 	}
-	// Stock maps store the sun and the shadows in a second texture. The
-	// exe multiplies the diffuse by it and does not add a dynamic light.
-	vec2 raw = uvSet(u_lightmap.z, v_texcoord0, v_texcoord1, v_texcoord2);
-	vec2 luv = vec2(((raw.x - 0.5) - u_lightmapUv.z) * u_lightmapUv.x + 0.5,
-	                0.5 - ((0.5 - raw.y) - u_lightmapUv.w) * u_lightmapUv.y);
-	vec3 bake = texture2D(s_lightmap, luv).rgb;
-	float use = step(0.5, u_lightmap.x);
-	light = mix(light, 1.0, use);
-	bake = mix(vec3(1.0, 1.0, 1.0), bake, use);
-	float visibility = use < 0.5 ? sceneShadowVisibility(v_staticShadow, v_worldPos) : 1.0;
+	// An additive mask contributes only its own light. The underlying wall
+	// already carries its illuminated colour, shadows and fog inscatter.
+	if (alphaTest.y > 1.5) {
+		vec2 emissionUv = mapUv(uvSet(u_lightmap.z, v_texcoord0, v_texcoord1, v_texcoord2), u_lightmapUv);
+		vec3 emission = texture2D(s_lightmap, emissionUv).rgb;
+		vec3 glow = tex.rgb * tint * placement * emission;
+		gl_FragColor = vec4(glow * (u_emissive.x * fogTransmission(v_worldPos)), outA * matColor.a);
+		return;
+	}
+	// Stock maps bake the sun into a second texture. Dynamic lights
+	// replace that image, leaving its sampler for emission masks only.
+	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos);
 	float carVisibility = 1.0;
 	float smokeTransmit = smokeShadowTransmit(v_worldPos);
 	if (u_carDepthParams.x > 0.5) {
@@ -213,12 +215,10 @@ void main()
 	}
 	float sunVisibility = u_staticShadowParams.w > 0.5 ? 1.0 : visibility;
 	float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
-	// Cloud shadows (#612): the sky's clouds between this point and the sun.
-	float cloudTransmit = u_sunDir.w > 0.5 ? cloudShadow(v_worldPos, normalize(u_sunDir.xyz)) : 1.0;
-	vec3 illumination = vec3(light, light, light) * sunVisibility * cloudTransmit *
+	vec3 illumination = vec3(light, light, light) * sunVisibility *
 	                    mix(0.55, 1.0, carVisibility) * mix(0.55, 1.0, smokeTransmit);
-	if (u_sunDir.w < -0.5) illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy);
-	else if (u_sunDir.w > 0.5 && use < 0.5) {
+	if (u_sunDir.w < -0.5) illumination = u_sunAmb.rgb * ambientVisibility(gl_FragCoord.xy);
+	else if (u_sunDir.w > 0.5) {
 		vec3 sun = normalize(u_sunDir.xyz);
 		// A two-sided card (Track Wizard foliage) has one normal, bent up
 		// toward its authored front. With the sun behind that front, the
@@ -231,8 +231,11 @@ void main()
 			float across = dot(n, f);
 			if (across * dot(sun, f) < 0.0) sunNormal = n - 2.0 * across * f;
 		}
-		float direct = max(dot(sunNormal, sun), 0.0);
-		illumination = u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct * min(sunVisibility, carVisibility) * smokeTransmit * cloudTransmit;
+		float direct = max(dot(sunNormal, sun), 0.0) * min(sunVisibility, carVisibility) * smokeTransmit;
+		// Only sunlit receivers need the procedural noise along the sun ray.
+		// The derivative-based shadow lookup above stays outside this branch.
+		if (direct > 0.0) direct *= cloudShadow(v_worldPos, sun);
+		illumination = u_sunAmb.rgb * ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct;
 	}
 	if (u_localLight.w > 0.0) {
 		vec3 delta = u_localLight.xyz - v_worldPos;
@@ -250,24 +253,13 @@ void main()
     bool cutoutCard=alphaTest.x>0.5 || alphaTest.x<0.0;
     illumination+=lampLighting(cutoutCard?vec3(0.0,1.0,0.0):n,v_worldPos);
 	illumination += interiorSunDiffuse(n,v_worldPos);
-	vec3 shaded = tex.rgb * bake * tint * placement * illumination;
-	if (alphaTest.y > 1.5) {
-		// EmissionMaskMap (SCX 0x06000005) selects lit windows/sign detail.
-		vec2 emissionUv = mapUv(uvSet(u_lightmap.z, v_texcoord0, v_texcoord1, v_texcoord2), u_lightmapUv);
-		vec3 emission = texture2D(s_lightmap, emissionUv).rgb;
-		shaded = tex.rgb * tint * placement * emission;
-	}
-    if(alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
-	// Emitters (#599): night facades (y = 2) and self-lit fixtures (y = 1.25)
-	// carry their HDR gain in u_emissive, set right before each of their
-	// draws; every other draw ignores it, whatever value it last held.
-	if (alphaTest.y > 1.5 || abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
-	// The wall behind an additive overlay already carries the fog light.
+	vec3 shaded = tex.rgb * tint * placement * illumination;
+	if (alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
+	// Self-lit fixtures use their authored HDR gain.
+	if (abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
 	// Opaque vertex-colour walls share y = 1 with the OSD and flares.
 	bool mixedWall = alphaTest.w < -0.5 && alphaTest.w > -2.5 && coverage < 0.5;
-	if (alphaTest.y > 1.5)
-		shaded *= fogTransmission(v_worldPos);
-	else if (alphaTest.y < 0.9 || alphaTest.y > 1.1 || mixedWall)
+	if (alphaTest.y < 0.9 || alphaTest.y > 1.1 || mixedWall)
 		shaded = applyFogShafts(shaded, v_worldPos, gl_FragCoord.xy);
 	gl_FragColor = vec4(shaded, outA * matColor.a);
 }

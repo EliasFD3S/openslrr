@@ -1272,22 +1272,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       // instanced submit per section; `instance` is its leader and gives the
       // shared material state. Matrix, paint colour and fade come per member.
       bgfx::InstanceDataBuffer batch_data{};
-      if (batch) {
-        if (!bgfx::isValid(vehicle_inst_program_)) return;
-        thread_local std::vector<const SceneInstance*> members;
-        members.clear();
-        for (const uint32_t member : batch->visible) members.push_back(&instances_[member]);
-        if (!car_instance_data(batch_data, members.data(), members.size(), nullptr, true)) return;
-      }
       for (const auto& group : part.geo.groups) {
-        auto base = texture(group.texture_index);
-        const bool painted = instance.paint_slot >= 0 && group.texture_index == instance.paint_slot;
-        if (painted && !instance.paint_texture.empty()) base = resolve_texture(instance.paint_texture);
-        auto mix = texture(group.mix_index);
-        bool mixed = group.mix_index != 0xffff && group.mix_index != group.texture_index && mix.idx != white_tex_.idx;
-        auto env = texture(group.reflection_index);
-        bool generated = group.reflection_map.channel == 0xfffffffeu;
-        const float strength = std::isfinite(group.reflection_strength) ? std::clamp(group.reflection_strength,0.f,1.f) : .5f;
         // 0x40000000 only sends the section through the transparent group.
         // Glass is ColorSpecularSpheremap (0x33) in that group. A grille is
         // ColorMixTex (0x03): texture alpha, not the glass tint.
@@ -1308,6 +1293,26 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         const bool color_mix_env = kind_id == 0x0bu || kind_id == 0x13u || kind_id == 0x23u ||
                                    kind_id == 0x0fu || kind_id == 0x17u || kind_id == 0x27u;
         const bool color_mix = scx_color_mix_function(kind_id);
+        // A broken lens discards every fragment. Keep its housing and
+        // darkened opaque shards on the normal material path.
+        if ((glass || color_mix) && (transparent || instance.glass_opaque) &&
+            instance.glass_crack[3] > 1.5f && bgfx::isValid(u_glass_crack_)) continue;
+        // Only material sections in this pass need instances or textures.
+        if (batch && !batch_data.data) {
+          if (!bgfx::isValid(vehicle_inst_program_)) return;
+          thread_local std::vector<const SceneInstance*> members;
+          members.clear();
+          for (const uint32_t member : batch->visible) members.push_back(&instances_[member]);
+          if (!car_instance_data(batch_data, members.data(), members.size(), nullptr, true)) return;
+        }
+        auto base = texture(group.texture_index);
+        const bool painted = instance.paint_slot >= 0 && group.texture_index == instance.paint_slot;
+        if (painted && !instance.paint_texture.empty()) base = resolve_texture(instance.paint_texture);
+        auto mix = texture(group.mix_index);
+        bool mixed = group.mix_index != 0xffff && group.mix_index != group.texture_index && mix.idx != white_tex_.idx;
+        auto env = texture(group.reflection_index);
+        bool generated = group.reflection_map.channel == 0xfffffffeu;
+        const float strength = std::isfinite(group.reflection_strength) ? std::clamp(group.reflection_strength,0.f,1.f) : .5f;
         const bool tex_missing = group.texture_index != 0xffff &&
             (group.texture_index >= part.tex.size() || !bgfx::isValid(part.tex[group.texture_index]));
         const bool chrome = !glass && kind_id == 0x33u && group.texture_index == 0xffff;
@@ -1417,21 +1422,17 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
                                group.shininess > 0.f ? group.shininess : 1.f};
         enc()->setUniform(u_spec_, spec);
         map(u_base_uv_,group.base_map);map(u_mix_uv_,group.mix_map);map(u_env_uv_,group.reflection_map);
-        bgfx::TextureHandle bake = white_tex_;
-        float bake_u[4] = {0.f, static_cast<float>(group.base_map.channel), 1.f, 0.f};
-        float bake_xf[4] = {1.f, 1.f, 0.f, 0.f};
-        if (transparent && color_mix) bake_u[3] = 1.f;
+        float lamp_material[4] = {0.f, static_cast<float>(group.base_map.channel), 1.f, 0.f};
+        if (transparent && color_mix) lamp_material[3] = 1.f;
         // A switched-on lamp is the glow texture, not a surface in shade. In
         // the HDR scene target (#599) it is brighter than any lit surface,
         // so bloom picks out the lamps and not the bright scenery.
-        if (instance.light_flags) bake_u[0] = emissive_gain(view_id);
-        set_uniform(u_lightmap_, bake_u);
-        set_uniform(u_lightmap_uv_, bake_xf);
+        if (instance.light_flags) lamp_material[0] = emissive_gain(view_id);
+        set_uniform(u_lightmap_, lamp_material);
         set_texture(0,s_tex_,base,world_sampler());set_texture(1,s_mix_,mix,world_sampler());
         // Global environment textures share the image cache with OSD, but
         // material UV transforms need the scene's wrapping sampler here.
         set_texture(2, s_env_, env, BGFX_SAMPLER_NONE);
-        set_texture(3,s_bake_,bake);
         // Map shadows affect direct vehicle light, not a car depth map that
         // contains this same car. Emissive lamps and previews stay unshadowed.
         bind_scene_shadow(!preview && !instance.light_flags, 5);
