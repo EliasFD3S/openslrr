@@ -355,7 +355,7 @@ function Launcher() {
   return (
     <>
       <a className="skip-link" href="#main">Skip to content</a>
-      <Header launcher />
+      <Header page="launcher" />
       <main id="main" tabIndex={-1}>
         <Banner />
         <Games />
@@ -365,7 +365,7 @@ function Launcher() {
         <Requirements />
         <Credits />
       </main>
-      <Footer launcher />
+      <Footer page="launcher" />
     </>
   )
 }

@@ -573,6 +573,9 @@ section[id], h2[id] { scroll-margin-top: calc(var(--header-h) + 16px); }
 
 /* ---------- screenshots ---------- */
 
+.screens-heading { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 36px; }
+.screens-heading .section-title { flex: 1 0 auto; margin: 0; }
+
 .stage {
   position: relative;
   aspect-ratio: 16 / 9;
@@ -722,11 +725,17 @@ section[id], h2[id] { scroll-margin-top: calc(var(--header-h) + 16px); }
 
 /* ---------- small screens ---------- */
 
+@media (min-width: 861px) and (max-width: 1030px) {
+  .nav a { padding-inline: 8px; }
+}
+
 @media (max-width: 860px) {
   .menu-toggle { display: inline-flex; align-items: center; }
   .nav {
     position: absolute;
     top: 100%;
+    max-height: calc(100dvh - var(--header-h) - env(safe-area-inset-top));
+    overflow-y: auto;
     left: 0;
     right: 0;
     flex-direction: column;
