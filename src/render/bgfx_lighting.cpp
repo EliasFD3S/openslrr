@@ -1507,6 +1507,30 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
   return point;
 }
 
+// Blended SCX4 map panes can request an environment layer without a
+// static image. Use a complete outdoor capture, only in the world pass.
+// Leave authored maps, luminous surfaces and all other blends alone.
+bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group) {
+  if (view != kWorldView || !group || part.geo.info.version != 4 ||
+      !scx_surface(4, *group).blend || group->self_illuminated || group->mix_vertex_color ||
+      group->texture_index != 0xffff || group->mix_index != 0xffff ||
+      group->reflection_index == 0xffff || group->emission_index != 0xffff ||
+      !(group->diffuse[3] > 0.f && group->diffuse[3] < 1.f) ||
+      !std::isfinite(group->reflection_strength) || group->reflection_strength <= 0.f ||
+      !outdoor_lighting_ || garage_ || point_light_ || !reflection_scene_ || !reflection_ready_ ||
+      !frame_graphics().dynamic_lighting || !frame_graphics().dynamic_reflections ||
+      !frame_debug().reflections || !bgfx::isValid(reflection_cubes_[reflection_write_ ^ 1]) ||
+      !bgfx::isValid(pane_program_) || !bgfx::isValid(pane_inst_program_)) return false;
+  const auto slot = group->reflection_index;
+  if (slot < part.tex.size() && bgfx::isValid(part.tex[slot]) && part.tex[slot].idx != white_tex_.idx)
+    return false;
+  const float settings[4] = {std::min(group->reflection_strength, 1.f), 1.f, 1.f, 0.f};
+  enc()->setUniform(u_alpha_test_, settings);
+  set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);
+  bind_fog(view);
+  return true;
+}
+
 void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix,
                                       bool receive_static_shadow, const SceneSun* sun,
                                       const float* sky, bgfx::TextureHandle emission_mask,
@@ -1925,7 +1949,11 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       if (skinned) enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
       enc()->setVertexBuffer(0, skinned ? part.skin_vbh : part.vbh);
       enc()->setIndexBuffer(part.ibh,first,count);
-      set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
+      const bool pane = blend && !preview && instance.ground_prop && !instance.emissive_overlay &&
+          !instance.vehicle_material && !instance.light_flags && instance.texture_replacements.empty() &&
+          instance.fade >= .999f && instance.opacity == 1.f && !skinned && !instance.sky &&
+          bind_pane(view_id, part, group);
+      if (!pane) set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
       bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
       if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff) {
         const auto candidate = texture(group->mix_index);
@@ -1951,9 +1979,11 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       const bool ground = part.geo.ground_polygons &&
           (view_id == kWorldView ||
            (view_id >= kWorldOpaqueView && view_id < kWorldOpaqueView + kWorldOpaqueViews));
-      bind_baked_light(group, mix, world_mesh, scene_light ? &instance.lighting : nullptr,
-                       procedural_sky ? sky : nullptr, mask, nullptr, ground, finish);
-      bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      if (!pane) {
+        bind_baked_light(group, mix, world_mesh, scene_light ? &instance.lighting : nullptr,
+                         procedural_sky ? sky : nullptr, mask, nullptr, ground, finish);
+        bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      }
 
       uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA;
       if (foliage_coverage) state |= BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
@@ -1972,7 +2002,9 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         state |= BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER;
       }
       enc()->setState(state);
-      submit_bound(view_id, procedural_sky ? sky_program_ : skinned ? skin_program_ : program_, count);
+      const auto program = pane ? pane_program_ : procedural_sky ? sky_program_ :
+                           skinned ? skin_program_ : program_;
+      submit_bound(view_id, program, count);
     };
     const auto* frustum = reflection ? reflection :
         (!preview && ground_camera_ ? &*ground_camera_ : nullptr);
@@ -2138,12 +2170,15 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       enc()->setTransform(identity);
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.ibh, first, index_count);
-      set_texture(0, s_tex_, tex, world_sampler());
-      bind_baked_light(group, mix, world_mesh, scene_light ? &lighting : nullptr, nullptr, mask);
-      bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      const bool pane = blend && !emissive && bind_pane(view_id, part, group);
+      if (!pane) {
+        set_texture(0, s_tex_, tex, world_sampler());
+        bind_baked_light(group, mix, world_mesh, scene_light ? &lighting : nullptr, nullptr, mask);
+        bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      }
       enc()->setState(state);
       enc()->setInstanceDataBuffer(&idb);
-      submit_bound(view_id, inst_program_, index_count);
+      submit_bound(view_id, pane ? pane_inst_program_ : inst_program_, index_count);
       base += chunk;
     }
   };

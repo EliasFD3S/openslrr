@@ -317,15 +317,33 @@ slot is deliberately absent. Textured families retain sampled RGB, so their
 black diffuse colour does not black out the window. Absent diffuse maps use
 straight-alpha blending; decoded premultiplied images also scale RGB by material
 opacity. Opaque surfaces, legacy
-SCX3, emissive overlays and the vehicle material path are unchanged. This adds
-no new reflection implementation; it corrects the existing mesh pass modulation.
+SCX3, emissive overlays and the vehicle material path are unchanged by that fix.
 
 map_alpha now passes four tests, including five actual storefront glass meshes:
 two without diffuse textures and three textured variants. The test checks tint,
 material opacity and opaque/legacy controls. The original bridge/worksite/dealer
-tests remain passing. Storefront visual verification is pending; the screenshot
-provided by the maintainer is stored as storefront-before.png under the same
-validation directory and is explicitly a before image.
+tests remain passing. The original storefront screenshot is stored as
+storefront-before.png under the same validation directory.
+
+### Reflections in untextured storefront panes (#713)
+
+Some blended SCX4 panes specify an environment slot but ship no image
+for it. In the outdoor world pass, individual and instanced scenery
+can sample the same complete cubemap used by the car. The slot strength
+scales the angle-dependent reflection. The rear interface contributes
+less as the tint gets denser. Preserve the original straight-alpha tint
+under the reflection and fog the combined surface once. Multiplying the
+tint by the night ambient a second time obscured the shop display.
+
+The probe follows the car. Fade the reflection between 20 and 60 m
+from the camera to limit misplaced reflections on distant buildings.
+The ordinary material path handles textures, overlays, other passes,
+unavailable captures and disabled dynamic lighting or reflections.
+This adds no capture views or geometry.
+
+A Windows Release drive past a Valo City shop at 22:00 showed the
+display through the glass from the front and at an angle. The eight-second
+replay matched the original nine simulation checkpoints.
 
 ## Emissive overlays sit flush (#281)
 

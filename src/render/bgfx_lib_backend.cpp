@@ -74,6 +74,7 @@
 #endif
 #include "vs_skin.sc.bin.h"
 #include "fs_mesh.sc.bin.h"
+#include "fs_pane.sc.bin.h"
 #include "fs_sky.sc.bin.h"
 #include "fs_cloud_grid.sc.bin.h"
 #include "vs_vehicle.sc.bin.h"
@@ -122,6 +123,7 @@ static const bgfx::EmbeddedShader k_skin[] = {
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_fs[] = {
     BGFX_EMBEDDED_SHADER(fs_mesh),
+    BGFX_EMBEDDED_SHADER(fs_pane),
     BGFX_EMBEDDED_SHADER(fs_sky),
     BGFX_EMBEDDED_SHADER(fs_cloud_grid),
     BGFX_EMBEDDED_SHADER(fs_static_shadow),
@@ -364,6 +366,12 @@ uint16_t requested_gpu_vendor() {
     inst_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, grid16 ? "vs_mesh_inst_grid16" : "vs_mesh_inst"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
+    pane_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vs, rt, grid16 ? "vs_mesh_grid16" : "vs_mesh"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_pane"));
+    pane_inst_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vs, rt, grid16 ? "vs_mesh_inst_grid16" : "vs_mesh_inst"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_pane"));
     inst_shadow_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh_inst"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_static_shadow"));
@@ -664,6 +672,10 @@ uint16_t requested_gpu_vendor() {
     if (bgfx::isValid(inst_program_)) {
       bgfx::destroy(inst_program_);
       inst_program_ = BGFX_INVALID_HANDLE;
+    }
+    for (auto* program : {&pane_program_, &pane_inst_program_}) {
+      if (bgfx::isValid(*program)) bgfx::destroy(*program);
+      *program = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(inst_shadow_program_)) {
       bgfx::destroy(inst_shadow_program_);

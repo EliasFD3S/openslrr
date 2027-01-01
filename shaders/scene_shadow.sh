@@ -1,4 +1,5 @@
 #include "clouds.sh"
+#include "coat.sh"
 
 // Below the layer, two points on the same sun ray see the same cloud
 // samples. Stage 8 holds this frame's field outdoors and the aperture
@@ -65,13 +66,6 @@ mat4 lightMatrix(int x,int y)
 }
 // Dielectric clear coat. The lamp loop already includes N.L and uses
 // irradiance scaled for Lambert diffuse, so the GGX distribution omits pi.
-float coatFresnel(float cosine)
-{
-    float t = 1.0 - saturate(cosine);
-    float t2 = t * t;
-    return 0.04 + 0.96 * t2 * t2 * t;
-}
-
 float coatResponse(vec3 n, vec3 view, vec3 light, float alpha)
 {
     vec3 h = light + view;

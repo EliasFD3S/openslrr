@@ -491,6 +491,7 @@ class LibBgfxBackend final : public IRenderBackend {
   std::array<float, 3> lamp_grid_{};   // XZ lower corner, cells per metre
   uint64_t light_data_updates_ = 0;    // texture updates, for tests
   void upload_light_data();
+  bool bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group);
   void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
                         bool receive_static_shadow = false, const SceneSun* sun = nullptr,
                         const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE,
@@ -899,6 +900,8 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle sky_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle inst_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle pane_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle pane_inst_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle inst_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle skin_program_ = BGFX_INVALID_HANDLE;
