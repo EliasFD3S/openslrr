@@ -82,8 +82,29 @@ before mixing, then converts the result back with a square root.
 The GPU readback test places a panel and a lamp 137 m from the origin.
 It compares a centred glint, an angled lamp, zero material specular
 and a dark scene. Separate 1080p ValoCity captures checked moving light
-on the Baiern at noon and at night. Preview materials, garage fixtures
-and switched-on lamp glass retain their existing lighting.
+on the Baiern at noon and at night. Preview materials and switched-on
+lamp glass retain their existing lighting.
+
+In a garage the ceiling lamps used to add broad white highlights over
+the reflected room, including on fully masked paint. A ready room probe
+and script fixtures now enable the coat on reflective opaque paint and
+generated cabin panes. Preserve the pane tint when repainting the body.
+The ambient-only point left by the script counts as a room light source
+even with its direct intensity at zero.
+
+The highlight uses the same GGX response as outside. Approximate a
+ceiling fitting by a 32 cm diffuser, adding its squared angular radius
+to the panel's roughness term. A narrower base lobe on room paint
+retains the reflected wall and window detail. The existing room lights
+were tuned for encoded colour. Square each incident value before
+summing, with shadow visibility applied once. The point light and
+sun through an aperture follow the same material mask.
+
+The GPU fixture compares the two sides of a pane, repainting, an empty
+lens slot and a light moved off axis. Black pigment and a dark probe
+isolate the fixture glint. A fully opaque detail mask, zero specular
+or a shadowed receiver must remove it. Separate 1080p captures exercise
+the original Baiern and all nine lights in the first garage.
 
 SCX4 traffic bodies can store the finish directly in a reflective
 `Tex` or `ColorMixTex` section without a player paint slot. Adding

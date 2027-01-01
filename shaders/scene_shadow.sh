@@ -45,13 +45,38 @@ mat4 lightMatrix(int x,int y)
 {
     return mtxFromCols(lightData(x,y),lightData(x+1,y),lightData(x+2,y),lightData(x+3,y));
 }
+// Dielectric clear coat. The lamp loop already includes N.L and uses
+// irradiance scaled for Lambert diffuse, so the GGX distribution omits pi.
+float coatFresnel(float cosine)
+{
+    float t = 1.0 - saturate(cosine);
+    float t2 = t * t;
+    return 0.04 + 0.96 * t2 * t2 * t;
+}
+
+float coatResponse(vec3 n, vec3 view, vec3 light, float alpha)
+{
+    vec3 h = light + view;
+    h *= inversesqrt(max(dot(h, h), 1e-6));
+    float nh = saturate(dot(n, h));
+    float nv = saturate(dot(n, view));
+    float nl = saturate(dot(n, light));
+    float a2 = alpha * alpha;
+    float d = 1.0 - nh * nh * (1.0 - a2);
+    float distribution = a2 / max(d * d, 1e-6);
+    // Correlated Smith visibility. Bound glints at silhouettes to prevent
+    // a single sample from overwhelming bloom and auto exposure.
+    float masking = 0.5 / max(mix(2.0 * nv * nl, nv + nl, alpha), 1e-3);
+    return min(8.0, distribution * masking * coatFresnel(dot(view, h)));
+}
+
 float fixtureReceiverTap(vec2 uv,vec3 receiver,vec2 receiverUv,vec2 gradient)
 {
     float depth=receiver.z+dot(gradient,(uv-receiverUv)*vec2(4.0,3.0))-0.000005;
     return shadow2D(s_fixtureShadow,vec3(uv,depth));
 }
 void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specular,
-                     out vec3 diffuse,out vec3 highlight)
+                     float coatAlpha,out vec3 diffuse,out vec3 highlight)
 {
     diffuse=vec3(0.0,0.0,0.0);highlight=vec3(0.0,0.0,0.0);
     for(int i=0;i<12;++i) {
@@ -120,9 +145,17 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
         }
         if(!lit || visibility<=0.0) continue;
         vec4 source=lightData(12+i,2);
-        vec3 radiance=source.rgb*(source.w*window*window/max(d2,0.25))*cone*visibility;
+        vec3 incident=source.rgb*(source.w*window*window/max(d2,0.25))*cone;
+        vec3 radiance=incident*visibility;
         diffuse+=radiance*facing;
-        if(specular) {
+        if(coatAlpha>0.0) {
+            // Ceiling fittings are not infinitesimal. Broaden their
+            // reflection by the angular radius of a 32 cm diffuser.
+            float width=min(0.5,sqrt(coatAlpha*coatAlpha+0.0256/d2));
+            // The script radiance is tuned for the encoded diffuse path.
+            // Decode each lamp before summing and apply its visibility once.
+            highlight+=radiance*incident*(facing*coatResponse(n,viewDirection,toward,width));
+        } else if(specular) {
             vec3 h=toward+viewDirection;h*=inversesqrt(max(dot(h,h),0.000001));
             highlight+=radiance*facing*pow(max(dot(n,h),0.0),power);
         }
@@ -366,31 +399,6 @@ vec3 daylightDiffuse(vec3 ambient, vec3 sun, float direct, float weight)
     // progressively less. The slope matches the midtones at the knee.
     float excess = max(peak - 0.8, 0.0);
     return light * (1.0 - weight * excess * excess / (max(peak, 0.8) * (excess + 0.75)));
-}
-
-// Dielectric clear coat. The lamp loop already includes N.L and uses
-// irradiance scaled for Lambert diffuse, so the GGX distribution omits pi.
-float coatFresnel(float cosine)
-{
-    float t = 1.0 - saturate(cosine);
-    float t2 = t * t;
-    return 0.04 + 0.96 * t2 * t2 * t;
-}
-
-float coatResponse(vec3 n, vec3 view, vec3 light, float alpha)
-{
-    vec3 h = light + view;
-    h *= inversesqrt(max(dot(h, h), 1e-6));
-    float nh = saturate(dot(n, h));
-    float nv = saturate(dot(n, view));
-    float nl = saturate(dot(n, light));
-    float a2 = alpha * alpha;
-    float d = 1.0 - nh * nh * (1.0 - a2);
-    float distribution = a2 / max(d * d, 1e-6);
-    // Correlated Smith visibility. Bound glints at silhouettes to prevent
-    // a single sample from overwhelming bloom and auto exposure.
-    float masking = 0.5 / max(mix(2.0 * nv * nl, nv + nl, alpha), 1e-3);
-    return min(8.0, distribution * masking * coatFresnel(dot(view, h)));
 }
 
 // The ground combines reflected light with squared diffuse colour.

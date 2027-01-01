@@ -55,6 +55,13 @@ reflection and detail masks on paint. Previews and emissive lenses
 bypass the coating. For enhanced cabin glass, apply reflection and
 absorption to the whole pane before splitting it between the faces.
 
+Inside a garage the same coat can light opaque paint and generated
+cabin glass once the room probe is complete. Require a positive material
+reflection strength, the script's ambient point record and active local
+fixtures. The point intensity may be zero. Count each ceiling light, point
+and window sun once, with its own visibility. Keep the legacy response
+on uncoated materials and while the probe fills.
+
 The fourth component of `u_sunAmb` holds the outdoor sky fill weight.
 Apply it to the ambient term once, with a world-space normal. The
 fourth component of `u_fogColor` is zero outside fogged views and

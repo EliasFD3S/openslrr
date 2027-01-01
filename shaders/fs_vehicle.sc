@@ -210,7 +210,9 @@ void main()
         // highlight where the normal varies rapidly inside a pixel.
         vec3 dx = dFdx(n), dy = dFdy(n);
         float variance = min(0.06, 0.2 * (dot(dx, dx) + dot(dy, dy)));
-        coatAlpha = sqrt(clamp(0.43 / (u_vehicleSpec.a + 2.0), 0.005, 0.05) + variance);
+        // The room's area sources supply their own widening.
+        float width = u_sunDir.w < -0.5 && u_vehicleLayers.w < 1.5 ? 0.20 : 0.43;
+        coatAlpha = sqrt(clamp(width / (u_vehicleSpec.a + 2.0), 0.005, 0.05) + variance);
     }
     // The near interface of a two-sided cabin pane lights the same
     // way from either side. Retain the authored normal for crack UVs.
@@ -279,7 +281,9 @@ void main()
     illum+=solarRadiance*max(dot(n,solarDir),0.0);
     vec3 fixtureDiffuse,fixtureHighlight;
     vec3 fixtureView=normalize(mul(u_invView,vec4(-v_viewPos,0.0)).xyz);
-    fixtureLighting(fixtureNormal,fixtureView,v_worldPos,max(u_vehicleSpec.a,1.0),true,fixtureDiffuse,fixtureHighlight);
+    bool roomCoat = coated && u_sunDir.w < -0.5;
+    fixtureLighting(fixtureNormal,fixtureView,v_worldPos,max(u_vehicleSpec.a,1.0),true,
+                    roomCoat ? coatAlpha : 0.0,fixtureDiffuse,fixtureHighlight);
     illum+=fixtureDiffuse;
     float weight = u_vehicleLayers.y;
     if (u_vehicleLayers.z > 0.5) weight *= 1.0 - detail.a;
@@ -294,15 +298,28 @@ void main()
     float ndh = saturate(dot(n, halfDir));
     float spec = pow(ndh, max(u_vehicleSpec.a, 1.0))*ndl;
     float sheen = pow(ndh, 8.0);
-    vec3 localHalf=localDir+viewDir;
-    localHalf*=inversesqrt(max(dot(localHalf,localHalf),0.000001));
-    vec3 localSpecular=u_vehicleSpec.rgb*pow(max(dot(n,localHalf),0.0),max(u_vehicleSpec.a,1.0))
-                      *max(dot(n,localDir),0.0)*localRadiance*localVisibility;
-    vec3 solarHalf=solarDir+viewDir;
-    solarHalf*=inversesqrt(max(dot(solarHalf,solarHalf),0.000001));
-    localSpecular+=u_vehicleSpec.rgb*pow(max(dot(n,solarHalf),0.0),max(u_vehicleSpec.a,1.0))
-                   *max(dot(n,solarDir),0.0)*solarRadiance;
-    localSpecular+=u_vehicleSpec.rgb*fixtureHighlight;
+    vec3 localSpecular = vec3(0.0, 0.0, 0.0);
+    if (roomCoat) {
+        // The room, script point and sun through a window all illuminate
+        // the same masked surface. Count each source only once.
+        lampHighlight += fixtureHighlight;
+        if (u_localLight.w > 0.0 && localVisibility > 0.0)
+            lampHighlight += localRadiance * localRadiance * (max(dot(n,localDir),0.0) * localVisibility *
+                                               coatResponse(n,viewDir,localDir,coatAlpha));
+        if (solarVisibility > 0.0)
+            lampHighlight += solarRadiance * u_interiorSunColor.rgb * (max(dot(n,solarDir),0.0) *
+                                               coatResponse(n,viewDir,solarDir,coatAlpha));
+    } else {
+        vec3 localHalf=localDir+viewDir;
+        localHalf*=inversesqrt(max(dot(localHalf,localHalf),0.000001));
+        localSpecular=u_vehicleSpec.rgb*pow(max(dot(n,localHalf),0.0),max(u_vehicleSpec.a,1.0))
+                          *max(dot(n,localDir),0.0)*localRadiance*localVisibility;
+        vec3 solarHalf=solarDir+viewDir;
+        solarHalf*=inversesqrt(max(dot(solarHalf,solarHalf),0.000001));
+        localSpecular+=u_vehicleSpec.rgb*pow(max(dot(n,solarHalf),0.0),max(u_vehicleSpec.a,1.0))
+                       *max(dot(n,solarDir),0.0)*solarRadiance;
+        localSpecular+=u_vehicleSpec.rgb*fixtureHighlight;
+    }
     vec3 directSpecular = u_vehicleSpec.rgb * spec * sunHighlight;
     vec3 coatLight = vec3(0.0, 0.0, 0.0);
     float coatWeight = saturate(2.4 * weight);
@@ -353,7 +370,7 @@ void main()
                 vec3 axis = abs(worldRay.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
                 vec3 t = normalize(cross(worldRay, axis));
                 vec3 b = cross(worldRay, t);
-                float radius = 0.075 * coatAlpha;
+                float radius = (roomCoat ? 0.04 : 0.075) * coatAlpha;
                 // Average the same five encoded samples in approximate
                 // linear light, like the coat and diffuse combination.
                 vec3 left = textureCube(s_sceneReflection, worldRay - t * radius).rgb;

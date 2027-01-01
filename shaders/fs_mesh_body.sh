@@ -355,7 +355,7 @@ void main()
 		illumination += localLightRadiance(delta,u_localLight.w,u_sunDir.w < -0.5)*facing*localVisibility;
 	}
     vec3 fixtureDiffuse,fixtureHighlight;
-    fixtureLighting(n,vec3(0.0,1.0,0.0),v_worldPos,1.0,false,fixtureDiffuse,fixtureHighlight);
+    fixtureLighting(n,vec3(0.0,1.0,0.0),v_worldPos,1.0,false,0.0,fixtureDiffuse,fixtureHighlight);
     illumination+=fixtureDiffuse;
     // Cutout cards (grass, bushes, leaves) have normals that face a side of
     // the card, not the plant: a headlight at bumper height lit them like a

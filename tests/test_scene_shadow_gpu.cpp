@@ -5529,6 +5529,34 @@ struct SceneShadowRegression {
       probe = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
                                        bgfx::copy(white.data(), sizeof(white)));
       SLRR_REQUIRE(bgfx::isValid(probe));
+      // The stock ceiling rig keeps a valid ambient record even when
+      // the point source itself contributes zero intensity.
+      const auto with_fixture = [&](auto check) {
+        const auto point = b.point_light_;
+        const auto fixtures = b.fixture_lights_;
+        const bool local = b.frame_graphics_.local_lights;
+        const bool current = b.reflection_ready_;
+        const bool garage = b.garage_, outdoor = b.outdoor_lighting_;
+        b.garage_ = b.reflection_ready_ = b.frame_graphics_.local_lights = true;
+        b.outdoor_lighting_ = false;
+        PointLight ambient;
+        ambient.intensity = 0.f;
+        ambient.ambient.fill(0.f);
+        b.point_light_ = ambient;
+        SpotLight light;
+        light.position = {0.f, 0.f, -2.f};
+        light.direction = {0.f, 0.f, 1.f};
+        light.intensity = .75f;
+        b.fixture_lights_ = {light};
+        check();
+        b.point_light_ = point;
+        b.fixture_lights_ = fixtures;
+        b.frame_graphics_.local_lights = local;
+        b.reflection_ready_ = current;
+        b.garage_ = garage;
+        b.outdoor_lighting_ = outdoor;
+      };
+      int room_glint[2]{};
       int lamp_glint[2]{}, sun_glint[2]{};
       const auto pane = [&](float nx, float nz, bool cabin, bool body = false, bool tinted = false) {
         auto sheet = std::make_shared<ScxGeometry>(*geo);
@@ -5585,6 +5613,22 @@ struct SceneShadowRegression {
           std::fill_n(instance.lighting.specular, 3, .4f);
           sun_glint[side] = pixel(true, false, .9f, b.kWorldView, false, false, 1);
           instance.lighting = sky;
+          with_fixture([&] {
+            const auto pane_light = [&] { return pixel(true, false, .9f, b.kWorldView, false, false, 1); };
+            const auto paint = instance.color;
+            room_glint[side] = pane_light();
+            instance.color = 0xff0000u;
+            SLRR_REQUIRE(pane_light() == room_glint[side]);
+            instance.color = paint;
+            b.fixture_lights_[0].intensity = 0.f;
+            SLRR_REQUIRE(room_glint[side] > pane_light() + 9);
+            // A lens without generated cabin mapping keeps its original
+            // material whether or not a live room probe is available.
+            material.reflection_map.channel = 0;
+            const int lens = pane_light();
+            b.reflection_ready_ = false;
+            SLRR_REQUIRE(pane_light() == lens);
+          });
         }
         if (body && tinted) {
           clear_colour = 0x989898ff;
@@ -5614,6 +5658,8 @@ struct SceneShadowRegression {
       std::printf("CABIN GLASS front %d back %d grazing %d lens %d\n", face, back, grazing, lens);
       SLRR_REQUIRE(face > 300 && std::abs(face - back) <= 3 && face > grazing + 45);
       SLRR_REQUIRE(std::abs(lens - 3 * 152 * std::sqrt(.65f)) <= 3 && face < lens);
+      std::printf("GARAGE GLASS front %d back %d\n", room_glint[0], room_glint[1]);
+      SLRR_REQUIRE(std::abs(room_glint[0] - room_glint[1]) <= 3);
       const int window = pane(0,1,false,true,true);
       const int clear_cover = pane(0,1,false,true,false);
       const int tinted_cover = pane(0,1,false,false,true);
@@ -5716,6 +5762,63 @@ struct SceneShadowRegression {
         const int exposed = glint(0), masked = glint(255);
         std::printf("BODY COAT detail exposed %d masked %d\n", exposed, masked);
         SLRR_REQUIRE(exposed > 125 && masked == 0);
+        with_fixture([&] {
+          // Black pigment and probe isolate the fitting's contribution.
+          // Rotating the light or masking the coat must remove it.
+          const uint8_t black[] = {0,0,0,255};
+          const auto paint_texel = [&](const uint8_t* rgba) {
+            bgfx::updateTexture2D(part.tex.front(), 0, 0, 0, 0, 1, 1, bgfx::copy(rgba, 4));
+          };
+          paint_texel(black);
+          white.fill(0xff000000u);
+          probe = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
+                                          bgfx::copy(white.data(), sizeof(white)));
+          SLRR_REQUIRE(bgfx::isValid(probe));
+          surface.shininess = 21.f;
+          const int on = glint(0);
+          const int covered = glint(255);
+          std::fill_n(surface.specular, 3, 0.f);
+          const int matte = glint(0);
+          std::fill_n(surface.specular, 3, .8f);
+          b.fixture_lights_[0].position[0] = 3.f;
+          const int angled = glint(0);
+          std::printf("GARAGE COAT on %d masked %d matte %d angled %d\n", on, covered, matte, angled);
+          SLRR_REQUIRE(on > 30 && on > 3 * angled && covered == 0 && matte == 0);
+          b.fixture_lights_[0].position[0] = 0.f;
+          const auto atlas = b.fixture_shadow_tex_;
+          const auto tile = b.fixture_shadow_tile_;
+          const bool active = b.fixture_shadow_active_;
+          auto& matrix = b.fixture_shadow_matrices_[0];
+          const auto original = matrix;
+          b.fixture_shadow_tex_ = shadow;
+          b.fixture_shadow_tile_ = size / 4;
+          b.fixture_shadow_active_ = true;
+          matrix.fill(0.f);
+          matrix[12] = matrix[13] = matrix[14] = .5f;
+          matrix[15] = 1.f;
+          SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView) == on);
+          SLRR_REQUIRE(pixel(true, false, .2f, b.kWorldView) == 0);
+          b.fixture_shadow_tex_ = atlas;
+          b.fixture_shadow_tile_ = tile;
+          b.fixture_shadow_active_ = active;
+          matrix = original;
+          b.reflection_ready_ = false;
+          const int filling = glint(0);
+          b.frame_graphics_.dynamic_reflections = false;
+          // The fallback still mixes the old Blinn glint toward a
+          // dark ambient gradient until the probe is ready.
+          const int disabled = glint(0);
+          std::printf("GARAGE COAT fallback %d disabled %d\n", filling, disabled);
+          SLRR_REQUIRE(disabled > 30);
+          SLRR_REQUIRE(std::abs(filling - disabled * (1.f - .55f * surface.reflection_strength)) <= 3.f);
+          b.frame_graphics_.dynamic_reflections = true;
+          b.reflection_ready_ = true;
+          b.fixture_lights_.clear();
+          SLRR_REQUIRE(glint(0) == 0);
+          bgfx::destroy(probe);
+          probe = white_probe;
+          paint_texel(opaque);
+        });
         instance.lighting = old_sky;
         instance.paint_slot = -1;
         surface = old_panel;
