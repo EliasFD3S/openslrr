@@ -148,15 +148,21 @@ void main()
 	// Rows of the section's material (bgfx_prop_arrays.cpp, kPropMaterialRows).
 	int material = int(v_material + 0.5);
 	vec4 alphaTest = texelFetch(s_propMaterials, ivec2(0, material), 0);
-	vec4 channels = texelFetch(s_propMaterials, ivec2(1, material), 0);
-	vec4 baseUv = texelFetch(s_propMaterials, ivec2(2, material), 0);
-	vec4 mixUv = texelFetch(s_propMaterials, ivec2(3, material), 0);
-	vec4 matColor = texelFetch(s_propMaterials, ivec2(4, material), 0);
-	vec4 layers = texelFetch(s_propMaterials, ivec2(5, material), 0);
+	// Most sections only need one read. Keep the texture sample outside
+	// this branch so the implicit UV derivatives span the whole quad.
+	vec4 channels = vec4(alphaTest.y - 2.0, 0.0, 0.0, 0.0);
+	vec4 baseUv = vec4(1.0, 1.0, 0.0, 0.0);
+	if (alphaTest.y > 1.5) {
+		alphaTest.y = 0.0;
+	} else {
+		channels = texelFetch(s_propMaterials, ivec2(1, material), 0);
+		baseUv = texelFetch(s_propMaterials, ivec2(2, material), 0);
+	}
 	float baseChannel = channels.y;
 	float mixChannel = channels.w;
-#define SAMPLE_BASE(uv) texture2DArray(s_texColor, vec3(uv, layers.x))
-#define SAMPLE_MIX(uv) texture2DArray(s_meshMix, vec3(uv, layers.y))
+	vec4 matColor = vec4(1.0, 1.0, 1.0, 1.0);
+#define SAMPLE_BASE(uv) texture2DArray(s_texColor, vec3(uv, channels.x))
+#define SAMPLE_MIX(uv) texture2DArray(s_meshMix, vec3(uv, channels.z))
 #else
 	vec4 alphaTest = u_alphaTest;
 	float baseChannel = u_lightmap.y;
@@ -166,7 +172,6 @@ void main()
 	vec4 matColor = u_color;
 #define SAMPLE_BASE(uv) texture2D(s_texColor, uv)
 #define SAMPLE_MIX(uv) texture2D(s_meshMix, uv)
-#endif
 	// A negative tint alpha is a traffic car fading in (#620): -alpha of it is
 	// drawn, dithered; it is otherwise opaque.
 	if (matColor.a < 0.0) {
@@ -190,6 +195,7 @@ void main()
         gl_FragColor=vec4(gl_FragCoord.z,1.0-SAMPLE_BASE(uv).a,0.0,1.0);
         return;
     }
+#endif
 	vec3 face = cross(worldDx, worldDy);
 	bool twoSided = alphaTest.z > 3.5;
 	float coverage = twoSided ? alphaTest.z - 4.0 : alphaTest.z;
@@ -197,6 +203,9 @@ void main()
 	float ndl = max(abs(dot(n, normalize(vec3(0.35, 0.85, 0.45)))), 0.22);
 	vec4 tex = SAMPLE_BASE( mapUv(uvSet(baseChannel, v_texcoord0, v_texcoord1, v_texcoord2), baseUv));
 	if (mixChannel > 0.5) {
+#ifdef PROP_ARRAY
+		vec4 mixUv = texelFetch(s_propMaterials, ivec2(3, material), 0);
+#endif
 		vec4 layer = SAMPLE_MIX( mapUv(uvSet(mixChannel - 1.0, v_texcoord0, v_texcoord1, v_texcoord2), mixUv));
 		tex.rgb = mix(tex.rgb, layer.rgb, layer.a);
 	}
@@ -218,6 +227,9 @@ void main()
 		// ramp so the silhouette keeps every partially covered sample.
 		if (outA <= 0.0) discard;
 	}
+#ifdef PROP_ARRAY
+	if (alphaTest.w < -1.5) matColor = texelFetch(s_propMaterials, ivec2(4, material), 0);
+#endif
 	vec3 tint = matColor.rgb;
 	// The instanced prop path carries the placement colour here (1 elsewhere).
 	vec3 placement = v_tint.rgb;
@@ -236,7 +248,9 @@ void main()
 	} else if (alphaTest.w < -0.5) {
 		// City window textures provide the mix weight for the vertex-coloured wall.
 		tex.rgb = mix(v_color0.rgb, tex.rgb, tex.a);
-	} else if (alphaTest.w > 1.5) {
+	}
+#ifndef PROP_ARRAY
+	else if (alphaTest.w > 1.5) {
 		// ColorMixTex over white diffuse, in premultiplied alpha space.
 		tex.rgb = mix(vec3(tex.a, tex.a, tex.a), tex.rgb, tex.a);
 	} else if (alphaTest.w > 0.5) {
@@ -251,6 +265,7 @@ void main()
 		gl_FragColor = vec4(glow * (u_emissive.x * fogTransmission(v_worldPos)), outA * matColor.a);
 		return;
 	}
+#endif
 	// Stock maps bake the sun into a second texture. Dynamic lights
 	// replace that image, leaving its sampler for emission masks only.
 	// The array path draws instanced props, never ground polygons.
@@ -353,10 +368,10 @@ void main()
 		shaded = sqrt(energy + 0.24 * paving * highlights);
 	}
 	shaded *= vehicleContact(v_worldPos, face);
-#endif
 	if (alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
 	// Self-lit fixtures use their authored HDR gain.
 	if (abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
+#endif
 	// Opaque vertex-colour walls share y = 1 with the OSD and flares.
 	bool mixedWall = alphaTest.w < -0.5 && alphaTest.w > -2.5 && coverage < 0.5;
 	if (alphaTest.y < 0.9 || alphaTest.y > 1.1 || mixedWall)

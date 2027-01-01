@@ -3,6 +3,29 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Array material lookups (#713)
+
+The prop shader previously read six RGBA32F texels per fragment,
+including the mix map transform and tint on sections that used neither.
+The first texel now carries the base layer for a single map with an
+identity UV0 transform and no vertex mix. Its second component is
+`2 + layer` in this case. Values 0 and 1 still select the full UV
+path with the original shading mode. Other layers and UV sets share a
+texel. Only a mix map reads the mix transform and only ColorMixTex
+reads the tint. Traffic fades, the sun probe, the aperture pass and
+emission overlays use separate draws and stay out of this shader.
+
+The synthetic GPU test draws identical sections through the ordinary
+and indirect paths. It checks the command count, removes the ordinary
+GPU mesh for the second draw and compares every channel. The test
+includes a transformed UV1 base and UV2 mix, tinted and vertex-coloured
+walls, an ordinary texture and a cutout. The 320 by 64 readbacks matched
+on the laptop at 1x and 2x and on software Vulkan at 1x and 4x.
+In two passes per build on the 1080p Valo City route, warm GPU time
+for the batched prop view fell from 0.991 and 0.994 ms to 0.926 and
+0.918 ms. The busiest turn fell from 4.16 and 4.18 ms to 4.04 and
+3.94 ms. All 61 simulation checkpoints matched.
+
 ## Transparent areas of foliage (#713)
 
 Foliage under MSAA has a continuous coverage ramp. The renderer shaded
@@ -1079,8 +1102,9 @@ set of maps since #744):
   23 arrays, 30 MB with the buffers below, built in about 40 ms.
 - **One shared vertex/index buffer**. Each section's vertices are copied,
   carrying the row of their material in a small RGBA32F table
-  (`s_propMaterials`, six rows: the `u_alphaTest` values, uv sets, base
-  and mix uv transforms, tint, layers). A mesh's sections are sorted into
+  (`s_propMaterials`, [five texels per section material](#array-material-lookups-713)
+  for shading, layers and UV sets, base and mix transforms and tint).
+  A mesh's sections are sorted into
   one run per key: base array, mix array, and state (two-sided, foliage
   coverage). Valo City: 535 meshes (every LOD level), 22 keys,
   161 materials.

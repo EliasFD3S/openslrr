@@ -44,9 +44,9 @@ const bgfx::EmbeddedShader k_prop_arrays[] = {
     BGFX_EMBEDDED_SHADER(cs_prop_indirect), BGFX_EMBEDDED_SHADER_END()};
 
 // Rows of a material in s_propMaterials, as fs_mesh_body.sh reads them:
-// 0 the u_alphaTest values, 1 the uv sets (u_lightmap), 2 base uv transform,
-// 3 mix uv transform, 4 tint (u_color), 5 base and mix layers.
-constexpr uint16_t kPropMaterialRows = 6;
+// 0 cutout, shading or simple layer, coverage, mixing. 1 layers and
+// UV sets. 2 base transform. 3 mix transform. 4 ColorMixTex tint.
+constexpr uint16_t kPropMaterialRows = 5;
 
 struct PropArrayVertex {
   MeshVertex vertex;
@@ -193,13 +193,20 @@ void LibBgfxBackend::upload_prop_materials() {
     // The world views draw cutout foliage with alpha to coverage under MSAA
     // (foliage_coverage_view, as draw_prop_batches), and discard it otherwise.
     const float coverage = source.foliage && prop_material_msaa_ ? 2.f : 0.f;
+    // A single untransformed map on UV0 can address its layer from row 0.
+    // vertex_mix is 0 or 1. Values from 2 up encode the simple case.
+    const auto& uv = source.base_uv;
+    const bool identity = uv[0] == uv[1] && (uv[0] == 1.f || uv[0] == 0.f) &&
+                          uv[2] == 0.f && uv[3] == 0.f;
+    const bool simple = identity && source.base_channel == 0.f && source.mix_channel == 0.f &&
+                        source.vertex_mix == 0.f;
+    const float mode = simple ? 2.f + source.base_layer : source.vertex_mix;
     const float values[kPropMaterialRows][4] = {
-        {source.alpha_test, source.vertex_mix, source.two_sided + coverage, source.material_mix},
-        {0.f, source.base_channel, 1.f, source.mix_channel},
+        {source.alpha_test, mode, source.two_sided + coverage, source.material_mix},
+        {source.base_layer, source.base_channel, source.mix_layer, source.mix_channel},
         {source.base_uv[0], source.base_uv[1], source.base_uv[2], source.base_uv[3]},
         {source.mix_uv[0], source.mix_uv[1], source.mix_uv[2], source.mix_uv[3]},
-        {source.tint[0], source.tint[1], source.tint[2], 1.f},
-        {source.base_layer, source.mix_layer, 0.f, 0.f}};
+        {source.tint[0], source.tint[1], source.tint[2], 1.f}};
     std::memcpy(row, values, sizeof(values));
   }
   bgfx::updateTexture2D(prop_material_tex_, 0, 0, 0, 0, kPropMaterialRows, uint16_t(prop_materials_.size()),

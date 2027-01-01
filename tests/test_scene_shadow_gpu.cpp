@@ -7,6 +7,7 @@
 #include "../src/render/point_shadows.hpp"
 #include "../src/render/shadow_cascades.hpp"
 #include "../src/render/shadow_quality.hpp"
+#include "rpk_fixture.hpp"
 #include "save_io_fixture.hpp"
 #include "slrr/game_path.hpp"
 #include "slrr/mainloop.hpp"
@@ -25,6 +26,7 @@
 #include <thread>
 #include "slrr/frame_profiler.hpp"
 #include "slrr/job_system.hpp"
+#include <memory>
 #include <limits>
 #include <fstream>
 #include <sstream>
@@ -2533,6 +2535,190 @@ struct SceneShadowRegression {
     gameref_remove(root);scene_instances_set_resources(nullptr);
     std::puts("PASS desert mountains lit by the sun, not by baked vertex light");
   }
+  // The real array table, compute dispatch and indexed indirect submit.
+  // A synthetic map keeps both paths on precisely the same geometry.
+  static void prop_array_materials(LibBgfxBackend& b, bool msaa) {
+    constexpr uint64_t needed = BGFX_CAPS_DRAW_INDIRECT | BGFX_CAPS_COMPUTE | BGFX_CAPS_INDEX32;
+    if ((bgfx::getCaps()->supported & needed) != needed) {
+      std::puts("SKIP prop arrays on a renderer without indirect compute draws");
+      return;
+    }
+    const auto* formats = bgfx::getCaps()->formats;
+    const auto supported = formats[bgfx::TextureFormat::RGBA8] & formats[bgfx::TextureFormat::D32F];
+    if (msaa && !(supported & (BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_X2 |
+                               BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_X4))) {
+      std::puts("SKIP prop foliage coverage without a multisampled target");
+      return;
+    }
+    SLRR_REQUIRE(bgfx::isValid(b.prop_array_program_) && bgfx::isValid(b.prop_indirect_program_));
+    Fixture f;
+    write_pack(f.root / "world.rpk", {}, {{0, 1, "native object prop.cfg\n"},
+                                          {0, 2, "", 14}, {0, 3, "", 14}});
+    std::ofstream(f.root / "prop.cfg") << "render 0x2\n";
+    const auto pack = f.packs.open_lib("world.rpk");
+    const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+    auto mesh = std::make_shared<ScxGeometry>();
+    mesh->info.ok = true;
+    mesh->info.version = 4;
+    mesh->position_scale = 1.f;  // explicit mix maps use script metres
+    // Same-size BGRA TGA files. Use nonzero layers for both the base and
+    // mix so accidentally sampling layer zero cannot reproduce the image.
+    for (int layer = 0; layer < 3; ++layer) {
+      const auto path = f.root / (std::to_string(layer) + ".tga");
+      mesh->textures.push_back(path.string());
+      std::ofstream out(path, std::ios::binary);
+      const uint8_t header[18] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 8, 0, 32, 0x28};
+      out.write(reinterpret_cast<const char*>(header), sizeof(header));
+      for (int i = 0; i < 64; ++i) {
+        const bool left = i % 8 < 4;
+        std::array<uint8_t, 4> pixel{255, 255, 255, 255};
+        if (layer == 1) pixel[left ? 0 : 2] = pixel[1] = 0;  // red, blue
+        if (layer == 2) pixel = {0, 255, 0, uint8_t(left ? 0 : 255)};
+        out.write(reinterpret_cast<const char*>(pixel.data()), pixel.size());
+      }
+      SLRR_REQUIRE(bool(out));
+    }
+    // Five strips: plain, transformed UV1 + UV2 mix, ColorMixTex, leaf
+    // cutout, vertex colour. Both UV transforms affect a checked sample.
+    for (uint32_t strip = 0; strip < 5; ++strip) {
+      auto& group = mesh->groups.emplace_back();
+      group.index_start = strip * 6;
+      group.index_count = 6;
+      group.material_flags = 0x02000000u;
+      group.texture_index = strip < 2 ? 1 : 2;
+      if (strip == 1) {
+        group.base_map.channel = 1;
+        group.base_map.scale_u = 2.f;
+        group.base_map.offset_u = .25f;
+        group.mix_index = 2;
+        group.mix_map.channel = 2;
+        group.mix_map.scale_u = 4.f;
+        group.mix_map.offset_u = .0625f;
+      } else if (strip == 2) {
+        group.material_type = 3;
+        group.diffuse[0] = .8f;
+        group.diffuse[1] = group.diffuse[2] = .1f;
+      } else if (strip == 3) {
+        group.material_flags |= 0x20000000u;
+        group.alpha_reference = 128;
+      } else if (strip == 4) group.mix_vertex_color = true;
+      const uint32_t i = strip * 4;
+      for (int corner = 0; corner < 4; ++corner) {
+        const float u = float(corner & 1), v = float(corner >> 1);
+        mesh->positions.insert(mesh->positions.end(), {-1.f + .4f * (strip + u), 1.5f * v - .75f, -.5f});
+        mesh->normals.insert(mesh->normals.end(), {0.f, 0.f, -1.f});
+        mesh->uvs.insert(mesh->uvs.end(), {u, v});
+        mesh->uv2.insert(mesh->uv2.end(), {.5f * (1.f - u), v});
+        mesh->uv3.insert(mesh->uv3.end(), {.25f * (1.f - u), v});
+        mesh->vertex_colors.push_back(0xff0000ffu);
+      }
+      mesh->indices.insert(mesh->indices.end(), {i, i + 1, i + 2, i + 2, i + 1, i + 3});
+    }
+    scene_instances_set_resources(&f.packs);
+    scene_instances_override_mesh(id(2), mesh);
+    GroundMapData map;
+    map.render_id = id(3);
+    map.placements.push_back({id(1), 0, {}});
+    scene_instances_add_ground_props(map);
+    const auto flags = b.reset_flags_;
+    const auto debug = b.frame_debug_;
+    const auto graphics = b.frame_graphics_;
+    const bool outdoor = b.outdoor_lighting_;
+    auto batches = std::move(b.prop_batches_);
+    b.reset_flags_ &= ~BGFX_RESET_MSAA_MASK;
+    const bool x2 = (supported & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_X2) != 0;
+    if (msaa) b.reset_flags_ |= x2 ? BGFX_RESET_MSAA_X2 : BGFX_RESET_MSAA_X4;
+    b.frame_graphics_.anisotropic_filtering = b.frame_graphics_.volumetric_clouds = false;
+    b.frame_graphics_.dynamic_lighting = b.outdoor_lighting_ = true;
+    b.ensure_prop_arrays({map.render_id});
+    b.cache_scene_mesh(mesh, nullptr, true);
+    SceneBatch batch;
+    batch.geometry = mesh;
+    batch.lighting.set = batch.lighting.has_direction = true;
+    batch.lighting.direction[0] = batch.lighting.direction[1] = 0.f;
+    batch.lighting.direction[2] = 1.f;
+    std::fill_n(batch.lighting.ambient, 3, .15f);
+    std::fill_n(batch.lighting.diffuse, 3, .65f);
+    bx::mtxIdentity(batch.instances.emplace_back().transform.data());
+    b.prop_batches_ = {batch};
+
+    constexpr uint16_t width = 320, height = 64, view = LibBgfxBackend::kWorldView;
+    const auto target = !msaa ? BGFX_TEXTURE_RT : x2 ? BGFX_TEXTURE_RT_MSAA_X2 : BGFX_TEXTURE_RT_MSAA_X4;
+    const auto color = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8, target);
+    const auto depth = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::D32F,
+                                             target | BGFX_TEXTURE_RT_WRITE_ONLY);
+    const bgfx::TextureHandle attachments[]{color, depth};
+    const auto fb = bgfx::createFrameBuffer(2, attachments, true);
+    const auto readback = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8,
+                                                BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    SLRR_REQUIRE(bgfx::isValid(fb) && bgfx::isValid(readback));
+    const auto capture = [&](bool arrays) {
+      ++b.frames_;
+      b.frame_debug_.prop_arrays = arrays;
+      b.apply_base_view_order();
+      b.set_view_sequential(view);
+      bgfx::setViewFrameBuffer(view, fb);
+      bgfx::setViewRect(view, 0, 0, width, height);
+      bgfx::setViewClear(view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0xff, 0.f);
+      float identity[16];
+      bx::mtxIdentity(identity);
+      bgfx::setViewTransform(view, identity, identity);
+      bgfx::touch(view);
+      b.prepare_prop_arrays();
+      SLRR_REQUIRE(b.prop_arrays_this_frame() == arrays);
+      if (arrays) {
+        SLRR_REQUIRE(b.prop_array_commands_ > 0 && b.prop_array_instances_ == 1);
+        const auto* entry = b.prop_array_mesh(mesh.get(), batch.lighting);
+        SLRR_REQUIRE(entry && !entry->any_legacy);
+      }
+      const auto before = b.view_draws_[view];
+      b.draw_prop_batches(view, b.prop_batches_, false);
+      const auto draws = b.view_draws_[view] - before;
+      SLRR_REQUIRE(draws > 0 && draws == (arrays ? b.prop_array_draws_.size() : mesh->groups.size()));
+      bgfx::TextureRegion dst, src;
+      dst.init(readback);
+      src.init(color);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::vector<uint8_t> image(width * height * 4);
+      const auto ready = bgfx::read(dst, image.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return image;
+      throw std::runtime_error("prop array readback timeout");
+    };
+    const auto plain = capture(false);
+    // Drop only the per-mesh GPU copy. A fallback submit cannot hide a
+    // missing or broken indirect draw in the second capture.
+    b.destroy_part(b.instance_meshes_.at(mesh.get()));
+    b.instance_meshes_.erase(mesh.get());
+    const auto array = capture(true);
+    bgfx::resetView(view);
+    b.sequential_views_.reset(view);
+    bgfx::setViewOrder();
+    b.destroy_prop_arrays();
+    b.prop_batches_ = std::move(batches);
+    b.reset_flags_ = flags;
+    b.frame_debug_ = debug;
+    b.frame_graphics_ = graphics;
+    b.outdoor_lighting_ = outdoor;
+    scene_instances_set_resources(nullptr);
+    bgfx::destroy(fb);
+    bgfx::destroy(readback);
+    const auto channel = [&](int strip, int x, int c) {
+      return int(plain[4 * (width * (height / 2) + strip * 64 + x) + c]);
+    };
+    SLRR_REQUIRE(channel(0, 16, 0) > 100 && channel(0, 48, 2) > 100);
+    SLRR_REQUIRE(channel(1, 16, 1) > 100 && channel(1, 40, 2) > 100 && channel(1, 56, 0) > 100);
+    SLRR_REQUIRE(channel(2, 16, 0) > 100 && channel(2, 16, 1) < 60);
+    SLRR_REQUIRE(channel(3, 16, 1) == 0 && channel(3, 48, 1) > 100);
+    SLRR_REQUIRE(channel(4, 16, 2) > 100 && channel(4, 48, 1) > 100);
+    int max_error = 0;
+    for (size_t i = 0; i < plain.size(); ++i)
+      max_error = std::max(max_error, std::abs(int(plain[i]) - int(array[i])));
+    std::printf("PROP ARRAY %dx material comparison %zu bytes, max error %d\n",
+                msaa ? (x2 ? 2 : 4) : 1, plain.size(), max_error);
+    SLRR_REQUIRE(max_error <= 1);
+  }
+
   // #271: `day` renders the crowd street at noon with the sun shadow passes
   // (update_static_shadow: cascades, map and walker casters) before the world.
   // #270: `workers` runs the night crowd street with the passes that may go
@@ -5189,6 +5375,8 @@ int main(int argc, char** argv) {
     };
 #define SLRR_CASE(call) run_case(#call, [&] { SceneShadowRegression::call; })
     SLRR_CASE(present_diagonals(backend));
+    SLRR_CASE(prop_array_materials(backend, false));
+    SLRR_CASE(prop_array_materials(backend, true));
     SLRR_CASE(run(backend));
     if (!synthetic) {
       SLRR_CASE(real_world_cache(backend));
