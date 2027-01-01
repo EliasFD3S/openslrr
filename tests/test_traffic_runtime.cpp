@@ -563,8 +563,22 @@ void pooled_car_order() {
   SLRR_REQUIRE(first.size() == 1 && first.front() == initial[0]);
   auto second = visible(.02f);
   SLRR_REQUIRE(second.size() == 2 && second[0] == initial[0] && second[1] == initial[1]);
-  f.vm.set_static("java.util.Config", "trafficDensity", Value::make_float(.2f));
-  host_game_options_load(f.vm);
+  // A refill must test clearance against cars just reused in this tick.
+  // The fixture has no wheels or floor shift, so the origin is the lane point.
+  // The density cap is an upper bound. The spawn ring can run out of room.
+  SLRR_REQUIRE(visible(0).empty());
+  const auto refill = visible(.2f);
+  std::vector<RoadPoint> occupied;
+  for (const auto &car : part_vehicle_positions()) {
+    if (car.chassis == f.player || uint32_t(gameref_get(car.chassis)->type_id) != f.car_type)
+      continue;
+    const RoadPoint point{car.position[0], car.position[1], car.position[2]};
+    for (const auto &other : occupied)
+      SLRR_REQUIRE(road_distance(point, other) >= 12.f);
+    occupied.push_back(point);
+  }
+  SLRR_REQUIRE(occupied.size() == refill.size() && refill.size() >= initial.size());
+  SLRR_REQUIRE(std::includes(refill.begin(), refill.end(), initial.begin(), initial.end()));
   f.call("delTraffic", "()V");
   part_destroy(f.player);
   std::puts("PASS traffic reuses matching pooled cars in registration order");

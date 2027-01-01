@@ -37,6 +37,12 @@ Each physics batch grew its list of cars by moving earlier entries. Each
 entry has space for the full vehicle dynamics state, even for a traffic
 car that only needs a contact body. `prepare_batch` now reserves
 room for the chassis count before collecting cars and AI peers.
+For lane cars the host validates the contact body before constructing
+the solver record in its reserved slot. This removes the remaining
+move of a full dynamics record per visible lane car. The live ID order
+and ownership of the published body stay the same. A fixed 10-second
+collision drive matched all 11 reference samples in the worker and
+inline modes.
 
 Two other host loops visited every installed part on each update.
 `part_physical_cars` now reads the chassis in the original registry scan

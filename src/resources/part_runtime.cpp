@@ -9534,6 +9534,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   // the new batch grows, including the lane cars used only for contacts.
   batch.cars.reserve(cars->size());
   batch.stepping.reserve(cars->size());
+  parked.reserve(cars->size());
   for (auto [chassis, rec_ptr] : *cars) {
     auto& rec = *rec_ptr;
     const auto ineligible = [&rec = rec] {
@@ -9562,26 +9563,26 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
         continue;
       if (!rec.physics_ready && !dynamics_configure(chassis, rec, frame, true))
         continue;
-      SimCar car;
+      // Only the contact body participates (#627). Validate it first,
+      // then construct the large solver record once in its reserved slot.
+      auto body = rec.dynamics.body;
+      try {
+        body.set_frame(frame);
+      } catch (const std::exception&) {
+        continue;
+      }
+      body.velocity = {node->vel[0], node->vel[1], node->vel[2]};
+      body.set_omega({0, 0, 0});
+      parked.push_back(batch.cars.size());
+      auto& car = batch.cars.emplace_back();
       car.kinematic = true;
       car.chassis = chassis;
       car.rec = &rec;
       car.incarnation = node->incarnation;
       car.resource = rec.state.resource;
       car.world = frame;
-      // Only its body takes part: contacts, damage and loose-body hits read
-      // nothing else of a kinematic car, and the commit skips it (#627).
-      car.dynamics.body = rec.dynamics.body;
-      try {
-        car.dynamics.body.set_frame(frame);
-      } catch (const std::exception&) {
-        continue;
-      }
-      car.dynamics.body.velocity = {node->vel[0], node->vel[1], node->vel[2]};
-      car.dynamics.body.set_omega({0, 0, 0});
+      car.dynamics.body = body;
       car.ready = true;
-      parked.push_back(batch.cars.size());
-      batch.cars.push_back(std::move(car));
       continue;
     }
     auto* node = gameref_get(chassis);

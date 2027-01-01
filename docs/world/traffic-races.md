@@ -9,6 +9,20 @@ existing distance accumulation and controlled-car cockpit response.
 Complete traffic behavior, audio parity, driver seating and day/night/ROC
 acceptance remain outstanding. Keep #197 open.
 
+## Repeated spawn searches (#713)
+
+When the nearby roads were full, each attempted placement reread the
+same world transforms and vehicle lengths. The street search now saves
+the visible positions and model reaches until a placement succeeds or
+the excluded car changes. Each candidate still tests its own reach
+against every peer, with at least 12 m of clearance. A new tick, a
+different ground or the far search after patrol updates starts fresh.
+This keeps the existing random draws, retries and visibility checks.
+
+The pooled-car fixture checks spacing and registration IDs on a single
+refill. The stock ValoCity daylight and night replays kept every recorded
+simulation fingerprint over 60 seconds, including the initial state.
+
 ## Reference and evidence boundaries
 
 Refreshed through GitHub on 19 November 2026 (UTC):
