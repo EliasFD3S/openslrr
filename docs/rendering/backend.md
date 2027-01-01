@@ -103,6 +103,11 @@ during collection. A synthetic green emission mask verifies the lightmap
 binding in a pixel readback. Removing the mask hides the overlay and
 switching back to an unmasked material restores the original pixels.
 
+Closing during an intro can stop the game before `Init` runs. The splash
+test checks that `GameLogic` is already loaded before reading its fields.
+Otherwise its initializers could run with a destroyed RPK index. On
+Windows an early close returned 0 from the game and 1 from the test.
+
 On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
 reached a visible menu and completed three-second hardware Vulkan drives
 at 13:00 and 23:00 without an assertion or a leaked bgfx handle. The
