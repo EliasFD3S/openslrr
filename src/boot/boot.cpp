@@ -259,6 +259,25 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
 #endif
     return 2;
   }
+  // Validate the replay before starting a career or opening the recording
+  // for writing. A failed load must never fall back to a straight drive.
+  DrivePath replay;
+  float bench_seconds = opt.bench_drive_seconds;
+  if (!opt.replay_path.empty()) {
+    std::string error;
+    if (!replay.load(opt.replay_path, &error)) {
+      std::fprintf(stderr, "[path] %s\n", error.c_str());
+      return 13;
+    }
+    std::error_code ec;
+    if (!opt.record_path.empty() && std::filesystem::equivalent(opt.record_path, opt.replay_path, ec)) {
+      std::fprintf(stderr, "[path] cannot record and replay the same file: %s\n", opt.replay_path.c_str());
+      return 13;
+    }
+    if (bench_seconds <= 0.f) bench_seconds = static_cast<float>(replay.duration());
+    std::printf("[path] replay %s: %zu samples, %.1f s\n", opt.replay_path.c_str(),
+                replay.samples().size(), replay.duration());
+  }
   natives_fix_random_seed(opt.random_seed);
   // Free-running physics thread (#380), except for the benchmark, which
   // steps fixed 1/60 s frames: there the frame-locked batches keep its
@@ -394,6 +413,10 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       });
       if (render.quit_requested()) {
         close_game(false);
+        if (bench_seconds > 0.f) {
+          std::fprintf(stderr, "[bench] window closed before the drive finished\n");
+          return 13;
+        }
         return 0;
       }
     }
@@ -639,29 +662,17 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     // is then measured like the benchmark drive (#358).
     constexpr int kMainMenuDemo = 59;
     bool demo_requested = false;
-    // Recorded drives (#358): --record-path writes the player car's pose
-    // every frame of normal play; --replay-path moves the benchmark car
-    // along a recording, so every build renders the same drive.
+    // Record the player car's pose every frame of normal play (#358).
     DrivePathWriter path_writer;
     if (!opt.record_path.empty()) {
       if (path_writer.open(opt.record_path))
         std::printf("[path] recording to %s\n", opt.record_path.c_str());
-      else
+      else {
         std::fprintf(stderr, "[path] cannot write %s\n", opt.record_path.c_str());
-    }
-    DrivePath replay;
-    float bench_seconds = opt.bench_drive_seconds;
-    if (!opt.replay_path.empty()) {
-      std::string error;
-      if (replay.load(opt.replay_path, &error)) {
-        if (bench_seconds <= 0.f) bench_seconds = static_cast<float>(replay.duration());
-        std::printf("[path] replay %s: %zu samples, %.1f s\n", opt.replay_path.c_str(),
-                    replay.samples().size(), replay.duration());
-      } else {
-        std::fprintf(stderr, "[path] %s\n", error.c_str());
+        exit_code = 13;
       }
     }
-    while (until_quit || frames < opt.max_frames) {
+    while (!exit_code && (until_quit || frames < opt.max_frames)) {
       // Soft PollWindowQuit adjacency — pump before Input/sim like stock
       // neighbors (Input_tick still inside mainloop_frame).
       {
@@ -990,13 +1001,17 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                       static_cast<unsigned long long>(print.impacts),
                       static_cast<unsigned long long>(print.hash));
         }
-        if (bench_running && bench_car && !replay.empty()) {
+        if (bench_running && !replay.empty()) {
           // From the settle on, the car follows the recording: held at its
           // first pose while the drive settles, then at the fixed step.
-          if (bench_frames == -kBenchSettle) part_set_external_motion(bench_car, true);
+          if (bench_car && bench_frames == -kBenchSettle) part_set_external_motion(bench_car, true);
           const double t = (bench_frames > 0 ? bench_frames : 0) / double(kBenchRate);
           const auto pose = replay.at(t);
-          part_set_external_pose(bench_car, pose.data(), 1.0 / kBenchRate);
+          if (!bench_car || !part_set_external_pose(bench_car, pose.data(), 1.0 / kBenchRate)) {
+            std::fprintf(stderr, "[path] cannot apply replay pose at %.3f s\n", t);
+            exit_code = 13;
+            break;
+          }
         }
         if (bench_running && bench_frames >= bench_seconds * kBenchRate) {
           bench_complete = true;
@@ -1015,9 +1030,13 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
 #endif
       }
     }
-    if (headless && !exit_code && bench_seconds > 0.f && !bench_complete) {
-      std::fprintf(stderr, "[bench] headless run ended before the drive finished (%d frames)\n",
-                   frames);
+    if (!path_writer.close()) {
+      std::fprintf(stderr, "[path] cannot write %s\n", opt.record_path.c_str());
+      exit_code = 13;
+    }
+    if (!exit_code && bench_seconds > 0.f && !bench_complete) {
+      std::fprintf(stderr, "[bench] %s run ended before the drive finished (%d frames)\n",
+                   headless ? "headless" : "windowed", frames);
       exit_code = 13;
     }
     if (!opt.debug_report_path.empty()) {

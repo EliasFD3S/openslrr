@@ -330,12 +330,18 @@ On Windows the game presents its Vulkan frames through a DXGI flip-model swap ch
 `SLRR_GC_THREADS=<n>` sets the threads that mark during a garbage collection, the waiting host thread included: 1 keeps the whole collection on the host thread, for an A/B. By default the worker pool's thread count, at most eight (#740, docs/scripting/vm-gc.md). `SLRR_GC_STATS=1` adds per-phase and per-root-source lines to the `[gc]` log.
 
 That straight run leaves the road after about 12 s. For measurements, replay a
-recorded drive instead: play normally with `--record-path drive.path`, then
-run the benchmark with `--replay-path drive.path` (no `--bench-drive`; the
-drive lasts the recording). `scripts/perf_baseline.ps1 -SourceRoot game -Out
+recorded drive. Play normally with `--record-path drive.path`, then
+replace `--bench-drive 40` in the example with `--replay-path drive.path`.
+The drive lasts the recording unless you specify a duration separately.
+Use different files for recording and replay. The host returns exit code
+13 if it cannot read a usable recording, apply a replay pose, write the
+recording or finish a timed drive, including when the window closes early.
+
+`scripts/perf_baseline.ps1 -SourceRoot game -Out
 DIR -ReplayPath assets\validation\perf-baseline\drive.path` replays the
 reference drive by day and night, on all cores, four P-cores and four
 E-cores, with the saved settings and a low preset, and writes a summary.
+
 `--seed N` fixes the initial script random sequence, restarts it on
 `Math.randomize()` and seeds traffic placement (racers and police patrols).
 Script threads share a sequence, so the order of calls matters. The same
@@ -418,9 +424,32 @@ renderer closes and reports the first missing file.
 
 Crash bench (#570): `--bench-crash head|offset|tbone|rear` puts a second car on the map once the drive starts and launches the cars into each other at `--crash-kph` (50): head-on 40 m apart (offset: 0.9 m aside), or the player into the other one parked across its path (tbone) or ahead facing the same way (rear), 30 m ahead. `--crash-car pack:id` picks the other car (else the `--spawn-car` model). `--bench-crash wall` (#574) launches the player alone into Flat Test's container wall from `--crash-at x,z` (default 25 m before its east end). Nobody drives; `[crash]` lines give both cars' speed, wheels on the ground and installed parts every 0.1 s. Use it on Flat Test (`--bench-map Flat`). The run writes `save/game/options` on exit like a normal session.
 The CSV's `interpolation_ms` field measures render-pose publication inside Physics, not downstream pose readers or scene-cache work. Do not add it to the inclusive Physics total.
-During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. A `[fingerprint] t=… cars=… hidden=… impacts=… hash=…` line every simulated second sums up the scene (#772): the top-level cars, streamed traffic included, how many are hidden, the impacts committed since start, and a hash of every car's pose (to the centimetre and 0.01 rad) and that count. With `--replay-path` the bench car is kinematic and its speed reads 0, so compare these lines to show that a change left the simulation alone: two runs of one build with the same `--seed` print the same lines, and another seed prints others.
+During a drive, `[bench]` reports speed, rpm and gear every 0.1 simulated
+seconds. The solver reads zero speed for a replayed car because the
+recording sets its pose directly. Compare the `[fingerprint]` lines
+instead. Every simulated second they report the number of top-level cars,
+including hidden traffic, the hidden count, impacts since the start and
+a hash of the car poses rounded to centimetres and 0.01 radians (#772).
 
-A frame-locked bench (every bench without `--bench-realtime`, and `--auto-cmd demo`) replays the same way on any machine (#772). From the first script on, its clock (`include/slrr/host_clock.hpp`) advances 1/60 s a frame, the loading and script-pumped frames included. Script sleeps, GameType timers, `System.currentTime`, loading-plate waits and the traffic's occlusion refresh read it. Script threads yield after a count of interpreter checkpoints rather than after milliseconds. The car list keeps the cars' creation order, and the bench takes no player input: keys, the mouse and pads are ignored (Alt+F4 still closes the window). The bench line `[bench] drive start: … clock … s` gives the clock when the drive starts. On a map without ground props, such as an add-on drag strip (Drag_Track, about 12 s of straight road; no longer in the game data, #765), the drive starts once the car has rested on all its wheels for 5 s.
+By default a benchmark or `--auto-cmd demo` uses a frame clock
+(`include/slrr/host_clock.hpp`). It advances 1/60 s per frame from the
+first script, including frames during loading and script waits. Script
+sleeps, GameType timers, `System.currentTime`, loading plates and traffic
+occlusion use this clock. Script threads yield after a fixed number of
+interpreter checkpoints. The host visits cars in creation order and ignores
+keyboard, mouse and gamepad input. Alt+F4 still closes the window.
+`--bench-realtime` disables the frame lock.
+
+Use the same build, game data, settings and `--seed` to check repeatability.
+Across builds, check the fingerprints even with the same seed. In the
+[Windows and Linux comparisons](../world/notes.md#recorded-drives-55)
+the reference recording matched for its full length and the AI race
+began to differ at six seconds.
+
+The `[bench] drive start` line gives the starting clock. On a map without
+ground props the drive starts once the car has rested on all its wheels
+for five seconds. This applies to add-on drag strips such as Drag_Track,
+which left the game data in #765.
 
 **World** sets the game clock and the weather. Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
 telemetry** to hold a sample. **Tuning** changes tyre parameters and

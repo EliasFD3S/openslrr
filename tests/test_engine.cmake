@@ -295,6 +295,39 @@ if(output MATCHES "career loaded|fixture thread resumed")
 endif()
 expect_bench_failure(13 "no map matches Absent" --headless-frames 8 --bench-map Absent --bench-drive 1)
 
+# A bad recording must not silently turn into a full-throttle drive,
+# even if the caller supplies a separate duration.
+set(path "${root}/recorded drive.path")
+set(identity "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")
+set(header "# openslrr drive path v1\r\n")
+expect_bench_failure(1 "requires a file name" --headless-frames 1 --replay-path)
+expect_bench_failure(13 "cannot open" --headless-frames 1 --replay-path "${path}")
+file(WRITE "${path}" "${header}0 ${identity}\r\n")
+expect_bench_failure(13 "fewer than two samples" --headless-frames 1
+  --replay-path "${path}" --bench-drive 2)
+file(WRITE "${path}" "${header}-1 ${identity}\r\n0 ${identity}\r\n")
+expect_bench_failure(13 "duration" --headless-frames 1 --replay-path "${path}")
+file(WRITE "${path}" "${header}0 ${identity}\r\n1 ${identity}\r\n")
+file(SHA256 "${path}" original)
+expect_bench_failure(13 "same file" --headless-frames 1
+  --record-path "./recorded drive.path" --replay-path "${path}")
+file(SHA256 "${path}" after)
+if(NOT original STREQUAL after)
+  message(FATAL_ERROR "Recording over a replay changed its input")
+endif()
+# The CRLF recording is valid. The fixture has no car to finish it.
+expect_bench_failure(13 "before the drive finished" --headless-frames 1 --replay-path "${path}")
+if(NOT output MATCHES "2 samples, 1.0 s")
+  message(FATAL_ERROR "Replay did not use the recorded duration\n${output}")
+endif()
+if(WINDOW)
+  expect_bench_failure(13 "before the drive finished" --window --replay-path "${path}")
+endif()
+expect_bench_failure(13 "cannot write" --headless-frames 1 --record-path "${root}")
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "/dev/full")
+  expect_bench_failure(13 "cannot write" --headless-frames 1 --record-path /dev/full)
+endif()
+
 # The menu section owns the dialog, but the dialog handles the button.
 file(WRITE "${game}/MainMenu.java" [=[
   import java.lang.*;

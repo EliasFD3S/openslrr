@@ -208,12 +208,13 @@ int main(int argc, char** argv) {
       opt.random_seed = std::atoll(argv[++i]);
       continue;
     }
-    if (std::strcmp(a, "--record-path") == 0 && i + 1 < argc) {
-      opt.record_path = argv[++i];
-      continue;
-    }
-    if (std::strcmp(a, "--replay-path") == 0 && i + 1 < argc) {
-      opt.replay_path = argv[++i];
+    if (std::strcmp(a, "--record-path") == 0 || std::strcmp(a, "--replay-path") == 0) {
+      if (i + 1 == argc || !*argv[i + 1]) {
+        std::fprintf(stderr, "%s requires a file name\n", a);
+        return 1;
+      }
+      auto& path = std::strcmp(a, "--record-path") == 0 ? opt.record_path : opt.replay_path;
+      path = argv[++i];
       continue;
     }
     if(std::strcmp(a,"--bench-realtime")==0){opt.bench_realtime=true;continue;}

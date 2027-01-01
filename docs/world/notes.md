@@ -125,6 +125,43 @@ and crossed rounding boundaries. The 20 traffic cars still matched at
 the fingerprint precision. Use `check_game_drive` to repeat the comparison
 on one build without relying on a particular platform's hashes.
 
+The point of divergence depends on the build. On the same Linux x64
+host with fresh copies of the same game, the packaged build (GCC 11)
+and local build (GCC 15) agreed through the impact at 6 s and differed
+at 7, 8 and 10 s. Their final speeds were 1.44 and 1.40 km/h. The Linux
+x64 packages for `25d75838` and `239989cb` matched at all 11 samples.
+
+## Recorded drives (#55)
+
+A missing or unusable `--replay-path` logged an error and let the host
+continue. With a one-sample recording and `--bench-drive 2`, the Baiern
+accelerated to 24.20 km/h and reported a successful drive on both x64
+hosts. Without an explicit duration a headless run could exit successfully
+without starting the drive. Opening a recording for writing could also
+truncate the replay before the host read it.
+
+The host now loads the replay before starting a career or opening the
+output. It checks the duration, both file identities, each pose update
+and the recording's final flush. A timed drive must finish even in a
+window. The engine fixture covers a missing file, short and zero-duration
+recordings, two names for one file, CRLF input, blocked output and an
+early quit. Linux also checks a buffered write to `/dev/full`.
+
+With `--record-path` on a 320-frame Valo City run, both x64 hosts saved
+317 matching samples. Each replayed the other's file in 440 frames.
+
+On patched MWM, Windows and Linux x64 replayed the 135.44 s reference
+drive in Valo City with a Baiern, seed 42, hour 13 and 1,000 Hz physics.
+All four runs (threaded and inline on each host) completed 8,250 frames
+and matched all 136 scene fingerprints. The solver reported zero speed
+in all 1,355 samples because the recording sets the player car's pose.
+
+With the same seed, hour and physics rate, the 90 s menu demo matched all
+91 fingerprints between threaded and inline runs on each host. Between
+hosts the first six samples matched. By 90 s Windows had 25 cars and 40
+impacts, Linux 28 cars and 42 impacts. A fixed clock and seed do not
+guarantee identical race outcomes.
+
 ## Garage lifetime correction (#122)
 
 Boot no longer loads G1 meshes unconditionally into the renderer's permanent

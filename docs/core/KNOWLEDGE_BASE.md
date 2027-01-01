@@ -166,10 +166,11 @@ current gaps to SLRR_rev code are in
   the drive then lasts the recording. `--seed N` fixes the script RNG
   (`Math.randomize`, `src/natives/natives_lang.cpp:natives_fix_random_seed`)
   and the traffic RNG (`src/resources/traffic_runtime.cpp:seed_traffic_random`).
-  `--auto-cmd demo` runs the main menu's DEMO race (measured like the
-  benchmark with `--bench-drive`), but two runs diverge within 10 s, so it is
-  not an A/B scene. `scripts/perf_baseline.ps1` runs the replay over day and
-  night, CPU affinity profiles and graphics presets; the reference drive and
+  `--auto-cmd demo` runs the main menu's DEMO race. Use `--bench-drive` to
+  time it. The AI drives both cars, so small physics differences can change
+  the route. To compare rendering on one route, `scripts/perf_baseline.ps1`
+  replays a recording by day and night with different CPU affinity profiles
+  and graphics presets. The reference drive and
   numbers are in `assets/validation/perf-baseline/` and
   [rendering/performance.md](../rendering/performance.md#baseline-on-a-recorded-drive-358).
   With `--replay-path` the `[bench] t=` trace stays at speed 0, rpm 0 and
@@ -177,10 +178,11 @@ current gaps to SLRR_rev code are in
   external motion. Comparing those lines between builds therefore proves
   only the frame count, not the drive or the traffic (found in #711; every
   "frame-locked bench identical" result of the replay-path PRs is limited
-  to that). Since #772 the `[fingerprint]` lines cover the scene, and a
-  frame-locked bench replays the same scene with the same `--seed`: its
-  clock is locked to the frames (`include/slrr/host_clock.hpp`) and it takes
-  no player input ([world/notes.md](../world/notes.md#bench-fingerprint-772)).
+  to that). Since #772 the `[fingerprint]` lines cover the scene. A
+  frame-locked bench uses the frame clock (`include/slrr/host_clock.hpp`)
+  and ignores player input. Compare runs with the same `--seed` and check
+  the fingerprints before assuming the scenes agree across builds
+  ([world/notes.md](../world/notes.md#recorded-drives-55)).
 - Runtime environment variables: `SLRR_GAME_ROOT` (`src/main.cpp`),
   `SLRR_VLC_DIR` (`src/platform/video_fmv_vlc.cpp`) and `SLRR_AMBIENCE_LOG`
   (`src/resources/scene_ambience.cpp`, debug logging of random ambience
