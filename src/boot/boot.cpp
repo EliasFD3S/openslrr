@@ -844,7 +844,10 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           std::printf("[bench] drive start: %.1f s full throttle, clock %.3f s\n",
                       bench_seconds, host_clock_seconds());
         }
-        if(bench_running&&bench_frames>=0&&!bench_profile_started&&opt.perf_log){perf::restart(opt.bench_realtime?0:kBenchRate);bench_profile_started=true;}
+        if (bench_running && bench_frames >= 0 && !bench_profile_started && opt.perf_log) {
+          perf::begin_drive(opt.bench_realtime ? 0 : kBenchRate);
+          bench_profile_started = true;
+        }
         input.bench_throttle = !bench_running ? -1.f : bench_frames >= 0 ? 1.f : 0.f;
         // Crash bench (#570): at the drive's first frame a second car is
         // put on the map relative to the player's, and the moving ones are

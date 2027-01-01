@@ -345,6 +345,13 @@ Use `-Cpus all` on machines without that core layout. The script creates
 any missing graphics overrides in the preset's private copy. It stops on
 a timeout, a nonzero exit or a missing `[bench] drive done` line. Check
 the run's `.err.txt` and `.out.txt` files for the cause.
+The summary uses only complete 60-frame drive rows. It calculates FPS by
+dividing total frames by elapsed wall time, using each row's frame count
+and `frame_avg_ms` before rounding the summary. It checks that
+seconds start at 1 with no gaps and that a straight drive has one row per
+requested second. For older executables without phase labels it warns and
+uses the final sequence starting at second 1. Those builds can omit the
+last window, so compare only the seconds present in both runs.
 
 `--seed N` fixes the initial script random sequence, restarts it on
 `Math.randomize()` and seeds traffic placement (racers and police patrols).
@@ -415,7 +422,15 @@ and the far size cull (4 px by default). **Buffers** shows the lamp/fixture shad
 the sun cascade atlas and the AO buffer. **Options (saved)** holds the saved
 Enhanced graphics options as before.
 
-`--perf-log` prints one `[perf]` line per simulated second and writes the same fields to the CSV file.
+`--perf-log` prints one `[perf]` line per complete measurement window and
+writes a CSV row. The final `phase` column distinguishes ordinary play,
+map entry and settling (`session`) from the measured drive (`drive`).
+At drive time zero the profiler drops any partial session window, resets
+the second counter and starts timing immediately. Completed session rows
+stay in the file. For a fixed-step drive, second 1 covers frames 1 through
+60, second 2 covers 61 through 120, and so on. Session and
+`--bench-realtime` windows close on the first frame boundary after at
+least one wall-clock second. A partial window at exit produces no row.
 
 For a windowed drive, `--bench-shots DIR` creates the directory and
 captures the first frame of the drive, then every ten seconds (`t00.tga`,

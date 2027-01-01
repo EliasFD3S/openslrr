@@ -48,6 +48,7 @@ struct State {
   uint32_t render_samples = 0;
   uint32_t second = 0;
   int frames_per_window = 0;
+  bool drive = false;
 };
 
 State &state() {
@@ -140,7 +141,7 @@ void enable(const std::string &csv_path) {
         std::fprintf(s.csv, ",draws_%s", name);
       for (const char *name : {"world", "cascades", "ao", "reflections", "lamp_tiles", "other_pass"})
         std::fprintf(s.csv, ",draws_%s", name);
-      std::fprintf(s.csv, "\n");
+      std::fprintf(s.csv, ",phase\n");
       std::fflush(s.csv);
     } else {
       std::fprintf(stderr, "[perf] cannot open %s\n", csv_path.c_str());
@@ -153,6 +154,7 @@ Snapshot snapshot() { return state().last; }
 
 void restart(int frames_per_window) {
   auto &s = state();
+  s.drive = false;
   s.frames_per_window = std::max(0, frames_per_window);
   s.last_frame = s.window_start = 0;
   for (auto& zone : s.frame_zones) zone.store(0, std::memory_order_relaxed);
@@ -167,6 +169,13 @@ void restart(int frames_per_window) {
   s.render_samples = 0;
   s.second = 0;
   s.last = {};
+}
+
+void begin_drive(int frames_per_window) {
+  restart(frames_per_window);
+  auto &s = state();
+  s.drive = true;
+  s.last_frame = s.window_start = now_ticks();
 }
 
 void add(Zone zone, int64_t ticks) {
@@ -230,6 +239,7 @@ void end_frame() {
   for (size_t i = 0; i < s.window_zones.size(); ++i)
     s.last.zones[i] = s.window_zones[i] / double(frames);
   ++s.second;
+  const char *phase = s.drive ? "drive" : "session";
   std::printf("[perf] t=%us fps=%.1f frame avg=%.2f p95=%.2f max=%.2f ms |",
               s.second, 1000. * static_cast<double>(frames) / window, avg, p95,
               worst);
@@ -237,10 +247,10 @@ void end_frame() {
     std::printf(" %s=%.2f", kZoneNames[i],
                 s.window_zones[i] / static_cast<double>(frames));
   std::printf(" | render_thread=%.2f gpu=%.2f wait_render=%.2f ms draws=%.0f "
-              "inst=%.0f batched=%.0f\n",
+              "inst=%.0f batched=%.0f phase=%s\n",
               s.render_thread / samples, s.gpu / samples,
               s.wait_render / samples, s.draws / samples, s.instances / samples,
-              s.batch_instances / samples);
+              s.batch_instances / samples, phase);
   std::fflush(stdout);
   if (s.csv) {
     std::fprintf(s.csv, "%u,%zu,%.2f,%.3f,%.3f,%.3f", s.second, frames,
@@ -257,7 +267,7 @@ void end_frame() {
       std::fprintf(s.csv, ",%.0f", kind / samples);
     for (const double pass : s.pass_draws)
       std::fprintf(s.csv, ",%.0f", pass / samples);
-    std::fprintf(s.csv, "\n");
+    std::fprintf(s.csv, ",%s\n", phase);
     std::fflush(s.csv);
   }
   s.frame_ms.clear();
