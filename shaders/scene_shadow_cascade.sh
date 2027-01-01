@@ -67,12 +67,17 @@ float SHADOW_SAMPLE_LEVEL(int level, vec3 world, vec3 offset, vec3 dx, vec3 dy, 
     return SHADOW_TAP_FIELD(p, tile, 0.5, 0.01 * invDepth, gradient);
 }
 
-float SHADOW_CASCADE_VISIBILITY(vec3 world, vec3 normal, vec3 dx, vec3 dy, int level, float blend)
+float SHADOW_CASCADE_VISIBILITY(vec3 world, vec3 normal, vec3 dx, vec3 dy, int level, float blend,
+                                bool twoSided)
 {
     vec3 depthAxis = vec3(mul(SHADOW_CASCADES[0], vec4(1.0,0.0,0.0,0.0)).z,
                           mul(SHADOW_CASCADES[0], vec4(0.0,1.0,0.0,0.0)).z,
                           mul(SHADOW_CASCADES[0], vec4(0.0,0.0,1.0,0.0)).z);
     float facing = dot(normal, depthAxis * inversesqrt(max(dot(depthAxis, depthAxis), 1e-20)));
+    // Each atlas has its own light direction during a sun step. A
+    // backlit card receives on its far side. Offset it toward this
+    // atlas's light, keeping solid walls on the visible side.
+    if (twoSided && facing > 0.0) normal = -normal;
     float grazing = sqrt(saturate(1.0 - facing * facing));
     // One tile texel at grazing incidence. A tile spans half the atlas.
     vec3 offset = normal * (4.0 * u_staticShadowParams.y * SHADOW_NORMAL_OFFSET * grazing);

@@ -5132,6 +5132,36 @@ struct SceneShadowRegression {
     b.shadow_cascades_active_ = true;
     b.static_shadow_local_ = false;
     b.local_light_ = {};
+    // The face is at render Z = .5. Tilt the light axis so the normal
+    // bias can cross a depth stored just behind the receiver. The probe
+    // sees the face from Z = 0, the main eye is on the opposite side.
+    {
+      auto& m = b.shadow_cascade_matrices_[0];
+      m = flat_matrix;
+      m[2] = .002f;
+      m[10] = .002f;
+      m[14] = .499f;
+      darkTile = 0;
+      b.static_shadow_eye_ = {0, 0, 5};
+      b.forget_uniforms();
+      const int probe = pixel(true, true, .5001f, 72);
+      // The two-sided mesh is now lit through the back. The offset
+      // follows the light even when it points away from this view.
+      m[10] = -.002f;
+      m[14] = .501f;
+      b.static_shadow_eye_ = {0, 0, 0};
+      b.forget_uniforms();
+      // Opt into SCX4 material sidedness for the foliage receiver.
+      instance.cull_backfaces = true;
+      const int card = pixel(false, true, .5001f, 5);
+      const int blocked = pixel(false, true, .48f, 5);
+      instance.cull_backfaces = false;
+      std::printf("Cascade normal bias probe %d card %d blocked %d, lit %d/%d shadow %d\n",
+                  probe, card, blocked, lit, meshLit, meshShadow);
+      SLRR_REQUIRE(std::abs(probe - lit) <= 3 && std::abs(card - meshLit) <= 3);
+      SLRR_REQUIRE(std::abs(blocked - meshShadow) <= 3);
+      darkTile = -1;
+    }
     // Opposite depth slopes in the overlap require a separate gradient per
     // tile. Sample half a texel off centre so even Sharp needs both taps.
     b.static_shadow_eye_ = {-.925f * shadow_radii[0], 0, 0};

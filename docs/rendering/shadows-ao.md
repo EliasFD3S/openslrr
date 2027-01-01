@@ -403,9 +403,18 @@ shadows off removed all three.
   texels off the surface along the face normal (`SHADOW_NORMAL_OFFSET`,
   defined in `shaders/scene_shadow.sh`), scaled by the sine of the sun angle,
   so a receiver facing the sun is not moved. `sceneShadowVisibility` builds
-  the face normal from `cross(dFdx(world), dFdy(world))`, oriented towards
-  the eye; the receiver gradients still come from the unmoved position. The
-  offset reaches about 7 cm in the first cascade and 1 m in the last at 2K.
+  the face normal from `cross(dFdx(world), dFdy(world))`. The receiver
+  gradients still come from the unmoved position. The offset reaches
+  about 7 cm in the first cascade and 1 m in the last at 2K.
+- Receiver orientation (#713). A reflection can see the opposite side
+  of a wall from the camera. Biasing toward the camera pushed those
+  samples into the wall. Solid receivers now orient the offset toward
+  the current view, while cascade selection still uses the main eye.
+  Authored two-sided cards receive sun on either side, so their offset
+  follows the light direction of each atlas independently during a
+  crossfade. The `scene_shadow_gpu` tilted-depth test lights both a
+  reflected receiver and a backlit card, then moves a blocker in front
+  of the card and checks that it stays in shadow.
 - The driver: car bodies are not sun-cascade casters (the car depth map
   draws their ground shadow), but the seated driver was an ordinary caster.
   Nothing blocked its shadow, which landed on the car's roof, pillars and

@@ -659,7 +659,7 @@ float smokeShadowTransmit(vec3 world)
     // light down as it stops.
     return mix(1.0,max(smoke.r,0.6),smoothstep(smoke.a-u_smokeShadowParams.y,smoke.a+u_smokeShadowParams.y,p.z));
 }
-float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy, bool receiveSun)
+float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy, bool receiveSun, bool twoSided)
 {
     if (u_staticShadowParams.x <= 0.0) return 1.0;
     if (u_pointShadowParams.x > 0.5) return pointShadowVisibility(world);
@@ -671,15 +671,18 @@ float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy, bool receiveSu
         vec3 face = cross(dx, dy);
         float faceLength = length(face);
         face = faceLength > 1e-12 ? face / faceLength : vec3(0.0,0.0,0.0);
-        if (dot(face, u_staticShadowEye.xyz - world) < 0.0) face = -face;
+        // All views select the camera's cascades, but the probe can see
+        // the other side of a wall. Orient the bias for the current eye.
+        vec3 viewEye = mul(u_invView, vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        if (dot(face, viewEye - world) < 0.0) face = -face;
         int level = distanceToEye < u_shadowRanges.x ? 0 : distanceToEye < u_shadowRanges.y ? 1 :
                     distanceToEye < u_shadowRanges.z ? 2 : 3;
         float radius = u_shadowRanges[level];
         float blend = level < 3 ? smoothstep(radius * 0.85, radius, distanceToEye) : 0.0;
         vec3 relative = world - u_shadowOrigin.xyz;
-        float visible = cascadeVisibility(relative, face, dx, dy, level, blend);
+        float visible = cascadeVisibility(relative, face, dx, dy, level, blend, twoSided);
         if (u_shadowBlend.x > 0.0) {
-            float previous = cascadeVisibilityPrev(relative, face, dx, dy, level, blend);
+            float previous = cascadeVisibilityPrev(relative, face, dx, dy, level, blend, twoSided);
             if (previous >= 0.0) visible = mix(visible, previous, u_shadowBlend.x);
         }
         float fade = smoothstep(u_shadowRanges.w * 0.9, u_shadowRanges.w, distanceToEye);

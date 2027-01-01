@@ -306,7 +306,7 @@ void main()
 	// Direct light vanishes on a back-facing receiver. Positional lights
 	// and the fallback shading still need their own visibility terms.
 	bool receiveSun = sunCosine > 0.0;
-	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy, receiveSun);
+	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy, receiveSun, twoSided);
 	float carVisibility = 1.0;
 	float smokeTransmit = receiveSun ? smokeShadowTransmit(v_worldPos) : 1.0;
 	if (receiveSun && u_carDepthParams.x > 0.5) {
