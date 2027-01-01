@@ -1230,7 +1230,10 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // Menu/Splash: no garage SCX — stock MainMenu uses FMV or Dummy scene.
     if (!covered) {
       collect_frame_scene(script_camera, video);
-      // Car, street and garage lights: live reads, no bgfx call.
+      // Select the current camera's car before the 16-light limit, so a
+      // camera switch and the later shadow passes use the same focus.
+      set_lamp_shadow_focus(scene_.player_placed ? scene_.player_matrix + 12 : nullptr);
+      set_headlight_focus(scene_.player_key);
       update_local_light();
       // The world queries of the passes read only this frame's frozen world
       // list, prop shells and LOD view (#676, steps 2a and 2b). With dynamic
@@ -1441,11 +1444,6 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       const bool car = scene_.follow;
       const auto* position = scene_.follow_placed ? scene_.follow_matrix + 12
                                                   : world_cam ? world_eye : nullptr;
-      // Street lamp shadows are chosen around the followed car (#237), so
-      // turning the camera does not move its shadows. Without a following
-      // script camera (free or scripted views) the controlled car is used.
-      set_lamp_shadow_focus(scene_.player_placed ? scene_.player_matrix + 12 : nullptr);
-      set_headlight_focus(scene_.player_key);
       update_lamp_shadows(video);
       update_headlight_shadows(video);
       update_interior_sun(video);
@@ -2186,14 +2184,14 @@ void LibBgfxBackend::publish_debug_stats() {
 // scene too weakly (headlight diffuse 0.2) and their cone (theta/phi about
 // 110 degrees) was shaped by the beam textures attH/attV, which are not
 // drawn; the hue comes from the resource, power and cone from the constants
-// below. Unshadowed.
+// below. The selected headlights can receive tiles in update_headlight_shadows.
 void LibBgfxBackend::update_car_lights() {
     car_lamp_count_ = 0;
     if (!frame_debug().car_lights || !frame_graphics().car_lights) return;
     std::vector<CarLight> lights = frame_car_lights();  // sorted below
     if (lights.empty()) return;
-    // The followed car (lamp shadow focus) else the eye: its own lights,
-    // about 2 m away, always come first.
+    // Prefer emitters on the focused car, even when a nearby car's
+    // headlights are closer to its centre. Otherwise sort by distance.
     const std::array<float, 3> eye{cull_eye_[0], cull_eye_[1], -cull_eye_[2]};
     const std::array<float, 3> centre = lamp_focus_valid_
         ? std::array<float, 3>{lamp_focus_[0], lamp_focus_[1], -lamp_focus_[2]} : eye;
@@ -2203,6 +2201,9 @@ void LibBgfxBackend::update_car_lights() {
       return d;
     };
     std::stable_sort(lights.begin(), lights.end(), [&](const CarLight& a, const CarLight& b) {
+      const bool own_a = headlight_focus_car_ && a.car == headlight_focus_car_;
+      const bool own_b = headlight_focus_car_ && b.car == headlight_focus_car_;
+      if (own_a != own_b) return own_a;
       return distance2(a, centre) < distance2(b, centre);
     });
     const auto hue = [](const std::array<float, 3>& diffuse, const std::array<float, 3>& fallback) {
@@ -2336,8 +2337,10 @@ void LibBgfxBackend::update_scenery_lights() {
       else ++it;
     }
     // The picks first, nearest first; then the lamps fading out, brightest first.
+    // Car lights are already in the vector and were deducted from budget.
+    const size_t limit = scenery_lamps_.size() + size_t(budget);
     const auto push = [&](const LampFade& fade) {
-      if (scenery_lamps_.size() >= size_t(budget) || !(fade.shown > 0.f)) return;
+      if (scenery_lamps_.size() >= limit || !(fade.shown > 0.f)) return;
       LampLight lamp = fade.lamp;
       lamp.intensity = fade.shown;
       scenery_lamps_.push_back(lamp);
@@ -3139,7 +3142,7 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
     s.chassis.assign(instances_.size(), nullptr);
     for (size_t i = 0; i < instances_.size(); ++i)
       if (instances_[i].vehicle_material && instances_[i].key)
-        if (auto* part = part_render_owner(instances_[i].key)) s.chassis[i] = part_chassis(part);
+        s.chassis[i] = part_debug_chassis(part_render_owner(instances_[i].key));
   }
   // Street lamps light (update_scenery_lights) and cast (update_lamp_shadows)
   // only outside garages, at night, with local lights and street lamps on.

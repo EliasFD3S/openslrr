@@ -3,6 +3,25 @@
 Night overlays, script and scenery light sources, car lights, street lamps
 and sky/daylight. Contract: [contract.md](contract.md).
 
+## Vehicle lights in heavy traffic (#713)
+
+The host selects the current camera's followed car or the controlled
+vehicle before choosing up to 16 car lights. Its lights take priority,
+then the remaining emitters sort by distance. Previously a camera change
+could leave the first selection using the previous focus, so even the
+six-tile shadow pass could lose the player's beams.
+
+The host resolves each vehicle render through its installed part to the
+owning chassis when headlight shadows need it. The shadow pass compares
+that frozen identity with the lamp's car, so an attached bumper or housing
+cannot block its own beam. Other cars still cast into the headlight tile.
+
+Car lights occupy part of the local light budget. The scenery pass now
+deducts them once, leaving the full remaining allowance for active and
+fading streetlights. The GPU suite covers 22 competing headlights and a
+single remaining streetlight slot. The Baiern car-light test checks the
+owner of actual housing render nodes.
+
 ## Native building night overlays (#133)
 
 Ground placement loading previously rejected every standalone `night` word in

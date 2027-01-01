@@ -890,12 +890,20 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(behind_shadow<behind_open-(behind_open/3));
     SLRR_REQUIRE(std::abs(beside_shadow-beside_open)<=beside_open/20+15);
     SLRR_REQUIRE(std::abs(front_shadow-front_open)<=front_open/20+15);
-    // Budget: the followed car's two headlights first, even when farther;
-    // six tiles in all.
+    // Overfill the 16-light list before choosing six shadow tiles.
+    // Every other car is closer to the eye than the two followed beams.
     std::vector<CarLight> crowd;
-    for(int k=0;k<4;++k) {crowd.push_back(headlight(-.7f,1.9f+k*3.f,&other_car));crowd.push_back(headlight(.7f,1.9f+k*3.f,&other_car));}
-    crowd.push_back(headlight(-.7f,-20.f,&own_car));crowd.push_back(headlight(.7f,-20.f,&own_car));
-    b.car_lights_override_=crowd;update_lights(b);b.update_headlight_shadows(video);
+    for (int k = 0; k < 10; ++k) {
+      crowd.push_back(headlight(-.7f, 1.9f + k * 2.f, &other_car));
+      crowd.push_back(headlight( .7f, 1.9f + k * 2.f, &other_car));
+    }
+    crowd.push_back(headlight(-.7f, 24.f, &own_car));
+    crowd.push_back(headlight( .7f, 24.f, &own_car));
+    b.car_lights_override_ = crowd;
+    update_lights(b);
+    SLRR_REQUIRE(b.car_lamp_count_ == b.kCarLights);
+    SLRR_REQUIRE(b.scenery_lamps_[0].car == &own_car && b.scenery_lamps_[1].car == &own_car);
+    b.update_headlight_shadows(video);
     size_t own_tiles=0,tiles=0;
     for(const auto& lamp:b.scenery_lamps_) {tiles+=lamp.shadow_tile>=0;own_tiles+=lamp.shadow_tile>=0&&lamp.car==&own_car;}
     std::printf("HEADLIGHT SHADOW budget: %zu tiles, %zu on the followed car (of %zu headlights)\n",tiles,own_tiles,b.scenery_lamps_.size());
@@ -968,6 +976,14 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(street.valid() && std::abs(street.position[1]-7.8f)<1e-4f && std::abs(street.position[2])<1e-4f);
     SLRR_REQUIRE(street.range==kSceneryLightMaxRange && street.intensity==kSceneryLightIntensity);
     SLRR_REQUIRE(street.attenuation[1]==.03f && street.color[2]==.615f);
+    // A budget of 17 with 16 vehicle lights still admits one street lamp.
+    const auto old_budget = b.frame_debug_.lamp_budget;
+    b.frame_debug_.lamp_budget = int(b.kCarLights) + 1;
+    b.scenery_lamps_.assign(b.kCarLights, street);
+    b.car_lamp_count_ = b.kCarLights;
+    b.update_scenery_lights();
+    SLRR_REQUIRE(b.scenery_lamps_.size() == b.kCarLights + 1);
+    b.frame_debug_.lamp_budget = old_budget;
     host_enhanced_graphics().local_lights=false;update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.empty());
     host_enhanced_graphics().local_lights=true;

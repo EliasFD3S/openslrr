@@ -183,8 +183,21 @@ void stock_baiern_lights() {
   const CarLight right = *find(all, CarLightKind::Headlight, 1);
   SLRR_REQUIRE(left.part != right.part && left.car == car && right.car == car);
   SLRR_REQUIRE(find(all, CarLightKind::Brake, 0)->part != find(all, CarLightKind::Brake, 1)->part);
-  for (const auto &light : all)
+  for (const auto &light : all) {
     SLRR_REQUIRE(light.part != car);
+    // The light's housing is an installed part. The headlight shadow
+    // filter compares the owning chassis with the light's car.
+    const auto* housing = gameref_get(light.part);
+    SLRR_REQUIRE(housing);
+    bool checked = false;
+    for (auto* key : housing->children) {
+      const auto* render = gameref_get(key);
+      if (!render || render->kind != GameRefKind::RenderRef || render->empty) continue;
+      SLRR_REQUIRE(part_debug_chassis(part_render_owner(key)) == light.car);
+      checked = true;
+    }
+    SLRR_REQUIRE(checked);
+  }
   // MWM cars/racers.rpk:0x08 explicitly authors range 250, not the 400
   // used by particles:0x1F. Headlights are `type spot` with diffuse 0.2;
   // cars/racers.rpk:0x0F is red glow-only `fakespot` (red 0.5, range 5).
