@@ -29,6 +29,29 @@ external motion and deletion. The `vehicle_contacts_runtime` crash case
 checks that a hit after idle frames publishes a displaced panel mesh,
 excluding the glass that is reshaped when a lamp is assembled.
 
+## Car pair traversal in dense traffic
+
+In a Valo City night replay the final profiler window showed 0.483 ms
+per frame for car pairs. Its last solver step listed 61 bodies, 59 of
+them kinematic. Of 1,830 possible pairs, the solver always rejected the
+1,711 pairs made up of two kinematic cars.
+
+`simulate_step` reuses the live ID order inside a batch when all cars
+were listed with distinct IDs. It still validates each passive body and
+removes any that fail. A partial list or duplicate IDs cause the next
+step to sort again. All cars remain available to loose and free bodies.
+
+After the step team joins, its index buffer holds the positions of
+non-kinematic cars in the ordered list. Each kinematic car visits only
+later positions from that buffer. All other cars still visit every later
+body. Kinematic ownership is fixed for a batch. A hit can wake a parked
+car or suspend a faulty body, so the loop checks those states at each
+pair and refreshes the bounds after a hit.
+
+The `physics_recovery` mixed-traffic test checks both live ID orders of
+physical and kinematic collisions, plus two kinematic cars on a collision
+course. The reduction in candidate pairs depends on the mix of traffic.
+
 ## Contact order after a panel breaks away (#55)
 
 The solver applies one impulse at a time. In the seed 42 Valo City drive

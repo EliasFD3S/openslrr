@@ -107,6 +107,52 @@ void traffic_motion_list_tracks_chassis_lifetime() {
   part_physical_cars(cars);
   SLRR_REQUIRE(cars.empty());
 }
+void lane_contacts_keep_live_id_order() {
+  struct MixedCars : CarFixture {
+    std::vector<Object*> added;
+    ~MixedCars() {
+      for (auto* car : added) part_destroy(car);
+    }
+  } f;
+  part_destroy(f.bad);
+  f.bad = nullptr;
+  const auto type = part_installed_tree(f.good).front().resource;
+  const auto add = [&] {
+    auto* car = part_create(f.vm, f.packs, &f.world, type, "contact peer");
+    SLRR_REQUIRE(car);
+    f.added.push_back(car);
+    return car;
+  };
+  // Live IDs in creation order. In one row the lane car comes first, in
+  // the other the physical car does. Two intervening lane cars would hit
+  // one another if they took part in the solver as a pair.
+  auto* first = f.good;
+  auto* lane_a = add();
+  auto* lane_b = add();
+  auto* left = add();
+  auto* right = add();
+  auto* last = add();
+  const auto place = [](Object* car, float x, float z, float speed, bool lane) {
+    gameref_set_matrix(car, x, 10, z, 0, 0, 0);
+    const float velocity[3]{speed, 0, 0}, angular[3]{};
+    part_apply_state(car, velocity, angular);
+    part_command(car, "damage_multiplier 0");
+    if (lane) part_set_external_motion(car, true);
+  };
+  place(first, 3, -20, 0, true);
+  place(lane_a, 0, 0, 20, true);
+  place(lane_b, 2.1f, 0, 0, true);
+  place(left, 0, -20, 20, false);
+  place(right, 0, 20, 20, false);
+  place(last, 3, 20, 0, true);
+  for (int tick = 0; tick < 8; ++tick) part_physics_advance(1. / 60);
+  const auto hits = part_take_collisions();
+  SLRR_REQUIRE(hits.size() == 2);
+  SLRR_REQUIRE(hits[0].first == first && hits[0].second == left);
+  SLRR_REQUIRE(hits[1].first == right && hits[1].second == last);
+  SLRR_REQUIRE(part_take_lane_hit(first) && part_take_lane_hit(last));
+  SLRR_REQUIRE(!part_take_lane_hit(lane_a) && !part_take_lane_hit(lane_b));
+}
 void corrupt_chassis_restores_pose(){
  CarFixture f;part_destroy(f.bad);f.bad=nullptr;part_physics_advance(1./60.);auto* node=gameref_get(f.good);
  const float y=node->local_matrix[13];node->local_matrix[0]=nan_value;node->ypr[0]=nan_value;
@@ -189,4 +235,4 @@ void malformed_dynamic_native_creation_is_transactional(){
  SLRR_REQUIRE(gameref_get(&f.world)->children.size()==before);
  std::puts("PASS invalid dynamic-native creation cleans its partial state and suppresses repeated retries");
 }
-int main(){const standalone::Test tests[]={matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,traffic_motion_list_tracks_chassis_lifetime,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}
+int main(){const standalone::Test tests[]={matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,traffic_motion_list_tracks_chassis_lifetime,lane_contacts_keep_live_id_order,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}

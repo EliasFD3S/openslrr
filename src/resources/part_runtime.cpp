@@ -8144,7 +8144,8 @@ struct SimBatch {
   bool open = false;
   unsigned tick = 0, substep = 0, steps_done = 0;
   unsigned horizon_steps = 0;  // open batch: steps expected before the next sync
-  std::vector<size_t> vehicles;  // scratch of simulate_step
+  std::vector<size_t> vehicles;  // listed contacts in live ID order
+  bool full_contact_order = false;  // every car listed with a distinct ID
   // The cars a solver step advances, and what each one's step leaves for the
   // batch; merged in car order after the step team returns.
   struct StepOut {
@@ -9167,7 +9168,9 @@ void simulate_step(SimBatch& batch) {
   {
     // SLRR_rev v221 7441a697 vehicle-physics-world.ts: all bodies share
     // substeps and each unordered pair is resolved once.
-    vehicles.clear();
+    // A batch owns a fixed set of cars and live IDs. Reuse a complete
+    // sorted list, but still decide participation and validate every step.
+    if (!batch.full_contact_order) vehicles.clear();
     auto& stepping = batch.stepping;
     stepping.clear();
     for (size_t i = 0; i < batch.cars.size(); ++i) {
@@ -9224,7 +9227,7 @@ void simulate_step(SimBatch& batch) {
       auto& out = batch.step_out[k];
       batch.impacts.insert(batch.impacts.end(), out.impacts.begin(), out.impacts.end());
       batch.wake.insert(batch.wake.end(), out.wake.begin(), out.wake.end());
-      if (batch.cars[stepping[k]].listed) vehicles.push_back(stepping[k]);
+      if (!batch.full_contact_order && batch.cars[stepping[k]].listed) vehicles.push_back(stepping[k]);
     }
     // Settled parked cars are passive participants. Two parked showroom cars
     // do not collide, but a released car can wake one without inventing a driver.
@@ -9235,11 +9238,24 @@ void simulate_step(SimBatch& batch) {
       try { physics::validate_vehicle_contact_body(car.dynamics.body); }
       catch (const std::exception& error) { sim_suspend_contact(car, error.what()); continue; }
       car.listed = true;
-      vehicles.push_back(i);
+      if (!batch.full_contact_order) vehicles.push_back(i);
     }
-    std::sort(vehicles.begin(), vehicles.end(), [&](size_t a, size_t b) {
-      return batch.cars[a].live_id < batch.cars[b].live_id;
-    });
+    if (batch.full_contact_order) {
+      // A fault or pending placement may remove a car. Filtering keeps the
+      // order of the survivors, and the next step builds a fresh list.
+      std::erase_if(vehicles, [&](size_t i) { return !batch.cars[i].listed; });
+      batch.full_contact_order = vehicles.size() == batch.cars.size();
+    } else {
+      std::sort(vehicles.begin(), vehicles.end(), [&](size_t a, size_t b) {
+        return batch.cars[a].live_id < batch.cars[b].live_id;
+      });
+      // Ties (e.g. an exhausted live ID range) retain the original sort
+      // of stepped cars followed by passive ones on every step.
+      batch.full_contact_order = vehicles.size() == batch.cars.size() &&
+          std::adjacent_find(vehicles.begin(), vehicles.end(), [&](size_t a, size_t b) {
+            return batch.cars[a].live_id == batch.cars[b].live_id;
+          }) == vehicles.end();
+    }
     // Broadphase: a pair whose swept bounding spheres are apart cannot touch
     // (resolve_swept_vehicle_contact rejects it too, after copying and
     // validating both bodies). A contact moves its cars: refresh their spheres.
@@ -9247,15 +9263,30 @@ void simulate_step(SimBatch& batch) {
     unsigned pair_sweeps = 0, pair_contacts = 0;
     stats.listed.set(double(vehicles.size()));
     spheres.resize(vehicles.size());
-    for (size_t i = 0; i < vehicles.size(); ++i) spheres[i] = contact_sphere(batch.cars[vehicles[i]]);
+    // The step team has finished with its scratch. Reuse it for positions
+    // in the sorted list, including parked cars that a contact may wake.
+    // Kinematic ownership is fixed at batch preparation, unlike release,
+    // suspension and readiness, which must still be tested in pair order.
+    auto& non_kinematic = stepping;
+    non_kinematic.clear();
+    for (size_t i = 0; i < vehicles.size(); ++i) {
+      const auto& car = batch.cars[vehicles[i]];
+      spheres[i] = contact_sphere(car);
+      if (!car.kinematic) non_kinematic.push_back(i);
+    }
+    size_t physical_seen = 0;
     for (size_t i = 0; i < vehicles.size(); ++i) {
       auto& a = batch.cars[vehicles[i]];
+      if (!a.kinematic) ++physical_seen;
       if (!sim_live(a)) continue;
-      for (size_t j = i + 1; j < vehicles.size(); ++j) {
+      // Two lane cars never collide. A lane car only needs the later
+      // non-kinematic positions, in precisely the original j order.
+      const size_t end = a.kinematic ? non_kinematic.size() : vehicles.size();
+      for (size_t k = a.kinematic ? physical_seen : i + 1; k < end; ++k) {
         if (!sim_live(a)) break;
+        const size_t j = a.kinematic ? non_kinematic[k] : k;
         auto& b = batch.cars[vehicles[j]];
-        if (!sim_live(b) || (!a.released && !b.released && !a.kinematic && !b.kinematic) ||
-            (a.kinematic && b.kinematic))
+        if (!sim_live(b) || (!a.released && !b.released && !a.kinematic && !b.kinematic))
           continue;
         const double reach = spheres[i].radius + spheres[j].radius;
         if ((spheres[i].center - spheres[j].center).length() > reach * 1.001 + 1e-6) continue;
@@ -9501,6 +9532,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   // SimCar embeds the whole dynamics state. Avoid moving earlier cars as
   // the new batch grows, including the lane cars used only for contacts.
   batch.cars.reserve(cars->size());
+  batch.stepping.reserve(cars->size());
   for (auto [chassis, rec_ptr] : *cars) {
     auto& rec = *rec_ptr;
     const auto ineligible = [&rec = rec] {
