@@ -94,11 +94,12 @@ cover shadows, headlights, camera motion and fading.
 ## Light data texture (#254)
 
 - The fixture, street lamp, lamp-tile and car-tile arrays moved out of the
-  fragment constants into a 256 × 4 RGBA32F texture (`s_lightData`, stage 11)
+  fragment constants into a 256 × 7 RGBA32F texture (`s_lightData`, stage 11)
   read with `texelFetch` (`shaders/scene_shadow.sh:lightData`,
   `shaders/scene_shadow.sh:lightMatrix`; layout documented there). Matrices
   are stored by column and rebuilt with `mtxFromCols`, which reproduces the
-  uniform `mat4` exactly.
+  uniform `mat4` exactly. Rows 4 to 6 hold the vehicle contact data and
+  masks (#713). The shadow and particle lamp indices are unchanged.
 - `src/render/bgfx_lighting.cpp:upload_light_data` builds the contents where
   the #246 per-view arrays were uploaded (first lit draw of a Sequential view
   and frame, every draw in other views) and calls `updateTexture2D` only when

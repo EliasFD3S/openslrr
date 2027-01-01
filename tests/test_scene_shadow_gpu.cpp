@@ -990,6 +990,7 @@ struct SceneShadowRegression {
     scene_sun_set_time(12*3600.f);update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.empty());
     auto floor=std::make_shared<ScxGeometry>();floor->info.ok=true;floor->info.version=4;floor->position_scale=1;
+    floor->ground_polygons=true;
     floor->positions={-30,0,30,30,0,30,-30,0,-30,30,0,-30};floor->normals={0,1,0,0,1,0,0,1,0,0,1,0};
     floor->uvs.resize(8);floor->indices={0,2,1,1,2,3};ScxGroup group;group.index_count=6;floor->groups={group};
     SceneInstance road;road.geometry=floor;bx::mtxIdentity(road.transform.data());
@@ -1038,6 +1039,67 @@ struct SceneShadowRegression {
       const float x = one / 255.f;
       const float expected = (std::sqrt(2.f * x * (x + .2f) + .01f) - .1f) * 255.f;
       SLRR_REQUIRE(one > 10 && std::abs(two - expected) < 3.f);
+    }
+    // Vehicle contact uses the same ground at night even with no car
+    // depth map. Put a car over the origin, at both signed grid seams.
+    VehicleFootprint car;
+    bx::mtxIdentity(car.frame.data());
+    car.box_min = {-.94f, .18f, -2.2f};
+    car.box_max = { .94f, 1.3f,  2.2f};
+    for (int i = 0; i < 4; ++i)
+      car.wheels[i] = {i & 1 ? .8f : -.8f, 0.f, i & 2 ? 1.4f : -1.4f, .12f};
+    b.scenery_lamps_ = {street};
+    b.scene_.footprints = {car};
+    const auto grounded = capture();
+    const auto centre = [&](const auto& image) { return at(image, width / 2, height / 2); };
+    SLRR_REQUIRE(centre(grounded) < centre(night) * .65f);
+    SLRR_REQUIRE(at(grounded, 2, height - 3) == at(night, 2, height - 3));
+    b.scene_.footprints[0].fade = .5f;
+    const auto fading = capture();
+    SLRR_REQUIRE(centre(fading) > centre(grounded) && centre(fading) < centre(night));
+    // A jump or a road on a different level must not stain this road.
+    for (float y : {2.f, -1.f}) {
+      b.scene_.footprints[0].frame[13] = y;
+      SLRR_REQUIRE(capture() == night);
+    }
+    // The high bit in the second mask can select the same silhouette.
+    b.scene_.footprints.assign(b.kVehicleFootprints, car);
+    for (size_t i = 0; i + 1 < b.scene_.footprints.size(); ++i)
+      b.scene_.footprints[i].frame[12] = 256.f;
+    SLRR_REQUIRE(capture() == grounded);
+    b.scene_.footprints.clear();
+    std::printf("CONTACT road %d, grounded %d, fading %d, separate levels clear\n",
+                centre(night), centre(grounded), centre(fading));
+    {
+      // No street lighting. The chassis faces along world X on a bank
+      // with the local box offset three metres and one outboard tyre.
+      // Both Z signs and the chassis axes affect the projected samples.
+      const float s = .3f, c = std::sqrt(1.f - s*s);
+      road.transform = {1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1};
+      b.scenery_lamps_.clear();
+      const auto clear = capture();
+      car.frame = {0,-s,-c,0, 0,c,-s,0, 1,0,0,0, 4,-4*s,-4*c,1};
+      car.box_min = {-1,.18f,0};
+      car.box_max = {1,1.3f,6};
+      car.wheels = {};
+      car.wheels[0] = {2.2f,0,3,.4f};
+      b.scene_.footprints = {car};
+      const auto bank = capture();
+      const auto shade = [&](float x, float z) {
+        float vp[16], clip[4];
+        const float point[4] = {x, -s*z, c*z, 1};
+        bx::mtxMul(vp, view, projection);
+        bx::vec4MulMtx(clip, point, vp);
+        const int px = int((clip[0] / clip[3] * .5f + .5f) * width);
+        int py = int((.5f - clip[1] / clip[3] * .5f) * height);
+        if (bgfx::getCaps()->originBottomLeft) py = height - 1 - py;
+        SLRR_REQUIRE(px >= 0 && px < width && py >= 0 && py < height);
+        return at(clear, px, py) - at(bank, px, py);
+      };
+      SLRR_REQUIRE(shade(7,4) > 6 && shade(7,6.2f) > 2);
+      SLRR_REQUIRE(shade(7,-4) == 0 && shade(7,1.8f) == 0 && shade(1,4) == 0);
+      b.scene_.footprints.clear();
+      bx::mtxIdentity(road.transform.data());
     }
     // A lamp that fades to zero (entering or leaving the set) adds nothing.
     LampLight faded=street;faded.intensity=0;b.scenery_lamps_={faded};

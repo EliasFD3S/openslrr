@@ -678,7 +678,7 @@ void repair_part(Object *part, Record &rec);
 bool flap_geometry_for(Object *part, Record &rec,
                        physics::FlapGeometry *out = nullptr);
 void pose_wheels(Object *chassis, Record &rec);
-bool contact_visible(Object *chassis);
+bool contact_visible(Object *chassis, float* fade = nullptr);
 Object *object(const std::vector<Value> &args, size_t i) {
   return i < args.size() && args[i].tag == ValueTag::Obj ? args[i].v.o
                                                          : nullptr;
@@ -8015,11 +8015,12 @@ bool leaving_carrier(const physics::RigidBody& body, const physics::RigidBody& c
 // records, audio or bgfx. GameRef publication, damage, scene changes and
 // loose-body lifetimes wait for the commit, which applies them in solver order.
 
-bool contact_visible(Object* chassis) {
+bool contact_visible(Object* chassis, float* fade) {
   unsigned depth = 0;
   for (void* key = chassis; key && ++depth <= 128;) {
     const auto* node = gameref_get(key);
     if (!node || node->empty || node->streamed_hidden) return false;
+    if (fade) *fade *= node->fade;
     if (key == scene_instances_world()) return true;
     if (node->flags & (kWorldTreeRoot | kWorldTreeLeaf)) return false;
     key = node->parent;
@@ -12642,6 +12643,73 @@ void *part_shadow_source(void *render, float *frame) {
   }
   return nullptr;
 }
+
+void part_vehicle_footprints(std::vector<VehicleFootprint>& out) {
+  out.clear();
+  const auto cars = car_records();
+  out.reserve(cars->size());
+  for (const auto& [chassis, rec_ptr] : *cars) {
+    const auto& rec = *rec_ptr;
+    if (rec.state.parent || rec.renders.empty()) continue;
+    Object* render = rec.renders.front();
+    const auto* node = gameref_get(render);
+    if (!node || !node->type_id || node->light_flags || node->parent != chassis) continue;
+    VehicleFootprint car;
+    car.render = render;
+    if (!contact_visible(render, &car.fade) || !std::isfinite(car.fade) || car.fade <= 0 ||
+        !scene_instances_render_matrix(chassis, car.frame.data()) || !finite_frame(car.frame))
+      continue;
+
+    // dynamics_configure already measured the primary SCX in metres. Apply
+    // the render's own placement, including a mod's off-centre body. Keep
+    // the box empty for an unconfigured car to avoid loading any geometry.
+    if (rec.physics_ready) {
+      const auto& body = rec.dynamics.body;
+      const auto centre = (body.minimum + body.maximum) * .5;
+      const auto half = (body.maximum - body.minimum) * .5;
+      const auto m = node_local(render);
+      if (!finite_frame(m)) continue;
+      for (int j = 0; j < 3; ++j) {
+        const double c = m[j] * centre.x + m[4 + j] * centre.y + m[8 + j] * centre.z + m[12 + j];
+        const double r = std::abs(m[j]) * half.x + std::abs(m[4 + j]) * half.y +
+                         std::abs(m[8 + j]) * half.z;
+        car.box_min[j] = float(c - r);
+        car.box_max[j] = float(c + r);
+      }
+    }
+
+    // Parked and lane cars have posed wheels even with no solver contacts.
+    // Use only the host's configured sizes and the frames drawn this frame.
+    for (size_t i = 0; i < car.wheels.size() && i < rec.config->wheels.size(); ++i) {
+      const auto& cfg = rec.dynamics.wheels[i];
+      const auto wheel = std::find_if(rec.inline_wheels.begin(), rec.inline_wheels.end(),
+                                      [i](const auto& w) { return w.corner == i; });
+      std::array<float, 4> bottom{};
+      if (wheel != rec.inline_wheels.end()) {
+        // Lane animation writes the inline render directly. Undo the mesh
+        // offset to recover its hub, independently of the wheel's spin.
+        const auto* visual = gameref_get(wheel->node);
+        if (!visual || visual->empty || visual->streamed_hidden) continue;
+        const auto hub = part_matrix_multiply(node_local(wheel->node),
+                                               part_matrix_inverse_rigid(wheel->mesh));
+        bottom = {hub[12], hub[13] - wheel->radius, hub[14], 0.f};
+      } else {
+        if (!rec.dynamic_frames || !cfg.enabled || cfg.metal_contact) continue;
+        // pose_wheels stores the steered hub relative to the CFG wheel.
+        const auto& p = rec.config->wheels[i].position;
+        transform_point(rec.steered_frame[i], p[0], p[1], p[2], bottom.data());
+        bottom[1] -= float(cfg.radius);
+      }
+      // Inline traffic usually has no WheelRef.setWidth. Match the tyre
+      // effects' default half-width for those models.
+      bottom[3] = cfg.half_width > 0 ? float(cfg.half_width) : .1f;
+      if (std::all_of(bottom.begin(), bottom.end(), [](float v) { return std::isfinite(v); }))
+        car.wheels[i] = bottom;
+    }
+    out.push_back(car);
+  }
+}
+
 bool part_camera_pose(void* car, int camera, float* matrix) {
   auto* chassis = as_part(static_cast<Object*>(car));
   const auto* rec = record(chassis);

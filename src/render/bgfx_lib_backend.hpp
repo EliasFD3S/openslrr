@@ -475,7 +475,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void bind_scene_shadow(bool receive, uint8_t stage, bool interior_flare = false);
   void bind_fixture_lights(bool enabled, bool upload_arrays);
   // Per-frame light data texture (#254), see shaders/scene_shadow.sh.
-  static constexpr uint16_t kLightDataWidth = 256, kLightDataRows = 4;
+  static constexpr uint16_t kLightDataWidth = 256, kLightDataRows = 7;
+  static constexpr size_t kVehicleFootprints = 64;
   bgfx::TextureHandle light_data_tex_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_light_data_ = BGFX_INVALID_HANDLE;
   std::vector<float> light_data_;      // last uploaded contents
@@ -485,7 +486,7 @@ class LibBgfxBackend final : public IRenderBackend {
   void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
                         bool receive_static_shadow = false, const SceneSun* sun = nullptr,
                         const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE,
-                        const float* flare_eye = nullptr);
+                        const float* flare_eye = nullptr, bool ground = false);
 
 
   // Car draw reduction: the same car part (mesh, paint texture, texture
@@ -1036,6 +1037,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // the followed and controlled cars. The passes read this, never the graph.
   struct FrameScene {
     SceneryLightsPlaced scenery;  // empty unless street lamps can light
+    std::vector<VehicleFootprint> footprints;  // nearest visible cars, interpolated
     std::vector<const void*> chassis;  // per instances_ entry; null if none
     bool follow = false;               // a script camera follows a live car
     bool follow_placed = false;
@@ -1046,6 +1048,8 @@ class LibBgfxBackend final : public IRenderBackend {
     size_t scenery_registered = 0;  // scenery_lights_count()
   };
   FrameScene scene_;
+  std::vector<VehicleFootprint> footprint_candidates_;  // host scratch
+  void collect_vehicle_footprints();
   // The interface the frame draws (#676), copied from the OSD registry on
   // the host before submission: widgets and text lines, what draw_osd asked
   // the registry and the scripts per widget, the hover, the loading picture

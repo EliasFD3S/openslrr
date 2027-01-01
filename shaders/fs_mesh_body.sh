@@ -88,6 +88,58 @@ float cloudTransmittance(vec3 ray, float jitter)
 	return mix(1.0, transmission, smoothstep(0.08, 0.24, ray.y));
 }
 
+#ifndef PROP_ARRAY
+// Ground only. Evaluate in the interpolated chassis frame so the penumbra
+// follows banking, suspension and fitted tyres without a scene-depth pass.
+float vehicleContact(vec3 world, vec3 face)
+{
+    if (u_carDepthParams.w < 0.5 || face.y * face.y < 0.16 * dot(face, face)) return 1.0;
+    ivec2 cell = ivec2(floor(world.xz * 0.5)) & ivec2(127, 127);
+    uvec4 bits = uvec4(lightData(cell.x, 6)) & uvec4(lightData(128 + cell.y, 6));
+    uvec2 cars = uvec2(bits.x | (bits.y << 16u), bits.z | (bits.w << 16u));
+    float occlusion = 0.0;
+    for (int k = 0; k < 64; ++k) {
+        int i;
+        if (cars.x != 0u) {
+            i = firstLamp(cars.x);
+            cars.x &= cars.x - 1u;
+        } else if (cars.y != 0u) {
+            i = 32 + firstLamp(cars.y);
+            cars.y &= cars.y - 1u;
+        } else {
+            break;
+        }
+        vec4 origin = lightData(i*4, 4);
+        vec3 d = world - origin.xyz;
+        if (abs(d.x) > 128.0 || abs(d.z) > 128.0) continue;
+        vec4 right = lightData(i*4 + 1, 4);
+        vec4 forward = lightData(i*4 + 2, 4);
+        // The world Z reflection reverses the handedness of these axes.
+        float h = dot(d, cross(right.xyz, forward.xyz));
+        if (h < -1.35 || h > 0.35) continue;
+        vec2 p = vec2(dot(d, right.xyz), dot(d, forward.xyz));
+        vec2 q = abs(p) - vec2(right.w, forward.w) + 0.45;
+        float edge = length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - 0.45;
+        float body = (1.0 - smoothstep(-0.7, 0.55, edge))
+                   * (1.0 - smoothstep(0.12, 1.35, -h))
+                   * (1.0 - smoothstep(0.10, 0.35, h));
+        if (origin.w * (0.52 * body + 0.42) <= occlusion) continue;
+        float patchShade = 0.0;
+        for (int j = 0; j < 4; ++j) {
+            vec4 t = lightData(i*4 + j, 5);
+            if (t.w <= 0.0) continue;
+            vec2 offset = (p - t.xz) / vec2(t.w + 0.25, 0.47);
+            float tyre = (1.0 - smoothstep(0.08, 1.0, dot(offset, offset)))
+                        * (1.0 - smoothstep(0.10, 0.35, abs(h - t.y)));
+            patchShade = max(patchShade, tyre);
+        }
+        occlusion = max(occlusion, origin.w * (0.52 * body + 0.42 * patchShade));
+        if (occlusion >= 0.78) break;
+    }
+    return 1.0 - min(0.78, occlusion);
+}
+#endif
+
 void main()
 {
 #ifdef PROP_ARRAY
@@ -253,6 +305,9 @@ void main()
     bool cutoutCard=alphaTest.x>0.5 || alphaTest.x<0.0;
     illumination+=lampLighting(cutoutCard?vec3(0.0,1.0,0.0):n,v_worldPos);
 	illumination += interiorSunDiffuse(n,v_worldPos);
+#ifndef PROP_ARRAY
+    illumination *= vehicleContact(v_worldPos, face);
+#endif
 	vec3 shaded = tex.rgb * tint * placement * illumination;
 	if (alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
 	// Self-lit fixtures use their authored HDR gain.

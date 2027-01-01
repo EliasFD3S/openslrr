@@ -1005,6 +1005,59 @@ static std::array<float, 3> pack_lamp_grid(const LampLight* lamps, size_t count,
   return {low[0], low[1], scale};
 }
 
+// Rows 4 and 5 use four texels per car. Axes are local to the chassis,
+// with only the final world Z reflected. The contact plane is at the tyre
+// bottoms, including the current suspension travel. No floor ray is needed.
+static void pack_vehicle_contact(const VehicleFootprint& car, size_t index,
+                                 float* body, float* tyres, float* masks) {
+  const auto& m = car.frame;
+  const auto& lo = car.box_min;
+  const auto& hi = car.box_max;
+  const float cx = (hi[0] + lo[0]) * .5f, cz = (hi[2] + lo[2]) * .5f;
+  float cy = 0.f;
+  int wheels = 0;
+  for (const auto& w : car.wheels)
+    if (w[3] > 0.f) {
+      cy += w[1];
+      ++wheels;
+    }
+  cy = wheels ? cy / wheels : lo[1];
+  for (int j = 0; j < 3; ++j) {
+    const float sign = j == 2 ? -1.f : 1.f;
+    body[j] = sign * (m[12+j] + cx*m[j] + cy*m[4+j] + cz*m[8+j]);
+    body[4+j] = sign * m[j];
+    body[8+j] = sign * m[8+j];
+    if (!(std::abs(body[j]) < 1e6f)) return;
+  }
+  body[3] = std::clamp(car.fade, 0.f, 1.f);
+  body[7] = (hi[0] - lo[0]) * .5f;
+  body[11] = (hi[2] - lo[2]) * .5f;
+  float x_bound = body[7] + .6f, z_bound = body[11] + .6f;
+  for (size_t i = 0; i < car.wheels.size(); ++i) {
+    const auto& w = car.wheels[i];
+    if (!(w[3] > 0.f)) continue;
+    float* t = tyres + 4*i;
+    t[0] = w[0] - cx;
+    t[1] = w[1] - cy;
+    t[2] = w[2] - cz;
+    t[3] = std::clamp(w[3], .05f, .45f);
+    x_bound = std::max(x_bound, std::abs(t[0]) + t[3] + .35f);
+    z_bound = std::max(z_bound, std::abs(t[2]) + .6f);
+  }
+  // A repeating 256 m grid bounds the candidate list. An alias can only
+  // add a candidate, never a shadow. Its exact coordinates are checked
+  // by the shader. Include vertical falloff projected by chassis tilt.
+  for (int axis : {0, 2}) {
+    const float r = std::abs(body[4+axis]) * x_bound + std::abs(body[8+axis]) * z_bound
+                  + std::abs(m[4+axis]) * 1.5f + .1f;
+    if (!(r < 128.f)) return;
+    const int first = int(std::floor((body[axis] - r) * .5f));
+    const int last = int(std::floor((body[axis] + r) * .5f));
+    for (int j = first; j <= std::min(last, first + 127); ++j)
+      masks[4 * (axis * 64 + (j & 127)) + index / 16] += float(1u << (index % 16));
+  }
+}
+
 // Fills the per-frame light data texture (#254, layout in scene_shadow.sh).
 // Called where the per-view arrays used to be uploaded (#246): on the first
 // lit draw of a Sequential view and frame, or every draw elsewhere. The
@@ -1023,6 +1076,9 @@ void LibBgfxBackend::upload_light_data() {
     for (int column = 0; column < 4; ++column)
       std::copy(m + column * 4, m + column * 4 + 4, texel(x + column, y));
   };
+  static_assert(kVehicleFootprints * 4 == kLightDataWidth);
+  for (size_t i = 0; i < std::min(scene_.footprints.size(), kVehicleFootprints); ++i)
+    pack_vehicle_contact(scene_.footprints[i], i, texel(int(i)*4, 4), texel(int(i)*4, 5), texel(0, 6));
   const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
   static_assert(kSceneryLamps == 64 && kLightDataWidth == 256);
   lamp_grid_ = pack_lamp_grid(scenery_lamps_.data(), lamps, texel(0, 3));
@@ -1226,7 +1282,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
 void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix,
                                       bool receive_static_shadow, const SceneSun* sun,
                                       const float* sky, bgfx::TextureHandle emission_mask,
-                                      const float* flare_eye)
+                                      const float* flare_eye, bool ground)
 {
     // Every mesh draw needs the authored UVs, including garage shells and
     // aperture masks. UI and ungrouped meshes use the identity transform.
@@ -1285,7 +1341,9 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     set_texture(2, s_mesh_mix_, bgfx::isValid(mix) ? mix : white_tex_, receive_static_shadow ? world_sampler() : BGFX_SAMPLER_NONE);
     bind_scene_shadow(receive_static_shadow, 3, flare_eye != nullptr);
     const bool receive_car = receive_static_shadow && car_depth_active_;
-    const float car_params[4] = {receive_car ? 1.f : 0.f, 1.f / car_depth_size_, .0006f, 0.f};
+    const bool contact = ground && receive_static_shadow && !scene_.footprints.empty();
+    const float car_params[4] = {receive_car ? 1.f : 0.f, 1.f / car_depth_size_, .0006f,
+                                 contact ? 1.f : 0.f};
     set_uniform(u_car_depth_params_, car_params);
     if (receive_car) set_uniform(u_car_depth_mtx_, car_depth_matrix_.data(), 16);
     set_texture(4, s_car_depth_, receive_car ? car_depth_tex_ : depth_white_,
@@ -1623,7 +1681,9 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
            (outdoor_lighting_ || (garage_ && instance.lighting.set &&
                                   instance.lighting.has_direction)));
       bind_baked_light(group, mix, world_mesh, scene_light ? &instance.lighting : nullptr,
-                       procedural_sky ? sky : nullptr, mask);
+                       procedural_sky ? sky : nullptr, mask, nullptr, part.geo.ground_polygons &&
+                       (view_id == kWorldView ||
+                        (view_id >= kWorldOpaqueView && view_id < kWorldOpaqueView + kWorldOpaqueViews)));
       bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
 
       uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA;

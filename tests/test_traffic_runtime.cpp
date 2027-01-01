@@ -607,6 +607,10 @@ void inline_wheel_contact_and_population() {
       part_physics_advance(1. / 60);
     PartPhysicsState state;
     SLRR_REQUIRE(part_physics_state(car, state) && state.ticks > 0);
+    std::vector<VehicleFootprint> footprints;
+    part_vehicle_footprints(footprints);
+    SLRR_REQUIRE(footprints.size() == 1 && gameref_get(footprints[0].render) &&
+                 gameref_get(footprints[0].render)->parent == car);
     for (size_t corner = 0; corner < 4; ++corner) {
       auto expected = cfg.wheels[corner].position;
       expected[1] += .25f - float(state.length[corner]);
@@ -630,6 +634,10 @@ void inline_wheel_contact_and_population() {
       }
       SLRR_REQUIRE(visual && best < .01f &&
                    std::fabs(visual->local_matrix[13] - expected[1]) < .001f);
+      const auto& tyre = footprints[0].wheels[corner];
+      SLRR_REQUIRE(tyre[3] > 0 && std::fabs(tyre[0] - expected[0]) < .01f &&
+                   std::fabs(tyre[1] - (expected[1] - cfg.wheel_springs[corner].radius)) < .001f &&
+                   std::fabs(tyre[2] - expected[2]) < .01f);
       PartMatrix frame;
       SLRR_REQUIRE(scene_instances_script_matrix(visual->key, frame.data()));
       SceneFloorHit floor;
@@ -792,6 +800,26 @@ void rails_contact_body() {
   const RoadPoint before{n->pos[0], n->pos[1], n->pos[2]};
   traffic_step(f.vm, 1);
   SLRR_REQUIRE(stepped() == 0 && road_distance(before, {n->pos[0], n->pos[1], n->pos[2]}) > .5f);
+  // Lane animation writes the wheel renders directly while the suspension
+  // remains parked and the solver has produced no contact samples.
+  std::vector<VehicleFootprint> footprints;
+  part_vehicle_footprints(footprints);
+  const auto taxi = std::find_if(footprints.begin(), footprints.end(), [&](const auto& entry) {
+    const auto* render = gameref_get(entry.render);
+    return render && render->parent == car;
+  });
+  PartMatrix drawn;
+  SLRR_REQUIRE(taxi != footprints.end() && scene_instances_render_matrix(car, drawn.data()) &&
+               taxi->frame == drawn && taxi->box_max[2] > taxi->box_min[2]);
+  const auto cfg = load_part_config(f.packs, uint32_t(n->type_id));
+  SLRR_REQUIRE(cfg.wheels.size() >= 4 && cfg.wheel_springs.size() >= 4);
+  for (size_t i = 0; i < 4; ++i) {
+    const auto& p = cfg.wheels[i].position;
+    const auto& tyre = taxi->wheels[i];
+    SLRR_REQUIRE(tyre[3] > 0 && std::fabs(tyre[0] - p[0]) < .001f &&
+                 std::fabs(tyre[1] - (p[1] - cfg.wheel_springs[i].radius)) < .001f &&
+                 std::fabs(tyre[2] - p[2]) < .001f);
+  }
   // Alongside the player's car it stays on its lane: nothing switches.
   park_player(n->pos[0] + 3.5f, n->pos[2] + 3.5f);
   traffic_step(f.vm, 1);

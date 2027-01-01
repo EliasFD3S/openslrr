@@ -5,6 +5,32 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Vehicle footprints for ground shading (#713)
+
+A lane car can move on the road with zero solver ticks. Parking clears the
+tyre contact flags, and the chassis drawn between ticks can differ from the
+last physics pose. Using those flags or the simulated centre of mass would
+drop a parked car's shading or shift it away from the wheels.
+
+`part_vehicle_footprints` collects the drawn chassis frame and inherited fade
+on the host, using the cached list of cars. The primary render key identifies
+the corresponding instance for this frame only. The frame uses script
+coordinates. The measured chassis box and four tyre bottoms use chassis-local
+metres. The box includes the primary render's placement and excludes attached
+panels. It stays zero until the chassis has a measured box. Collection never
+loads a model, queries the floor or joins a physics batch.
+
+Fitted wheels follow the published steered hubs. Lane animation poses inline
+wheel meshes directly, so collection removes each mesh's local offset to
+recover its hub. Tyres without a specified width use the tyre effects'
+10 cm half-width. A missing corner has zero width. The renderer determines
+the height over a receiving surface.
+
+`traffic_runtime` checks the moving lane Taxi and settled Wagon and Teg.
+`vehicle_contacts_runtime` checks parked inline and mechanical wheels before
+and after configuration, plus the drawn pose, inherited fade, hidden parents,
+other worlds and an elevated car during a physics batch.
+
 ## Physics batch allocation and part scans
 
 Each physics batch grew its list of cars by moving earlier entries. Each

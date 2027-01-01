@@ -37,6 +37,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -3116,6 +3117,74 @@ void LibBgfxBackend::capture_frame_osd(bool draw) {
   share(o.tip_font);
 }
 
+// Contact shading follows the same interpolated pose as the visible car.
+// Match only the primary render that survived the host scene filters. Do not
+// walk the part graph or ask the physics solver for a floor on submission.
+void LibBgfxBackend::collect_vehicle_footprints() {
+  auto& cars = scene_.footprints;
+  auto& candidates = footprint_candidates_;
+  part_vehicle_footprints(candidates);
+  if (candidates.empty()) return;
+  const auto less = [](const VehicleFootprint& a, const VehicleFootprint& b) {
+    return std::less<void*>{}(a.render, b.render);
+  };
+  std::sort(candidates.begin(), candidates.end(), less);
+  const auto distance2 = [&](const VehicleFootprint& car) {
+    const auto& m = car.frame;
+    const float x = m[12] - cull_eye_[0], y = m[13] - cull_eye_[1], z = m[14] - cull_eye_[2];
+    return x*x + y*y + z*z;
+  };
+  for (const auto& instance : instances_) {
+    if (!instance.vehicle_material || !instance.key || !instance.geometry || instance.opacity <= 0.f)
+      continue;
+    const auto it = std::lower_bound(candidates.begin(), candidates.end(), instance.key,
+        [](const VehicleFootprint& a, void* key) { return std::less<void*>{}(a.render, key); });
+    if (it == candidates.end() || it->render != instance.key) continue;
+    const float d2 = distance2(*it);
+    if (!(d2 < 115.f * 115.f && it->frame[5] > .45f)) continue;
+    auto car = *it;
+    // The first frame can precede physics configuration. In that case use
+    // the bounds already collected for the visible primary mesh.
+    if (car.box_max[0] <= car.box_min[0]) {
+      const auto& geo = *instance.geometry;
+      // Undo both Z reflections, then express the primary mesh in the
+      // chassis frame. A mod can offset or rotate the body in its CFG.
+      auto placed = instance.transform;
+      for (int j : {2, 6, 8, 9, 14}) placed[j] = -placed[j];
+      const auto m = part_matrix_multiply(part_matrix_inverse_rigid(car.frame), placed);
+      for (int j = 0; j < 3; ++j) {
+        car.box_min[j] = car.box_max[j] = m[12+j];
+        for (int axis = 0; axis < 3; ++axis) {
+          const float a = geo.info.bbox_min[axis] * geo.position_scale * m[4*axis+j];
+          const float b = geo.info.bbox_max[axis] * geo.position_scale * m[4*axis+j];
+          car.box_min[j] += std::min(a, b);
+          car.box_max[j] += std::max(a, b);
+        }
+      }
+    }
+    const float w = car.box_max[0] - car.box_min[0], l = car.box_max[2] - car.box_min[2];
+    if (!(w > .1f && w < 12.f && l > .1f && l < 32.f)) continue;
+    const float upright = std::clamp((car.frame[5] - .45f) / .30f, 0.f, 1.f);
+    car.fade *= instance.opacity * upright * upright * (3.f - 2.f * upright);
+    car.render = nullptr;
+    cars.push_back(car);
+  }
+  // When traffic fills the mask, fade to zero at the first omitted car.
+  // Cars crossing that rank have the same response on both sides.
+  float fade_end = 115.f;
+  if (cars.size() > kVehicleFootprints) {
+    std::nth_element(cars.begin(), cars.begin() + kVehicleFootprints, cars.end(),
+        [&](const auto& a, const auto& b) { return distance2(a) < distance2(b); });
+    fade_end = std::max(1.f, std::sqrt(distance2(cars[kVehicleFootprints])));
+    cars.resize(kVehicleFootprints);
+  }
+  const float fade_start = std::min(80.f, fade_end * .85f);
+  for (auto& car : cars) {
+    const float t = std::clamp((std::sqrt(distance2(car)) - fade_start) / (fade_end - fade_start), 0.f, 1.f);
+    car.fade *= 1.f - t * t * (3.f - 2.f * t);
+  }
+}
+
 void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
                                          const VideoOptions& video) {
   static auto& t_scene = dbg::stat("CPU/Main thread/Render flush/Frame scene", dbg::Kind::Time, {},
@@ -3130,9 +3199,13 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
   const auto* player = car ? car : gameref_find_live(part_controlled_vehicle());
   s.player_key = player ? player->key : nullptr;
   s.player_placed = player && scene_instances_render_matrix(player->key, s.player_matrix);
+  const auto& options = frame_graphics();
+  s.footprints.clear();
+  if (!garage_ && outdoor_lighting_ && video.shadows != 0 && options.dynamic_lighting &&
+      frame_debug().vehicles && debug_overlay_.render_options().shadows)
+    collect_vehicle_footprints();
   // The chassis of each vehicle instance, so a headlight leaves its own car
   // out of its shadow (update_headlight_shadows): only while one is lit.
-  const auto& options = frame_graphics();
   s.chassis.clear();
   const auto& lights = frame_car_lights();
   if (!garage_ && video.shadows != 0 && options.headlight_shadows && options.car_lights && options.local_lights &&

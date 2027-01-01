@@ -513,6 +513,14 @@ void fresh_dealer_car_keeps_loaded_wheels(const char *pack, bool mechanical) {
   part_physics_advance(0);
   const auto parked = dealer_poses(car);
   SLRR_REQUIRE(parked.size() == straight.size() && parked.size() > 4);
+  // Both the fitted Baiern tyres and the Wagon's inline wheels are already
+  // posed before the dealer's first physics batch configures a body.
+  std::vector<VehicleFootprint> footprints;
+  part_vehicle_footprints(footprints);
+  SLRR_REQUIRE(footprints.size() == 1 && footprints[0].frame == parked.front().world);
+  const auto initial = footprints.front();
+  for (const auto& tyre : initial.wheels)
+    SLRR_REQUIRE(tyre[3] > 0 && std::isfinite(tyre[1]));
   // All mounted/inline wheel nodes and their render children are captured,
   // not just the chassis. Stock dealers deliberately leave the front wheels
   // turned: correcting their loaded pose must not erase that styling.
@@ -538,6 +546,11 @@ void fresh_dealer_car_keeps_loaded_wheels(const char *pack, bool mechanical) {
               first.physics.length[2], first.physics.length[3],
               first.physics.steering_angle, parked.size());
   SLRR_REQUIRE(!first.physics.active && first.physics.ticks == 0);
+  part_vehicle_footprints(footprints);
+  SLRR_REQUIRE(footprints.size() == 1 && footprints[0].render == initial.render &&
+               footprints[0].wheels == initial.wheels);
+  for (int axis = 0; axis < 3; ++axis)
+    SLRR_REQUIRE(footprints[0].box_max[axis] > footprints[0].box_min[axis]);
   for (double length : first.physics.length) SLRR_REQUIRE(length > .05);
   SLRR_REQUIRE(std::fabs(first.physics.steering_angle - steering) < .0001);
   SLRR_REQUIRE(std::fabs(first.physics.steering_request - steering) < .0001);
@@ -632,7 +645,33 @@ void inactive_hidden_and_overpass_chassis_are_not_peers() {
   gameref_set_parent(inactive, &f.other_map);
   gameref_set_parent(hidden, &hidden_group);
   gameref_get(&hidden_group)->streamed_hidden = true;
-  f.advance(48);
+  f.advance(47);
+  // A collector running between begin and end must use the drawn pose of
+  // the last publication and leave the moving bodies and their clock alone.
+  auto* moving_node = gameref_get(moving);
+  SLRR_REQUIRE(moving_node && moving_node->matrix_override);
+  moving_node->fade = .5f;
+  gameref_get(&f.map)->fade = .25f;
+  moving_node->render_pose = true;
+  std::copy_n(moving_node->local_matrix, 16, moving_node->render_basis);
+  std::copy_n(moving_node->local_matrix, 16, moving_node->render_matrix);
+  moving_node->render_matrix[12] += .125f;
+  const float drawn_x = moving_node->render_matrix[12];
+  std::vector<VehicleFootprint> footprints;
+  part_physics_begin(kStep);
+  part_vehicle_footprints(footprints);
+  part_physics_end();
+  gameref_get(moving)->fade = 1;
+  gameref_get(&f.map)->fade = 1;
+  SLRR_REQUIRE(footprints.size() == 3);
+  std::set<void*> expected{moving, baseline, overpass};
+  for (const auto& entry : footprints) {
+    const auto* body = gameref_get(entry.render);
+    SLRR_REQUIRE(body && expected.erase(body->parent) == 1);
+    if (body->parent == moving)
+      SLRR_REQUIRE(entry.frame[12] == drawn_x && entry.fade == .125f);
+    if (body->parent == overpass) SLRR_REQUIRE(entry.frame[13] > 7.5f);
+  }
   const auto inactive_pose = gameref_get(inactive)->pos[0];
   const auto hidden_pose = gameref_get(hidden)->pos[0];
   PartPhysicsState inactive_before, hidden_before;

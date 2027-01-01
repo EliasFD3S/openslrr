@@ -220,6 +220,12 @@ Map shadows and car shadows have passes and resources that must be inspected
 separately. Enhanced aims at dynamic shadows, not at stacking the old SLRR
 projected shadow on top of a new shadow map.
 
+With dynamic lighting and shadows enabled outdoors, ground polygons in
+the main view also receive [vehicle contact shading](shadows-ao.md#vehicle-contact-on-the-road-713).
+The host supplies interpolated vehicle and wheel positions. The renderer
+compares them to the surface in chassis space without querying physics,
+touching the VM or requiring screen-space AO.
+
 Resolution alone does not explain the pixels: coverage in metres, projection,
 depth, bias, filtering, leaf alpha, and the choice of casters also count.
 A building missing from the casters stays without a shadow even with a larger

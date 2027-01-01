@@ -157,6 +157,19 @@ bool part_car_camera_shape(void* car, PartCameraShape* shape);
 bool part_car_velocity(void* car, float* velocity);
 // Chassis owning a render node, with its active-world script frame.
 void *part_shadow_source(void *render, float *frame);
+// Host collection for ground shading. The render key identifies a primary
+// SceneInstance in this frame only. Never dereference it during submission.
+struct VehicleFootprint {
+  void* render = nullptr;
+  PartMatrix frame{};  // drawn chassis to script world, before the Z reflection
+  // Chassis-local metres. Zero bounds until the chassis has a measured box.
+  std::array<float, 3> box_min{}, box_max{};
+  // CFG corner order, each {x, bottom y, z, tyre half-width} in chassis
+  // metres. A zero half-width means this corner has no tyre footprint.
+  std::array<std::array<float, 4>, 4> wheels{};
+  float fade = 1.f;  // primary render and its ancestors
+};
+void part_vehicle_footprints(std::vector<VehicleFootprint>& out);
 // Advance only cars belonging to the active world, at a fixed physics step.
 // The bodies step on the physics thread (#203): part_physics_begin prepares
 // the frame's host ticks and starts them, part_physics_end waits for them and

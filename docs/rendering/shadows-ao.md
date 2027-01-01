@@ -3,6 +3,34 @@
 Shadow cascades and receivers, pedestrian and lamp shadows, and AO.
 Contract: [contract.md](contract.md#shadows).
 
+## Vehicle contact on the road (#713)
+
+Traffic beyond the moving sun tile, or in an unlit street at night,
+could look detached from the road. With outdoor dynamic lighting and
+shadows enabled, the main ground mesh now receives soft underbody and
+tyre contact shading. This works with screen-space AO off. It uses the
+existing SCX bounds, fitted tyres and suspension poses. It does not
+replace the directional, street-lamp or headlight shadow maps.
+
+The host matches [drawn car poses](../vehicles/notes.md#vehicle-footprints-for-ground-shading-713)
+to visible primary meshes. It fades out overturned and distant cars.
+The nearest 64 fit into two 32-bit masks, fading to zero at the first
+omitted car or 115 m. The per-frame light texture carries each oriented
+box and four tyre bottoms plus X and Z masks over repeating 2 m intervals.
+The shader checks the exact chassis-relative coordinates, so cells
+repeated 256 m away cannot shade each other.
+
+Only the primary view samples these rows. A steep face is excluded,
+and the underside fades out over a drop of 1.35 m. This is approximate
+contact on ground polygons. A drivable mesh stored as a standalone prop
+does not receive it. Previews, vehicle materials and reflection captures
+are unchanged.
+
+The GPU fixture checks separate road levels, fading, the last bit in the
+mask, wraparound, and a rotated off-centre chassis with an outboard tyre
+on a banked road with no local lights. Real city captures by day and
+night show the effect under the approaching taxi and more distant traffic.
+
 ## Sun shadow filter cost (#713)
 
 The 4 by 4 soft filter used to evaluate both axes of a cubic basis for

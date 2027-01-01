@@ -26,7 +26,7 @@ vec2 clampReceiverGradient(vec2 gradient,float limit)
 // Bounded ceiling emitters share one downward projection each, not six cube
 // faces per tube. The housing limits the direct source to its lower hemisphere.
 uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
-// Per-frame light data (#254): a 256 x 4 RGBA32F texture read with texelFetch
+// Per-frame light data (#254): a 256 x 7 RGBA32F texture read with texelFetch
 // instead of ~550 vec4 of fragment constants re-uploaded with every draw.
 // Row 0: lamp position+range [0,64), colour*intensity [64,128), attenuation
 // [128,192). Row 1: per shadowed lamp s, scenery tile matrix [4s,4s+4) and
@@ -34,6 +34,9 @@ uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
 // fixture position+range [0,12), colour+intensity [12,24), direction+outer
 // cosine [24,36), shadow matrix [36+4i,40+4i). Matrices are stored by column.
 // Row 3: 128 X and 128 Z intervals, each holding four 16-bit lamp masks.
+// Rows 4 and 5: per vehicle, centre/fade, right/half-width, forward/
+// half-length, reserved, then four chassis-relative tyre contact points.
+// Row 6: 128 X and 128 Z intervals for vehicle contacts (2 m, wrapped).
 SAMPLER2D(s_lightData, 11);
 // Headlight shadow atlas (#283): 3 x 2 tiles, standard depth.
 SAMPLER2DSHADOW(s_headlightShadow, 12);
