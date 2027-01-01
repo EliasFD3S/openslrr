@@ -74,6 +74,7 @@
 #include "vs_skin.sc.bin.h"
 #include "fs_mesh.sc.bin.h"
 #include "fs_sky.sc.bin.h"
+#include "fs_cloud_grid.sc.bin.h"
 #include "vs_vehicle.sc.bin.h"
 #include "vs_vehicle_inst.sc.bin.h"
 #include "fs_vehicle.sc.bin.h"
@@ -118,6 +119,7 @@ static const bgfx::EmbeddedShader k_skin[] = {
 static const bgfx::EmbeddedShader k_fs[] = {
     BGFX_EMBEDDED_SHADER(fs_mesh),
     BGFX_EMBEDDED_SHADER(fs_sky),
+    BGFX_EMBEDDED_SHADER(fs_cloud_grid),
     BGFX_EMBEDDED_SHADER(fs_static_shadow),
     BGFX_EMBEDDED_SHADER(fs_depth),
     BGFX_EMBEDDED_SHADER_END()};
@@ -302,6 +304,11 @@ uint16_t requested_gpu_vendor() {
     sky_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_sky"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_sky"));
+    cloud_grid_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_ao, rt, "vs_ao"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_cloud_grid"));
+    s_cloud_grid_ = bgfx::createUniform("s_cloudGrid", bgfx::UniformType::Sampler);
+    u_cloud_grid_ = bgfx::createUniform("u_cloudGrid", bgfx::UniformType::Vec4);
     text_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_text, rt, "vs_osd_text"),
         bgfx::createEmbeddedShader(k_text, rt, "fs_osd_text"));
@@ -454,7 +461,7 @@ uint16_t requested_gpu_vendor() {
     // fragment $input list differs from the vertex $output list. The features
     // behind these programs then switch themselves off silently.
     const std::pair<const char*, bgfx::ProgramHandle> programs[] = {
-        {"mesh", program_}, {"sky", sky_program_}, {"osd_text", text_program_}, {"skin", skin_program_},
+        {"cloud_grid", cloud_grid_program_}, {"mesh", program_}, {"sky", sky_program_}, {"osd_text", text_program_}, {"skin", skin_program_},
         {"ao",ao_program_},{"ao_geometry",ao_geometry_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"inst_shadow", inst_shadow_program_}, {"depth", depth_program_}, {"vehicle", vehicle_program_},
@@ -623,6 +630,16 @@ uint16_t requested_gpu_vendor() {
       bgfx::destroy(program_);
       program_ = BGFX_INVALID_HANDLE;
     }
+    if (bgfx::isValid(cloud_grid_program_)) bgfx::destroy(cloud_grid_program_);
+    if (bgfx::isValid(s_cloud_grid_)) bgfx::destroy(s_cloud_grid_);
+    if (bgfx::isValid(u_cloud_grid_)) bgfx::destroy(u_cloud_grid_);
+    if (bgfx::isValid(cloud_grid_fb_)) bgfx::destroy(cloud_grid_fb_);
+    cloud_grid_program_ = BGFX_INVALID_HANDLE;
+    s_cloud_grid_ = BGFX_INVALID_HANDLE;
+    u_cloud_grid_ = BGFX_INVALID_HANDLE;
+    cloud_grid_fb_ = BGFX_INVALID_HANDLE;
+    cloud_grid_tex_ = BGFX_INVALID_HANDLE;
+    cloud_grid_ready_ = false;
     if (bgfx::isValid(sky_program_)) {
       bgfx::destroy(sky_program_);
       sky_program_ = BGFX_INVALID_HANDLE;
@@ -1499,6 +1516,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
           }
         }
       }
+      update_cloud_grid();
       update_reflections(capture_position);
       // Every light is final: upload the light data texture before any
       // encoder binds it (#270).
@@ -3532,10 +3550,11 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::apply_base_view_order()
 {
     // Reset each frame: closing the map must restore normal world/OSD order.
-    std::array<uint16_t, 152 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
+    std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
     size_t base_slot = 0;
     // The props' indirect arguments (#619) before any view draws them.
     base_order[base_slot++] = kPropComputeView;
+    base_order[base_slot++] = kCloudGridView;
     for (uint16_t i = 0; i < 64; ++i) {
       if (i == kWorldView) {
         for(uint16_t f=128;f<151;++f) base_order[base_slot++]=f;
@@ -3573,9 +3592,10 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
       });
-      std::array<uint16_t, 152 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
+      std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
       size_t slot = 0;
       order[slot++] = kPropComputeView;
+      order[slot++] = kCloudGridView;
       for (uint16_t i = 0; i < kWorldView; ++i) order[slot++] = i;
       for(uint16_t f=128;f<151;++f) order[slot++]=f;
       if (point_shadow_active_) order[slot++] = 64;

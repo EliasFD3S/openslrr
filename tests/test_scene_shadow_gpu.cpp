@@ -4160,7 +4160,7 @@ struct SceneShadowRegression {
     int darkTile = -1;
     int stripeX = -1;
     bool sloped_self_receiver=false;
-    auto read_center = [&] {
+    auto read_image = [&] {
       bgfx::TextureRegion dst, src;
       dst.init(readback);
       src.init(color);
@@ -4175,6 +4175,10 @@ struct SceneShadowRegression {
           break;
         }
       SLRR_REQUIRE(completed);
+      return bytes;
+    };
+    auto read_center = [&] {
+      const auto bytes = read_image();
       const auto pos = (size / 2 * size + size / 2) * 4;
       return int(bytes[pos]) + bytes[pos + 1] + bytes[pos + 2];
     };
@@ -4257,6 +4261,55 @@ struct SceneShadowRegression {
     b.draw_instance(sky_view, instance, identity, false, 0);
     b.draw_sky(sky_view, eye);
     SLRR_REQUIRE(read_center() == wall);
+    if (bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA32F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) {
+      const auto env = b.env_;
+      const auto options = b.frame_graphics_;
+      const auto debug = b.frame_debug_;
+      const auto old_eye = std::to_array(b.cull_eye_);
+      b.frame_graphics_.volumetric_clouds = b.frame_debug_.clouds = true;
+      b.frame_graphics_.sky_quality = 1;
+      b.env_.light = instance.lighting;
+      b.env_.light.direction[1] = -.8f;
+      b.env_.light.direction[2] = .6f;
+      b.env_.cloud_offset[0] = 197.5f;
+      b.env_.cloud_offset[1] = -610.25f;
+      b.env_.weather.cloud_cover = .52f;
+      b.cloud_grid_ready_ = false;
+      std::fill_n(b.cull_eye_, 3, 0.f);
+      const auto sky = [&] { b.draw_sky(sky_view, eye); return read_image(); };
+      const auto procedural = sky();
+      b.update_cloud_grid();
+      SLRR_REQUIRE(b.cloud_grid_ready_);
+      bgfx::frame();  // finish the atlas before the stand-alone test view
+      const auto origin = b.cloud_grid_;
+      const auto cached = sky();
+      b.cull_eye_[0] += 100.f;
+      b.update_cloud_grid();
+      SLRR_REQUIRE(b.cloud_grid_ == origin);
+      b.cull_eye_[0] += 70000.f;
+      b.update_cloud_grid();
+      SLRR_REQUIRE(b.cloud_grid_ != origin);
+      bgfx::frame();
+      // A ray outside the grid still sees the analytic field.
+      const auto distant = sky();
+      b.env_.weather.cloud_cover = 0.f;
+      const auto clear = sky();
+      size_t changes = 0, clouds = 0;
+      int peak = 0;
+      for (size_t i = 0; i < cached.size(); ++i) {
+        const int d = std::abs(int(cached[i]) - int(procedural[i]));
+        changes += d > 0;
+        clouds += std::abs(int(clear[i]) - int(procedural[i])) > 4;
+        peak = std::max(peak, d);
+      }
+      std::printf("CLOUD GRID %zu cloud bytes, %zu differ (max %d)\n", clouds, changes, peak);
+      SLRR_REQUIRE(clouds > 50 && peak <= 1 && distant == procedural);
+      std::copy(old_eye.begin(), old_eye.end(), b.cull_eye_);
+      b.cloud_grid_ready_ = false;
+      b.frame_debug_ = debug;
+      b.frame_graphics_ = options;
+      b.env_ = env;
+    }
     b.sequential_views_.reset(sky_view);
     bgfx::setViewMode(sky_view, bgfx::ViewMode::Default);
     std::puts("PASS procedural sky fills reverse-Z clear pixels and preserves opaque depth");

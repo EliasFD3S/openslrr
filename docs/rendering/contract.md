@@ -214,6 +214,11 @@ upload scratch and may be freed once bgfx has copied them. Animated revisions
 must read the current source, rebuild metadata/index counts and recreate skin
 buffers as needed; deformed replacements preserve compatible texture bindings.
 
+The [cloud noise grid](performance.md#cloud-noise-shared-by-the-sky-and-surfaces-713)
+is a renderer-owned, read-only input during submission. The API thread
+prepares it before reflection capture. It stores lattice values only and
+never owns weather, sun or wind time.
+
 ## Shadows
 
 Map shadows and car shadows have passes and resources that must be inspected

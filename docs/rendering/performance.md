@@ -3,6 +3,29 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Cloud noise shared by the sky and surfaces (#713)
+
+The sky, reflection captures, light shafts and outdoor sun shadows repeatedly
+evaluated the same eight lattice corner hashes for each octave of value
+noise. The layer spans heights 650–1,130 m. In the first octave the vertical
+coordinate ranges from 2.08 to 3.616, in the second from 5.616 to 9.7632.
+The two octaves therefore touch nine integer planes in total.
+
+View 191 runs before the scene and generates those planes in a 128 × 1,152
+RGBA32F target (2.25 MiB). Each texel holds the four corners in XZ at one
+integer height, computed with the same GPU hash as the procedural fallback.
+Two point reads supply all eight corners. Interpolation order, ray steps,
+wind, density, weather changes and the higher-frequency erosion stay live.
+The atlas moves only after about 4.7 km of relative motion between the
+camera and the cloud field. A ray beyond its bounds, an unavailable target
+or a failed allocation uses the original calculation. Vehicle shaders use
+stage 3, mesh and sky shaders stage 6.
+
+The synthetic GPU test compares a high-quality sky with analytic and
+cached noise, then moves the grid by 70 km and checks the fallback. The
+Windows Vulkan readback was identical. See [clouds.sh](../../shaders/clouds.sh)
+and [fs_cloud_grid.sc](../../shaders/fs_cloud_grid.sc).
+
 ## Culling the city ground by index range (#713)
 
 Each of Valo City's two POLY shells covers a large area. A single

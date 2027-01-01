@@ -12,6 +12,7 @@ SAMPLER2D(s_glassCrack, 15);
 #include "scene_shadow.sh"
 #include "ambient_occlusion.sh"
 #include "fog.sh"
+#define VEHICLE_CLOUDS 1
 #include "clouds.sh"
 #include "fog_shafts.sh"
 // x: reflection mode, y: two-sided material, z: what an instance's paint

@@ -1181,6 +1181,47 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
       BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
 }
 
+// Only the integer lattice of the cloud field is static. Cache it in
+// nine 128x128 slices on the GPU, keeping the ray, sun, wind, interpolation
+// and coverage live. Off-grid samples still use the analytic hash.
+void LibBgfxBackend::update_cloud_grid() {
+  if (!outdoor_lighting_ || !frame_graphics().volumetric_clouds || !frame_debug().clouds ||
+      env_.weather.cloud_cover < .02f || !bgfx::isValid(cloud_grid_program_)) return;
+  const auto* caps = bgfx::getCaps();
+  if (!(caps->formats[bgfx::TextureFormat::RGBA32F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER))
+    return;
+  const float x = (cull_eye_[0] - env_.cloud_offset[0]) * .0019f;
+  const float z = (-cull_eye_[2] - env_.cloud_offset[1]) * .0019f;
+  if (!std::isfinite(x) || !std::isfinite(z)) return;
+  // Recentre after about 4.7 km. The high octave has the smaller footprint.
+  if (cloud_grid_ready_ && std::abs(x * 2.7f - cloud_grid_[2] - 64.f) < 24.f &&
+      std::abs(z * 2.7f - cloud_grid_[3] - 64.f) < 24.f) return;
+  constexpr uint16_t side = 128, height = 9*side;
+  if (!bgfx::isValid(cloud_grid_fb_)) {
+    cloud_grid_fb_ = bgfx::createFrameBuffer(side, height, bgfx::TextureFormat::RGBA32F,
+        BGFX_TEXTURE_RT | BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+  }
+  if (!bgfx::isValid(cloud_grid_fb_) || bgfx::getAvailTransientVertexBuffer(3, layout_) < 3) return;
+  bgfx::TransientVertexBuffer vb;
+  bgfx::allocTransientVertexBuffer(&vb, 3, layout_);
+  if (vb.size < 3u * layout_.getStride()) return;
+  auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
+  const float v0 = caps->originBottomLeft ? 0.f : 1.f, v1 = caps->originBottomLeft ? 2.f : -1.f;
+  vertices[0] = {-1, -1, 0, 0, 0, 1, 0, v0};
+  vertices[1] = {3, -1, 0, 0, 0, 1, 2, v0};
+  vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
+  cloud_grid_ = {std::floor(x) - 64.f, std::floor(z) - 64.f,
+                 std::floor(x * 2.7f) - 64.f, std::floor(z * 2.7f) - 64.f};
+  cloud_grid_tex_ = bgfx::getTexture(cloud_grid_fb_);
+  bgfx::setViewFrameBuffer(kCloudGridView, cloud_grid_fb_);
+  bgfx::setViewRect(kCloudGridView, 0, 0, side, height);
+  enc()->setVertexBuffer(0, &vb);
+  enc()->setUniform(u_cloud_grid_, cloud_grid_.data());
+  enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+  submit_counted(kCloudGridView, cloud_grid_program_);
+  cloud_grid_ready_ = true;
+}
+
   void LibBgfxBackend::bind_scene_shadow(bool enabled, uint8_t stage, bool interior_flare)
 {
     const float filter[4]={float(std::clamp(frame_graphics().shadow_smoothing,0,2)),0,0,0};
@@ -1257,6 +1298,11 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
     const float cloud_shadow[4] = {offset[0], offset[1], weather.cloud_cover,
                                    clouds ? 1.f - closing * closing * (3.f - 2.f * closing) : 0.f};
     set_uniform(u_cloud_shadow_, cloud_shadow);
+    const float off_grid[4] = {-1.e20f, -1.e20f, -1.e20f, -1.e20f};
+    set_uniform(u_cloud_grid_, cloud_grid_ready_ ? cloud_grid_.data() : off_grid);
+    set_texture(stage == 5 ? 3 : 6, s_cloud_grid_,
+                cloud_grid_ready_ ? cloud_grid_tex_ : white_tex_,
+                BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 }
 
 bool LibBgfxBackend::bind_point_light(bool enabled) {
