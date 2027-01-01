@@ -55,6 +55,12 @@ const bgfx::EmbeddedShader k_prop_arrays[] = {
 // UV sets. 2 base transform. 3 mix transform. 4 ColorMixTex tint.
 constexpr uint16_t kPropMaterialRows = 5;
 
+constexpr bool prop_table_fits(size_t materials, uint32_t limit) {
+  return materials && materials <= UINT16_MAX && materials <= limit && kPropMaterialRows <= limit;
+}
+static_assert(prop_table_fits(4096, 4096) && !prop_table_fits(4097, 4096) &&
+              !prop_table_fits(0, 4096) && !prop_table_fits(65536, 65536));
+
 struct PropArrayVertex {
   MeshVertex vertex;
   float material = 0.f, unused = 0.f;
@@ -228,16 +234,21 @@ void LibBgfxBackend::upload_prop_materials() {
 void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
   // Keyed by the maps, not the world (#744): a city built under the loading
   // screen gets its arrays there, before its world is selected.
-  if (maps == prop_arrays_maps_ && (maps.empty() || bgfx::isValid(prop_array_vbh_))) return;
+  if (maps == prop_arrays_maps_) return;
   destroy_prop_arrays();
-  prop_arrays_maps_ = maps;
   if (maps.empty() || !bgfx::isValid(prop_array_program_)) return;
   std::vector<std::shared_ptr<const ScxGeometry>> meshes;
   scene_instances_map_batch_meshes(maps, meshes);
-  if (meshes.empty()) {
-    prop_arrays_maps_.clear();  // the maps' props may not be loaded yet
-    return;
-  }
+  if (meshes.empty()) return;  // the maps' props may not be loaded yet
+  prop_arrays_maps_ = maps;
+  const auto fallback = [&](const char* reason) {
+    // Release even partially built texture arrays. Keep the map IDs so
+    // ordinary draws do not repeatedly pay for the same failed upload.
+    std::printf("[render] prop texture arrays: %s\n", reason);
+    auto keep = std::move(prop_arrays_maps_);
+    destroy_prop_arrays();
+    prop_arrays_maps_ = std::move(keep);
+  };
   const auto started = std::chrono::steady_clock::now();
   // Every texture a mesh section uses, read once on the job pool.
   std::vector<std::vector<std::string>> mesh_paths(meshes.size());
@@ -376,7 +387,15 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
       }
       // draw_prop_batches' per-section values.
       Layer mix;
-      if (geo.position_scale == 1.f && group.mix_index != 0xffff) mix = layer_for(group.mix_index);
+      if (geo.position_scale == 1.f && group.mix_index != 0xffff) {
+        mix = layer_for(group.mix_index);
+        // The ordinary loader can still bind a map that exceeded an
+        // array bucket's limits. Preserve the whole section in that path.
+        if (mix.bucket < 0) {
+          ++out.legacy_sections;
+          continue;
+        }
+      }
       const uint32_t flags = group.material_flags;
       const bool cut = surface.cutout || (geo.info.version != 3 && !v4);
       PropMaterialSource material;
@@ -500,10 +519,9 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
     prop_indirect_capacity_ += uint32_t(mesh.runs.size());
     prop_array_meshes_.emplace(meshes[i].get(), std::move(mesh));
   }
-  if (vertices.empty() || indices.empty() || prop_materials_.empty()) {
-    std::printf("[render] prop texture arrays: nothing to draw\n");
-    return;
-  }
+  if (vertices.empty() || indices.empty() || prop_materials_.empty()) return fallback("nothing to draw");
+  if (!prop_table_fits(prop_materials_.size(), caps->limits.maxTextureSize))
+    return fallback("material table exceeds texture limits");
   const size_t buffer_bytes = vertices.size() * sizeof(PropArrayVertex) + indices.size() * sizeof(uint32_t);
   prop_array_vbh_ = bgfx::createVertexBuffer(owned_bgfx_memory(std::move(vertices)), prop_array_layout_);
   prop_array_ibh_ = bgfx::createIndexBuffer(owned_bgfx_memory(std::move(indices)), BGFX_BUFFER_INDEX32);
@@ -517,11 +535,7 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
   prop_indirect_ = bgfx::createIndirectBuffer(std::max<uint32_t>(1, prop_indirect_capacity_));
   if (!bgfx::isValid(prop_array_vbh_) || !bgfx::isValid(prop_array_ibh_) || !bgfx::isValid(prop_material_tex_) ||
       !bgfx::isValid(prop_instance_dvb_) || !bgfx::isValid(prop_command_dib_) || !bgfx::isValid(prop_indirect_)) {
-    std::printf("[render] prop texture arrays: buffer creation failed\n");
-    auto keep = std::move(prop_arrays_maps_);
-    destroy_prop_arrays();
-    prop_arrays_maps_ = std::move(keep);  // do not retry every frame
-    return;
+    return fallback("buffer creation failed");
   }
   prop_material_msaa_ = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
   upload_prop_materials();

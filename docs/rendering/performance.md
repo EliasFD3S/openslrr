@@ -55,6 +55,24 @@ RTX 4060. Over the last 1,200 frames the full lists averaged 7.68
 and 8.42 ms per frame. The filtered runs between them averaged 7.54
 and 8.09 ms. These timings apply to that dense view.
 
+## Mixed prop textures and fallback (#713)
+
+A section with a usable base texture could lose its second texture when
+the latter could not fit an array. Keep the whole section on the ordinary
+path in that case. Other sections of the same mesh can still use arrays.
+
+Check the material table dimensions against the device limit and the
+16-bit texture size before creating it. If the map has no usable array
+sections or allocation fails, release partial uploads and remember the
+map IDs until they change or the cache resets. An empty mesh list stays
+eligible for a retry because the loading screen can run before the
+placements arrive.
+
+The GPU regression supplies geometry late, adds a missing texture and
+checks the cache before and after unloading. On devices that support a
+4,097-pixel-wide texture it compares a mixed draw to ordinary draws at
+1x and with MSAA. The second texture exceeds the 4,096-pixel array cap.
+
 ## Array material lookups (#713)
 
 The prop shader previously read six RGBA32F texels per fragment,

@@ -2561,11 +2561,15 @@ struct SceneShadowRegression {
                                           {0, 2, "", 14}, {0, 3, "", 14},
                                           {0, 4, "native object wall.cfg\n"}, {0, 5, "", 14},
                                           {0, 6, "native object small.cfg\n"}, {0, 7, "", 14},
-                                          {0, 8, "native object broken.cfg\n"}, {0, 9, "", 14}});
+                                          {0, 8, "native object broken.cfg\n"}, {0, 9, "", 14},
+                                          {0, 10, "native object wide.cfg\n"}, {0, 11, "", 14},
+                                          {0, 12, "native object late.cfg\n"}, {0, 13, "", 14}, {0, 14, "", 14}});
     std::ofstream(f.root / "prop.cfg") << "render 0x2\n";
     std::ofstream(f.root / "wall.cfg") << "render 0x5\n";
     std::ofstream(f.root / "small.cfg") << "render 0x7\n";
     std::ofstream(f.root / "broken.cfg") << "render 0x9\n";
+    std::ofstream(f.root / "wide.cfg") << "render 0xb\n";
+    std::ofstream(f.root / "late.cfg") << "render 0xd\n";
     const auto pack = f.packs.open_lib("world.rpk");
     const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
     auto mesh = std::make_shared<ScxGeometry>();
@@ -2656,9 +2660,48 @@ struct SceneShadowRegression {
     next.index_start = 3;
     next.base_map.offset_u = .25f;
     broken->groups.push_back(next);
+    // An unloaded map is retried. A loaded map with no usable textures
+    // must release its buffers and keep using ordinary draws until reset.
+    const auto late = triangle(13, 8.f, 1);
+    const auto late_path = f.root / "late.tga";
+    late->textures.front() = late_path.string();
+    GroundMapData delayed;
+    delayed.render_id = id(14);
+    delayed.placements.push_back({id(12), 0, {}});
+    const std::vector<uint32_t> delayed_maps{delayed.render_id};
+    b.ensure_prop_arrays(delayed_maps);
+    SLRR_REQUIRE(b.prop_arrays_maps_.empty());
+    scene_instances_add_ground_props(delayed);
+    b.ensure_prop_arrays(delayed_maps);
+    SLRR_REQUIRE(b.prop_arrays_maps_ == delayed_maps && b.prop_arrays_.empty());
+    fs::copy_file(mesh->textures.front(), late_path);
+    b.ensure_prop_arrays(delayed_maps);
+    SLRR_REQUIRE(!bgfx::isValid(b.prop_array_vbh_));
+    b.ensure_prop_arrays({});
+    b.ensure_prop_arrays(delayed_maps);
+    SLRR_REQUIRE(bgfx::isValid(b.prop_array_vbh_));
+    b.destroy_prop_arrays();
+
+    // The array builder caps dimensions at 4096. A larger secondary
+    // texture can still be bound to an ordinary draw on this device.
+    const bool wide_supported = bgfx::getCaps()->limits.maxTextureSize >= 4097;
+    const auto wide = std::make_shared<ScxGeometry>(*mesh);
+    if (wide_supported) {
+      const auto path = f.root / "wide.tga";
+      std::ofstream out(path, std::ios::binary);
+      const uint8_t header[18] = {0,0,2,0,0,0,0,0,0,0,0,0,1,16,1,0,32,0x28};
+      out.write(reinterpret_cast<const char*>(header), sizeof(header));
+      const uint8_t green[] = {0,255,0,255};
+      for (int i = 0; i < 4097; ++i) out.write(reinterpret_cast<const char*>(green), sizeof(green));
+      SLRR_REQUIRE(bool(out));
+      wide->groups.front().mix_index = uint16_t(wide->textures.size());
+      wide->textures.push_back(path.string());
+      scene_instances_override_mesh(id(11), wide);
+    }
     GroundMapData map;
     map.render_id = id(3);
     for (uint32_t kind : {1u, 4u, 6u, 8u}) map.placements.push_back({id(kind), 0, {}});
+    if (wide_supported) map.placements.push_back({id(10), 0, {}});
     scene_instances_add_ground_props(map);
     const auto flags = b.reset_flags_;
     const auto debug = b.frame_debug_;
@@ -2723,7 +2766,7 @@ struct SceneShadowRegression {
       const auto before = b.view_draws_[view];
       b.draw_prop_batches(view, b.prop_batches_, false);
       const auto draws = b.view_draws_[view] - before;
-      const size_t expected = direct * mesh->groups.size() + (arrays ? b.prop_array_draws_.size() : 0);
+      const size_t expected = direct + (arrays ? b.prop_array_draws_.size() : 0);
       SLRR_REQUIRE(draws > 0 && draws == expected);
       bgfx::TextureRegion dst, src;
       dst.init(readback);
@@ -2735,7 +2778,20 @@ struct SceneShadowRegression {
       for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return image;
       throw std::runtime_error("prop array readback timeout");
     };
-    const auto plain = capture(false, 1, 0);
+    const auto plain = capture(false, mesh->groups.size(), 0);
+    if (wide_supported) {
+      const auto& uploaded = b.prop_array_meshes_.at(wide.get());
+      SLRR_REQUIRE(uploaded.any_legacy && uploaded.legacy.front() && !uploaded.runs.empty());
+      b.cache_scene_mesh(wide, nullptr, true);
+      b.prop_batches_.front().geometry = wide;
+      const auto direct = capture(false, wide->groups.size(), 0);
+      const auto mixed = capture(true, 1, 1);
+      SLRR_REQUIRE(direct[4 * (width * (height / 2) + 16) + 1] > 100);
+      for (size_t i = 0; i < direct.size(); ++i)
+        SLRR_REQUIRE(std::abs(int(direct[i]) - int(mixed[i])) <= 1);
+      b.destroy_part(b.instance_meshes_.at(wide.get()));
+      b.instance_meshes_.erase(wide.get());
+    }
 
     // A, A, B, A, B share one mesh across five zones. The second zone
     // spans a chunk boundary. Its only visible instance is in the next
@@ -2754,8 +2810,8 @@ struct SceneShadowRegression {
     hidden.transform[12] = 8.f;
     auto& split = b.prop_batches_[1].instances;
     split.insert(split.begin(), chunk - 1, hidden);
-    const auto direct_zones = capture(false, 5, 0);
-    const auto mixed_zones = capture(true, 2, chunk + 2);
+    const auto direct_zones = capture(false, 5 * mesh->groups.size(), 0);
+    const auto mixed_zones = capture(true, 2 * mesh->groups.size(), chunk + 2);
     for (size_t i = 0; i < direct_zones.size(); ++i)
       SLRR_REQUIRE(std::abs(int(direct_zones[i]) - int(mixed_zones[i])) <= 1);
     for (size_t i = 0; i < 5; ++i)
