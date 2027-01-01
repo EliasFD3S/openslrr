@@ -5,6 +5,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/part_config.hpp"
 #include "slrr/scene_instances.hpp"
+#include "slrr/scene_reflection.hpp"
 #include "standalone_test.hpp"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <span>
 #include <string_view>
 
 namespace slrr {
@@ -37,6 +39,58 @@ SLRR_TEST(level_selection_and_hysteresis) {
   SLRR_REQUIRE(scene_prop_lod_level(0, .03f, t) == 2);
   SLRR_REQUIRE(scene_prop_lod_level(0, .03f, {}) == 0);
   SLRR_REQUIRE(scene_prop_lod_level(1, NAN, t) == 2);
+}
+
+// Compare every ordered placement, including those crossing cube edges.
+// Reuse the same lists across different face budgets and directions.
+static std::array<size_t, 6> compare_probe_faces(const std::array<float, 3>& origin) {
+  std::array<SceneReflectionFace, 6> faces;
+  std::array<size_t, 6> totals{};
+  for (int i = 0; i < 6; ++i) {
+    auto& planes = faces[i].frustum;
+    const int axis = i / 2;
+    const float sign = i % 2 ? -1.f : 1.f;
+    planes[0][axis] = sign;
+    planes[0][3] = -.15f;
+    planes[1][axis] = -sign;
+    planes[1][3] = 150.f;
+    for (int k = 0; k < 4; ++k) {
+      planes[k + 2][axis] = sign * .70710678f;
+      planes[k + 2][(axis + 1 + k / 2) % 3] = k % 2 ? -.70710678f : .70710678f;
+    }
+    for (auto& plane : planes)
+      for (int k = 0; k < 3; ++k) plane[3] -= plane[k] * origin[k];
+  }
+  for (size_t budget : {6u, 3u, 1u, 6u}) {
+    std::swap(faces[0].frustum, faces[1].frustum);
+    auto active = std::span(faces).first(budget);
+    scene_instances_collect_reflection_batches(active, origin);
+    for (size_t i = 0; i < budget; ++i) {
+      const auto& face = faces[i];
+      std::vector<SceneBatch> plain;
+      scene_instances_collect_batches(&face.frustum, plain, origin.data());
+      SLRR_REQUIRE(plain.size() == face.batches.size());
+      totals[i] = 0;
+      for (size_t j = 0; j < plain.size(); ++j) {
+        const auto& a = plain[j];
+        const auto& b = face.batches[j];
+        SLRR_REQUIRE(a.geometry == b.geometry && a.instances.size() == b.instances.size());
+        SLRR_REQUIRE(a.lighting.set == b.lighting.set && a.lighting.has_direction == b.lighting.has_direction);
+        for (int axis = 0; axis < 3; ++axis) {
+          SLRR_REQUIRE(a.lighting.diffuse[axis] == b.lighting.diffuse[axis]);
+          SLRR_REQUIRE(a.lighting.ambient[axis] == b.lighting.ambient[axis]);
+          SLRR_REQUIRE(a.lighting.specular[axis] == b.lighting.specular[axis]);
+          SLRR_REQUIRE(a.lighting.direction[axis] == b.lighting.direction[axis]);
+        }
+        for (size_t k = 0; k < a.instances.size(); ++k) {
+          SLRR_REQUIRE(a.instances[k].transform == b.instances[k].transform);
+          SLRR_REQUIRE(a.instances[k].color == b.instances[k].color);
+        }
+        totals[i] += a.instances.size();
+      }
+    }
+  }
+  return totals;
 }
 
 SLRR_TEST(batch_workers_use_the_callers_view) {
@@ -97,6 +151,10 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   }, &limit);
   std::vector<SceneBatch> frozen, live;
   scene_instances_collect_batches(nullptr, frozen);
+  // Of x=8 and x=24, only the latter passes the size filter. Seen from
+  // x=16, z=-8 it lies exactly on the +X and +Z seam.
+  const auto views = compare_probe_faces({16.f, 1.f, -8.f});
+  SLRR_REQUIRE(views[0] == 1 && views[1] == 0 && views[4] == 1);
   scene_instances_set_size_filter(nullptr, nullptr);
   scene_instances_bind_world(nullptr);
   scene_instances_collect_batches(nullptr, live);
@@ -338,6 +396,8 @@ SLRR_TEST(valo_city_lod_statistics) {
     return std::pair{triangles, placements};
   };
   const auto highest = totals(true), lod = totals(false);
+  const auto views = compare_probe_faces({frame[12], frame[13] + 2.f, -frame[14]});
+  SLRR_REQUIRE(*std::max_element(views.begin(), views.end()) > 0);
   std::printf("Valo City: %zu placements with a LOD chain; whole-city prop triangles %llu -> %llu "
               "(drawn records %llu -> %llu)\n",
               scene_instances_lod_placements(), (unsigned long long)highest.first,

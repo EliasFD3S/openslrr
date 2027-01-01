@@ -22,6 +22,23 @@ survive and the second must drop out. The shadow GPU suite also covers
 a rotated and nonuniformly scaled instance, an emissive overlay and both
 cutoff boundaries.
 
+A frame that captures several faces also used to visit the city's
+prop cells separately for every face. Prepare the requested frusta
+together. One walk records a bit for each face that intersects a cell,
+then tests each placement only against those faces. It evaluates LOD,
+the night flag and the radial cutoff once. Merging the worker results
+in their original order preserves every face at a cube seam. Main,
+shadow and single-face views keep the existing single-frustum merge.
+
+The LOD suite compares the ordered lists against independent collections
+with one, three and six faces, including a frozen world and two objects
+across a seam. Four 60-second daytime city drives on the same laptop
+measured the CPU time spent collecting the batches. After the first
+15 samples of 60 frames each, separate collections averaged 264 and
+194 microseconds per frame. The two shared runs in between averaged
+176 and 181. Counts and a checksum of placement order agreed in all
+62 samples in each run.
+
 ## Prop instance uploads (#713)
 
 The world, shadow and reflection passes used to copy each zone's

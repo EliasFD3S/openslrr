@@ -1,9 +1,11 @@
 #pragma once
 
-#include "slrr/scx_mesh.hpp"
+#include "slrr/scene_instances.hpp"
 
 #include <algorithm>
 #include <array>
+#include <span>
+#include <vector>
 
 namespace slrr {
 // For a 90 degree, 256 pixel probe face, a four pixel span corresponds
@@ -25,4 +27,14 @@ inline bool reflection_size_visible(const ScxGeometry& mesh, const std::array<fl
   }
   return !(longest2 > 0.f && distance2 > 1024.f * longest2);
 }
+
+struct SceneReflectionFace {
+  SceneFrustum frustum{};
+  std::vector<SceneBatch> batches;
+};
+
+// Collect the requested faces of a single probe in one walk. A placement
+// can cross several faces and retains its original order within each one.
+void scene_instances_collect_reflection_batches(std::span<SceneReflectionFace> faces,
+                                                const std::array<float, 3>& origin);
 }  // namespace slrr

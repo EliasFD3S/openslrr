@@ -28,6 +28,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <span>
 #include "slrr/float_chars.hpp"
 #include <charconv>
 #include <cctype>
@@ -3756,11 +3758,18 @@ void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
         if (mesh && seen.insert(mesh.get()).second) out.push_back(mesh);
 }
 
-void scene_instances_collect_batches(const SceneFrustum* frustum,
-                                     std::vector<SceneBatch>& out,
-                                     const float* reflection_origin) {
+// The main and depth views keep their single-frustum loop and parallel
+// merge. Probe faces share the layout, LOD and size checks, with a mask of
+// the faces that can see each cell and each hit in that cell.
+template<bool cube>
+static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>& out,
+                            const float* reflection_origin, std::span<SceneReflectionFace> faces) {
   if (g_ground_props.empty()) {
-    out.clear();
+    if constexpr (cube) {
+      for (auto& face : faces) face.batches.clear();
+    } else {
+      out.clear();
+    }
     return;
   }
   std::vector<SceneInstance> local;
@@ -3781,25 +3790,46 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
     shells.push_back({entry.map, entry.shell, &entry.lighting, total});
     total += entry.map->batch_ids.size();
   }
-  bool same_layout = out.size() == total;
-  for (size_t s = 0; same_layout && s < shells.size(); ++s)
-    for (size_t slot = 0; slot < shells[s].map->batch_geometry.size(); ++slot)
-      if (out[shells[s].offset + slot].geometry != shells[s].map->batch_geometry[slot]) {
-        same_layout = false;
-        break;
-      }
-  if (!same_layout) {
-    out.resize(total);
-    for (const auto& entry : shells)
-      for (size_t slot = 0; slot < entry.map->batch_geometry.size(); ++slot)
-        out[entry.offset + slot].geometry = entry.map->batch_geometry[slot];
-  }
-  for (const auto& entry : shells)
-    for (size_t slot = 0; slot < entry.map->batch_geometry.size(); ++slot) {
-      auto& draw = out[entry.offset + slot];
-      draw.instances.clear();
-      draw.lighting = *entry.lighting;
+  const auto prepare = [&](std::vector<SceneBatch>& batches) {
+    bool same_layout = batches.size() == total;
+    for (size_t s = 0; same_layout && s < shells.size(); ++s)
+      for (size_t slot = 0; slot < shells[s].map->batch_geometry.size(); ++slot)
+        if (batches[shells[s].offset + slot].geometry != shells[s].map->batch_geometry[slot]) {
+          same_layout = false;
+          break;
+        }
+    if (!same_layout) {
+      batches.resize(total);
+      for (const auto& entry : shells)
+        for (size_t slot = 0; slot < entry.map->batch_geometry.size(); ++slot)
+          batches[entry.offset + slot].geometry = entry.map->batch_geometry[slot];
     }
+    for (const auto& entry : shells)
+      for (size_t slot = 0; slot < entry.map->batch_geometry.size(); ++slot) {
+        auto& draw = batches[entry.offset + slot];
+        draw.instances.clear();
+        draw.lighting = *entry.lighting;
+      }
+  };
+  if constexpr (cube) {
+    for (auto& face : faces) prepare(face.batches);
+  } else {
+    prepare(out);
+  }
+  const auto visible_faces = [&](uint32_t mask, const std::array<float, 3>& centre, float radius) {
+    if constexpr (!cube) {
+      return sphere_visible(frustum, centre, radius) ? 1u : 0u;
+    } else {
+      uint32_t result = 0;
+      while (mask) {
+        const auto index = std::countr_zero(mask);
+        if (sphere_visible(&faces[index].frustum, centre, radius)) result |= 1u << index;
+        mask &= mask - 1;
+      }
+      return result;
+    }
+  };
+  const uint32_t all_faces = cube ? (1u << faces.size()) - 1u : 1u;
   // The size filter and the bound submission world are thread-local. Read
   // them here so pool jobs use the same view as the caller, even when the
   // host has already set up the next camera (#266, #676).
@@ -3812,6 +3842,7 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
   struct VisibleCell {
     const Shell* shell;
     const GroundPropCell* cell;
+    uint32_t face_mask;
   };
   // Per calling thread (collection or submission), capacity kept (#676).
   static thread_local std::vector<VisibleCell> t_cells;
@@ -3820,10 +3851,12 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
   for (const auto& entry : shells)
     for (const auto& [key, cell] : entry.map->cells) {
       (void)key;
-      if (cell.batches.empty() || !sphere_visible(frustum, cell.world_center, cell.radius)) continue;
+      if (cell.batches.empty()) continue;
+      const uint32_t mask = visible_faces(all_faces, cell.world_center, cell.radius);
+      if (!mask) continue;
       if (size_filter &&
           !size_filter(cell.world_center.data(), cell.radius, size_filter_user)) continue;
-      cells.push_back({&entry, &cell});
+      cells.push_back({&entry, &cell, mask});
     }
   if (cells.empty()) return;
   const bool night = frame.night;
@@ -3854,7 +3887,7 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
   };
   struct Hit {
     uint32_t slot;
-    uint32_t pos;  // index in its batch, assigned in serial order below
+    uint32_t face_mask_or_pos;  // single views assign a batch index in the merge
     const GroundProp* prop;
   };
   static thread_local std::vector<std::vector<Hit>> t_hit_runs;
@@ -3870,8 +3903,9 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
                                   const GroundProp& prop) {
         // LOD first (#257): the non-selected chain member costs one cached
         // lookup instead of a frustum test.
-        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view) ||
-            !sphere_visible(frustum, prop.world_center, prop.radius)) return;
+        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view)) return;
+        const uint32_t mask = visible_faces(visible.face_mask, prop.world_center, prop.radius);
+        if (!mask) return;
         if (size_filter &&
             !size_filter(prop.world_center.data(), prop.radius, size_filter_user)) return;
         if (reflection_origin) {
@@ -3879,10 +3913,24 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
           if (!reflection_size_visible(*draw.geometry, prop.render_matrix, {c[0], c[1], -c[2]},
                                        reflection_origin)) return;
         }
-        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), 0, &prop});
+        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), mask, &prop});
       });
     }
   });
+  if constexpr (cube) {
+    // Each face has only a few hundred hits. Replay the runs in order
+    // after joining the pool, including every face at a cube edge.
+    for (size_t run = 0; run < runs; ++run)
+      for (const auto& hit : hit_runs[run]) {
+        uint32_t mask = hit.face_mask_or_pos;
+        while (mask) {
+          auto& batch = faces[std::countr_zero(mask)].batches[hit.slot];
+          batch.instances.push_back({hit.prop->render_matrix, hit.prop->color});
+          mask &= mask - 1;
+        }
+      }
+    return;
+  }
   // Merge. A few thousand placements (the main view, about 3,000 in the
   // city; reflection faces, about 200) are cheapest copied in order on this
   // thread. The outer sun-cascade frustum lists about 21,000: there (#359)
@@ -3901,16 +3949,31 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
   auto& slot_fill = t_slot_fill;
   slot_fill.assign(out.size(), 0);
   for (size_t run = 0; run < runs; ++run)
-    for (auto& hit : hit_runs[run]) hit.pos = slot_fill[hit.slot]++;
+    for (auto& hit : hit_runs[run]) hit.face_mask_or_pos = slot_fill[hit.slot]++;
   for (size_t slot = 0; slot < out.size(); ++slot)
     if (slot_fill[slot]) out[slot].instances.resize(slot_fill[slot]);
   jobs_parallel_for(runs, [&](size_t run) {
     for (const auto& hit : hit_runs[run]) {
-      auto& instance = out[hit.slot].instances[hit.pos];
+      auto& instance = out[hit.slot].instances[hit.face_mask_or_pos];
       instance.transform = hit.prop->render_matrix;
       instance.color = hit.prop->color;
     }
   });
+}
+
+void scene_instances_collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>& out,
+                                     const float* reflection_origin) {
+  collect_batches<false>(frustum, out, reflection_origin, {});
+}
+
+void scene_instances_collect_reflection_batches(std::span<SceneReflectionFace> faces,
+                                                const std::array<float, 3>& origin) {
+  if (faces.size() < 2 || faces.size() > 6) {
+    for (auto& face : faces)
+      scene_instances_collect_batches(&face.frustum, face.batches, origin.data());
+    return;
+  }
+  collect_batches<true>(nullptr, faces.front().batches, origin.data(), faces);
 }
 
 void scene_instances_override_mesh(uint32_t id,

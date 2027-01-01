@@ -2795,6 +2795,9 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       reflection_sample_origin_ = reflection_origin_;
     }
     const int budget = debug_overlay_.render_options().reflection_faces;
+    if (budget <= 0) return;
+    const size_t count = std::min(size_t(budget), face_count - reflection_face_);
+    auto faces = std::make_shared<std::vector<SceneReflectionFace>>(count);
     // The faces of one frame share one collection (#650): every face has the
     // same origin, so the instances are collected once inside a box of
     // far_plane around it and each face's job drops those outside its own
@@ -2807,47 +2810,41 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       };
       std::vector<Candidate> candidates;
     };
-    std::shared_ptr<const ReflectionObjects> frame_objects;
-    bool frame_sky = false;
-    for (int capture = 0; capture < budget && reflection_face_ < face_count; ++capture) {
-      const auto face = reflection_face_;
-      if (face == 0)
-        reflection_origin_ = {eye[0], eye[1] + .8f, -eye[2]};
+    if (!reflection_face_) reflection_origin_ = {eye[0], eye[1] + .8f, -eye[2]};
+    constexpr float far_plane = kReflectionFar;
+    const auto& o = reflection_origin_;
+    const SceneFrustum box{{{1.f, 0.f, 0.f, far_plane - o[0]},
+                            {-1.f, 0.f, 0.f, far_plane + o[0]},
+                            {0.f, 1.f, 0.f, far_plane - o[1]},
+                            {0.f, -1.f, 0.f, far_plane + o[1]},
+                            {0.f, 0.f, 1.f, far_plane - o[2]},
+                            {0.f, 0.f, -1.f, far_plane + o[2]}}};
+    auto objects = std::make_shared<ReflectionObjects>();
+    objects->instances = scene_instances_collect(&box);
+    if (defer_submits_) snapshot_textures(objects->instances);
+    bool frame_sky = outdoor_lighting_;
+    // The frozen list owns the candidates for all queued faces.
+    // Projection size and the available geometry are common to them.
+    objects->candidates.reserve(objects->instances.size());
+    for (const auto& object : objects->instances) {
+      frame_sky |= object.sky;
+      if (!reflection_capture_visible(object) || (object.gpu_skin && object.skin.empty()) ||
+          !instance_meshes_.contains(object.geometry.get())) continue;
+      ReflectionBounds bounds;
+      if (reflection_bounds(object, o.data(), bounds))
+        objects->candidates.push_back({&object, bounds});
+    }
+    for (size_t capture = 0; capture < count; ++capture) {
+      const auto face = reflection_face_ + capture;
       constexpr bx::Vec3 axes[] = {{1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}};
       const bx::Vec3 centre{reflection_origin_[0], reflection_origin_[1], reflection_origin_[2]};
       const bx::Vec3 up = face == 2 ? bx::Vec3{0,0,-1}
                           : face == 3 ? bx::Vec3{0,0,1} : bx::Vec3{0,1,0};
-      constexpr float far_plane = kReflectionFar;
       float view[16], proj[16];
       bx::mtxLookAt(view, centre, bx::add(centre, axes[face]), up);
       bx::mtxProj(proj, 90.f, 1.f, .15f, far_plane, bgfx::getCaps()->homogeneousDepth);
-      const auto frustum = view_frustum(view, proj);
+      (*faces)[capture].frustum = view_frustum(view, proj);
       reverse_scene_projection(proj);
-      if (!frame_objects) {
-        const auto& o = reflection_origin_;
-        const SceneFrustum box{{{1.f, 0.f, 0.f, far_plane - o[0]},
-                                {-1.f, 0.f, 0.f, far_plane + o[0]},
-                                {0.f, 1.f, 0.f, far_plane - o[1]},
-                                {0.f, -1.f, 0.f, far_plane + o[1]},
-                                {0.f, 0.f, 1.f, far_plane - o[2]},
-                                {0.f, 0.f, -1.f, far_plane + o[2]}}};
-        auto objects = std::make_shared<ReflectionObjects>();
-        objects->instances = scene_instances_collect(&box);
-        if (defer_submits_) snapshot_textures(objects->instances);
-        frame_sky = outdoor_lighting_;
-        // The frozen list owns the candidates for all queued faces.
-        // Projection size and the available geometry are common to them.
-        objects->candidates.reserve(objects->instances.size());
-        for (const auto& object : objects->instances) {
-          frame_sky |= object.sky;
-          if (!reflection_capture_visible(object) || (object.gpu_skin && object.skin.empty()) ||
-              !instance_meshes_.contains(object.geometry.get())) continue;
-          ReflectionBounds bounds;
-          if (reflection_bounds(object, o.data(), bounds))
-            objects->candidates.push_back({&object, bounds});
-        }
-        frame_objects = std::move(objects);
-      }
       // This view runs after the main camera. Its results are sampled next frame.
       const auto reflection_view = static_cast<uint16_t>(72 + 2 * capture);
       bgfx::setViewFrameBuffer(reflection_view, reflection_capture_);
@@ -2855,35 +2852,39 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       bgfx::setViewClear(reflection_view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x577493ff, 0.f);
       bgfx::setViewTransform(reflection_view, view, proj);
       set_view_sequential(reflection_view);
-      // The face's draws are one job (#270): collection, view setup and the
-      // blit stay on the host thread; the job may run on a worker encoder.
-      auto face_objects = frame_objects;
-      auto face_batches = std::make_shared<std::vector<SceneBatch>>();
-      scene_instances_collect_batches(&frustum, *face_batches, reflection_origin_.data());
-      const bool face_sky = frame_sky;
-      const std::array<float, 3> face_origin = reflection_origin_;
-      queue_or_run([this, reflection_view, face_objects, face_batches, face_sky, face_origin, frustum] {
-      enc()->touch(reflection_view);
-      if (face_sky && garage_) draw_sky(reflection_view, face_origin.data());
-      // The garage shell is preloaded SCX geometry outside the instance list.
-      // Without it the paint and glass mirror the clear colour, not the room.
-      if (garage_ && !parts_.empty()) draw_scene(reflection_view);
-      // A face shares its frozen objects with the other capture jobs.
-      // Gather its own visible window and signal masks for the additive
-      // pass, after the day facades and the background have drawn.
-      std::vector<const SceneInstance*> overlays;
-      for (const auto& candidate : face_objects->candidates) {
-        if (!candidate.bounds.visible(frustum)) continue;
-        const auto& object = *candidate.object;
-        if (object.emissive_overlay)
-          overlays.push_back(&object);
-        else
-          draw_instance(reflection_view, object, object.transform.data(), false, 0, nullptr, &frustum);
-      }
-      draw_prop_batches(reflection_view, *face_batches, false);
-      if (face_sky && !garage_) draw_sky(reflection_view, face_origin.data());
-      for (const auto* overlay : overlays)
-        draw_instance(reflection_view, *overlay, overlay->transform.data(), false, 1, nullptr, &frustum);
+    }
+    scene_instances_collect_reflection_batches(*faces, reflection_origin_);
+    // Each queued job owns the same frozen scene, with one draw list for
+    // its face. View setup, collection and blits stay on the host thread.
+    const std::shared_ptr<const ReflectionObjects> face_objects = std::move(objects);
+    const std::shared_ptr<const std::vector<SceneReflectionFace>> lists = std::move(faces);
+    const auto face_origin = reflection_origin_;
+    for (size_t capture = 0; capture < count; ++capture) {
+      const auto face = reflection_face_;
+      const auto reflection_view = static_cast<uint16_t>(72 + 2 * capture);
+      queue_or_run([this, reflection_view, face_objects, lists, capture, face_sky = frame_sky, face_origin] {
+        const auto& [frustum, face_batches] = (*lists)[capture];
+        enc()->touch(reflection_view);
+        if (face_sky && garage_) draw_sky(reflection_view, face_origin.data());
+        // The garage shell is preloaded SCX geometry outside the instance list.
+        // Without it the paint and glass mirror the clear colour, not the room.
+        if (garage_ && !parts_.empty()) draw_scene(reflection_view);
+        // A face shares its frozen objects with the other capture jobs.
+        // Gather its own visible window and signal masks for the additive
+        // pass, after the day facades and the background have drawn.
+        std::vector<const SceneInstance*> overlays;
+        for (const auto& candidate : face_objects->candidates) {
+          if (!candidate.bounds.visible(frustum)) continue;
+          const auto& object = *candidate.object;
+          if (object.emissive_overlay)
+            overlays.push_back(&object);
+          else
+            draw_instance(reflection_view, object, object.transform.data(), false, 0, nullptr, &frustum);
+        }
+        draw_prop_batches(reflection_view, face_batches, false);
+        if (face_sky && !garage_) draw_sky(reflection_view, face_origin.data());
+        for (const auto* overlay : overlays)
+          draw_instance(reflection_view, *overlay, overlay->transform.data(), false, 1, nullptr, &frustum);
       });
       // Blits run before draws within a view, so copy in the following view
       // before the next face clears the shared 2D target.
