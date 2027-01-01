@@ -157,7 +157,7 @@ function Method({ period }) {
             The replay advanced {drive.simulationHz} frames per simulated second. The runs matched at all {drive.checkpoints} checkpoints.</p>
           <p>We ran each build once in windowed mode on Windows with profiling on and 2× MSAA requested. Timing excludes loading.
             Warm results skip the first {number(drive.skippedFrames)} frames ({warmStart} seconds of replay).
-            These runs predate the last mesh cache and rotation changes in <a href={`${REPO}/pull/3`}>PR #3</a>.</p>
+            These runs predate the last mesh cache and rotation changes in <a href={`${REPO}/pull/797`}>PR #797</a>.</p>
           <p>The 1% low converts the mean time of the slowest 1% of frames to FPS.
             The 99th percentile is the time within which 99% of frames finished.</p>
           <a href={`${REPO}/blob/pages/web/src/drive.json`}>View the measurements on GitHub</a>

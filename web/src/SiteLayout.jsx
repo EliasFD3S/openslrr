@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useScrolled } from "./hooks.js"
 
-export const REPO = "https://github.com/antomys/openslrr"
+export const REPO = "https://github.com/EliasFD3S/openslrr"
 
 // On a direct link, the browser may look for the fragment before React mounts it.
 export function useInitialFragment() {
@@ -71,7 +71,7 @@ export function Footer({ page = "home" }) {
           <a href={docs}>Documentation</a>
           <a href={`${docs}#/changelog`}>Changelog</a>
           <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>
-          <a href="https://github.com/EliasFD3S/openslrr/issues" target="_blank" rel="noreferrer">Report an issue</a>
+          <a href={`${REPO}/issues`} target="_blank" rel="noreferrer">Report an issue</a>
         </nav>
         <p>
           The OpenSLRR engine is a fan project released under <a href={`${REPO}/blob/main/LICENSE`}>GPL-3.0-only</a>. It is not affiliated with or endorsed by the

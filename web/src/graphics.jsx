@@ -203,7 +203,7 @@ function Gallery() {
       </div>
       <p className="capture-note">
         Both builds use the original game art, car, camera and weather. The right side shows lighting changes
-        from different stages of <a href={`${REPO}/pull/3`}>PR #3</a>. Pedestrians, animations and exposure can vary between captures.
+        from different stages of <a href={`${REPO}/pull/797`}>PR #797</a>. Pedestrians, animations and exposure can vary between captures.
         The timing runs below were recorded separately.
       </p>
       <dialog className="expanded" ref={dialog} aria-label={`${scene.title} at full resolution`} onClose={() => setExpanded(false)}>

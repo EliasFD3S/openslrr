@@ -1,6 +1,6 @@
 # OpenSLRR site
 
-The [OpenSLRR fork site](https://antomys.github.io/openslrr/) uses React and Vite.
+The [OpenSLRR site](https://eliasfd3s.github.io/openslrr/) uses React and Vite.
 
 - Run `npm ci` and `npm run dev` from `web/` for development.
 - Run `npm run build` and commit the generated files alongside their sources.
@@ -16,7 +16,7 @@ The [OpenSLRR fork site](https://antomys.github.io/openslrr/) uses React and Vit
 
 ## Graphics comparison
 
-[Graphics](https://antomys.github.io/openslrr/graphics/) uses the engine
+[Graphics](https://eliasfd3s.github.io/openslrr/graphics/) uses the engine
 page layout. `src/graphics.jsx` lists the scenes. Each has a stable link
 such as `graphics/?scene=lamps`. Use `graphics/#performance` for frame times.
 
@@ -27,7 +27,7 @@ The viewer loads the selected pair and the thumbnails. The expanded view
 always uses the full-size pair.
 
 `src/components/DriveResults.jsx` uses `src/drive.json` from the daylight
-replay in [PR #3](https://github.com/antomys/openslrr/pull/3). Each build
+replay in [PR #797](https://github.com/EliasFD3S/openslrr/pull/797). Each build
 has one run. Each `frameMsPerSecond` value averages 60 consecutive frame
 times in milliseconds. The `whole` and `warm` statistics and the `met` counts
 use individual frame times. The warm interval starts after the first 900
