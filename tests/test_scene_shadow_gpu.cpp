@@ -4041,6 +4041,7 @@ struct SceneShadowRegression {
       const auto pos = (size / 2 * size + size / 2) * 4;
       return int(bytes[pos]) + bytes[pos + 1] + bytes[pos + 2];
     };
+    float receiver_x = 0.f;
     auto pixel = [&](bool vehicle, bool enabled, float shadowDepth,
                      uint16_t view, bool preview = false, bool lamp = false, int pass = 0) {
       instance.vehicle_material = vehicle;
@@ -4084,9 +4085,12 @@ struct SceneShadowRegression {
       bgfx::setViewRect(view, 0, 0, size, size);
       bgfx::setViewClear(view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH,
                          uint32_t(0x000000ff), 0.f);
-      bgfx::setViewTransform(view, identity, identity);
+      float camera[16], receiver[16];
+      bx::mtxTranslate(camera, -receiver_x, 0.f, 0.f);
+      bx::mtxTranslate(receiver, receiver_x, 0.f, 0.f);
+      bgfx::setViewTransform(view, camera, identity);
       bgfx::touch(view);
-      b.draw_instance(view, instance, identity, preview, pass);
+      b.draw_instance(view, instance, receiver, preview, pass);
       return read_center();
     };
     const auto lit = pixel(true, true, .9f, 2);
@@ -4160,6 +4164,65 @@ struct SceneShadowRegression {
     bgfx::setViewFrameBuffer(b.kPreview0, BGFX_INVALID_HANDLE);
     bgfx::setViewFrameBuffer(b.kWorldOpaqueView, BGFX_INVALID_HANDLE);
     std::puts("PASS vehicle, glass and wall fog follows the world view and both fog toggles");
+    {
+      // Face the eye and a small lamp with a painted panel. Compare the
+      // on-axis glint to the same lighting on a matte material and with
+      // the emitter moved to one side.
+      const auto saved_instance = instance;
+      const bool saved_scene = b.reflection_scene_;
+      const bool saved_ready = b.reflection_ready_;
+      const auto saved_lamps = b.scenery_lamps_;
+      auto panel = std::make_shared<ScxGeometry>(*geo);
+      panel->normals = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+      auto& paint = panel->groups.front();
+      paint.texture_index = 0;
+      paint.material_type = 0x0du;
+      paint.reflection_strength = .35f;
+      paint.shininess = 21.f;
+      std::fill_n(paint.specular, 3, .8f);
+      b.cache_scene_mesh(panel, nullptr, false);
+      instance.geometry = panel;
+      instance.paint_slot = 0;
+      std::fill_n(instance.lighting.ambient, 3, .025f);
+      std::fill_n(instance.lighting.diffuse, 3, 0.f);
+      b.reflection_scene_ = true;
+      b.reflection_ready_ = false;
+      b.frame_graphics_.dynamic_lighting = true;
+      b.frame_graphics_.dynamic_reflections = true;
+      LampLight source;
+      // Keep the origin and all unit view vectors outside the light.
+      // Confusing the world position with the view direction must fail.
+      receiver_x = 137.f;
+      source.position = {receiver_x, 0.f, -2.f};
+      source.intensity = .12f;
+      b.scenery_lamps_ = {source};
+      const int highlight = pixel(true, false, .9f, b.kWorldView);
+      b.scenery_lamps_[0].position[0] += 4.f;
+      const int angled = pixel(true, false, .9f, b.kWorldView);
+      b.scenery_lamps_[0] = source;
+      auto& material = b.instance_meshes_.at(panel.get()).geo.groups.front();
+      std::fill_n(material.specular, 3, 0.f);
+      const int matte = pixel(true, false, .9f, b.kWorldView);
+      std::printf("CLEAR COAT on-axis %d, matte %d, angled %d\n", highlight, matte, angled);
+      // The .12 diffuse source alone gives about 108 summed RGB levels.
+      // Require a visible coating response and a true off-axis falloff.
+      SLRR_REQUIRE(matte > 75);
+      SLRR_REQUIRE(4 * highlight > 5 * matte && 2 * highlight > 3 * angled);
+      b.scenery_lamps_.clear();
+      const int dark = pixel(true, false, .9f, b.kWorldView);
+      std::fill_n(material.specular, 3, .8f);
+      SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView) == dark);
+      SLRR_REQUIRE(2 * dark < matte);
+      receiver_x = 0.f;
+      b.destroy_part(b.instance_meshes_.at(panel.get()));
+      b.instance_meshes_.erase(panel.get());
+      b.reflection_scene_ = saved_scene;
+      b.reflection_ready_ = saved_ready;
+      b.scenery_lamps_ = saved_lamps;
+      instance = saved_instance;
+      b.capture_frame_options();
+      std::puts("PASS vehicle clear coat responds to lamp angle and authored specular");
+    }
     b.garage_ = true;
     b.outdoor_lighting_ = false;
     b.static_shadow_local_ = false;

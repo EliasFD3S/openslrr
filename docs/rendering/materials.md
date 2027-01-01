@@ -2,6 +2,31 @@
 
 Alpha, colour mixing, culling, emissive overlays and lamp glass.
 
+## Exterior paint and glass (#713)
+
+Lit exterior paint now reflects the sky and city through a dielectric
+clear coat. The original paint, diffuse and detail maps supply the base
+colour. The SCX reflection strength and complemented detail alpha control
+the coverage. View-dependent Fresnel increases reflection at grazing
+angles. The dynamic probe has no mip chain, so painted panels filter a
+small footprint in direction space across cube edges. Cabin glass keeps
+its own opacity and one- or two-sided compensation.
+
+Direct light uses a GGX highlight over the painted body. SCX shininess
+sets its width, with more filtering where normals change quickly. The
+sun contributes its actual colour and visibility. Street and vehicle
+lamps use their existing attenuation, cones and shadow samples for
+both diffuse and specular response. Their highlights can move across
+a panel independently of the reflection probe. The scene uses authored
+gamma-space values, so the coating squares the base and probe colours
+before mixing, then converts the result back with a square root.
+
+The GPU readback test places a panel and a lamp 137 m from the origin.
+It compares a centred glint, an angled lamp, zero material specular
+and a dark scene. Separate 1080p ValoCity captures checked moving light
+on the Baiern at noon and at night. Preview materials, garage fixtures
+and switched-on lamp glass retain their existing lighting.
+
 ## Emission and material passes (#713)
 
 The reflection capture used only the opaque pass for every instance.

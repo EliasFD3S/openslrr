@@ -38,6 +38,14 @@ A checked "dynamic reflections" option does not prove that the car material
 reads that cubemap. Follow the binding into the shader. Check fallbacks to
 the old envmaps and the `vehicle_material` flags.
 
+The exterior clear coat uses the existing dynamic lighting and
+reflection options. The vehicle shader receives the material flag in
+`u_dynamicReflection.w`. Lamp selection always uses the world position.
+Only the highlights depend on eye direction. Keep the scene's shadow
+visibility on direct light, including the coat, and the authored
+reflection and detail masks on paint. Previews and emissive lenses
+bypass the coating.
+
 Map shadow visibility is shared by scenery and vehicle shaders through
 `shaders/scene_shadow.sh`. Bind it at mesh stage 3 or vehicle stage 5; stage 4
 is the vehicle cubemap and must not be overwritten. Captured world meshes and

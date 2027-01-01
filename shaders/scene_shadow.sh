@@ -315,9 +315,35 @@ int firstLamp(uint bits)
 #endif
 }
 
-vec3 lampLighting(vec3 n,vec3 world)
+// Dielectric clear coat. The lamp loop already includes N.L and uses
+// irradiance scaled for Lambert diffuse, so the GGX distribution omits pi.
+float coatFresnel(float cosine)
+{
+    float t = 1.0 - saturate(cosine);
+    float t2 = t * t;
+    return 0.04 + 0.96 * t2 * t2 * t;
+}
+
+float coatResponse(vec3 n, vec3 view, vec3 light, float alpha)
+{
+    vec3 h = light + view;
+    h *= inversesqrt(max(dot(h, h), 1e-6));
+    float nh = saturate(dot(n, h));
+    float nv = saturate(dot(n, view));
+    float nl = saturate(dot(n, light));
+    float a2 = alpha * alpha;
+    float d = 1.0 - nh * nh * (1.0 - a2);
+    float distribution = a2 / max(d * d, 1e-6);
+    // Correlated Smith visibility. Bound glints at silhouettes to prevent
+    // a single sample from overwhelming bloom and auto exposure.
+    float masking = 0.5 / max(mix(2.0 * nv * nl, nv + nl, alpha), 1e-3);
+    return min(8.0, distribution * masking * coatFresnel(dot(view, h)));
+}
+
+vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highlight)
 {
     vec3 sum=vec3(0.0,0.0,0.0);
+    highlight = sum;
     if (u_lampParams.x < 0.5) return sum;
     // Derivatives once, in uniform control flow, before any per-lamp branch.
     vec3 dwx=dFdx(world),dwy=dFdy(world);
@@ -349,7 +375,12 @@ vec3 lampLighting(vec3 n,vec3 world)
         if(lightData(216+s,1).z>0.0)
             visibility*=lampTileVisibilityFast(lightMatrix(120+4*s,1),lightData(216+s,1),
                                                vec2(0.125,1.0/6.0),world,toward,false,dwx,dwy,face);
-        sum+=lampRadiance(s,n,delta,d2)*visibility;
+        vec3 incident = lampRadiance(s,n,delta,d2) * visibility;
+        sum += incident;
+        if (coatAlpha > 0.0) {
+            float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
+            highlight += incident * coatResponse(n, view, toward, alpha);
+        }
     }
     } else {
     // Reference path (render_debug lamp_shadow_reference): the #237 loop,
@@ -366,7 +397,12 @@ vec3 lampLighting(vec3 n,vec3 world)
         if(lightData(216+s,1).z>0.0)
             visibility*=lampTileVisibility(lightMatrix(120+4*s,1),lightData(216+s,1),
                                            vec2(0.125,1.0/6.0),world,toward,false,face);
-        sum+=lampRadiance(s,n,delta,d2)*visibility;
+        vec3 incident = lampRadiance(s,n,delta,d2) * visibility;
+        sum += incident;
+        if (coatAlpha > 0.0) {
+            float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
+            highlight += incident * coatResponse(n, view, toward, alpha);
+        }
     }
     }
     for (int k = 0; k < 64; ++k) {
@@ -397,9 +433,20 @@ vec3 lampLighting(vec3 n,vec3 world)
         vec3 a=lightData(128+i,0).xyz;
         vec4 colour=lightData(64+i,0);
         float visibility=colour.w>0.5?headlightVisibility(int(colour.w-0.5),world,delta*inv):1.0;
-        sum+=colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
+        vec3 incident = colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
+        sum += incident;
+        if (coatAlpha > 0.0)
+            highlight += incident * coatResponse(n, view, delta * inv, min(0.5, coatAlpha + 0.16 * inv));
     }
     return sum;
+}
+
+// Scenery uses diffuse lighting only. The constant zero lets shaderc
+// eliminate the highlight path, including the half vectors.
+vec3 lampLighting(vec3 n, vec3 world)
+{
+    vec3 unused;
+    return lampLighting(n, world, vec3(0.0, 0.0, 0.0), 0.0, unused);
 }
 
 // Independent interior daylight field; ambient is never multiplied by it.

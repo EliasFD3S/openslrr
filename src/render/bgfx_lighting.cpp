@@ -1480,8 +1480,15 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         bind_scene_shadow(!preview && !instance.light_flags, 5);
         const bool two_sided = part.geo.info.version != 4 ||
             (group.material_flags & 0x02000000u) != 0;
+        // Use the enhanced outdoor finish only with scene lighting and
+        // reflections. Garage fixtures, emissive lenses and previews keep
+        // their existing material behaviour.
+        const bool coated = enhanced_env && outdoor_lighting_ && !garage_ &&
+            frame_graphics().dynamic_lighting && !point && !instance.light_flags &&
+            (painted || chrome || bare_cap || glass || color_mix_env);
         const float reflection[4] = {live_env ? 1.f : enhanced_env ? 2.f : 0.f,
-                                     two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f, 0.f};
+                                     two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f,
+                                     coated ? 1.f : 0.f};
         enc()->setUniform(u_dynamic_reflection_, reflection);
         if (live_env) {
           set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);

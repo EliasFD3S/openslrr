@@ -16,6 +16,7 @@ SAMPLER2D(s_glassCrack, 15);
 #include "fog_shafts.sh"
 // x: reflection mode, y: two-sided material, z: what an instance's paint
 // (v_tint) does to the diffuse: 1 multiplies it, 2 replaces it.
+// w enables the enhanced outdoor coating for reflective materials.
 uniform vec4 u_dynamicReflection;
 uniform vec4 u_reflectionProbe;
 uniform vec4 u_reflectionBoxMin;
@@ -222,8 +223,9 @@ void main()
     float sunUp = u_sunSpec.a > 0.5
         ? saturate(4.0 * dot(u_sunSpec.rgb, vec3(0.2126, 0.7152, 0.0722))) : 1.0;
     float sunVisibility = (u_staticShadowParams.w > 0.5 ? 1.0 : visibility) *
-                          smokeShadowTransmit(v_worldPos) *
-                          (u_sunDir.w > 0.5 ? cloudShadow(v_worldPos, normalize(u_sunDir.xyz)) : 1.0);
+                          smokeShadowTransmit(v_worldPos);
+    if (u_sunDir.w > 0.5 && sunVisibility > 0.0 && (ndl > 0.0 || sunUp > 0.0))
+        sunVisibility *= cloudShadow(v_worldPos, normalize(u_sunDir.xyz));
     float sunHighlight = sunVisibility * sunUp;
     float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
     vec3 illum = u_sunDir.w < -0.5 ? u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) : u_sunDiff.a > 0.5
@@ -250,11 +252,26 @@ void main()
     vec3 fixtureView=normalize(mul(u_invView,vec4(-v_viewPos,0.0)).xyz);
     fixtureLighting(fixtureNormal,fixtureView,v_worldPos,max(u_vehicleSpec.a,1.0),true,fixtureDiffuse,fixtureHighlight);
     illum+=fixtureDiffuse;
-    illum+=lampLighting(fixtureNormal,v_worldPos);
-    vec3 color = albedo*illum;
+    float weight = u_vehicleLayers.y;
+    if (u_vehicleLayers.z > 0.5) weight *= 1.0 - detail.a;
     vec3 viewDir = normalize(-v_viewPos);
-    vec3 halfDir = normalize(lightDir + viewDir);
-    float ndh = max(dot(n, halfDir), 0.0);
+    float nv = saturate(dot(n, viewDir));
+    float fres = (1.0 - nv) * (1.0 - nv) * (1.0 - nv);
+    bool coated = u_dynamicReflection.w > 0.5;
+    float coatAlpha = 0.0;
+    if (coated) {
+        // Convert authored shininess to microfacet width. Broaden the
+        // highlight where the normal varies rapidly inside a pixel.
+        vec3 dx = dFdx(n), dy = dFdy(n);
+        float variance = min(0.06, 0.2 * (dot(dx, dx) + dot(dy, dy)));
+        coatAlpha = sqrt(clamp(0.43 / (u_vehicleSpec.a + 2.0), 0.005, 0.05) + variance);
+    }
+    vec3 lampHighlight;
+    illum += lampLighting(fixtureNormal, v_worldPos, fixtureView, coatAlpha, lampHighlight);
+    vec3 color = albedo * illum;
+    vec3 halfDir = lightDir + viewDir;
+    halfDir *= inversesqrt(max(dot(halfDir, halfDir), 1e-6));
+    float ndh = saturate(dot(n, halfDir));
     float spec = pow(ndh, max(u_vehicleSpec.a, 1.0))*ndl;
     float sheen = pow(ndh, 8.0);
     vec3 localHalf=localDir+viewDir;
@@ -266,8 +283,22 @@ void main()
     localSpecular+=u_vehicleSpec.rgb*pow(max(dot(n,solarHalf),0.0),max(u_vehicleSpec.a,1.0))
                    *max(dot(n,solarDir),0.0)*solarRadiance;
     localSpecular+=u_vehicleSpec.rgb*fixtureHighlight;
-    color += (u_sunDir.w < -0.5 ? vec3(0.0,0.0,0.0)
-              : u_vehicleSpec.rgb*(spec+sheen*0.35)*(1.0-use)*sunHighlight)+localSpecular;
+    vec3 directSpecular = u_vehicleSpec.rgb * spec * sunHighlight;
+    vec3 coatLight = vec3(0.0, 0.0, 0.0);
+    float coatWeight = saturate(2.4 * weight);
+    if (coated) {
+        // The same shadowed radiance drives both diffuse and highlights.
+        // Preserve the sun's hue through sunset. At night there is no
+        // below-horizon solar highlight on the bumper or trunk.
+        vec3 light = lampHighlight;
+        if (ndl > 0.0 && sunHighlight > 0.0)
+            light += u_sunSpec.rgb * (ndl * sunHighlight * coatResponse(n, viewDir, lightDir, coatAlpha));
+        coatLight = max(light * u_vehicleSpec.rgb * coatWeight, vec3(0.0, 0.0, 0.0));
+        directSpecular = sqrt(coatLight);
+    } else {
+        color += (u_sunDir.w < -0.5 ? vec3(0.0,0.0,0.0)
+                  : u_vehicleSpec.rgb*(spec+sheen*0.35)*(1.0-use)*sunHighlight)+localSpecular;
+    }
     vec3 environment;
     if (u_dynamicReflection.x > 0.5) {
         vec3 ray = reflect(normalize(v_viewPos), n);
@@ -286,8 +317,22 @@ void main()
         }
         vec3 capture = u_sunAmb.rgb + (u_sunDir.w < -0.5 ? vec3(0.0,0.0,0.0)
             : u_sunDiff.rgb * (0.06 + 0.28 * saturate(worldRay.y)));
-        if (u_dynamicReflection.x < 1.5)
+        if (u_dynamicReflection.x < 1.5) {
             capture = textureCube(s_sceneReflection, worldRay).rgb;
+            if (coated && u_vehicleLayers.w < 1.5) {
+                // The probe has no mip chain. Filter its reflection in
+                // direction space, so the footprint can cross a cube edge.
+                vec3 axis = abs(worldRay.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                vec3 t = normalize(cross(worldRay, axis));
+                vec3 b = cross(worldRay, t);
+                float radius = 0.075 * coatAlpha;
+                vec3 sides = textureCube(s_sceneReflection, worldRay + t * radius).rgb
+                           + textureCube(s_sceneReflection, worldRay - t * radius).rgb
+                           + textureCube(s_sceneReflection, worldRay + b * radius).rgb
+                           + textureCube(s_sceneReflection, worldRay - b * radius).rgb;
+                capture = (capture * 2.0 + sides) / 6.0;
+            }
+        }
         // Keep dark parts of the scene visible in the reflection without
         // flattening the brighter shapes captured by the cubemap.
         environment = capture + u_sunAmb.rgb * 0.15;
@@ -302,9 +347,6 @@ void main()
         }
         environment = texture2D(s_vehicleEnv, envUv*u_vehicleEnvUv.xy+u_vehicleEnvUv.zw).rgb;
     }
-    float weight = u_vehicleLayers.y;
-    if (u_vehicleLayers.z > 0.5) weight *= 1.0-detail.a;
-    float fres = pow(1.0-max(dot(n, viewDir), 0.0), 3.0);
     // ColorMixTex. Texture alpha reveals colour 0. A transparent group
     // drops texels at or under alpha ref 4, so a grille's holes stay open.
     if (u_vehicleLayers.w > 3.5) {
@@ -314,7 +356,7 @@ void main()
         // A shattered lens is gone; the housing behind it stays.
         if (u_glassCrack.w > 1.5) discard;
         vec3 pane = mixed*illum;
-        pane += (u_vehicleSpec.rgb*spec*sunHighlight+localSpecular);
+        pane += directSpecular + localSpecular;
         if (u_vehicleLayers.w > 4.5) pane += environment*weight;
         if (u_glassCrack.w > 0.0) {
             vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
@@ -338,7 +380,8 @@ void main()
         // A headlight cover names an empty spheremap and borrows the sky.
         // Cabin glass keeps its strength, plus a graze, so it is not a hole.
         float envK = u_vehicleChannels.w > 1.5 ? 0.4 : (1.0+fres*0.5);
-        vec3 shine = (environment*weight*envK + (u_vehicleSpec.rgb*spec*sunHighlight+localSpecular))*faceWeight;
+        float reflection = coated ? sqrt(coatWeight * coatFresnel(nv)) : weight * envK;
+        vec3 shine = (environment * reflection + directSpecular + localSpecular) * faceWeight;
         // Shattered glass is gone; cracked glass shows its cracks (#577).
         if (u_glassCrack.w > 1.5) discard;
         vec3 glassColour = lit*alpha + shine;
@@ -359,11 +402,19 @@ void main()
             ? illum
             : (vec3(0.347, 0.347, 0.347)+vec3(0.919, 0.958, 1.0)*ndl));
         color = lit + environment*weight + localSpecular;
+        if (coated) color += sqrt(max(lampHighlight * u_vehicleSpec.rgb * coatWeight, vec3(0.0, 0.0, 0.0)));
         vec3 sp = u_sunSpec.a > 0.5 ? u_sunSpec.rgb : vec3(0.5, 0.5, 0.5);
         color += u_vehicleSpec.rgb*pow(ndh, max(u_vehicleSpec.a, 1.0))*sp*step(0.001, ndl)*sunVisibility;
     } else if (u_vehicleLayers.w > 0.5) {
-        // Painted panels keep their color and gain the room on top.
-        if (u_dynamicReflection.x > 0.5) {
+        if (coated) {
+            // The stock textures and scene target are gamma encoded.
+            // Mix the pigment and clear coat in approximate linear light,
+            // then add the direct glints before returning to scene space.
+            float r = coatWeight * coatFresnel(nv);
+            vec3 body = mix(color * color, environment * environment, r);
+            vec3 broad = u_vehicleSpec.rgb * u_sunSpec.rgb * (0.15 * ndl * sheen * sunHighlight);
+            color = sqrt(body + coatLight + broad * broad) + localSpecular;
+        } else if (u_dynamicReflection.x > 0.5) {
             float reflectance = clamp(weight * (0.55 + 0.55 * fres), 0.0, 0.72);
             color = mix(color, environment, reflectance);
         } else {
