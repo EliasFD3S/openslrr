@@ -3490,6 +3490,50 @@ struct SceneShadowRegression {
     gameref_remove(root);scene_instances_set_resources(nullptr);
     std::puts("PASS city frame cost recorded");
   }
+  static void reflection_size() {
+    auto mesh = std::make_shared<ScxGeometry>();
+    mesh->position_scale = .01f;
+    mesh->info.bbox_min[0] = -100.f;
+    mesh->info.bbox_max[0] = 100.f;
+    mesh->info.bbox_min[2] = mesh->info.bbox_max[2] = 12000.f;
+    SceneInstance object;
+    object.geometry = mesh;
+    auto& m = object.transform;
+    bx::mtxIdentity(m.data());
+    const float origin[] = {0.f, 0.f, -40.f};
+    ReflectionBounds bounds;
+    m[14] = 80.f;
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    SLRR_REQUIRE(std::abs(bounds.centre[2] + 40.f) < .001f);
+    SceneFrustum left{};
+    left[0] = {0.f, 0.f, -1.f, -39.f};
+    SLRR_REQUIRE(bounds.visible(left));
+    left[0][3] = -43.f;
+    SLRR_REQUIRE(!bounds.visible(left));
+    object.emissive_overlay = true;
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    m[14] = -40.f;
+    SLRR_REQUIRE(!reflection_bounds(object, origin, bounds));
+
+    // Rotate the two-metre edge into Z. Its scaled length controls
+    // the four-pixel cutoff, even if a different axis is stretched.
+    mesh->info.bbox_min[2] = mesh->info.bbox_max[2] = 0.f;
+    m[0] = m[10] = 0.f;
+    m[8] = -1.f;
+    m[2] = 2.f;
+    m[12] = 128.f;
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    m[12] = 129.f;
+    SLRR_REQUIRE(!reflection_bounds(object, origin, bounds));
+    m[2] = .1f;
+    m[5] = 5.f;
+    m[12] = 13.f;
+    SLRR_REQUIRE(!reflection_bounds(object, origin, bounds));
+    m[12] = 12.f;
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    std::puts("PASS probe size follows the transformed mesh across offset pivots, Z and scaling");
+  }
+
   static void reflection_occupants() {
     Fixture f;Object car,seat,person,pedestrian,world;
     auto* c=gameref_upsert(&car);c->vehicle_material=true;
@@ -5999,6 +6043,7 @@ int main(int argc, char** argv) {
     }
     SLRR_CASE(scene_environment(backend));
     SLRR_CASE(sun_skin_overlay(backend));
+    SLRR_CASE(reflection_size());
     SLRR_CASE(reflection_occupants());
     if (!synthetic) {
       SLRR_CASE(garage_geometry(backend));

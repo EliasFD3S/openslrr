@@ -2799,7 +2799,15 @@ void LibBgfxBackend::update_reflections(const float* eye) {
     // same origin, so the instances are collected once inside a box of
     // far_plane around it and each face's job drops those outside its own
     // frustum. Collecting per face copied the whole world list each time.
-    std::shared_ptr<const std::vector<SceneInstance>> frame_objects;
+    struct ReflectionObjects {
+      std::vector<SceneInstance> instances;
+      struct Candidate {
+        const SceneInstance* object;
+        ReflectionBounds bounds;
+      };
+      std::vector<Candidate> candidates;
+    };
+    std::shared_ptr<const ReflectionObjects> frame_objects;
     bool frame_sky = false;
     for (int capture = 0; capture < budget && reflection_face_ < face_count; ++capture) {
       const auto face = reflection_face_;
@@ -2823,11 +2831,21 @@ void LibBgfxBackend::update_reflections(const float* eye) {
                                 {0.f, -1.f, 0.f, far_plane + o[1]},
                                 {0.f, 0.f, 1.f, far_plane - o[2]},
                                 {0.f, 0.f, -1.f, far_plane + o[2]}}};
-        auto objects = std::make_shared<std::vector<SceneInstance>>(
-            scene_instances_collect(&box));
-        if (defer_submits_) snapshot_textures(*objects);
-        frame_sky = outdoor_lighting_ || std::any_of(objects->begin(), objects->end(),
-            [](const SceneInstance& object) { return object.sky; });
+        auto objects = std::make_shared<ReflectionObjects>();
+        objects->instances = scene_instances_collect(&box);
+        if (defer_submits_) snapshot_textures(objects->instances);
+        frame_sky = outdoor_lighting_;
+        // The frozen list owns the candidates for all queued faces.
+        // Projection size and the available geometry are common to them.
+        objects->candidates.reserve(objects->instances.size());
+        for (const auto& object : objects->instances) {
+          frame_sky |= object.sky;
+          if (!reflection_capture_visible(object) || (object.gpu_skin && object.skin.empty()) ||
+              !instance_meshes_.contains(object.geometry.get())) continue;
+          ReflectionBounds bounds;
+          if (reflection_bounds(object, o.data(), bounds))
+            objects->candidates.push_back({&object, bounds});
+        }
         frame_objects = std::move(objects);
       }
       // This view runs after the main camera. Its results are sampled next frame.
@@ -2850,30 +2868,13 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       // The garage shell is preloaded SCX geometry outside the instance list.
       // Without it the paint and glass mirror the clear colour, not the room.
       if (garage_ && !parts_.empty()) draw_scene(reflection_view);
-      const float origin_x = face_origin[0];
-      const float origin_y = face_origin[1];
-      const float origin_z = face_origin[2];
       // A face shares its frozen objects with the other capture jobs.
       // Gather its own visible window and signal masks for the additive
       // pass, after the day facades and the background have drawn.
       std::vector<const SceneInstance*> overlays;
-      for (const auto& object : *face_objects) {
-        if (!reflection_capture_visible(object) ||
-            (object.gpu_skin && object.skin.empty()) ||
-            !instance_meshes_.contains(object.geometry.get()))
-          continue;
-        // A 256² face does not need a bench that covers two pixels.
-        const auto& box = object.geometry->info;
-        const float scale = object.geometry->position_scale;
-        float extent = 0.f;
-        for (int axis = 0; axis < 3; ++axis)
-          extent = std::max(extent, (box.bbox_max[axis] - box.bbox_min[axis]) * scale);
-        const float dx = object.transform[12] - origin_x;
-        const float dy = object.transform[13] - origin_y;
-        const float dz = object.transform[14] - origin_z;
-        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist > 12.f && extent > 0.f && extent / dist * 128.f < 4.f) continue;
-        if (!reflection_face_visible(object, frustum)) continue;
+      for (const auto& candidate : face_objects->candidates) {
+        if (!candidate.bounds.visible(frustum)) continue;
+        const auto& object = *candidate.object;
         if (object.emissive_overlay)
           overlays.push_back(&object);
         else

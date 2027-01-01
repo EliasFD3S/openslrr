@@ -3,6 +3,25 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Reflection visibility (#713)
+
+An SCX model can be far from its placement pivot. The four-pixel cutoff
+used to reject a nearby facade or retain a distant one based on that
+pivot. It also ignored scaling in the instance transform.
+
+Use the transformed box centre and the longest transformed edge. Batched
+props already store a world centre in script space, so reverse its Z once.
+Keep the 12 m exemption and use radial distance for all six 256-pixel
+faces. For ordinary objects, compute the bounds and size cutoff once per
+frame for all the faces sharing the same probe origin. Each worker still
+tests its own frustum and draws its own overlays in order.
+
+The LOD regression places a two-metre model 120 m from its pivot. The
+probe sits on one copy and on the other copy's pivot. The first must
+survive and the second must drop out. The shadow GPU suite also covers
+a rotated and nonuniformly scaled instance, an emissive overlay and both
+cutoff boundaries.
+
 ## Prop instance uploads (#713)
 
 The world, shadow and reflection passes used to copy each zone's

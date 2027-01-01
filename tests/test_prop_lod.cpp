@@ -117,6 +117,50 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   SLRR_REQUIRE(count(live, low) == 2 * cells && count(live, high) == 0);
 }
 
+SLRR_TEST(reflection_uses_geometry_centre) {
+  Fixture f;
+  write_pack(f.root / "offset.rpk", {}, {
+    {0, 1, "native object offset.cfg\n"}, {0, 2, "", 14}, {0, 3, "", 14}
+  });
+  std::ofstream(f.root / "offset.cfg") << "render 0x2\n";
+  const auto pack = f.packs.open_lib("offset.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  scene_instances_set_resources(&f.packs);
+  auto mesh = std::make_shared<ScxGeometry>();
+  mesh->info.ok = true;
+  mesh->info.version = 4;
+  mesh->position_scale = .01f;
+  mesh->info.bbox_max[1] = 200.f;
+  mesh->info.bbox_min[2] = mesh->info.bbox_max[2] = 12000.f;
+  mesh->groups.emplace_back();
+  scene_instances_override_mesh(id(2), mesh);
+  scene_instances_override_mesh(id(3), std::make_shared<ScxGeometry>(*mesh));
+  Object root, shell;
+  gameref_upsert(&root);
+  auto *node = gameref_upsert(&shell, GameRefKind::RenderRef);
+  node->type_id = static_cast<int32_t>(id(3));
+  node->empty = false;
+  gameref_set_parent(&shell, &root);
+  scene_instances_select(&root, nullptr, false);
+
+  // Both models sit 120 m from their pivots. The probe is at script
+  // Z=40, exactly on the first mesh and on the second mesh's pivot.
+  GroundMapData map;
+  map.render_id = id(3);
+  for (float z : {-80.f, 40.f}) map.placements.push_back({id(1), 0, {0.f, 0.f, z}});
+  scene_instances_add_ground_props(map);
+  std::vector<SceneBatch> batches;
+  scene_instances_collect_batches(nullptr, batches);
+  SLRR_REQUIRE(batches.size() == 1 && batches[0].instances.size() == 2);
+  const float origin[] = {0.f, 1.f, -40.f};
+  scene_instances_collect_batches(nullptr, batches, origin);
+  SLRR_REQUIRE(batches[0].instances.size() == 1);
+  SLRR_REQUIRE(std::abs(batches[0].instances[0].transform[14] - 80.f) < .01f);
+  gameref_remove(&shell);
+  gameref_remove(&root);
+  scene_instances_set_resources(nullptr);
+}
+
 struct Game {
   Fixture f;
   int32_t objects = 0;
@@ -385,10 +429,12 @@ SLRR_TEST(valo_city_lod_statistics) {
 
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
-    const standalone::Test tests[] = {level_selection_and_hysteresis, batch_workers_use_the_callers_view};
+    const standalone::Test tests[] = {level_selection_and_hysteresis, reflection_uses_geometry_centre,
+                                      batch_workers_use_the_callers_view};
     return standalone::run("prop_lod", tests);
   }
-  const standalone::Test tests[] = {level_selection_and_hysteresis, batch_workers_use_the_callers_view,
+  const standalone::Test tests[] = {level_selection_and_hysteresis, reflection_uses_geometry_centre,
+                                    batch_workers_use_the_callers_view,
                                     stock_lod_parsing,
                                     placement_lod_in_collection, valo_city_lod_statistics};
   return standalone::run("prop_lod", tests);

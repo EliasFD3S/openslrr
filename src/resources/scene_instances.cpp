@@ -4,6 +4,7 @@
 #include "slrr/gc_roots.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/scene_instances.hpp"
+#include "slrr/scene_reflection.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/legacy_neon.hpp"
 #include "slrr/light_resource.hpp"
@@ -3865,31 +3866,18 @@ void scene_instances_collect_batches(const SceneFrustum* frustum,
     const auto [first, last] = run_cells(run);
     for (size_t i = first; i < last; ++i) {
       const auto& visible = cells[i];
-      const SceneBatch* extent_of = nullptr;
-      float extent = 0.f;
       each_candidate(visible, [&](const GroundPropBatch& batch, const SceneBatch& draw,
                                   const GroundProp& prop) {
-        if (reflection_origin && extent_of != &draw) {
-          extent_of = &draw;
-          extent = 0.f;
-          const auto& mesh = *draw.geometry;
-          for (int axis = 0; axis < 3; ++axis)
-            extent = std::max(extent, (mesh.info.bbox_max[axis] - mesh.info.bbox_min[axis]) *
-                                          mesh.position_scale);
-        }
         // LOD first (#257): the non-selected chain member costs one cached
         // lookup instead of a frustum test.
         if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view) ||
             !sphere_visible(frustum, prop.world_center, prop.radius)) return;
         if (size_filter &&
             !size_filter(prop.world_center.data(), prop.radius, size_filter_user)) return;
-        const auto& matrix = prop.render_matrix;
-        if (reflection_origin && extent > 0.f) {
-          const float dx = matrix[12] - reflection_origin[0];
-          const float dy = matrix[13] - reflection_origin[1];
-          const float dz = matrix[14] - reflection_origin[2];
-          const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist > 12.f && extent / dist * 128.f < 4.f) return;
+        if (reflection_origin) {
+          const auto& c = prop.world_center;
+          if (!reflection_size_visible(*draw.geometry, prop.render_matrix, {c[0], c[1], -c[2]},
+                                       reflection_origin)) return;
         }
         list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), 0, &prop});
       });

@@ -1,7 +1,9 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include "slrr/scene_instances.hpp"
+#include "slrr/scene_reflection.hpp"
 namespace slrr {
 // Environment probes omit the vehicle subtree, including seated occupants.
 // Independent walkers/people remain part of the reflected environment.
@@ -11,13 +13,21 @@ namespace slrr {
 inline bool reflection_capture_visible(const SceneInstance &object) {
   return !(object.sky || object.vehicle_material || object.vehicle_subtree);
 }
-// Whether an instance's bounding sphere reaches one reflection face (#650).
-// The faces of a frame share one collection made inside a box around the
-// capture origin; each face drops what lies outside its own frustum. The
-// sphere encloses the scaled mesh box, so the test never drops a visible
-// instance.
-inline bool reflection_face_visible(const SceneInstance &object,
-                                    const SceneFrustum &frustum) {
+// The faces submitted this frame share one origin and one set of
+// bounds. Only the frustum test depends on which face is drawing.
+struct ReflectionBounds {
+  std::array<float, 3> centre{};
+  float radius = 0.f;
+
+  bool visible(const SceneFrustum &frustum) const {
+    for (const auto &plane : frustum)
+      if (plane[0] * centre[0] + plane[1] * centre[1] + plane[2] * centre[2] + plane[3] < -radius)
+        return false;
+    return true;
+  }
+};
+
+inline bool reflection_bounds(const SceneInstance &object, const float* origin, ReflectionBounds &out) {
   if (!object.geometry) return false;
   const auto &info = object.geometry->info;
   const float scale = object.geometry->position_scale;
@@ -33,14 +43,10 @@ inline bool reflection_face_visible(const SceneInstance &object,
   for (int col = 0; col < 3; ++col)
     stretch2 = std::max(stretch2, m[col * 4] * m[col * 4] + m[col * 4 + 1] * m[col * 4 + 1] +
                                       m[col * 4 + 2] * m[col * 4 + 2]);
-  const float radius = std::sqrt(half2 * stretch2) + .5f;
-  float centre[3];
+  out.radius = std::sqrt(half2 * stretch2) + .5f;
   for (int axis = 0; axis < 3; ++axis)
-    centre[axis] = m[axis] * local[0] + m[4 + axis] * local[1] + m[8 + axis] * local[2] +
-                   m[12 + axis];
-  for (const auto &plane : frustum)
-    if (plane[0] * centre[0] + plane[1] * centre[1] + plane[2] * centre[2] + plane[3] < -radius)
-      return false;
-  return true;
+    out.centre[axis] = m[axis] * local[0] + m[4 + axis] * local[1] + m[8 + axis] * local[2] +
+                       m[12 + axis];
+  return reflection_size_visible(*object.geometry, m, out.centre, origin);
 }
 } // namespace slrr
