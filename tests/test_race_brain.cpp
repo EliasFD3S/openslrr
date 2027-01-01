@@ -1,6 +1,7 @@
 #include "race_fixture.hpp"
 #include "slrr/game_path.hpp"
 #include <cmath>
+#include <numbers>
 #include <string_view>
 using namespace slrr;
 void spline_wait_and_arbitration() {
@@ -91,6 +92,36 @@ void preview_bend_brakes() {
   part_destroy(car);
   std::puts("PASS anticipation brakes before a sharp spline bend and turns at "
             "the bend");
+}
+void steering_across_yaw_wrap() {
+  RaceFixture f(/*load_city=*/false);
+  auto *car = f.car();
+  Object brain;
+  gameref_upsert(&brain);
+  // A straight spline along +Z. Select its forward direction before
+  // varying the measured yaw independently of the path.
+  constexpr float pi = std::numbers::pi_v<float>;
+  gameref_set_matrix(car, 0, 0, 0, pi, 0, 0);
+  std::ofstream(f.root / "straight.spl") << "0 0 0 0 0 1\n0 0 100 0 0 1\n";
+  race_brain_command(f.packs, &brain,
+                     "controllable " + std::to_string(gameref_make_live(car)));
+  SLRR_REQUIRE(race_brain_command(f.packs, &brain, "AI_spline 5 straight.spl 0"));
+  RaceDriveInput input;
+  for (float yaw : {pi, -pi, pi - .001f, -pi + .001f}) {
+    SLRR_REQUIRE(race_drive_input(car, {}, yaw, 0, .02f, input) && input.start);
+    // At rest the target is 4 m away. Its lateral component in the
+    // chassis frame gives the pursuit curvature without subtracting yaws.
+    const double curvature = 2 * std::sin(double(yaw)) / 4;
+    const double expected = std::atan(2.7 * curvature) / .6;
+    SLRR_REQUIRE(std::fabs(input.steer - expected) < 1.e-9);
+  }
+  // Exactly behind is a tie. Preserve the positive recovery turn even
+  // when atan2 sees a negative zero in the target direction.
+  SLRR_REQUIRE(race_drive_input(car, {}, 0, 0, .02f, input));
+  SLRR_REQUIRE(input.steer > .05f);
+  gameref_remove(&brain);
+  part_destroy(car);
+  std::puts("PASS pursuit steering stays accurate across the yaw wrap and recovers behind");
 }
 void night_finish_runout() {
   RaceFixture f;
@@ -447,13 +478,14 @@ void brain_follow_camera() {
 }
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
-    const standalone::Test tests[] = {preview_bend_brakes,
+    const standalone::Test tests[] = {preview_bend_brakes, steering_across_yaw_wrap,
                                       observers_focus_population, brain_follow_camera};
     return standalone::run("race_brain", tests);
   }
   const standalone::Test tests[] = {road_speed_zones,
       traffic_blocked_recovery, spline_wait_and_arbitration,
-      city_route_drives_and_halts, preview_bend_brakes, night_finish_runout,
+      city_route_drives_and_halts, preview_bend_brakes, steering_across_yaw_wrap,
+      night_finish_runout,
       traffic_follows_peer_and_bot_takes_over, observers_focus_population, brain_follow_camera};
   return standalone::run("race_brain", tests);
 }

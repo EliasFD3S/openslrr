@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numbers>
 #include <sstream>
 #include <unordered_map>
 namespace slrr {
@@ -1088,12 +1089,18 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
   RoadPoint error;
   for (int k = 0; k < 3; ++k)
     error[k] = target[k] - position[k];
-  float target_yaw = std::atan2(-error[0], -error[2]),
-        angle =
-            std::atan2(std::sin(target_yaw - yaw), std::cos(target_yaw - yaw));
-  float curvature =
-      2 * std::sin(angle) / std::max(2.f, road_distance(error, {}));
-  float request = std::clamp(std::atan(2.7f * curvature) / .6f, -1.f, 1.f);
+  // Across the yaw wrap a nearly straight path can subtract two angles
+  // almost a full turn apart. Keep that small correction through the wrap.
+  constexpr double pi = std::numbers::pi;
+  const double target_yaw = std::atan2(-double(error[0]), -double(error[2]));
+  double angle = std::remainder(target_yaw - yaw, 2 * pi);
+  // Pick the existing positive turn for a target exactly behind, for
+  // either sign of zero in its lateral offset.
+  if (angle == -pi)
+    angle = pi;
+  const float curvature =
+      float(2 * std::sin(angle) / std::max(2.f, road_distance(error, {})));
+  float request = std::clamp(float(std::atan(2.7 * curvature) / .6), -1.f, 1.f);
   // sin(pi) is zero: pure pursuit alone accelerates straight away from a
   // target behind the car. Recover at walking speed with a real steering lock.
   // A follower at its target point waits there instead of circling it.
@@ -1101,7 +1108,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
       follow && std::hypot(position[0] - finish[0], position[2] - finish[2]) < 2.5f;
   const bool behind = !arrived && std::fabs(angle) > 1.5707963f;
   if (behind)
-    request = std::copysign(1.f, angle);
+    request = std::copysign(1.f, float(angle));
   if (arrived)
     request = 0;
   b->steering += std::clamp(request - b->steering, -dt * 3, dt * 3);
@@ -1273,7 +1280,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
       b->blocked_for = 0;
       b->reverse_for = traffic ? 3.5f : 2.5f;
       b->reverse_steer =
-          std::fabs(angle) > .1f ? -std::copysign(1.f, angle) : 1.f;
+          std::fabs(angle) > .1f ? -std::copysign(1.f, float(angle)) : 1.f;
     }
   }
   return true;

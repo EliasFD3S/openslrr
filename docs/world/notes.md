@@ -57,6 +57,30 @@ The private `check_game_drive` target now enters this demo through the
 menu. Its two-second sample checks for a changing scene, traffic beyond
 the two racers, active walkers and dropped observer or camera commands.
 
+## Pursuit steering across the yaw wrap (#55)
+
+Near a straight path the car's yaw and the target heading can straddle
+−π and +π. Rounding the target to a float and wrapping their difference
+with three float trigonometric calls could erase or double a small steering
+correction. An instrumented Valo City demo showed the two x64 hosts giving
+the same driver slightly different steering inputs before the cars visibly
+diverged.
+
+`race_drive_input` now computes the target heading in double precision
+and reduces the difference to a single turn with `std::remainder`. The
+curvature and steering outputs are still floats. The exact half-turn tie
+keeps the positive recovery turn for a target straight behind the car.
+The synthetic `race_brain` test checks both sides of the wrap against a
+straight spline's lateral projection and checks the recovery direction.
+
+For the patched MWM demo at hour 13, compare the two x64 builds at 12 s
+using the larger of the two racers' 3D position differences. On seeds
+0, 1, 3, 6, 7, 15, 26, 42, 53, 73, 97 and 333 the median fell from
+56 mm to 6 mm. On ten further seeds (10 to 100 in steps of 10) it fell
+from 0.64 mm to 0.02 mm, while the largest difference in that group
+grew from 45 mm to 57 mm. Four of the 22 seeds got worse. These are
+short runs and do not establish identical race outcomes.
+
 ## Scene rounding across processors (#55, #772)
 
 The same five-second Valo City drive with a Baiern, seed 42 and start
