@@ -1508,7 +1508,9 @@ struct TrafficStats {
   dbg::Stat &poses = dbg::stat("Traffic/Tick/Lane cars/Poses", K::Time, {},
                                "Lane poses on the worker pool, then set on the cars with their wheels");
   dbg::Stat &spawns = dbg::stat("Traffic/Tick/Spawns", K::Time, {},
-                                "Seeds, streamed cars placed, far spawns");
+                                "Seeds and streamed cars placed out of sight");
+  dbg::Stat &far_time = dbg::stat("Traffic/Tick/Far spawns", K::Time, {},
+                                  "Fading in street cars ahead of the player");
   dbg::Stat &police_time = dbg::stat("Traffic/Tick/Police", K::Time, {}, "Patrol spawns");
 };
 TrafficStats &tstats() {
@@ -2119,6 +2121,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       ++police;
       ++made;
     }
+    lap(stats.police_time);
     // One car every half second far ahead in view, fading in over a second
     // (#620), while the population is short: the unseen search above finds
     // nothing on open roads.
@@ -2161,7 +2164,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         }
       }
     }
-    lap(stats.police_time);
+    lap(stats.far_time);
     stats.streamed.set(visible - rivals - police);
     stats.streamed_cap.set(traffic_cap);
     stats.racers.set(rivals);

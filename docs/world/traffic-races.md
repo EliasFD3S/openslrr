@@ -427,7 +427,10 @@ to 1 (tick 0.71 to 0.67 ms); the frame-locked bench is identical.
 
 The tick is timed by phase under `Traffic/Tick/...`: setup and rejoins,
 visibility and caps, lane cars (following and stops, speed and lanes,
-poses), spawns, police, script events.
+poses), spawns, police, far spawns and script events. The first spawn
+timer covers seeds and cars added out of sight. `Traffic/Tick/Far spawns`
+measures street cars that fade into view ahead of the player. Before
+#713 this work was included in the police patrol timer.
 
 Cause, from the real-time career bench (Valo City, about 85 lane cars):
 the tick cost 0.90 ms, of which 0.47 ms went to the lane cars' poses and

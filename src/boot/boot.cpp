@@ -672,6 +672,9 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         exit_code = 13;
       }
     }
+    // Debug counters reset at the end of each outer frame. The simulation
+    // clock starts earlier, and nested script pumps also advance it.
+    auto last_stats_frame = Clock::now();
     while (!exit_code && (until_quit || frames < opt.max_frames)) {
       // Soft PollWindowQuit adjacency — pump before Input/sim like stock
       // neighbors (Input_tick still inside mainloop_frame).
@@ -727,7 +730,9 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         jvm.gc_safe_point();
       }
       perf::end_frame();
-      dbg::end_frame(real_dt * 1000.);
+      const auto stats_frame = Clock::now();
+      dbg::end_frame(std::chrono::duration<double, std::milli>(stats_frame - last_stats_frame).count());
+      last_stats_frame = stats_frame;
       if (fr.quit) break;
       if (!bench_map_started && sections.actual() &&
           sections.actual()->class_name.find("Garage") != std::string::npos) {

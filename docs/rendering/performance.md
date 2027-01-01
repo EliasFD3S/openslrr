@@ -2233,9 +2233,11 @@ Long frames:
 Diagnostics added:
 
 - A frame of 250 ms or more prints a `[long frame]` line with its ten
-  costliest Time stats (`dbg::kLongFrameMs`). Nested frames run by the
-  script pump are measured on their own, so the outer frame of a modal wait
-  is not reported; the perf log's `frame_max_ms` is.
+  costliest Time stats (`dbg::kLongFrameMs`). The old timer passed the
+  previous frame's simulation interval to this frame's counters. A nested
+  script pump could shorten that interval again. Since #713 the spike
+  log measures between consecutive outer frame ends. A modal wait now
+  includes its nested frames. See the [debug menu](../platform/debug-menu.md#limits).
 - `CPU/Main thread/Scripts/{Threads, Async messages, Callbacks, Timers}`
   split the script zone.
 
