@@ -2541,6 +2541,110 @@ struct SceneShadowRegression {
   }
   // The real array table, compute dispatch and indexed indirect submit.
   // A synthetic map keeps both paths on precisely the same geometry.
+  static void prop_shadow_depth(LibBgfxBackend& b) {
+    SLRR_REQUIRE(bgfx::isValid(b.prop_shadow_program_) && bgfx::isValid(b.inst_shadow_program_));
+    constexpr auto format = bgfx::TextureFormat::D32F;
+    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan ||
+        !bgfx::isTextureValid(0, false, 1, format, BGFX_TEXTURE_RT | BGFX_TEXTURE_BLIT_DST)) {
+      std::puts("SKIP instanced prop depth comparison without Vulkan depth blits");
+      return;
+    }
+    // Six sections. Solid, UV0, UV1 (flipped), UV2 (vertical), missing
+    // texture and alpha equal to the threshold. Both halves of the target
+    // receive the mesh through separate instance transforms.
+    auto mesh = std::make_shared<ScxGeometry>();
+    mesh->info.ok = true;
+    mesh->info.version = 4;
+    mesh->position_scale = 1.f;
+    for (uint32_t strip = 0; strip < 6; ++strip) {
+      auto& group = mesh->groups.emplace_back();
+      group.index_start = strip * 6;
+      group.index_count = 6;
+      group.texture_index = strip == 4 ? 2 : 0;
+      group.material_flags = strip ? 0x20000000u : 0u;
+      group.alpha_reference = strip == 5 ? 255 : 128;
+      if (strip && strip < 4) group.base_map.channel = strip - 1;
+      for (int j = 0; j < 4; ++j) {
+        const float u = float(j % 2), v = float(j / 2);
+        mesh->positions.insert(mesh->positions.end(), {-1.f + (strip + u) / 3.f, 2.f * v - 1.f, -.5f});
+        mesh->normals.insert(mesh->normals.end(), {0.f, 0.f, -1.f});
+        mesh->uvs.insert(mesh->uvs.end(), {u, v});
+        mesh->uv2.insert(mesh->uv2.end(), {1.f - u, v});
+        mesh->uv3.insert(mesh->uv3.end(), {v, u});
+        mesh->vertex_colors.push_back(0xffffffffu);
+      }
+      const uint32_t i = 4 * strip;
+      mesh->indices.insert(mesh->indices.end(), {i, i + 1, i + 2, i + 2, i + 1, i + 3});
+    }
+    b.cache_scene_mesh(mesh, nullptr, true);
+    auto& part = b.instance_meshes_.at(mesh.get());
+    SLRR_REQUIRE(part.tex.empty());
+    const uint32_t mask[4] = {0, 0xffffffffu, 0, 0xffffffffu};
+    part.tex.push_back(bgfx::createTexture2D(2, 2, false, 1, bgfx::TextureFormat::RGBA8,
+        BGFX_SAMPLER_POINT, bgfx::copy(mask, sizeof(mask))));
+    SLRR_REQUIRE(bgfx::isValid(part.tex[0]));
+    std::vector<SceneBatch> batches(1);
+    batches[0].geometry = mesh;
+    for (const float offset : {-.5f, .5f}) {
+      auto& m = batches[0].instances.emplace_back().transform;
+      bx::mtxIdentity(m.data());
+      m[5] = .5f;
+      m[13] = offset;
+      m[14] = .5f * offset;
+    }
+    constexpr uint16_t width = 6 * 32, height = 64, view = LibBgfxBackend::kStaticShadowView;
+    const auto depth = bgfx::createTexture2D(width, height, false, 1, format, BGFX_TEXTURE_RT);
+    const auto fb = bgfx::createFrameBuffer(1, &depth, true);
+    const auto readback = bgfx::createTexture2D(width, height, false, 1, format,
+                                               BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    SLRR_REQUIRE(bgfx::isValid(fb) && bgfx::isValid(readback));
+    const auto lean = b.prop_shadow_program_;
+    const auto capture = [&](bool simple, bool reversed) {
+      if (!simple) b.prop_shadow_program_ = BGFX_INVALID_HANDLE;
+      b.apply_base_view_order();
+      bgfx::setViewFrameBuffer(view, fb);
+      bgfx::setViewRect(view, 0, 0, width, height);
+      bgfx::setViewClear(view, BGFX_CLEAR_DEPTH, 0, reversed ? 0.f : 1.f);
+      float identity[16];
+      bx::mtxIdentity(identity);
+      bgfx::setViewTransform(view, identity, identity);
+      bgfx::touch(view);
+      b.draw_prop_batches(view, batches, true, false, reversed, 1);
+      b.prop_shadow_program_ = lean;
+      bgfx::TextureRegion src, dst;
+      src.init(depth);
+      dst.init(readback);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::vector<float> values(width * height);
+      const auto ready = bgfx::read(dst, values.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return values;
+      throw std::runtime_error("prop shadow readback timeout");
+    };
+    for (bool reversed : {false, true}) {
+      const auto full = capture(false, reversed);
+      const auto simple = capture(true, reversed);
+      SLRR_REQUIRE(simple == full);
+      const auto hit = [&](int strip, int x, int y) {
+        return simple[y * width + 32 * strip + x] != (reversed ? 0.f : 1.f);
+      };
+      for (int y : {8, 40}) {
+        SLRR_REQUIRE(hit(0, 8, y) && hit(4, 8, y) && !hit(5, 24, y));
+        SLRR_REQUIRE(!hit(1, 8, y) && hit(1, 24, y));
+        SLRR_REQUIRE(hit(2, 8, y) && !hit(2, 24, y));
+        SLRR_REQUIRE(hit(3, 8, y) != hit(3, 8, y + 16));
+      }
+      SLRR_REQUIRE(simple[8 * width + 8] != simple[40 * width + 8]);
+    }
+    bgfx::resetView(view);
+    bgfx::setViewOrder();
+    bgfx::destroy(readback);
+    bgfx::destroy(fb);
+    b.destroy_part(part);
+    b.instance_meshes_.erase(mesh.get());
+    std::puts("PASS instanced prop depth, UV0/1/2 cutouts, missing texture and both depth orders");
+  }
+
   static void prop_array_materials(LibBgfxBackend& b, bool msaa) {
     constexpr uint64_t needed = BGFX_CAPS_DRAW_INDIRECT | BGFX_CAPS_COMPUTE | BGFX_CAPS_INDEX32;
     if ((bgfx::getCaps()->supported & needed) != needed) {
@@ -6034,6 +6138,7 @@ int main(int argc, char** argv) {
     };
 #define SLRR_CASE(call) run_case(#call, [&] { SceneShadowRegression::call; })
     SLRR_CASE(present_diagonals(backend));
+    SLRR_CASE(prop_shadow_depth(backend));
     SLRR_CASE(prop_array_materials(backend, false));
     SLRR_CASE(prop_array_materials(backend, true));
     SLRR_CASE(run(backend));

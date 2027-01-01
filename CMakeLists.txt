@@ -618,7 +618,7 @@ target_include_directories(slrr_runtime PRIVATE
 
 bgfx_compile_shaders(
   TYPE VERTEX
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_sky.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr_base.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_sky.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr_base.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_prop_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -660,7 +660,7 @@ endforeach()
 
 bgfx_compile_shaders(
   TYPE FRAGMENT
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr_base.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_sky.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_cloud_grid.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao_geometry.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr_base.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_sky.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_cloud_grid.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_prop_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao_geometry.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -687,6 +687,12 @@ add_custom_command(
   OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_cloud_grid.sc.bin.h"
   APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_hash.sh"
 )
+foreach(_caster IN ITEMS static_shadow prop_shadow)
+  add_custom_command(
+    OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_caster}.sc.bin.h"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/shadow_cutout.sh"
+  )
+endforeach()
 foreach(_shadow_receiver IN ITEMS mesh mesh_arr mesh_arr_base vehicle sky)
   add_custom_command(
     OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_shadow_receiver}.sc.bin.h"

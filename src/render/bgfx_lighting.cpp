@@ -2083,7 +2083,8 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
                                        bool shadow, bool conservative, bool reversed_depth,
                                        int shadow_local, bool skip_cell_opaque) {
   const bool local = shadow_local < 0 ? static_shadow_local_ : shadow_local != 0;
-  const auto program = shadow ? inst_shadow_program_ : inst_program_;
+  const auto caster = bgfx::isValid(prop_shadow_program_) ? prop_shadow_program_ : inst_shadow_program_;
+  const auto program = shadow ? caster : inst_program_;
   if (!bgfx::isValid(program) || zone_batches.empty()) return;
   // Submit the array runs even when they leave no ordinary draws (#619).
   const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();

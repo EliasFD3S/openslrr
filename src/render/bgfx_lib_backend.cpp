@@ -80,7 +80,9 @@
 #include "fs_vehicle.sc.bin.h"
 #include "vs_shadow.sc.bin.h"
 #include "vs_depth.sc.bin.h"
+#include "vs_prop_shadow.sc.bin.h"
 #include "fs_depth.sc.bin.h"
+#include "fs_prop_shadow.sc.bin.h"
 #include "fs_static_shadow.sc.bin.h"
 #include "vs_ao.sc.bin.h"
 #include "fs_ao.sc.bin.h"
@@ -112,6 +114,7 @@ static const bgfx::EmbeddedShader k_vs[] = {
 #endif
     BGFX_EMBEDDED_SHADER(vs_shadow),
     BGFX_EMBEDDED_SHADER(vs_depth),
+    BGFX_EMBEDDED_SHADER(vs_prop_shadow),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_skin[] = {
     BGFX_EMBEDDED_SHADER(vs_skin),
@@ -122,6 +125,7 @@ static const bgfx::EmbeddedShader k_fs[] = {
     BGFX_EMBEDDED_SHADER(fs_cloud_grid),
     BGFX_EMBEDDED_SHADER(fs_static_shadow),
     BGFX_EMBEDDED_SHADER(fs_depth),
+    BGFX_EMBEDDED_SHADER(fs_prop_shadow),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_particle[] = {
     BGFX_EMBEDDED_SHADER(vs_particle), BGFX_EMBEDDED_SHADER(fs_particle),
@@ -361,6 +365,9 @@ uint16_t requested_gpu_vendor() {
     inst_shadow_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_mesh_inst"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_static_shadow"));
+    prop_shadow_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_vs, rt, "vs_prop_shadow"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_prop_shadow"));
     depth_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_depth"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_depth"));
@@ -465,6 +472,7 @@ uint16_t requested_gpu_vendor() {
         {"cloud_grid", cloud_grid_program_}, {"mesh", program_}, {"sky", sky_program_}, {"osd_text", text_program_}, {"skin", skin_program_},
         {"ao",ao_program_},{"ao_geometry",ao_geometry_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
+        {"prop_shadow", prop_shadow_program_},
         {"inst_shadow", inst_shadow_program_}, {"depth", depth_program_}, {"vehicle", vehicle_program_},
         {"vehicle_inst", vehicle_inst_program_},
         {"particle", particle_program_}};
@@ -652,6 +660,10 @@ uint16_t requested_gpu_vendor() {
     if (bgfx::isValid(inst_shadow_program_)) {
       bgfx::destroy(inst_shadow_program_);
       inst_shadow_program_ = BGFX_INVALID_HANDLE;
+    }
+    if (bgfx::isValid(prop_shadow_program_)) {
+      bgfx::destroy(prop_shadow_program_);
+      prop_shadow_program_ = BGFX_INVALID_HANDLE;
     }
     destroy_depth_cells();
     destroy_prop_arrays();

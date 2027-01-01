@@ -3,6 +3,24 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Instanced prop shadows (#713)
+
+Repeated props used to run the colour vertex shader and the general
+shadow fragment shader for depth draws. These instances never carry
+the overlay depth flag or window apertures. The smaller pair transfers
+only the three texture coordinate sets. It uses the original matrix
+order and shares its cutout test with the general shadow shader.
+The original instanced program remains available for car shadows and
+as a fallback.
+
+The Vulkan GPU test compares the two depth buffers with two transformed
+placements. It checks ordinary and reversed depth, solid sections,
+UV0, UV1, UV2, a missing texture and an alpha equal to the reference.
+A six-run 1080p city comparison on the laptop RTX 4060 put shadow time
+at 25.1% and 25.0% of the remaining GPU time with the original pair,
+and 24.4% on both runs with the smaller pair. A separate program for
+solids changed this ratio to 24.4% and 24.3% and was left out.
+
 ## Reflection visibility (#713)
 
 An SCX model can be far from its placement pivot. The four-pixel cutoff

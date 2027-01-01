@@ -900,6 +900,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::ProgramHandle sky_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle inst_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle inst_shadow_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle prop_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle skin_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_skin_bones_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle white_tex_ = BGFX_INVALID_HANDLE;
