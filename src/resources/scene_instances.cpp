@@ -179,6 +179,9 @@ struct DormantProp {
 };
 struct GroundPropMap {
   uint32_t render_id = 0;
+  // The props are stable after the map bake. Retain cell and prop order
+  // for the signal overlay without visiting every prop on a phase change.
+  std::vector<const GroundProp*> signals;
   std::shared_ptr<const ScxGeometry> signal_geometry;
   uint64_t signal_stamp=0;
   std::vector<DormantProp> dormant;
@@ -3181,50 +3184,50 @@ std::shared_ptr<const ScxGeometry> signal_geometry(GroundPropMap &map) {
   const auto stamp = race_signal_revision();
   if (map.signal_stamp == stamp && map.signal_geometry)
     return map.signal_geometry;
-  std::array<ScxGeometry, 3> colors;
-  for (const auto &entry : map.cells)
-    for (const auto &prop : entry.second.props)
-      if (prop.signal) {
-        int state = race_signal_at(prop.signal_position);
-        auto lens = signal_lens(state);
-        if (!lens)
-          continue;
-        auto &color = colors[state];
-        uint32_t offset = uint32_t(color.positions.size() / 3);
-        for (size_t i = 0; i < lens->positions.size(); i += 3) {
-          auto point = transform_point(prop.pose, {lens->positions[i],
-                                                   lens->positions[i + 1],
-                                                   lens->positions[i + 2]});
-          color.positions.insert(color.positions.end(), point.begin(),
-                                 point.end());
-          color.normals.insert(color.normals.end(),
-                               {prop.pose[8], prop.pose[9], prop.pose[10]});
-        }
-        color.uvs.insert(color.uvs.end(), lens->uvs.begin(), lens->uvs.end());
-        for (auto index : lens->indices)
-          color.indices.push_back(offset + index);
-      }
+  // Group the heads first, so we can write each lens directly into the
+  // new mesh. The previous mesh may still belong to a frozen frame.
+  std::array<std::vector<const GroundProp*>, 3> colors;
+  size_t lit = 0;
+  for (const auto* prop : map.signals) {
+    const int state = race_signal_at(prop->signal_position);
+    if (state < 0 || state > 2) continue;
+    colors[state].push_back(prop);
+    ++lit;
+  }
   auto merged = std::make_shared<ScxGeometry>();
   merged->info.ok = true;
   merged->info.version = 4;
   merged->position_scale = 1;
+  if (lit) {
+    const auto lens = signal_lens(0);
+    merged->positions.reserve(lit * lens->positions.size());
+    merged->normals.reserve(lit * lens->normals.size());
+    merged->uvs.reserve(lit * lens->uvs.size());
+    merged->indices.reserve(lit * lens->indices.size());
+  }
   for (int state = 0; state < 3; ++state) {
-    auto &color = colors[state];
-    if (color.indices.empty())
+    const auto &color = colors[state];
+    if (color.empty())
       continue;
     auto lens = signal_lens(state);
     ScxGroup group = lens->groups.front();
     group.name = "traffic signal";
     group.index_start = uint32_t(merged->indices.size());
-    group.index_count = uint32_t(color.indices.size());
-    uint32_t offset = uint32_t(merged->positions.size() / 3);
-    merged->positions.insert(merged->positions.end(), color.positions.begin(),
-                             color.positions.end());
-    merged->normals.insert(merged->normals.end(), color.normals.begin(),
-                           color.normals.end());
-    merged->uvs.insert(merged->uvs.end(), color.uvs.begin(), color.uvs.end());
-    for (auto index : color.indices)
-      merged->indices.push_back(offset + index);
+    group.index_count = uint32_t(color.size() * lens->indices.size());
+    for (const auto* prop : color) {
+      const auto &pose = prop->pose;
+      const uint32_t offset = uint32_t(merged->positions.size() / 3);
+      for (size_t i = 0; i < lens->positions.size(); i += 3) {
+        const auto point = transform_point(pose, {lens->positions[i],
+                                                  lens->positions[i + 1],
+                                                  lens->positions[i + 2]});
+        merged->positions.insert(merged->positions.end(), point.begin(), point.end());
+        merged->normals.insert(merged->normals.end(), {pose[8], pose[9], pose[10]});
+      }
+      merged->uvs.insert(merged->uvs.end(), lens->uvs.begin(), lens->uvs.end());
+      for (auto index : lens->indices)
+        merged->indices.push_back(offset + index);
+    }
     merged->groups.push_back(group);
   }
   for (size_t i = 0; i < merged->positions.size(); i += 3)
@@ -4714,7 +4717,11 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
     std::unordered_map<uint32_t, uint32_t> night_slot_of;
     for (auto& [key, cell] : cells)
       for (auto& prop : cell.props) {
-        if (!prop.night_only || prop.signal) continue;
+        if (prop.signal) {
+          props_map.signals.push_back(&prop);
+          continue;
+        }
+        if (!prop.night_only) continue;
         const auto [found, added] = night_slot_of.try_emplace(
             prop.render_id, static_cast<uint32_t>(props_map.night_ids.size()));
         if (added) {

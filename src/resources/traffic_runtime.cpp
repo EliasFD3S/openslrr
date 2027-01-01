@@ -1455,13 +1455,8 @@ int race_signal_at(const RoadPoint &position) {
     auto graph = race_ground_roads(*resources, entry.first);
     if (!graph)
       continue;
-    for (const auto &fixture : graph->signals()) {
-      float d = road_distance(position, fixture.position);
-      if (d < best) {
-        best = d;
-        result = graph->signal(fixture.crossing, fixture.branch, clock_seconds);
-      }
-    }
+    if (const auto *fixture = graph->nearest_signal(position, best))
+      result = graph->signal(fixture->crossing, fixture->branch, clock_seconds);
   }
   return result;
 }

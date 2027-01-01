@@ -176,6 +176,19 @@ void shared_signal_phases() {
   SLRR_REQUIRE(roads.signal(2, 7, 23) == 1);
   SLRR_REQUIRE(roads.signal(2, 3, 26) == 2);
   SLRR_REQUIRE(roads.edge_signal(0, 13) == 0);
+  // The larger X is first in this graph. A midpoint tie must keep it,
+  // and an equally close head in another graph must not replace it.
+  RoadRoutes reversed(n, {{100, 0, 10}, {90, 0, 0}});
+  SLRR_REQUIRE(reversed.signals().size() == 2);
+  const RoadPoint midpoint{95, 0, 5};
+  float limit = 64.f;
+  SLRR_REQUIRE(reversed.nearest_signal(midpoint, limit) == &reversed.signals()[0]);
+  SLRR_REQUIRE(limit == road_distance(midpoint, reversed.signals()[0].position));
+  SLRR_REQUIRE(!roads.nearest_signal(midpoint, limit));
+  limit = 64.f;
+  SLRR_REQUIRE(!roads.nearest_signal({90, 64, 0}, limit) && limit == 64.f);
+  SLRR_REQUIRE(roads.nearest_signal({90, 63, 0}, limit) == &roads.signals()[0]);
+  SLRR_REQUIRE(limit == 63.f);
   std::puts(
       "PASS one shared crossing phase: green, yellow, opposing red and repeat");
 }

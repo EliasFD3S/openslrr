@@ -4,6 +4,32 @@ Verified notes on map placement, garage shells, pedestrians and shared
 races, moved from the knowledge base. The traffic and race audit is in
 [traffic-races.md](traffic-races.md).
 
+## Traffic signal phase changes (#713)
+
+When lights changed to yellow or switched approaches, the host searched
+every map prop for signal heads and then every road fixture for each head.
+Across six 60-second Valo City drives, the 42 phase changes after frame
+900 took a median 3.50 ms of scene collection time outside the world list
+and instance queries. Other frames took 0.33 ms in those same scopes.
+This measurement includes other collection work.
+
+Each map now keeps its signal heads in the original cell and prop order.
+`src/resources/road_routes.cpp:nearest_signal` narrows the search by X
+before comparing the same 3D distances. The first fixture strictly within
+64 m wins equal distances, including across graphs. Each phase still uses
+the current world's registered graphs and the same clock as the drivers.
+The host writes the lenses directly into a new mesh grouped by colour.
+An earlier frame can keep drawing its own mesh.
+
+The synthetic road test covers ties and the 64 m boundary. The stock
+traffic test compares the index with an ordered scan at and near every
+city fixture and checks the lens groups at the 10 and 13 second changes.
+
+Timing just the lens mesh rebuilds in four interleaved 1080p Valo City
+drives gave 3.10 and 4.25 ms on the control and 1.01 and 1.03 ms with
+the index. These are the medians of the last seven phase changes per
+run, including all 1,146 lenses. All 61 replay checkpoints matched.
+
 ## Traffic visibility on a new ground (#713)
 
 The first visibility ray that reached the second Valo City ground built

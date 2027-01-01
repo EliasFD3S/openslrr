@@ -312,6 +312,26 @@ void shared_signal_render_cache() {
   };
   auto before = collect();
   SLRR_REQUIRE(!before.empty() && before.size() < 5);
+  // Compare the index with the original ordered scan for both actual
+  // head positions and offset queries between nearby fixtures.
+  const auto graph = race_ground_roads(f.packs, &f.ground);
+  SLRR_REQUIRE(graph && !graph->signals().empty());
+  for (const auto &head : graph->signals())
+    for (float offset : {0.f, 23.f}) {
+      auto point = head.position;
+      point[0] += offset;
+      const RoadRoutes::Signal *expected = nullptr;
+      float best = 64.f;
+      for (const auto &candidate : graph->signals()) {
+        const float d = road_distance(point, candidate.position);
+        if (d < best) {
+          best = d;
+          expected = &candidate;
+        }
+      }
+      float distance = 64.f;
+      SLRR_REQUIRE(graph->nearest_signal(point, distance) == expected && distance == best);
+    }
   size_t triangles = 0;
   for (auto &mesh : before)
     triangles += mesh->indices.size() / 3;
@@ -320,9 +340,30 @@ void shared_signal_render_cache() {
   SLRR_REQUIRE(unchanged == before);
   traffic_step(f.vm, 0);
   SLRR_REQUIRE(collect() == before);
-  traffic_step(f.vm, 13.1f);
+  // At 10 s green becomes yellow. The same heads stay in the same order,
+  // and a frame still holding the old mesh must retain its green lenses.
+  race_traffic_tick(f.vm, 0, 10.);
+  const auto yellow = collect();
+  SLRR_REQUIRE(yellow.size() == before.size() && yellow != before);
+  bool changed = false;
+  for (size_t i = 0; i < before.size(); ++i) {
+    const auto &a = *before[i], &b = *yellow[i];
+    SLRR_REQUIRE(a.indices == b.indices && a.normals == b.normals && a.uvs == b.uvs);
+    SLRR_REQUIRE(a.groups.size() == b.groups.size());
+    size_t start = 0;
+    for (size_t j = 0; j < a.groups.size(); ++j) {
+      const auto &old = a.groups[j], &now = b.groups[j];
+      SLRR_REQUIRE(old.index_start == start && now.index_start == start &&
+                   old.index_count == now.index_count);
+      start += now.index_count;
+      if (old.emission_color[1] > now.emission_color[1]) changed = true;
+    }
+    SLRR_REQUIRE(start == b.indices.size());
+  }
+  SLRR_REQUIRE(changed);
+  traffic_step(f.vm, 3.1f);
   auto after = collect();
-  SLRR_REQUIRE(after.size() == before.size() && after != before);
+  SLRR_REQUIRE(after.size() == before.size() && after != yellow && after != before);
   std::puts("PASS real City signal lenses share cached emission meshes; phases "
             "refresh groups without per-head draws");
 }
