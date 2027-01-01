@@ -318,6 +318,17 @@ int firstLamp(uint bits)
 #endif
 }
 
+// Use the authored ambient colour as the common light level. The upward
+// hemisphere sees cool open sky. Downward surfaces receive a weaker,
+// warmer bounce. The host fades this to neutral in closed weather.
+vec3 outdoorAmbient(vec4 ambient, float up)
+{
+    vec3 sky = vec3(-0.05, 0.05, 0.17);
+    vec3 ground = vec3(-0.18, -0.24, -0.29);
+    vec3 scale = vec3(0.025, 0.025, 0.025) + max(up, 0.0) * sky + max(-up, 0.0) * ground;
+    return ambient.rgb * (1.0 + ambient.w * scale);
+}
+
 // Dielectric clear coat. The lamp loop already includes N.L and uses
 // irradiance scaled for Lambert diffuse, so the GGX distribution omits pi.
 float coatFresnel(float cosine)

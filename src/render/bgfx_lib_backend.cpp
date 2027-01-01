@@ -3074,6 +3074,18 @@ void LibBgfxBackend::capture_frame_env() {
   env_.sun_state = scene_instances_sun_state();
   env_.weather = weather_current();
   weather_cloud_offset(env_.cloud_offset);
+  // Near the horizon a little sky light remains after the direct sun
+  // fades. Higher cloud cover softens its directionality. Ground-level
+  // haze and dense weather already supply their own aerial perspective.
+  const auto smooth = [](float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+  };
+  const auto& w = env_.weather;
+  const float day = env_.light.has_direction ? smooth((.09f - env_.light.direction[1]) / .29f) : 0.f;
+  const float overcast = smooth((w.cloud_cover - .55f) / .45f);
+  env_.sky_fill = day * (1.f - .85f * overcast) * (1.f - w.fog);
+  env_.air_depth = .15f * day * (1.f - smooth(2.f * w.haze + 4.f * w.fog));
 }
 
 void LibBgfxBackend::capture_frame_osd(bool draw) {

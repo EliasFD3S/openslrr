@@ -213,6 +213,7 @@ void main()
         u_sunDir.w > 0.5 ? u_sunDir.xyz : vec3(3.0, 5.0, -4.0)), 0.0)).xyz);
     float ndl = u_sunDir.w < -0.5 ? 0.0 : max(dot(n, lightDir), 0.0);
     float shade = 0.45+0.55*ndl;
+    vec3 fixtureNormal=normalize(mul(u_invView,vec4(n,0.0)).xyz);
     float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos);
     // Tyre smoke's shadow (#454) dims the sun on the body too.
     // The paint and glass highlights use the material specular only, not the
@@ -230,7 +231,7 @@ void main()
     float sunHighlight = sunVisibility * sunUp;
     float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
     vec3 illum = u_sunDir.w < -0.5 ? u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) : u_sunDiff.a > 0.5
-        ? (u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb*ndl*sunVisibility)
+        ? (outdoorAmbient(u_sunAmb, fixtureNormal.y)*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb*ndl*sunVisibility)
         : vec3(shade, shade, shade);
     float use = step(0.5, u_lightmap.x);
     // A switched-on lamp is full bright; with the HDR scene target (#599) the
@@ -249,7 +250,6 @@ void main()
     vec3 solarRadiance=u_interiorSunColor.rgb*solarVisibility;
     illum+=solarRadiance*max(dot(n,solarDir),0.0);
     vec3 fixtureDiffuse,fixtureHighlight;
-    vec3 fixtureNormal=normalize(mul(u_invView,vec4(n,0.0)).xyz);
     vec3 fixtureView=normalize(mul(u_invView,vec4(-v_viewPos,0.0)).xyz);
     fixtureLighting(fixtureNormal,fixtureView,v_worldPos,max(u_vehicleSpec.a,1.0),true,fixtureDiffuse,fixtureHighlight);
     illum+=fixtureDiffuse;
@@ -375,17 +375,31 @@ void main()
         // Single-sided glass uses its authored opacity and reflection once.
         // Retain the previous compensation only for explicitly two-sided glass.
         float faceWeight = u_dynamicReflection.y > 0.5 ? 0.5 : 1.0;
-        float alpha = u_dynamicReflection.y > 0.5
-            ? 1.0-sqrt(max(1.0-vehicleDiffuse.a, 0.0)) : vehicleDiffuse.a;
-        vec3 lit = vehicleDiffuse.rgb*illum;
+        float transmission = max(1.0 - vehicleDiffuse.a, 0.0);
+        float tintAlpha = faceWeight < 1.0 ? 1.0 - sqrt(transmission) : vehicleDiffuse.a;
+        vec3 lit = vehicleDiffuse.rgb * illum;
         // A headlight cover names an empty spheremap and borrows the sky.
         // Cabin glass keeps its strength, plus a graze, so it is not a hole.
         float envK = u_vehicleChannels.w > 1.5 ? 0.4 : (1.0+fres*0.5);
-        float reflection = coated ? sqrt(coatWeight * coatFresnel(nv)) : weight * envK;
+        float reflection = weight * envK;
+        if (coated) {
+            // Fresnel uses the same angle on either side of a pane. The
+            // transmitted part loses the reflected share and a small amount
+            // to absorption along the refracted path (glass IOR about 1.5).
+            float cosine = saturate(abs(dot(n, viewDir)));
+            float r = coatWeight * coatFresnel(cosine);
+            float path = inversesqrt(0.56 + 0.44 * cosine * cosine);
+            transmission *= sqrt(1.0 - r) * (1.0 - 0.10 * coatWeight * path);
+            reflection = sqrt(r);
+        }
+        // Split the whole-pane transmission only once. Extra absorption
+        // darkens the cabin behind this pane without whitening its tint.
+        float alpha = coated ? (faceWeight < 1.0 ? 1.0 - sqrt(transmission) : 1.0 - transmission)
+                              : tintAlpha;
         vec3 shine = (environment * reflection + directSpecular + localSpecular) * faceWeight;
         // Shattered glass is gone; cracked glass shows its cracks (#577).
         if (u_glassCrack.w > 1.5) discard;
-        vec3 glassColour = lit*alpha + shine;
+        vec3 glassColour = lit * tintAlpha + shine;
         if (u_glassCrack.w > 0.0) {
             vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
             float white = max(crack.x, crack.y * 0.6);

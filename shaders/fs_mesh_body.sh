@@ -287,7 +287,7 @@ void main()
 		// Only sunlit receivers need the procedural noise along the sun ray.
 		// The derivative-based shadow lookup above stays outside this branch.
 		if (direct > 0.0) direct *= cloudShadow(v_worldPos, sun);
-		illumination = u_sunAmb.rgb * ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct;
+		illumination = outdoorAmbient(u_sunAmb, n.y) * ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct;
 	}
 	if (u_localLight.w > 0.0) {
 		vec3 delta = u_localLight.xyz - v_worldPos;

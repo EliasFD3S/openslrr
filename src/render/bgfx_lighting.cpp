@@ -554,9 +554,9 @@ void LibBgfxBackend::bind_particle_uniforms(const float* view, uint16_t view_id)
 // A vehicle can be the first draw of a view, including a worker's opaque
 // split. Bind the same camera and weather as scenery on this encoder.
 void LibBgfxBackend::bind_fog(uint16_t view_id) {
-  const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                              fog_enabled_ && fog_view(view_id) && frame_debug().fog &&
-                              frame_graphics().fog ? 1.f : 0.f};
+  const bool enabled = fog_enabled_ && fog_view(view_id) && frame_debug().fog && frame_graphics().fog;
+  const float air = outdoor_lighting_ && frame_graphics().dynamic_lighting ? env_.air_depth : 0.f;
+  const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2], enabled ? 1.f + air : 0.f};
   const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
   const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
   set_uniform(u_fog_color_, fog_color);
@@ -1362,7 +1362,10 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       direction[1] = -sun->direction[1];
       direction[2] = sun->direction[2];
       direction[3] = 1.f;
-      const float ambient[4] = {sun->ambient[0], sun->ambient[1], sun->ambient[2], 0.f};
+      const bool exterior = receive_static_shadow && outdoor_lighting_ && !garage_ &&
+                            frame_graphics().dynamic_lighting;
+      const float ambient[4] = {sun->ambient[0], sun->ambient[1], sun->ambient[2],
+                                exterior ? env_.sky_fill : 0.f};
       const float diffuse[4] = {sun->diffuse[0], sun->diffuse[1], sun->diffuse[2], 0.f};
       set_uniform(u_sun_amb_, ambient);
       set_uniform(u_sun_diff_, diffuse);
@@ -1542,7 +1545,10 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
                     sun.ambient);
         const float sun_d[4] = {sun.diffuse[0], sun.diffuse[1], sun.diffuse[2],
                                 sun.set ? 1.f : 0.f};
-        const float sun_a[4] = {sun.ambient[0], sun.ambient[1], sun.ambient[2], 0.f};
+        const bool exterior = !preview && !instance.light_flags && !point && outdoor_lighting_ &&
+                              !garage_ && frame_graphics().dynamic_lighting;
+        const float sun_a[4] = {sun.ambient[0], sun.ambient[1], sun.ambient[2],
+                                exterior && sun.has_direction ? env_.sky_fill : 0.f};
         const float sun_s[4] = {sun.specular[0], sun.specular[1], sun.specular[2],
                                 sun.set ? 1.f : 0.f};
         // Game direction is where the light travels. Toward it, with Z
@@ -1587,8 +1593,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         // Use the enhanced outdoor finish only with scene lighting and
         // reflections. Garage fixtures, emissive lenses and previews keep
         // their existing material behaviour.
-        const bool coated = enhanced_env && outdoor_lighting_ && !garage_ &&
-            frame_graphics().dynamic_lighting && !point && !instance.light_flags &&
+        const bool coated = enhanced_env && exterior &&
             (painted || chrome || bare_cap || glass || color_mix_env);
         const float reflection[4] = {live_env ? 1.f : enhanced_env ? 2.f : 0.f,
                                      two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f,

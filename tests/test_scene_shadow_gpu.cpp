@@ -1011,9 +1011,16 @@ struct SceneShadowRegression {
       for(int i=0;i<16;++i) if(bgfx::frame()>=ready) return bytes;
       throw std::runtime_error("scenery lamp readback timeout");
     };
-    const auto day=capture();  // update_local_light at noon: no lamp
+    // Hold the authored fill constant for the lamp comparison. The
+    // upward receiver takes a cooler fill when daylight is available.
+    b.env_.sky_fill = 0.f;
+    const auto day = capture();  // update_local_light at noon: no lamp
+    b.env_.sky_fill = 1.f;
+    const auto sky = capture();
+    const size_t middle = (size_t(height / 2) * width + width / 2) * 4;
+    SLRR_REQUIRE(sky[middle] <= day[middle] && sky[middle + 2] > day[middle + 2] + 2);
     scene_sun_set_time(22*3600.f);update_lights(b);
-    SLRR_REQUIRE(b.scenery_lamps_.size()==1);
+    SLRR_REQUIRE(b.scenery_lamps_.size()==1 && b.env_.sky_fill == 0.f);
     const auto night=capture();
     b.scenery_lamps_.clear();
     const auto unlit=capture();
@@ -4182,6 +4189,7 @@ struct SceneShadowRegression {
       const auto pos = (size / 2 * size + size / 2) * 4;
       return int(bytes[pos]) + bytes[pos + 1] + bytes[pos + 2];
     };
+    uint32_t clear_colour = 0x000000ff;
     float receiver_x = 0.f;
     auto pixel = [&](bool vehicle, bool enabled, float shadowDepth,
                      uint16_t view, bool preview = false, bool lamp = false, int pass = 0) {
@@ -4225,7 +4233,7 @@ struct SceneShadowRegression {
       bgfx::setViewFrameBuffer(view, output);
       bgfx::setViewRect(view, 0, 0, size, size);
       bgfx::setViewClear(view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH,
-                         uint32_t(0x000000ff), 0.f);
+                         clear_colour, 0.f);
       float camera[16], receiver[16];
       bx::mtxTranslate(camera, -receiver_x, 0.f, 0.f);
       bx::mtxTranslate(receiver, receiver_x, 0.f, 0.f);
@@ -4319,6 +4327,39 @@ struct SceneShadowRegression {
     const float old_density = b.fog_density_;
     const bool old_fog = b.fog_enabled_;
     b.frame_debug_.fog = b.frame_graphics_.fog = b.fog_enabled_ = true;
+    {
+      // Daylight aerial perspective also applies inside the camera's
+      // near fog distance, but must not leak into reflection views.
+      const auto eye = std::to_array(b.fog_eye_);
+      const auto sun = std::to_array(b.fog_sun_);
+      const float near_fog = b.fog_near_, far_fog = b.fog_far_, air = b.env_.air_depth;
+      const bool dynamic = b.frame_graphics_.dynamic_lighting;
+      b.frame_graphics_.dynamic_lighting = true;
+      b.fog_near_ = 1500.f;
+      b.fog_far_ = 3000.f;
+      b.fog_density_ = 0.f;
+      std::fill_n(b.fog_sun_, 3, 0.f);
+      std::fill_n(b.fog_color_, 3, .1f);
+      b.fog_eye_[0] = -100.f;
+      b.fog_eye_[1] = b.fog_eye_[2] = 0.f;
+      b.env_.air_depth = 0.f;
+      const int clear = pixel(true, false, .9f, b.kWorldView);
+      b.env_.air_depth = .15f;
+      const int distant = pixel(true, false, .9f, b.kWorldView);
+      const float transmission = std::exp(-.15f * 100.f / 260.f);
+      SLRR_REQUIRE(clear - distant > 12);
+      SLRR_REQUIRE(std::abs(distant - (clear * transmission + 76.5f * (1.f - transmission))) <= 3.f);
+      SLRR_REQUIRE(pixel(false, true, .2f, 72) == captureShadow);
+      b.fog_eye_[0] = 0.f;
+      SLRR_REQUIRE(std::abs(pixel(true, false, .9f, b.kWorldView) - clear) <= 3);
+      std::printf("DAYLIGHT AIR near %d, 100m %d\n", clear, distant);
+      std::copy(eye.begin(), eye.end(), b.fog_eye_);
+      std::copy(sun.begin(), sun.end(), b.fog_sun_);
+      b.fog_near_ = near_fog;
+      b.fog_far_ = far_fog;
+      b.env_.air_depth = air;
+      b.frame_graphics_.dynamic_lighting = dynamic;
+    }
     b.fog_density_ = 100.f;
     std::fill_n(b.fog_color_, 3, .25f);
     const int fogged = pixel(true, false, .9f, b.kWorldView);
@@ -4354,6 +4395,47 @@ struct SceneShadowRegression {
     bgfx::setViewFrameBuffer(b.kPreview0, BGFX_INVALID_HANDLE);
     bgfx::setViewFrameBuffer(b.kWorldOpaqueView, BGFX_INVALID_HANDLE);
     std::puts("PASS vehicle, glass and wall fog follows the world view and both fog toggles");
+    {
+      // Compare the light transmitted through a pane over a grey backdrop.
+      // With the emitter off, absorption should not brighten the tint.
+      const auto saved_instance = instance;
+      const bool scene = b.reflection_scene_, ready = b.reflection_ready_;
+      b.reflection_scene_ = true;
+      b.reflection_ready_ = false;
+      b.frame_graphics_.dynamic_lighting = true;
+      b.frame_graphics_.dynamic_reflections = true;
+      b.frame_graphics_.fog = false;
+      std::fill_n(instance.lighting.ambient, 3, 0.f);
+      std::fill_n(instance.lighting.diffuse, 3, 0.f);
+      const auto pane = [&](float nx, float nz, bool cabin) {
+        auto sheet = std::make_shared<ScxGeometry>(*geo);
+        sheet->normals = {nx,0,nz, nx,0,nz, nx,0,nz};
+        auto& glass = sheet->groups.front();
+        glass.material_type = 0x33u;
+        glass.material_flags |= 0x40000000u;
+        glass.reflection_map.channel = cabin ? 0xfffffffeu : 0u;
+        glass.reflection_strength = .5f;
+        glass.diffuse[3] = .35f;
+        b.cache_scene_mesh(sheet, nullptr, false);
+        instance.geometry = sheet;
+        clear_colour = 0x989898ff;
+        const int through = pixel(true, false, .9f, b.kWorldView, false, false, 1);
+        clear_colour = 0x000000ff;
+        SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView, false, false, 1) == 0);
+        b.destroy_part(b.instance_meshes_.at(sheet.get()));
+        b.instance_meshes_.erase(sheet.get());
+        return through;
+      };
+      const int face = pane(0,1,true), back = pane(0,-1,true);
+      const int grazing = pane(1,.05f,true), lens = pane(0,1,false);
+      std::printf("CABIN GLASS front %d back %d grazing %d lens %d\n", face, back, grazing, lens);
+      SLRR_REQUIRE(face > 300 && std::abs(face - back) <= 3 && face > grazing + 45);
+      SLRR_REQUIRE(std::abs(lens - 3 * 152 * std::sqrt(.65f)) <= 3 && face < lens);
+      b.reflection_scene_ = scene;
+      b.reflection_ready_ = ready;
+      b.capture_frame_options();
+      instance = saved_instance;
+    }
     {
       // Face the eye and a small lamp with a painted panel. Compare the
       // on-axis glint to the same lighting on a matte material and with

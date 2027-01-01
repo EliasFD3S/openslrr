@@ -9,8 +9,14 @@ clear coat. The original paint, diffuse and detail maps supply the base
 colour. The SCX reflection strength and complemented detail alpha control
 the coverage. View-dependent Fresnel increases reflection at grazing
 angles. The dynamic probe has no mip chain, so painted panels filter a
-small footprint in direction space across cube edges. Cabin glass keeps
-its own opacity and one- or two-sided compensation.
+small footprint in direction space across cube edges.
+
+Enhanced cabin glass uses the same Fresnel angle on the front and back.
+Reflected light and absorption along the refracted path reduce the light
+transmitted through the pane. The authored opacity controls the tint.
+Two-sided glass splits the resulting transmission across both faces.
+A GPU readback over a grey background checks both faces, a grazing
+angle, an unlit black background and the separate lamp lens path.
 
 Direct light uses a GGX highlight over the painted body. SCX shininess
 sets its width, with more filtering where normals change quickly. The

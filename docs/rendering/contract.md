@@ -44,7 +44,14 @@ reflection options. The vehicle shader receives the material flag in
 Only the highlights depend on eye direction. Keep the scene's shadow
 visibility on direct light, including the coat, and the authored
 reflection and detail masks on paint. Previews and emissive lenses
-bypass the coating.
+bypass the coating. For enhanced cabin glass, apply reflection and
+absorption to the whole pane before splitting it between the faces.
+
+The fourth component of `u_sunAmb` holds the outdoor sky fill weight.
+Apply it to the ambient term once, with a world-space normal. The
+fourth component of `u_fogColor` is zero outside fogged views and
+one plus the clear-air depth inside them. Keep this extra depth in
+the shared surface transmission function, outside the sky pass.
 
 Map shadow visibility is shared by scenery and vehicle shaders through
 `shaders/scene_shadow.sh`. Bind it at mesh stage 3 or vehicle stage 5; stage 4

@@ -1003,6 +1003,8 @@ class LibBgfxBackend final : public IRenderBackend {
     SceneSunState sun_state;   // scene_instances_sun_state()
     WeatherState weather;      // weather_current()
     float cloud_offset[2] = {};
+    float sky_fill = 0.f;    // diffuse daylight hemisphere strength
+    float air_depth = 0.f;   // bounded additional ground-level extinction
     float sun_time = 0.f;      // scene_sun_time(), for day cycles
   };
   FrameEnv env_;

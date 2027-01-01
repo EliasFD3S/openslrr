@@ -3,6 +3,27 @@
 Night overlays, script and scenery light sources, car lights, street lamps
 and sky/daylight. Contract: [contract.md](contract.md).
 
+## Daylight on outdoor surfaces (#713)
+
+A single ambient colour left walls, roofs and downward-facing panels
+equally bright in shade. The dynamic outdoor pass uses a world-space
+normal to blend a cooler sky contribution with a dimmer, warmer ground
+bounce. Both use the scene's ambient light. The sun height, cloud cover
+and fog set the blend once per frame. The effect fades at dusk and
+preserves the authored night lighting, point lights and previews.
+
+Clear weather also lacked separation between nearby traffic and distant
+buildings inside the camera's fog range. An extra daylight optical depth
+rises with distance, reaching half its limit at 160 m. At its strongest
+it scatters about 6% at 100 m. Haze and denser fog suppress this term.
+It follows the existing fog toggles and world-view rules. Sky, shafts
+and reflection captures keep their own distance model.
+
+The GPU regression isolates sky colour from streetlamps, measures the
+near and 100 m transmission of the same panel and verifies that a cube
+face stays unchanged. Fixed-route 1080p captures exercised daytime,
+sunset, fog and night in ValoCity.
+
 ## Overlapping light sources (#713)
 
 The lighting shader added local lights directly in scene colour space.
