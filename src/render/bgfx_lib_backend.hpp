@@ -968,6 +968,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::FrameBufferHandle sun_backdrop_fb_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle sun_backdrop_tex_ = BGFX_INVALID_HANDLE;
   bool sun_backdrop_valid_ = false;
+  bool sun_scenery_stable_ = false;
   struct SunSkinRect {
     int x0 = UINT16_MAX, y0 = UINT16_MAX, x1 = 0, y1 = 0;
   };

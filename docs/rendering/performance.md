@@ -314,6 +314,26 @@ An unchanged pose needs neither the copy nor the draws. A held sun step
 over a parked camera refreshes the backdrop in the same redraw. This
 avoids two extra full redraws after each step.
 
+When the first character arrives after a frame without a backdrop,
+the live atlas itself is clean if the last complete submission had no
+characters and its projections and scenery match. Make that atlas the
+backdrop and copy all four tiles into the new live target before drawing
+the character. The previous sun angle keeps its own atlas.
+
+An isolated change in the scenery used to force a full draw and another
+one on the next pose. A held sun with continuous camera tracking now
+refreshes an existing backdrop during that first draw. The preceding
+frame must have had stable scenery. Consecutive changes at a fixed
+projection return to direct rendering.
+
+In a local 60-second daytime Valo City replay plus its settling frames,
+the old schedule drew all four tiles again for 31 pose updates following
+a scenery change at fixed projections. Five entries from an empty frame
+also redrew the city. Neither case needed those extra scenery draws with
+the new schedule. All 61 simulation checkpoints matched. The Vulkan
+test checks both transitions, including first entry, a pose change and
+exit, against uncached D32F readbacks on hardware and software Vulkan.
+
 For each retained tile, restore the rectangle enclosing the previous
 character silhouettes. The upload records a cube containing all rest
 positions. Applying each bone to that cube bounds every normalized

@@ -4994,6 +4994,37 @@ struct SceneShadowRegression {
         SLRR_REQUIRE(capture(poses[i], Layer::Backdrop) == reference[3]);
       }
     }
+    // A steady camera after a change of scenery can see a new walker
+    // before any clean layer has been requested. Reuse the complete
+    // empty frame, then restore it after two different poses.
+    SLRR_REQUIRE(capture(poses[3]) == reference[3] && !b.sun_backdrop_valid_);
+    const auto no_backdrop_draws = [&](const auto& before) {
+      for (size_t v = kSunBackdropView; v < kSunBackdropView + kSunBackdropViews; ++v)
+        SLRR_REQUIRE(b.view_draws_[v] == before[v]);
+    };
+    const auto empty_draws = b.view_draws_;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.sun_backdrop_valid_);
+    SLRR_REQUIRE(capture(poses[1], Layer::Backdrop) == reference[3]);
+    SLRR_REQUIRE(capture(poses[2]) == reference[2]);
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    no_backdrop_draws(empty_draws);
+
+    // With a held sun and moving reuse, an isolated prop change
+    // followed by a new pose should draw the scenery just once.
+    debug.shadow_sun_step = .05f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    SLRR_REQUIRE(capture(poses[2]) == reference[2] && b.sun_backdrop_valid_);
+    SLRR_REQUIRE(capture(poses[5]) == reference[5]);
+    const auto after_floor = b.view_draws_;
+    auto new_pose = poses[5];
+    new_pose.bone_x = 0.f;
+    const auto moved_bone = capture(new_pose);
+    SLRR_REQUIRE(moved_bone != reference[5]);
+    no_backdrop_draws(after_floor);
+    // Continuously changing scenery falls back to direct depth.
+    SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.sun_backdrop_valid_);
+    SLRR_REQUIRE(capture(new_pose) == moved_bone && !b.sun_backdrop_valid_);
+    debug.shadow_sun_step = 0.f;
     // A partial instance allocation must invalidate both layers.
     SLRR_REQUIRE(capture(poses[0]) == reference[0]);
     SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.sun_backdrop_valid_);

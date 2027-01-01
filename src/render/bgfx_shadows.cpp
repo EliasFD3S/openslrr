@@ -1964,6 +1964,12 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       same_sun_placements(previous_batches, sun_casters->batches) &&
       (!use_far_batches || same_sun_placements(previous_far_batches, sun_casters->far_batches));
   const bool same_scenery = same_scene && same_projection;
+  // One change to the prop list used to cost two full draws. A new
+  // backdrop on the mandatory draw can also serve the next walking
+  // pose. Stop seeding if the scenery keeps changing every frame.
+  const bool reseed = sun_backdrop_valid_ && sun_scenery_stable_ && tracking;
+  sun_scenery_stable_ = same_scene;
+  const bool clean_live = same_scenery && shadow_cached_skins_.empty();
   const bool no_skins = skinned_casters.empty() && shadow_cached_skins_.empty();
   bool same_skins = shadow_cached_skins_.size() == skinned_casters.size();
   if (record_casters) {
@@ -1991,9 +1997,18 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   }
   // Seed clean depth on a mandatory recenter or sun step. Restore the
   // old silhouettes even when the last character has just disappeared.
-  const bool layered = (same_scenery || (tracking && !same_projection)) && continuous &&
+  const bool layered = (same_scenery || reseed || (tracking && !same_projection)) && continuous &&
       (!skinned_casters.empty() || (same_scene && sun_backdrop_valid_ && !no_skins)) && can_layer &&
       ensure_sun_atlas(size, sun_backdrop_fb_, sun_backdrop_tex_);
+  // The first character can arrive after a recenter without a
+  // backdrop. With identical scenery the live atlas is clean. Keep
+  // it as the backdrop and copy it into the new live target once.
+  if (layered && !sun_backdrop_valid_ && clean_live) {
+    std::swap(static_shadow_fb_, sun_backdrop_fb_);
+    std::swap(static_shadow_tex_, sun_backdrop_tex_);
+    sun_skin_rect_.fill({0, 0, resolution, resolution});
+    sun_backdrop_valid_ = true;
+  }
   const bool reuse_tiles = same_scene && (layered ? sun_backdrop_valid_ : no_skins);
   sun_backdrop_valid_ = layered;
   if (layered) {
