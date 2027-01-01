@@ -45,6 +45,9 @@ void boot_renders_splash_and_menu() {
   options.max_frames = 240;
   auto render = create_render_backend(options.render);
   SLRR_REQUIRE(boot_game(vm, *render, options) == 0);
+  // Closing during an intro returns success before Init. Do not let
+  // get_static load a class after boot_game has destroyed its RPK index.
+  SLRR_REQUIRE(vm.find_class("java.game.GameLogic"));
   const auto actual = vm.get_static("java.game.GameLogic", "actualState");
   SLRR_REQUIRE(actual.tag == ValueTag::Obj && actual.v.o);
   SLRR_REQUIRE(actual.v.o->class_name == "java.game.MainMenu");
