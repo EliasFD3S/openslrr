@@ -2737,7 +2737,8 @@ struct SceneShadowRegression {
                                                 BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
     SLRR_REQUIRE(bgfx::isValid(fb) && bgfx::isValid(readback));
     const auto capture = [&](bool arrays, size_t direct, size_t indirect,
-                             const float* projection = nullptr, bool cull = false) {
+                             const float* projection = nullptr, bool cull = false,
+                             bool expect_base = true) {
       ++b.frames_;
       b.frame_debug_.prop_arrays = arrays;
       b.apply_base_view_order();
@@ -2761,7 +2762,7 @@ struct SceneShadowRegression {
         const auto& keys = b.prop_array_draws_;
         const auto base_count = std::count_if(keys.begin(), keys.end(),
             [](const auto& draw) { return draw.base_only; });
-        if (!projection) SLRR_REQUIRE(keys.size() > 1 && base_count == 1);
+        if (!projection) SLRR_REQUIRE(keys.size() > 1 && base_count == (expect_base ? 1 : 0));
       }
       const auto before = b.view_draws_[view];
       b.draw_prop_batches(view, b.prop_batches_, false);
@@ -2821,7 +2822,24 @@ struct SceneShadowRegression {
     // missing or broken indirect draw in the second capture.
     b.destroy_part(b.instance_meshes_.at(mesh.get()));
     b.instance_meshes_.erase(mesh.get());
+    // Insufficient command space must leave the ordinary path active.
+    const auto capacity = b.prop_indirect_capacity_;
+    b.prop_indirect_capacity_ = 0;
+    b.frame_debug_.prop_arrays = true;
+    b.prepare_prop_arrays();
+    SLRR_REQUIRE(!b.prop_arrays_this_frame() && b.prop_array_draws_.empty());
+    b.prop_indirect_capacity_ = capacity;
+
+    // The same keys can require different programs in consecutive
+    // frames. A general draw must not pin the next frame to its shader.
+    auto& runs = b.prop_array_meshes_.at(mesh.get()).runs;
+    const auto original = runs;
+    for (auto& run : runs) run.base_only = false;
+    const auto general = capture(true, 0, 1, nullptr, false, false);
+    runs = original;
     const auto array = capture(true, 0, 1);
+    for (size_t i = 0; i < array.size(); ++i)
+      SLRR_REQUIRE(std::abs(int(array[i]) - int(general[i])) <= 1);
     // Repeated small objects behind an opaque triangle. A green one
     // sits in front of it, and another straddles the right edge.
     SceneBatch row = batch, blocker = batch;

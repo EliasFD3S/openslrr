@@ -617,20 +617,49 @@ void LibBgfxBackend::prepare_prop_arrays(const float* view, const float* proj,
     }
   }
   // Instances per mesh, then the commands key by key.
-  std::vector<PropInstance> instances;
-  struct Commands {
-    std::vector<uint32_t> words;
+  // Size both uploads before filling them. Each key gets a contiguous
+  // range even when several meshes with different materials share it.
+  struct Range {
+    uint32_t count = 0, next = 0;
     bool base_only = true;
   };
-  std::vector<Commands> per_key(prop_array_keys_.size());
+  thread_local std::vector<Range> per_key;
+  per_key.assign(prop_array_keys_.size(), Range{});
+  size_t instance_count = 0, command_count = 0;
+  for (size_t v = 0; v < used; ++v) {
+    const auto& [mesh, list] = visible[v];
+    if (list.empty()) continue;
+    instance_count += list.size();
+    command_count += mesh->runs.size();
+    for (const auto& run : mesh->runs) {
+      auto& key = per_key[run.key];
+      ++key.count;
+      key.base_only &= run.base_only;
+    }
+  }
+  using Command = uint32_t[8];
+  if (!command_count || command_count > prop_indirect_capacity_ ||
+      command_count > UINT32_MAX / sizeof(Command) || instance_count > UINT32_MAX / sizeof(PropInstance))
+    return;
   // Only a fitted shadow field reads v_staticShadow. Point and cascaded
   // shadows project the world position in the fragment shader.
   const bool fitted = static_shadow_active_ && !point_shadow_active_ && !shadow_cascades_active_;
   const bool allow_base = !fitted && bgfx::isValid(prop_base_program_);
+  uint32_t count = 0;
+  for (size_t k = 0; k < per_key.size(); ++k) {
+    auto& key = per_key[k];
+    if (!key.count) continue;
+    key.next = count;
+    prop_array_draws_.push_back({uint16_t(k), count, key.count, allow_base && key.base_only});
+    count += key.count;
+  }
+  const auto* instances = bgfx::alloc(uint32_t(instance_count * sizeof(PropInstance)));
+  const auto* commands = bgfx::alloc(uint32_t(command_count * sizeof(Command)));
+  uint32_t cursor = 0;
   for (size_t v = 0; v < used; ++v) {
     const auto& [mesh, list] = visible[v];
     if (list.empty()) continue;
-    const uint32_t first_instance = uint32_t(instances.size());
+    const uint32_t first_instance = cursor;
     for (const auto* instance : list) {
       PropInstance out;
       std::memcpy(out.matrix, instance->transform.data(), sizeof(out.matrix));
@@ -638,41 +667,23 @@ void LibBgfxBackend::prepare_prop_arrays(const float* view, const float* proj,
       out.color[1] = ((instance->color >> 8) & 255) / 255.f;
       out.color[2] = (instance->color & 255) / 255.f;
       out.color[3] = 1.f;
-      instances.push_back(out);
+      std::memcpy(instances->data + cursor++ * sizeof(out), &out, sizeof(out));
     }
     for (const auto& run : mesh->runs) {
-      auto& key = per_key[run.key];
-      key.base_only &= run.base_only;
-      auto& commands = key.words;
-      // drawIndexedIndirect's layout: count, instances, first index, base
-      // vertex; first instance.
-      const uint32_t command[8] = {run.index_count, uint32_t(list.size()), run.first_index, 0u,
-                                   first_instance, 0u, 0u, 0u};
-      commands.insert(commands.end(), std::begin(command), std::end(command));
+      // Padded drawIndexedIndirect with base vertex zero.
+      const Command command = {run.index_count, uint32_t(list.size()), run.first_index, 0u,
+                               first_instance, 0u, 0u, 0u};
+      std::memcpy(commands->data + per_key[run.key].next++ * sizeof(Command), command, sizeof(command));
     }
   }
-  std::vector<uint32_t> commands;
-  for (size_t k = 0; k < per_key.size(); ++k) {
-    const auto& key = per_key[k];
-    if (key.words.empty()) continue;
-    const uint32_t first = uint32_t(commands.size() / 8);
-    commands.insert(commands.end(), key.words.begin(), key.words.end());
-    prop_array_draws_.push_back({uint16_t(k), first, uint32_t(commands.size() / 8) - first,
-                                 allow_base && key.base_only});
-  }
-  const uint32_t count = uint32_t(commands.size() / 8);
-  if (!count || count > prop_indirect_capacity_) {
-    prop_array_draws_.clear();
-    return;
-  }
-  bgfx::update(prop_instance_dvb_, 0, bgfx::copy(instances.data(), uint32_t(instances.size() * sizeof(PropInstance))));
-  bgfx::update(prop_command_dib_, 0, bgfx::copy(commands.data(), uint32_t(commands.size() * sizeof(uint32_t))));
+  bgfx::update(prop_instance_dvb_, 0, instances);
+  bgfx::update(prop_command_dib_, 0, commands);
   const float count_value[4] = {float(count), 0.f, 0.f, 0.f};
   bgfx::setUniform(u_prop_command_count_, count_value);
   bgfx::setBuffer(0, prop_command_dib_, bgfx::Access::Read);
   bgfx::setBuffer(1, prop_indirect_, bgfx::Access::Write);
   bgfx::dispatch(kPropComputeView, prop_indirect_program_, (count + 63) / 64, 1, 1);
-  prop_array_instances_ = uint32_t(instances.size());
+  prop_array_instances_ = cursor;
   prop_array_commands_ = count;
   prop_array_frame_ = frames_;
 }

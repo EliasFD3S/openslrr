@@ -24,6 +24,21 @@ with MSAA. In the seed 3 daytime ValoCity replay on a laptop RTX 4060,
 the sampled world submission for 852 zones took about 70 microseconds
 after the change, down from about 150. This is one worker's CPU time.
 
+The indirect path also used to grow a list of instances and a list
+of commands for every material key, concatenate the commands, then
+copy everything to bgfx. Count the surviving instances and runs first.
+Give each key its own contiguous command range and fill both uploads
+directly. Recompute the key's shader choice every frame. When the
+ranges exceed the available command space the ordinary draws take over.
+
+A four-run comparison used the same 60-second seed 3 city drive with
+one CPU timing sample per 60 frames. After the first 15 samples, packing
+the uploads and dispatching their copy averaged 168 and 135 microseconds
+in the first and last runs, and 44 and 41 microseconds with direct writes
+in between. Each sample had the same incoming and surviving placement
+counts. The GPU regression also checks insufficient command space and
+two frames that use different vertex programs for the same key.
+
 ## Distant prop visibility through the city (#713)
 
 A turn towards the trees at 57 seconds in the seed 3 ValoCity drive
