@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -416,7 +417,44 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
       mesh.legacy[g] = 0;
     }
     for (const auto flag : mesh.legacy) mesh.any_legacy = mesh.any_legacy || flag;
-    if (!out.sections.empty()) out.base_vertices = build_mesh_vertices(source);
+    if (out.sections.empty()) return;
+    out.base_vertices = build_mesh_vertices(source);
+    // Bound exactly the positions sent to the GPU, including SCX scale
+    // and the renderer's Z reflection. Bad data disables occlusion.
+    const auto point = [](const MeshVertex& v) -> prop_visibility::Point { return {v.x, v.y, v.z}; };
+    auto lo = point(out.base_vertices.front()), hi = lo;
+    for (const auto& vertex : out.base_vertices) {
+      const auto p = point(vertex);
+      for (int k = 0; k < 3; ++k) {
+        if (!std::isfinite(p[k])) return;
+        lo[k] = std::min(lo[k], p[k]);
+        hi[k] = std::max(hi[k], p[k]);
+      }
+    }
+    for (int k = 0; k < 3; ++k) {
+      mesh.bounds.center[k] = (hi[k] + lo[k]) * .5f;
+      mesh.bounds.half[k] = (hi[k] - lo[k]) * .5f;
+    }
+    mesh.bounds.valid = true;
+    // A dropped index can shift triangle boundaries in subsequent
+    // sections of the same run. Do not take blockers from such a mesh.
+    for (const auto& section : out.sections) {
+      if (section.indices.size() != geo.groups[section.group].index_count || section.indices.size() % 3) return;
+      mesh.triangles += section.indices.size() / 3;
+    }
+    for (const auto& section : out.sections) {
+      if (section.material.alpha_test != 0.f) continue;
+      const auto at = [&](size_t i) { return point(out.base_vertices[section.vertices[section.indices[i]]]); };
+      for (size_t i = 0; i < section.indices.size(); i += 3) {
+        const prop_visibility::Face face{at(i), at(i+1), at(i+2), bool(section.key.state & kPropTwoSided)};
+        if (face.area_squared() >= 32.f * 32.f) mesh.faces.push_back(face);
+      }
+    }
+    if (mesh.faces.size() > 16) {
+      std::nth_element(mesh.faces.begin(), mesh.faces.begin() + 16, mesh.faces.end(),
+                       [](const auto& a, const auto& b) { return a.area_squared() > b.area_squared(); });
+      mesh.faces.resize(16);
+    }
   });
   size_t vertex_total = 0, index_total = 0;
   for (const auto& out : work)
@@ -496,7 +534,8 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
               prop_materials_.size(), prop_array_bytes_ / 1048576., ms);
 }
 
-void LibBgfxBackend::prepare_prop_arrays() {
+void LibBgfxBackend::prepare_prop_arrays(const float* view, const float* proj,
+                                          unsigned width, unsigned height) {
   perf::Scope perf_scope(perf::Zone::World);
   prop_array_frame_ = -1;
   prop_array_draws_.clear();
@@ -515,7 +554,7 @@ void LibBgfxBackend::prepare_prop_arrays() {
   thread_local std::vector<std::pair<const PropArrayMesh*, std::vector<const SceneBatchInstance*>>> visible;
   slot_of.clear();
   for (auto& entry : visible) entry.second.clear();
-  size_t used = 0;
+  size_t used = 0, placements = 0;
   bool light_set = false;
   for (const auto& batch : prop_batches_) {
     if (batch.instances.empty() || !batch.geometry) continue;
@@ -535,9 +574,34 @@ void LibBgfxBackend::prepare_prop_arrays() {
       ++used;
     }
     auto& list = visible[slot->second].second;
+    placements += batch.instances.size();
     for (const auto& instance : batch.instances) list.push_back(&instance);
   }
   if (!used) return;
+  // Only the main indirect colour pass consumes this temporary list.
+  // Keep all placements for shadows, AO, reflections and ordinary draws.
+  // In dense views a few walls can cover thousands of repeated props.
+  if (placements >= 4096 && view && prop_visibility::Occluders::supported(proj, width, height)) {
+    float clip[16];
+    bx::mtxMul(clip, view, proj);
+    prop_visibility::Occluders walls(clip, width, height);
+    const auto repeated = [](const auto& entry) {
+      return entry.second.size() >= 32 && entry.first->triangles >= 120;
+    };
+    for (size_t v = 0; v < used; ++v) {
+      const auto& [mesh, list] = visible[v];
+      if (list.size() >= 32 || mesh->faces.empty()) continue;
+      for (const auto* placement : list)
+        for (const auto& face : mesh->faces) walls.consider(face, placement->transform);
+    }
+    for (size_t v = 0; v < used; ++v) {
+      if (!repeated(visible[v])) continue;
+      auto& [mesh, list] = visible[v];
+      std::erase_if(list, [&](const auto* placement) {
+        return walls.hidden(mesh->bounds, placement->transform);
+      });
+    }
+  }
   // Instances per mesh, then the commands key by key.
   std::vector<PropInstance> instances;
   struct Commands {
@@ -551,6 +615,7 @@ void LibBgfxBackend::prepare_prop_arrays() {
   const bool allow_base = !fitted && bgfx::isValid(prop_base_program_);
   for (size_t v = 0; v < used; ++v) {
     const auto& [mesh, list] = visible[v];
+    if (list.empty()) continue;
     const uint32_t first_instance = uint32_t(instances.size());
     for (const auto* instance : list) {
       PropInstance out;

@@ -3440,7 +3440,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     // view meanwhile. Only for kWorldView (not a world drawn over a video).
     // Map props from texture arrays (#619): this frame's instances and
     // indirect arguments, on the host before any pass draws them.
-    if (world_view == kWorldView) prepare_prop_arrays();
+    if (world_view == kWorldView) prepare_prop_arrays(view, proj, rect[2], rect[3]);
     // Use the matrices actually submitted for this camera, including inset
     // views. Reflection jobs have their own captured face frustum.
     ground_camera_ = view_frustum(view, proj);

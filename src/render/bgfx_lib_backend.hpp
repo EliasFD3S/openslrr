@@ -8,6 +8,7 @@
 #include "osd_text_batch.hpp"
 #include "scene_mesh_data.hpp"
 #include "ground_clusters.hpp"
+#include "prop_visibility.hpp"
 #include "slrr/dds_image.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
@@ -610,6 +611,9 @@ class LibBgfxBackend final : public IRenderBackend {
     std::vector<PropArrayRun> runs;  // one per key, contiguous in prop_array_ibh_
     std::vector<uint8_t> legacy;     // per part.geo group: still drawn per mesh
     bool any_legacy = false;
+    prop_visibility::Box bounds;
+    std::vector<prop_visibility::Face> faces;
+    size_t triangles = 0;
   };
   struct PropMaterialSource {
     float alpha_test = 0.f, vertex_mix = 0.f, two_sided = 0.f, material_mix = 0.f;
@@ -657,7 +661,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void ensure_prop_arrays(const std::vector<uint32_t>& maps);
   void destroy_prop_arrays();
   void upload_prop_materials();
-  void prepare_prop_arrays();
+  void prepare_prop_arrays(const float* view = nullptr, const float* proj = nullptr,
+                           unsigned width = 0, unsigned height = 0);
   bool prop_arrays_this_frame() const { return prop_array_frame_ == int64_t(frames_); }
   void draw_prop_arrays(uint16_t view_id);
   // submit_bound for an indirect draw: the same texture-stage bookkeeping.

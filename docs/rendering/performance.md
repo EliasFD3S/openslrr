@@ -24,6 +24,37 @@ with MSAA. In the seed 3 daytime ValoCity replay on a laptop RTX 4060,
 the sampled world submission for 852 zones took about 70 microseconds
 after the change, down from about 150. This is one worker's CPU time.
 
+## Distant prop visibility through the city (#713)
+
+A turn towards the trees at 57 seconds in the seed 3 ValoCity drive
+sent more than three million prop triangles through the main pass in
+one frame. Most of the trees already used their coarsest model. A few
+solid walls covered many of them.
+
+The main indirect draw now tests repeated meshes against at most three
+opaque triangles in views with at least 4,096 placements. At upload,
+each mesh retains up to 16 large faces without cutouts. A malformed
+index list disqualifies the mesh as a blocker. A mesh with 32 or more
+placements can be a target but can never block another placement.
+Only targets of at least 120 triangles go through the per-box test.
+
+Use the submitted camera and viewport. Cull only if one front-facing
+or two-sided triangle covers the entire transformed box, with two
+pixels of margin and more than eight metres between its farthest
+vertex and the nearest corner. Limit blockers to 200 m with a near
+plane of at least 25 mm for reversed-depth precision. Keep the full
+list for reflections, AO, shadows and ordinary draws. LOD choice and
+simulation stay unchanged.
+
+The GPU test draws 4,097 placements and compares their pixels with
+the three visible survivors, including one in front of the wall and
+one crossing an edge. The mesh test checks reflections, nonuniform
+scale, invalid transforms and a D24 depth tie. Four 35-second 1080p
+runs held the camera at 57.43 seconds with traffic off on a laptop
+RTX 4060. Over the last 1,200 frames the full lists averaged 7.68
+and 8.42 ms per frame. The filtered runs between them averaged 7.54
+and 8.09 ms. These timings apply to that dense view.
+
 ## Array material lookups (#713)
 
 The prop shader previously read six RGBA32F texels per fragment,

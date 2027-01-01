@@ -2558,8 +2558,14 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(bgfx::isValid(b.prop_base_program_));
     Fixture f;
     write_pack(f.root / "world.rpk", {}, {{0, 1, "native object prop.cfg\n"},
-                                          {0, 2, "", 14}, {0, 3, "", 14}});
+                                          {0, 2, "", 14}, {0, 3, "", 14},
+                                          {0, 4, "native object wall.cfg\n"}, {0, 5, "", 14},
+                                          {0, 6, "native object small.cfg\n"}, {0, 7, "", 14},
+                                          {0, 8, "native object broken.cfg\n"}, {0, 9, "", 14}});
     std::ofstream(f.root / "prop.cfg") << "render 0x2\n";
+    std::ofstream(f.root / "wall.cfg") << "render 0x5\n";
+    std::ofstream(f.root / "small.cfg") << "render 0x7\n";
+    std::ofstream(f.root / "broken.cfg") << "render 0x9\n";
     const auto pack = f.packs.open_lib("world.rpk");
     const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
     auto mesh = std::make_shared<ScxGeometry>();
@@ -2623,9 +2629,36 @@ struct SceneShadowRegression {
     }
     scene_instances_set_resources(&f.packs);
     scene_instances_override_mesh(id(2), mesh);
+    const auto triangle = [&](uint32_t render, float size, uint32_t count) {
+      auto g = std::make_shared<ScxGeometry>();
+      g->info.ok = true;
+      g->info.version = 4;
+      g->position_scale = 1.f;
+      g->positions = {-size,-size,0, size,-size,0, 0,size,0};
+      g->uvs = {0,0, 1,0, .5f,1};
+      g->normals = {0,0,-1, 0,0,-1, 0,0,-1};
+      g->textures = {mesh->textures.front()};
+      for (uint32_t i = 0; i < count; ++i) g->indices.insert(g->indices.end(), {0,1,2});
+      auto& face = g->groups.emplace_back();
+      face.texture_index = 0;
+      face.index_count = count * 3;
+      scene_instances_override_mesh(id(render), g);
+      return g;
+    };
+    const auto wall = triangle(5, 8.f, 1);
+    const auto small = triangle(7, .2f, 120);
+    // These two sections share a draw key. Dropping the bad index
+    // destroys the alignment of the following, apparently valid wall.
+    const auto broken = triangle(9, 8.f, 2);
+    broken->indices[0] = 99;
+    broken->groups.front().index_count = 3;
+    auto next = broken->groups.front();
+    next.index_start = 3;
+    next.base_map.offset_u = .25f;
+    broken->groups.push_back(next);
     GroundMapData map;
     map.render_id = id(3);
-    map.placements.push_back({id(1), 0, {}});
+    for (uint32_t kind : {1u, 4u, 6u, 8u}) map.placements.push_back({id(kind), 0, {}});
     scene_instances_add_ground_props(map);
     const auto flags = b.reset_flags_;
     const auto debug = b.frame_debug_;
@@ -2638,6 +2671,7 @@ struct SceneShadowRegression {
     b.frame_graphics_.anisotropic_filtering = b.frame_graphics_.volumetric_clouds = false;
     b.frame_graphics_.dynamic_lighting = b.outdoor_lighting_ = true;
     b.ensure_prop_arrays({map.render_id});
+    SLRR_REQUIRE(b.prop_array_meshes_.at(broken.get()).faces.empty());
     b.cache_scene_mesh(mesh, nullptr, true);
     SceneBatch batch;
     batch.geometry = mesh;
@@ -2649,7 +2683,7 @@ struct SceneShadowRegression {
     bx::mtxIdentity(batch.instances.emplace_back().transform.data());
     b.prop_batches_ = {batch};
 
-    constexpr uint16_t width = 320, height = 64, view = LibBgfxBackend::kWorldView;
+    constexpr uint16_t width = 320, height = 192, view = LibBgfxBackend::kWorldView;
     const auto target = !msaa ? BGFX_TEXTURE_RT : x2 ? BGFX_TEXTURE_RT_MSAA_X2 : BGFX_TEXTURE_RT_MSAA_X4;
     const auto color = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8, target);
     const auto depth = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::D32F,
@@ -2659,7 +2693,8 @@ struct SceneShadowRegression {
     const auto readback = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8,
                                                 BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
     SLRR_REQUIRE(bgfx::isValid(fb) && bgfx::isValid(readback));
-    const auto capture = [&](bool arrays, size_t direct, size_t indirect) {
+    const auto capture = [&](bool arrays, size_t direct, size_t indirect,
+                             const float* projection = nullptr, bool cull = false) {
       ++b.frames_;
       b.frame_debug_.prop_arrays = arrays;
       b.apply_base_view_order();
@@ -2669,9 +2704,10 @@ struct SceneShadowRegression {
       bgfx::setViewClear(view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0xff, 0.f);
       float identity[16];
       bx::mtxIdentity(identity);
-      bgfx::setViewTransform(view, identity, identity);
+      bgfx::setViewTransform(view, identity, projection ? projection : identity);
       bgfx::touch(view);
-      b.prepare_prop_arrays();
+      if (cull) b.prepare_prop_arrays(identity, projection, width, height);
+      else b.prepare_prop_arrays();
       SLRR_REQUIRE(b.prop_arrays_this_frame() == arrays);
       if (arrays) {
         SLRR_REQUIRE(b.prop_array_commands_ > 0 && b.prop_array_instances_ == indirect);
@@ -2682,7 +2718,7 @@ struct SceneShadowRegression {
         const auto& keys = b.prop_array_draws_;
         const auto base_count = std::count_if(keys.begin(), keys.end(),
             [](const auto& draw) { return draw.base_only; });
-        SLRR_REQUIRE(keys.size() > 1 && base_count == 1);
+        if (!projection) SLRR_REQUIRE(keys.size() > 1 && base_count == 1);
       }
       const auto before = b.view_draws_[view];
       b.draw_prop_batches(view, b.prop_batches_, false);
@@ -2730,6 +2766,29 @@ struct SceneShadowRegression {
     b.destroy_part(b.instance_meshes_.at(mesh.get()));
     b.instance_meshes_.erase(mesh.get());
     const auto array = capture(true, 0, 1);
+    // Repeated small objects behind an opaque triangle. A green one
+    // sits in front of it, and another straddles the right edge.
+    SceneBatch row = batch, blocker = batch;
+    blocker.geometry = wall;
+    blocker.instances.front().transform[14] = 10.f;
+    blocker.instances.front().color = 0xff0000;
+    row.geometry = small;
+    auto& model = row.instances.front().transform;
+    row.instances.front().color = 0x00ff00;
+    model[14] = 40.f;
+    row.instances.resize(4096, row.instances.front());
+    row.instances[0].transform[14] = 4.f;
+    auto& edge = row.instances[1].transform;
+    edge[0] = edge[5] = 16.f;
+    edge[12] = 16.f;
+    b.prop_batches_ = {std::move(row), std::move(blocker)};
+    const float projection[16] = {1,0,0,0, 0,1,0,0, 0,0,0,1, 0,0,.1f,0};
+    const auto complete = capture(true, 0, 4097, projection);
+    const auto filtered = capture(true, 0, 3, projection, true);
+    SLRR_REQUIRE(complete == filtered);
+    const auto sample = [&](int x, int c) { return int(filtered[4 * (width * (height / 2) + x) + c]); };
+    SLRR_REQUIRE(sample(130,0) > 80 && sample(160,1) > 80 && sample(227,1) > 80);
+    std::puts("PASS prop wall 4097 -> 3 placements, foreground and edge samples match");
     bgfx::resetView(view);
     b.sequential_views_.reset(view);
     bgfx::setViewOrder();

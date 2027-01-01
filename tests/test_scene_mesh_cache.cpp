@@ -1,6 +1,7 @@
 #include "../src/render/bgfx_lib_backend.hpp"
 #include "../src/render/depth_cell_mesh.hpp"
 #include "../src/render/ground_clusters.hpp"
+#include "../src/render/prop_visibility.hpp"
 #include "../src/render/scene_mesh_data.hpp"
 #include "save_io_fixture.hpp"
 #include <bx/math.h>
@@ -142,6 +143,62 @@ static GroundSpans ground_spans(const GroundClusters& clusters, const SceneFrust
   clusters.visible(start, count, planes, gap,
                    [&](uint32_t first, uint32_t size) { spans.push_back({first, size}); });
   return spans;
+}
+
+static void prop_visibility_tests() {
+  namespace pv = prop_visibility;
+  const pv::Matrix clip = {1,0,0,0, 0,1,0,0, 0,0,0,1, 0,0,.05f,0};
+  SLRR_REQUIRE(pv::Occluders::supported(clip.data(), 1920, 1080));
+  SLRR_REQUIRE(!pv::Occluders::supported(clip.data(), 0, 0));
+  auto other = clip;
+  other[14] = .001f;
+  SLRR_REQUIRE(!pv::Occluders::supported(other.data(), 1920, 1080));
+  other[14] = -.1f;
+  other[10] = 1.f;
+  SLRR_REQUIRE(!pv::Occluders::supported(other.data(), 1920, 1080));
+  const pv::Face face{{-8,-8,0}, {8,-8,0}, {0,8,0}, false};
+  const pv::Box child{{.1f,0,0}, {.5f,.5f,.5f}, true};
+  pv::Matrix wall{}, target{};
+  bx::mtxIdentity(wall.data());
+  bx::mtxIdentity(target.data());
+  wall[14] = 10.f;
+  target[14] = 40.f;
+  pv::Occluders view(clip.data(), 1920, 1080);
+  SLRR_REQUIRE(!view.hidden(child, target));
+  view.consider(face, wall);
+  SLRR_REQUIRE(view.hidden(child, target));
+  auto shifted = target;
+  shifted[12] = 15.7f;  // One corner is outside although the centre is inside.
+  SLRR_REQUIRE(!view.hidden(child, shifted));
+  shifted = target;
+  shifted[0] = 40.f;
+  SLRR_REQUIRE(!view.hidden(child, shifted));
+  shifted[0] = -2.f;
+  SLRR_REQUIRE(view.hidden(child, shifted));
+  shifted[14] = 12.f;  // Inside the depth guard band.
+  SLRR_REQUIRE(!view.hidden(child, shifted));
+  shifted[14] = 6.f;
+  SLRR_REQUIRE(!view.hidden(child, shifted));
+  shifted[14] = std::numeric_limits<float>::quiet_NaN();
+  SLRR_REQUIRE(!view.hidden(child, shifted));
+  // A reflected one-sided wall faces away. An authored two-sided one
+  // can still cover the same target.
+  wall[0] = -1.f;
+  pv::Occluders mirror(clip.data(), 1920, 1080);
+  mirror.consider(face, wall);
+  SLRR_REQUIRE(!mirror.hidden(child, target));
+  auto two = face;
+  two.two_sided = true;
+  mirror.consider(two, wall);
+  SLRR_REQUIRE(mirror.hidden(child, target));
+  // These distances quantise to the same D24 depth. A strict reversed
+  // depth test can leave the first object visible.
+  wall[0] = wall[5] = 40.f;
+  wall[14] = 400.f;
+  target[14] = 400.12f;
+  pv::Occluders far_wall(clip.data(), 1920, 1080);
+  far_wall.consider(face, wall);
+  SLRR_REQUIRE(!far_wall.hidden({{}, {}, true}, target));
 }
 
 static void ground_visibility() {
@@ -425,6 +482,7 @@ int main(int argc, char** argv) {
     metadata_and_materials();
     shadow_material_ranges();
     depth_cell_positions();
+    prop_visibility_tests();
     ground_visibility();
     ground_transforms();
     ground_depth_order();
