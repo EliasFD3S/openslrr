@@ -1,4 +1,5 @@
 #include "../src/render/bgfx_lib_backend.hpp"
+#include "../src/render/depth_cell_mesh.hpp"
 #include "../src/render/ground_clusters.hpp"
 #include "../src/render/scene_mesh_data.hpp"
 #include "save_io_fixture.hpp"
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string_view>
 #include <vector>
@@ -94,6 +96,43 @@ static void shadow_material_ranges() {
   SLRR_REQUIRE(ranges[3].alpha_reference==64 && ranges[4].base_map.channel==1);
   SLRR_REQUIRE(g.groups.size()==8 && g.groups[0].index_count==3);
 }
+
+static void depth_cell_positions() {
+  // Vertex 3 is encountered before its copy 0. Signed zero and a single
+  // step above 1 must stay distinct. The final position is unreferenced.
+  const std::vector<float> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0,
+                               -0.f, 0, 0, 1.f + std::numeric_limits<float>::epsilon(), 0, 0, 9, 9, 9};
+  const std::vector<uint32_t> raw{3, 1, 2, 2, 1, 0, 4, 5, 3};
+  const auto mesh = weld_depth_positions(xyz, raw);
+  SLRR_REQUIRE(mesh.source_vertices == 6);
+  SLRR_REQUIRE(mesh.vertices == std::vector<uint32_t>({3, 1, 2, 4, 5}));
+  SLRR_REQUIRE(mesh.indices == std::vector<uint32_t>({0, 1, 2, 2, 1, 0, 3, 4, 0}));
+  for (size_t i = 0; i < raw.size(); ++i) {
+    const auto source = mesh.vertices[mesh.indices[i]];
+    SLRR_REQUIRE(std::memcmp(&xyz[source * 3], &xyz[raw[i] * 3], 3 * sizeof(float)) == 0);
+  }
+  for (uint32_t bad : {7u, UINT32_MAX}) {
+    const auto invalid = weld_depth_positions(xyz, {3, 1, 2, 0, 1, bad});
+    SLRR_REQUIRE(invalid.vertices.empty() && invalid.indices.empty());
+  }
+  SLRR_REQUIRE(weld_depth_positions(xyz, {}).indices.empty());
+
+  // Keep the dense IDs in 32 bits until the whole cell is assembled.
+  // UV splits can put the raw vertex count on either side of 65535.
+  std::vector<float> wide;
+  std::vector<uint32_t> seam;
+  for (uint32_t i = 0; i <= UINT16_MAX; ++i) {
+    wide.insert(wide.end(), {float(i), 0.f, 0.f});
+    seam.push_back(i);
+  }
+  seam.insert(seam.end(), {1, 0});
+  const auto full = weld_depth_positions(wide, seam);
+  SLRR_REQUIRE(full.vertices.size() == 65536 && full.indices == seam);
+  wide[UINT16_MAX * 3] = 1.f;
+  const auto joined = weld_depth_positions(wide, seam);
+  SLRR_REQUIRE(joined.vertices.size() == 65535 && joined.indices[UINT16_MAX] == 1);
+}
+
 struct GroundVertex { float x, y, z; };
 using GroundSpans = std::vector<std::array<uint32_t, 2>>;
 
@@ -385,6 +424,7 @@ int main(int argc, char** argv) {
   try {
     metadata_and_materials();
     shadow_material_ranges();
+    depth_cell_positions();
     ground_visibility();
     ground_transforms();
     ground_depth_order();

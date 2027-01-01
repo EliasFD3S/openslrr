@@ -1,5 +1,6 @@
 // Active cached map/garage shadows and vehicle depth maps.
 #include "bgfx_lib_backend.hpp"
+#include "depth_cell_mesh.hpp"
 #include "point_shadows.hpp"
 #include "shadow_quality.hpp"
 #include "shadow_cascades.hpp"
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <unordered_map>
+#include <utility>
 #include <cstring>
 
 #include "slrr/part_config.hpp"
@@ -1331,15 +1333,9 @@ void LibBgfxBackend::ensure_depth_cells() {
     return;
   }
   constexpr float kCell = 128.f;
-  // Per mesh: the vertices its opaque sections use, and those sections'
-  // indices remapped onto them.
-  struct Opaque {
-    std::vector<uint32_t> vertices;
-    std::vector<uint32_t> indices;
-  };
   struct Placed {
     const ScxGeometry* geometry;
-    const Opaque* opaque;
+    const DepthCellMesh* opaque;
     const float* transform;
   };
   struct Building {
@@ -1350,7 +1346,8 @@ void LibBgfxBackend::ensure_depth_cells() {
   // is then filled on the job pool. Serially, a city's 130 MB of cells took
   // about 150 ms of its first submission (#703).
   std::unordered_map<uint64_t, Building> cells;
-  std::unordered_map<const ScxGeometry*, Opaque> opaque_of;
+  std::unordered_map<const ScxGeometry*, DepthCellMesh> opaque_of;
+  size_t source_vertices = 0, welded_vertices = 0;
   for (const auto& batch : all) {
     if (!batch.geometry || batch.instances.empty()) continue;
     const auto& geo = *batch.geometry;
@@ -1358,7 +1355,6 @@ void LibBgfxBackend::ensure_depth_cells() {
     auto& opaque = entry->second;
     if (fresh) {
       std::vector<uint32_t> raw;
-      const size_t vertex_count = geo.positions.size() / 3;
       if (geo.groups.empty()) {
         raw = geo.indices;
       } else {
@@ -1370,19 +1366,11 @@ void LibBgfxBackend::ensure_depth_cells() {
                      geo.indices.begin() + group.index_start + group.index_count);
         }
       }
-      std::vector<uint32_t> remap(vertex_count, UINT32_MAX);
-      bool valid = true;
-      for (uint32_t index : raw) {
-        if (index >= vertex_count) { valid = false; break; }
-        if (remap[index] == UINT32_MAX) {
-          remap[index] = uint32_t(opaque.vertices.size());
-          opaque.vertices.push_back(index);
-        }
-        opaque.indices.push_back(remap[index]);
-      }
-      if (!valid) { opaque.vertices.clear(); opaque.indices.clear(); }
+      opaque = weld_depth_positions(geo.positions, std::move(raw));
     }
     if (opaque.indices.empty()) continue;
+    source_vertices += batch.instances.size() * opaque.source_vertices;
+    welded_vertices += batch.instances.size() * opaque.vertices.size();
     depth_cell_meshes_.insert(&geo);
     for (const auto& instance : batch.instances) {
       const auto& m = instance.transform;
@@ -1390,6 +1378,8 @@ void LibBgfxBackend::ensure_depth_cells() {
       cells[(uint64_t(uint32_t(cx)) << 32) | uint32_t(cz)].placed.push_back({&geo, &opaque, m.data()});
     }
   }
+  std::printf("[render] static depth positions: %zu -> %zu vertices, %zu bytes saved\n",
+              source_vertices, welded_vertices, (source_vertices - welded_vertices) * 3 * sizeof(float));
   std::vector<Building*> building;
   building.reserve(cells.size());
   for (auto& [key, cell] : cells) building.push_back(&cell);

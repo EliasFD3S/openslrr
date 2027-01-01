@@ -69,15 +69,25 @@ position stream, floating origin, index ranges and coverage state. The
 separate cutout path still samples the authored alpha channel. The
 skinned and interior aperture passes keep their existing shaders.
 
-The static cell builder remaps only vertices used by opaque groups. A
-cell with up to 65,535 such vertices now stores 16-bit indices and leaves
+The static cell builder remaps only vertices used by opaque groups.
+The depth pass reads positions alone. Where SCX splits a position at
+a texture, normal or material seam, `weld_depth_positions` keeps the
+first occurrence with those exact three float bit patterns. The
+per-mesh remap runs before placement transforms and preserves triangle
+order, winding and repeated faces. The textured mesh is untouched.
+
+A cell with up to 65,535 unique placed vertices stores 16-bit indices and leaves
 the restart value unused. Larger cells keep 32-bit indices. Draw counts
 remain 32-bit on both paths. The upload budget counts the actual bytes
 and permits a single oversized cell to progress by itself.
 
-In the ValoCity drive, 384 cells used 16-bit indices and six kept 32-bit
-indices. The same 497 meshes used 86.9 MiB in place of 110.5 MiB for
-positions and indices. The real city readback with sun, AO and six cube
+On the Valo City drive the same 497 meshes kept 13,845,504 indices
+across 390 cells. Narrow indices alone reduced the buffers from
+110.5 to 86.9 MiB. Joining seams reduced the placed position count
+from 5,037,025 to 2,739,842 and let 389 cells use narrow indices.
+Together the buffers now use 58.5 MiB. The mesh test checks the bits
+of every referenced position, invalid indices and the 65,535 boundary.
+The real city readback with sun, AO and six cube
 faces matched the full-range reference and worker submission matched
 serial submission.
 
