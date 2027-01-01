@@ -341,6 +341,10 @@ recording or finish a timed drive, including when the window closes early.
 DIR -ReplayPath assets\validation\perf-baseline\drive.path` replays the
 reference drive by day and night, on all cores, four P-cores and four
 E-cores, with the saved settings and a low preset, and writes a summary.
+Use `-Cpus all` on machines without that core layout. The script creates
+any missing graphics overrides in the preset's private copy. It stops on
+a timeout, a nonzero exit or a missing `[bench] drive done` line. Check
+the run's `.err.txt` and `.out.txt` files for the cause.
 
 `--seed N` fixes the initial script random sequence, restarts it on
 `Math.randomize()` and seeds traffic placement (racers and police patrols).

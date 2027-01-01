@@ -162,6 +162,18 @@ hosts the first six samples matched. By 90 s Windows had 25 cars and 40
 impacts, Linux 28 cars and 42 impacts. A fixed clock and seed do not
 guarantee identical race outcomes.
 
+On Windows, `perf_baseline.ps1` split paths at spaces and tried to read
+the CSV even when the host failed. It now quotes the arguments and checks
+both the exit code and the completion message. Blocking the first capture
+left 15 CSV rows and a completion message, then the host returned 13.
+The script correctly stopped without summarizing those rows.
+
+The low preset also assumed a graphics file existed and the initial
+resolution differed from 1920×1080. It now adds overrides to the private
+game copy, even before the first manual graphics change. The same MWM
+replay with spaces and Unicode in its path produced an 800×600 capture
+with the saved settings and a 1920×1080 capture with the low preset.
+
 ## Garage lifetime correction (#122)
 
 Boot no longer loads G1 meshes unconditionally into the renderer's permanent

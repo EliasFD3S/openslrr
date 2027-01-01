@@ -57,31 +57,30 @@ $Cpus = @($Cpus | ForEach-Object { $_ -split "," })
 $Presets = @($Presets | ForEach-Object { $_ -split "," })
 $hours = @{ day = 13; night = 22 }
 $masks = @{ all = 0; p4 = 0xFF; e4 = 0xF0000 }
-$exe = (Resolve-Path $Exe).Path
+$exe = (Resolve-Path -LiteralPath $Exe).Path
 New-Item -ItemType Directory -Force $Out | Out-Null
-$out = (Resolve-Path $Out).Path
+$out = (Resolve-Path -LiteralPath $Out).Path
 $work = Join-Path (Split-Path $exe) "perf-roots"
 
-# Host options live in save\game\openslrr_options.json (the key=value
-# openslrr_options file is gone). Edit the text: a boolean keeps true/false,
-# and a key the file does not have yet goes at the top of "video".
+# Host graphics settings may be absent before the first options change.
+# Only override the requested keys in this preset's disposable game copy.
 function Set-Options([string] $root, [hashtable] $set) {
   $file = Join-Path $root "save\game\openslrr_options.json"
-  $text = [IO.File]::ReadAllText($file)
-  foreach ($k in $set.Keys) {
-    $pattern = '("' + $k + '":\s*)(true|false|-?[0-9.]+)'
-    $m = [regex]::Match($text, $pattern)
-    if ($m.Success) {
-      $value = if ($m.Groups[2].Value -in @("true", "false")) { if ($set[$k]) { "true" } else { "false" } } else { "$($set[$k])" }
-      $text = $text.Substring(0, $m.Groups[2].Index) + $value + $text.Substring($m.Groups[2].Index + $m.Groups[2].Length)
-    } else {
-      $at = $text.IndexOf('"video": {')
-      if ($at -lt 0) { throw "no video section in $file" }
-      $at += '"video": {'.Length
-      $text = $text.Substring(0, $at) + "`n    `"$k`": $($set[$k])," + $text.Substring($at)
-    }
+  if ([IO.File]::Exists($file)) {
+    $options = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+  } else {
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)) | Out-Null
+    $options = [pscustomobject]@{ version = 1 }
   }
-  [IO.File]::WriteAllText($file, $text)
+  if ($null -eq $options.video) {
+    $options | Add-Member -NotePropertyName video -NotePropertyValue ([pscustomobject]@{}) -Force
+  }
+  foreach ($key in $set.Keys) {
+    $value = $set[$key]
+    if ($options.video.$key -is [bool]) { $value = [bool]$value }
+    $options.video | Add-Member -NotePropertyName $key -NotePropertyValue $value -Force
+  }
+  [IO.File]::WriteAllText($file, ($options | ConvertTo-Json -Depth 8))
 }
 
 function Write-Preset([string] $root, [string] $preset) {
@@ -95,22 +94,45 @@ function Write-Preset([string] $root, [string] $preset) {
   # JSON: in a values list 1.0 is a float and 1 an int, and a JSON round trip
   # would turn one into the other.
   $text = [IO.File]::ReadAllText($raw)
-  $fixed = [regex]::Replace($text, '("values":\s*\[\s*-?\d+,\s*-?\d+,\s*-?\d+,\s*)\d+(,\s*)\d+', '${1}1920${2}1080')
-  if ($fixed -eq $text) { throw "resolution not found in $raw" }
-  [IO.File]::WriteAllText($raw, $fixed)
+  $resolution = '("values":\s*\[\s*-?\d+,\s*-?\d+,\s*-?\d+,\s*)\d+(,\s*)\d+'
+  if ($text -notmatch $resolution) { throw "resolution not found in $raw" }
+  [IO.File]::WriteAllText($raw, ($text -replace $resolution, '${1}1920${2}1080'))
   Set-Options $root @{ msaa = 0; ao_method = 0; shadow_quality = 0; shadow_smoothing = 0;
                        dynamic_reflections = 0; volumetric_clouds = 0 }
 }
 
-$drive = if ($ReplayPath) { @("--replay-path", (Resolve-Path $ReplayPath).Path) } else { @("--bench-drive", "$DriveSeconds") }
+function Invoke-BenchmarkHost([string] $exe, [string[]] $parameters, [IntPtr] $mask,
+                              [string] $name, [string] $stdout, [string] $stderr) {
+  # Children inherit the affinity, so the pool sees it from the start.
+  $me = [Diagnostics.Process]::GetCurrentProcess()
+  $fullMask = $me.ProcessorAffinity
+  try {
+    if ($mask -ne [IntPtr]::Zero) { $me.ProcessorAffinity = $mask }
+    # Start-Process joins the array with spaces. Quote each argument so
+    # the host receives the complete game, replay, CSV and capture paths.
+    $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru `
+      -RedirectStandardOutput $stdout -RedirectStandardError $stderr `
+      -ArgumentList ($parameters | ForEach-Object { '"{0}"' -f $_ })
+    # Retain the exit code of a short-lived process in Windows PowerShell.
+    $null = $p.Handle
+  } finally {
+    if ($mask -ne [IntPtr]::Zero) { $me.ProcessorAffinity = $fullMask }
+  }
+  if (-not $p.WaitForExit(600000)) { $p.Kill(); throw "$name timed out" }
+  $p.WaitForExit()  # Drain redirected output.
+  if ($p.ExitCode -ne 0 -or !(Select-String -LiteralPath $stdout -SimpleMatch "[bench] drive done" -Quiet)) {
+    throw "$name failed (exit $($p.ExitCode)). See $stderr and $stdout"
+  }
+}
+
+$drive = if ($ReplayPath) { @("--replay-path", (Resolve-Path -LiteralPath $ReplayPath).Path) } else { @("--bench-drive", "$DriveSeconds") }
 if ($Weather) { $drive += @("--weather", $Weather) }
 if ($Traffic -ge 0) { $drive += @("--bench-traffic", $Traffic.ToString([Globalization.CultureInfo]::InvariantCulture)) }
 $rows = @()
-$me = [Diagnostics.Process]::GetCurrentProcess()
-$fullMask = $me.ProcessorAffinity
 foreach ($preset in $Presets) {
   $root = Join-Path $work $preset
-  robocopy (Resolve-Path $SourceRoot).Path $root /MIR /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+  robocopy (Resolve-Path -LiteralPath $SourceRoot).Path $root /MIR /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+  if ($LASTEXITCODE -ge 8) { throw "Cannot prepare benchmark game in $root (robocopy $LASTEXITCODE)" }
   Write-Preset $root $preset
   foreach ($scene in $Scenes) {
     foreach ($cpu in $Cpus) {
@@ -122,21 +144,16 @@ foreach ($preset in $Presets) {
         $extra += @("--bench-shots", $shotDir)
       }
       $csv = Join-Path $out "$name.csv"
-      Remove-Item $csv -ErrorAction SilentlyContinue
-      # Children inherit the affinity, so the pool sees it from the start.
-      $me.ProcessorAffinity = if ($masks[$cpu]) { [IntPtr]$masks[$cpu] } else { $fullMask }
-      try {
-        $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru `
-          -RedirectStandardOutput (Join-Path $out "$name.out.txt") `
-          -RedirectStandardError (Join-Path $out "$name.err.txt") `
-          -ArgumentList (@("--game", "--window", "--root", $root, "--no-vsync",
-            "--spawn-car", "cars/racers/Baiern.rpk:0x6", "--bench-map", "ValoCity",
-            "--bench-time", "$($hours[$scene])", "--seed", "$Seed",
-            "--perf-log", $csv) + $extra + $drive)
-      } finally { $me.ProcessorAffinity = $fullMask }
-      if (-not $p.WaitForExit(600000)) { $p.Kill(); Write-Warning "$name timed out" }
-      $data = @(Import-Csv $csv | Select-Object -Skip 2)
-      $speed = (Select-String -Path (Join-Path $out "$name.out.txt") -Pattern "\[bench\] t=\S+ speed=(\S+)" |
+      $stdout = Join-Path $out "$name.out.txt"
+      $stderr = Join-Path $out "$name.err.txt"
+      Remove-Item -LiteralPath $csv -ErrorAction SilentlyContinue
+      $parameters = @("--game", "--window", "--root", $root, "--no-vsync",
+        "--spawn-car", "cars/racers/Baiern.rpk:0x6", "--bench-map", "ValoCity",
+        "--bench-time", "$($hours[$scene])", "--seed", "$Seed",
+        "--perf-log", $csv) + $extra + $drive
+      Invoke-BenchmarkHost $exe $parameters $masks[$cpu] $name $stdout $stderr
+      $data = @(Import-Csv -LiteralPath $csv | Select-Object -Skip 2)
+      $speed = (Select-String -LiteralPath $stdout -Pattern "\[bench\] t=\S+ speed=(\S+)" |
         Select-Object -Last 1).Matches.Groups[1].Value
       $avg = [ordered]@{ run = $name; end_kmh = $speed }
       foreach ($c in @("fps", "frame_avg_ms", "frame_p95_ms", "frame_max_ms", "scripts_ms", "physics_ms",
