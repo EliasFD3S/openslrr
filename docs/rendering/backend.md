@@ -111,6 +111,13 @@ windowed test samples the installed intros, advances the splash at
 loading overlays. Run from the checkout with a writable game copy in
 `game/`.
 
+The 240-frame windowed check locks the host clock directly (#55).
+Requesting a one-second drive just to set the clock made the host report
+an incomplete benchmark when the test reached the menu. A timed drive
+still has to finish, even when a window closes early. On Windows Vulkan
+and Linux Wayland the bounded check reached the visible menu in 240
+frames and exited successfully.
+
 ```powershell
 cmake --build build --config Release --target splash_boot_test slrr_host
 build\Release\splash_boot_test.exe

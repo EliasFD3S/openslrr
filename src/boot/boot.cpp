@@ -284,11 +284,11 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   // results independent of the wall clock. --physics-batch also turns it off.
   // Its clock (#772) is locked to those frames from the first script on, so
   // script sleeps and timers fall on the same frames in every run.
-  const bool fixed_step_bench =
-      (opt.bench_drive_seconds > 0 || !opt.replay_path.empty() || !opt.bench_map.empty() ||
-       opt.auto_demo) && !opt.bench_realtime;
-  if (fixed_step_bench) {
+  if (!opt.bench_realtime && (bench_seconds > 0.f || !opt.bench_map.empty() || opt.auto_demo))
     host_clock_lock_to_frames();
+  // A bounded menu boot can also request the frame clock directly.
+  const bool fixed_step = host_clock_frame_locked();
+  if (fixed_step) {
     const auto physics = part_physics_clock_stats();
     std::printf("[bench] physics=%s hz=%u\n",
                 physics.threaded ? "threaded" : "inline", physics.hz);
@@ -575,9 +575,9 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     return seconds;
   };
   // A frame-locked benchmark steps every frame 1/60 s, the script pumps' too.
-  const auto frame_step = [&elapsed, fixed_step_bench] {
+  const auto frame_step = [&elapsed, fixed_step] {
     const double real = elapsed();
-    return fixed_step_bench ? 1.0 / 60 : real;
+    return fixed_step ? 1.0 / 60 : real;
   };
   int32_t frames = 0;
   bool entering_timed_map = false;
@@ -641,7 +641,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     if (until_quit)
       std::printf("[boot] Soft MainLoop until window close\n");
     if (opt.perf_log) perf::enable(opt.perf_log_path);
-    if (!fixed_step_bench && !opt.physics_batch) part_physics_set_free_running(true);
+    if (!fixed_step && !opt.physics_batch) part_physics_set_free_running(true);
     if (!opt.physics_trace.empty()) part_physics_trace(opt.physics_trace);
     // Development benchmark: a straight full-throttle run from the spot
     // where the player first drives an outdoor world.
@@ -684,7 +684,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         mainloop_sync_section_render(render, sections);
       }
       const double real_dt = elapsed();
-      const double frame_dt = fixed_step_bench ? 1.0 / kBenchRate : real_dt;
+      const double frame_dt = fixed_step ? 1.0 / kBenchRate : real_dt;
       if (bench_running) {
         if (opt.bench_realtime) {
           bench_wall += real_dt;
