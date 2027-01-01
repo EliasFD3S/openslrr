@@ -1209,6 +1209,32 @@ struct SceneShadowRegression {
     const auto sky = capture();
     const size_t middle = (size_t(height / 2) * width + width / 2) * 4;
     SLRR_REQUIRE(sky[middle] <= day[middle] && sky[middle + 2] > day[middle + 2] + 2);
+    // This white receiver has no pavement finish. Keep weather and
+    // fog out of the measurement, then compare the midtones and a
+    // sunlit highlight in a fixed 2:1:1 ratio.
+    {
+      const auto original = road.lighting;
+      const auto graphics = b.frame_graphics_;
+      b.frame_graphics_.volumetric_clouds = b.frame_graphics_.fog = false;
+      std::fill_n(road.lighting.ambient, 3, 0.f);
+      std::fill_n(road.lighting.diffuse, 3, .6f);
+      const auto mid = capture();
+      road.lighting.diffuse[0] = 1.05f;
+      road.lighting.diffuse[1] = road.lighting.diffuse[2] = .525f;
+      const auto sun = capture();
+      b.env_.sky_fill = 0.f;
+      const auto legacy = capture();
+      for (int channel = 0; channel < 3; ++channel) {
+        const float tint = channel == 0 ? 1.f : .5f;
+        SLRR_REQUIRE(std::abs(mid[middle + channel] - 153) <= 2);
+        SLRR_REQUIRE(std::abs(sun[middle + channel] - (.8f + .25f * .75f) * 255 * tint) <= 2);
+        SLRR_REQUIRE(std::abs(legacy[middle + channel] - std::min(255.f, 1.05f * 255 * tint)) <= 2);
+      }
+      std::printf("DAYLIGHT mid %d, bright %d/%d, additive %d/%d\n",
+                  mid[middle], sun[middle], sun[middle + 1], legacy[middle], legacy[middle + 1]);
+      road.lighting = original;
+      b.frame_graphics_ = graphics;
+    }
     scene_sun_set_time(22*3600.f);update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.size()==1 && b.env_.sky_fill == 0.f);
     const auto night=capture();

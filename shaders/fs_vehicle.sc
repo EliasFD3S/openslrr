@@ -233,7 +233,8 @@ void main()
     float sunHighlight = sunVisibility * sunUp;
     float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
     vec3 illum = u_sunDir.w < -0.5 ? u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) : u_sunDiff.a > 0.5
-        ? (outdoorAmbient(u_sunAmb, fixtureNormal.y)*ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb*ndl*sunVisibility)
+        ? daylightDiffuse(outdoorAmbient(u_sunAmb, fixtureNormal.y) * ambientVisibility(gl_FragCoord.xy),
+                          u_sunDiff.rgb, ndl * sunVisibility, u_sunAmb.w)
         : vec3(shade, shade, shade);
     float use = step(0.5, u_lightmap.x);
     // A switched-on lamp is full bright; with the HDR scene target (#599) the

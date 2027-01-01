@@ -318,7 +318,7 @@ void main()
 		// The derivative-based shadow lookup above stays outside this branch.
 		if (direct > 0.0) direct *= cloudShadow(v_worldPos, sun);
 		roadAmbient = outdoorAmbient(u_sunAmb, n.y) * ambientVisibility(gl_FragCoord.xy);
-		illumination = roadAmbient + u_sunDiff.rgb * direct;
+		illumination = daylightDiffuse(roadAmbient, u_sunDiff.rgb, direct, u_sunAmb.w);
 		if (paving > 0.0 && direct > 0.0)
 			roadSun = u_sunDiff.rgb * u_sunDiff.rgb * direct * coatResponse(n, roadView, sun, 0.5);
 	}

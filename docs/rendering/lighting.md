@@ -12,6 +12,20 @@ bounce. Both use the scene's ambient light. The sun height, cloud cover
 and fog set the blend once per frame. The effect fades at dusk and
 preserves the authored night lighting, point lights and previews.
 
+Under a bright sun the sum of the authored ambient and direct lights
+could clip even white diffuse paint. On exterior props, roads and
+vehicles, leave the sum unchanged up to a peak channel of 0.8. At
+full sky fill, an excess x above this level adds
+`0.75 * x / (0.75 + x)` to the peak. Scale all channels together to
+keep the light's hue. This leaves room for material reflections and
+separate highlights. Night, local lamps and emissions keep their own
+responses. The scene and the original maps remain gamma encoded.
+
+A GPU readback isolates a white surface from fog and clouds and checks
+a midtone, a 2:1:1 highlight and the same light with no sky fill. The
+1080p Valo City replay showed the bonnet seams of oncoming white
+traffic in midday sunlight. Strong specular reflections can still clip.
+
 Clear weather also lacked separation between nearby traffic and distant
 buildings inside the camera's fog range. An extra daylight optical depth
 rises with distance, reaching half its limit at 160 m. At its strongest

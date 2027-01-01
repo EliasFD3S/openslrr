@@ -350,6 +350,20 @@ vec3 outdoorAmbient(vec4 ambient, float up)
     return ambient.rgb * (1.0 + ambient.w * scale);
 }
 
+// Outdoor lights are authored for additive, gamma-encoded shading.
+// Roll off the combined diffuse intensity above the midtones so white
+// materials have room for reflections. One scale preserves the light's
+// tint. Keep emissive surfaces and individual highlights outside this.
+vec3 daylightDiffuse(vec3 ambient, vec3 sun, float direct, float weight)
+{
+    vec3 light = ambient + sun * direct;
+    float peak = max(light.r, max(light.g, light.b));
+    // At full strength each additional 0.75 above the knee contributes
+    // progressively less. The slope matches the midtones at the knee.
+    float excess = max(peak - 0.8, 0.0);
+    return light * (1.0 - weight * excess * excess / (max(peak, 0.8) * (excess + 0.75)));
+}
+
 // Dielectric clear coat. The lamp loop already includes N.L and uses
 // irradiance scaled for Lambert diffuse, so the GGX distribution omits pi.
 float coatFresnel(float cosine)
