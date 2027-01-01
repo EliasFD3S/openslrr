@@ -1219,24 +1219,20 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     }
     set_uniform(u_sun_dir_, direction);
     float u[4] = {0.f, 0.f, 1.f, 0.f};
-    float xf[4] = {1.f, 1.f, 0.f, 0.f};
+    auto xf = mesh_uv_transform(identity);
     // The stock lightmap contains baked sunlight. Keep it off for scene
     // shadows. Night overlays reuse its sampler and UVs for their mask.
     bgfx::TextureHandle lm = white_tex_;
     if (group) u[1] = static_cast<float>(group->base_map.channel);
     if (group && bgfx::isValid(emission_mask)) {
-      const auto& uv = group->emission_map;
-      u[2] = static_cast<float>(uv.channel);
-      xf[0] = uv.scale_u;
-      xf[1] = uv.scale_v;
-      xf[2] = uv.offset_u;
-      xf[3] = uv.offset_v;
+      u[2] = static_cast<float>(group->emission_map.channel);
+      xf = mesh_uv_transform(group->emission_map);
       lm = emission_mask;
     } else if (group && bgfx::isValid(mix)) {
       u[3] = 1.f + static_cast<float>(group->mix_map.channel);
     }
     set_uniform(u_lightmap_, u);
-    set_uniform(u_lightmap_uv_, xf);
+    set_uniform(u_lightmap_uv_, xf.data());
     set_texture(1, s_lightmap_, lm);
     set_texture(2, s_mesh_mix_, bgfx::isValid(mix) ? mix : white_tex_, receive_static_shadow ? world_sampler() : BGFX_SAMPLER_NONE);
     bind_scene_shadow(receive_static_shadow, 3, flare_eye != nullptr);
