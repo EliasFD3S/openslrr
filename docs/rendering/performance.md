@@ -759,6 +759,22 @@ remaining ~2.8 ms (they are in the menu's "Session and host" section).
   main-view collection 0.60–0.70 ms → 0.17–0.24 ms; identical output
   (same records and transform checksums with and without LOD).
 
+## Updating resident meshes (#713)
+
+Changes to a preview or passing vehicle can invalidate the exact list
+comparison below. Previously, each miss built a hash table of all meshes
+to keep, checked each source twice and looked up every entry again during
+release. Mark the resident entries during the first lookup instead. Only
+new and revised meshes enter the upload list, once each in first-use order.
+The sweep clears the marks and frees the unmarked meshes.
+
+A shadow-only use can keep an existing buffer but cannot request an
+upload. Track that distinction even when a visible mesh replaces a shadow
+at the same position in the list. Only deformed geometry needs its owner
+in the comparison for carrying textures across replacements. The mesh
+cache regression exercises one source shared by two maps, repeated
+revisions, a shadow outliving the placements and the final release.
+
 ## Per-view uniform values, kept texture stages and residency skip (#262)
 
 - Same bgfx rule as #246, extended to every single-value light uniform:
@@ -804,10 +820,10 @@ remaining ~2.8 ms (they are in the menu's "Session and host" section).
   covers all placements at once); the city capture is byte-identical.
 - `sync_instances` (`src/render/bgfx_lib_backend.cpp`) lists the meshes it
   keeps (shadow meshes, lamp casters, resident props, instances, previews)
-  with revision, owner and deformed flag. When that list and
+  with revision, deformation owner and shadow-only flag. When that list and
   `instance_meshes_.size()` match the previous frame, `cache_scene_mesh` and
-  the sweep would change nothing, so the used map, prefetch, cache loop and
-  sweep are skipped (`residency_skips_`); skin uploads still run.
+  the sweep would change nothing. The renderer skips marking, prefetch and
+  release (`residency_skips_`). Skin uploads still run.
   `clear_scene` resets the stored list.
 - Harness (`tests/test_scene_shadow_gpu.cpp` `city_submission`, Valo City at
   22 h, street view, 640×360, world view 5 Sequential, two runs): caches off

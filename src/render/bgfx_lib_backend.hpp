@@ -195,6 +195,7 @@ class LibBgfxBackend final : public IRenderBackend {
     std::vector<ScxGroup> shadow_groups;
     bool shadow_cutout = false;
     bool merge_groups = false;
+    bool retained = false;  // Marked and cleared within one residency sweep.
     std::shared_ptr<const ScxGeometry> source;
     bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle skin_vbh = BGFX_INVALID_HANDLE;
@@ -228,12 +229,12 @@ class LibBgfxBackend final : public IRenderBackend {
   std::unordered_map<void*, const ScxGeometry*> deformed_meshes_;
   // What sync_instances marked used last time (#262). When the list, the
   // revisions and the number of resident meshes are unchanged, nothing would
-  // be uploaded or released, so the used map and the sweep are skipped.
+  // be uploaded or released, so marking and the sweep are skipped.
   struct ResidencyUse {
-    const void* key = nullptr;
-    const void* owner = nullptr;
+    const ScxGeometry* key = nullptr;
+    const void* deformed_owner = nullptr;
     uint32_t revision = 0;
-    bool deformed = false;
+    bool shadow_only = false;
     bool operator==(const ResidencyUse&) const = default;
   };
   std::vector<ResidencyUse> residency_uses_, residency_scratch_;
@@ -243,8 +244,8 @@ class LibBgfxBackend final : public IRenderBackend {
 
   // `deformed`: the source is the owner's crash-deformed mesh
   // (SceneInstance::deformed).
-  void cache_scene_mesh(const std::shared_ptr<const ScxGeometry>& source,
-                        void* owner, bool map_prop, bool deformed = false);
+  ScenePart& cache_scene_mesh(const std::shared_ptr<const ScxGeometry>& source,
+                              void* owner, bool map_prop, bool deformed = false);
   void sync_instances(const float* view, const float* projection);
   // The GPU half of sync_instances (#676): meshes made resident, skins
   // uploaded and unused meshes freed, from what the collection kept.

@@ -1755,7 +1755,7 @@ SceneFrustum LibBgfxBackend::view_frustum(const float* view, const float* projec
     return frustum;
 }
 
-void LibBgfxBackend::cache_scene_mesh(
+LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
     const std::shared_ptr<const ScxGeometry> &source, void *owner,
     bool map_prop, bool deformed) {
   const auto *key = source.get();
@@ -1785,7 +1785,7 @@ void LibBgfxBackend::cache_scene_mesh(
       if (textures_changed)
         load_part_textures(part, map_prop);
     }
-    return;
+    return part;
   }
   ScenePart part;
   part.source = source;
@@ -1808,7 +1808,7 @@ void LibBgfxBackend::cache_scene_mesh(
   if (part.tex.empty())
     load_part_textures(part, map_prop);
   part.revision = source->revision;
-  instance_meshes_.emplace(key, std::move(part));
+  return instance_meshes_.emplace(key, std::move(part)).first->second;
 }
 
   void LibBgfxBackend::sync_instances(const float* view, const float* projection)
@@ -1902,14 +1902,22 @@ void LibBgfxBackend::cache_scene_mesh(
     // (SceneInstance::deformed, #676).
     auto& uses = residency_scratch_;
     uses.clear();
-    auto note = [&](const ScxGeometry* key, void* owner, bool deformed) {
-      uses.push_back({key, owner, key ? key->revision : 0u, owner && deformed});
+    // Cached shadow casters retain a buffer if present but never
+    // request an upload. Distinguish that from a visible use of the same
+    // key, which must check the source revision before drawing.
+    const auto pin = [&](const ScxGeometry* key) {
+      uses.push_back({key, nullptr, 0u, true});
     };
-    for (const auto* mesh : shadow_meshes_) note(mesh, nullptr, false);
+    for (const auto* mesh : shadow_meshes_) pin(mesh);
     for (const auto& slot : lamp_shadow_slots_) {
-      for (const auto& caster : slot.statics) note(caster.geometry.get(), nullptr, false);
-      for (const auto& batch : slot.static_batches) note(batch.geometry.get(), nullptr, false);
+      for (const auto& caster : slot.statics) pin(caster.geometry.get());
+      for (const auto& batch : slot.static_batches) pin(batch.geometry.get());
     }
+    const auto pins = uses.size();
+    const auto note = [&](const ScxGeometry* key, void* owner, bool deformed) {
+      // Only deformation tracks a mesh by owner to transfer its textures.
+      uses.push_back({key, deformed ? owner : nullptr, key ? key->revision : 0u, false});
+    };
     for (const auto& mesh : resident_props) note(mesh.get(), nullptr, false);
     // Maps warmed under the loading screen stay until their world is shown (#744).
     for (const auto& mesh : warm_props_) note(mesh.get(), nullptr, false);
@@ -1934,31 +1942,37 @@ void LibBgfxBackend::cache_scene_mesh(
         for (const auto& instance : preview.instances) ensure_skin(instance);
       return;
     }
-    std::unordered_map<const ScxGeometry*,bool> used;
-    for (const auto* mesh : shadow_meshes_) used[mesh] = true;
-    // Cached street-lamp shadow casters (#237) stay resident with their slot.
-    for (const auto& slot : lamp_shadow_slots_) {
-      for (const auto& caster : slot.statics) used[caster.geometry.get()] = true;
-      for (const auto& batch : slot.static_batches) used[batch.geometry.get()] = true;
+    // Mark the resident entry directly. A change in one preview or
+    // vehicle no longer allocates a hash node for every model in town.
+    for (size_t i = 0; i < pins; ++i) {
+      const auto found = instance_meshes_.find(uses[i].key);
+      if (found != instance_meshes_.end()) found->second.retained = true;
     }
     std::unordered_map<void*, const ScxGeometry*> current_deformed;
-    auto cache = [&](const std::shared_ptr<const ScxGeometry>& source, void* owner,
-                     bool map_prop = false, bool deformed = false) {
-      const auto* key = source.get();
-      used[key] = true;
-      deformed = deformed && owner;
-      if (deformed) current_deformed[owner] = key;
-      cache_scene_mesh(source, owner, map_prop, deformed);
+    // Preserve first-use order for new or revised meshes. The worker pool
+    // prepares only new sources. Revisions update their existing buffers.
+    struct Upload {
+      std::shared_ptr<const ScxGeometry> source;
+      void* owner;
+      bool map_prop, deformed;
     };
-    // New meshes: textures decoded and CPU halves built together on the job
-    // pool (prepare_new_meshes), then created by cache().
+    std::vector<Upload> uploads;
     std::vector<std::pair<const ScxGeometry*, bool>> fresh;
     std::vector<std::pair<const ScxGeometry*, bool>> to_prepare;  // with cache_scene_mesh's merge_groups
     std::unordered_set<const ScxGeometry*> queued;
     auto prefetch = [&](const std::shared_ptr<const ScxGeometry>& source, void* owner,
                         bool map_prop = false, bool deformed = false) {
       const auto* key = source.get();
-      if (!key || instance_meshes_.contains(key) || !queued.insert(key).second) return;
+      if (!key) return;
+      if (owner && deformed) current_deformed[owner] = key;
+      const auto found = instance_meshes_.find(key);
+      if (found != instance_meshes_.end() && found->second.revision == key->revision) {
+        found->second.retained = true;
+        return;
+      }
+      if (!queued.insert(key).second) return;
+      uploads.push_back({source, owner, map_prop, deformed});
+      if (found != instance_meshes_.end()) return;
       to_prepare.emplace_back(key, !(deformed && owner) && (map_prop || key->ground_polygons));
       // A redeformed mesh usually keeps its previous textures.
       if (owner && deformed && deformed_meshes_.contains(owner)) return;
@@ -1976,13 +1990,10 @@ void LibBgfxBackend::cache_scene_mesh(
     // affects draw submission; leaving the map releases the GPU resources.
     {
       dbg::Timer timer(residency_stats().create);
-      for (const auto& mesh : resident_props) cache(mesh, nullptr, true);
-      for (const auto& mesh : warm_props_) cache(mesh, nullptr, true);
-      for (const auto& instance : instances_)
-        if (!instance.sky) cache(instance.geometry, instance.key, false, instance.deformed);
-      for (const auto& preview : previews_)
-        for (const auto& instance : preview.instances)
-          cache(instance.geometry, instance.key, false, instance.deformed);
+      for (const auto& upload : uploads) {
+        auto& part = cache_scene_mesh(upload.source, upload.owner, upload.map_prop, upload.deformed);
+        part.retained = true;
+      }
       prefetched_textures_.clear();
       prepared_parts_.clear();
       for (const auto& instance : instances_) ensure_skin(instance);
@@ -1990,8 +2001,14 @@ void LibBgfxBackend::cache_scene_mesh(
         for (const auto& instance : preview.instances) ensure_skin(instance);
     }
     dbg::Timer release_timer(residency_stats().release);
-    for(auto it=instance_meshes_.begin();it!=instance_meshes_.end();) {
-      if(used.count(it->first)){++it;continue;}destroy_part(it->second);it=instance_meshes_.erase(it);
+    for (auto it = instance_meshes_.begin(); it != instance_meshes_.end();) {
+      if (it->second.retained) {
+        it->second.retained = false;
+        ++it;
+      } else {
+        destroy_part(it->second);
+        it = instance_meshes_.erase(it);
+      }
     }
     deformed_meshes_ = std::move(current_deformed);
     residency_uses_.swap(uses);

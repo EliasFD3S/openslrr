@@ -482,7 +482,10 @@ struct SceneMeshCacheRegression {
     settle();
     const auto base_vb = bgfx::getStats()->numVertexBuffers;
     const auto base_ib = bgfx::getStats()->numIndexBuffers;
-    b.cache_scene_mesh(source, nullptr, true);
+    // The same source can be visible while a second map still keeps it warm.
+    b.resident_props_ = {source};
+    b.warm_props_ = {source};
+    b.update_residency();
     auto &part = b.instance_meshes_.at(source.get());
     SLRR_REQUIRE(part.source.get() == source.get() &&
                  source->positions.data() == vertices);
@@ -501,7 +504,7 @@ struct SceneMeshCacheRegression {
       source->indices = {0, 2, 1, 1, 2, 0};
       source->groups.clear();
       ++source->revision;
-      b.cache_scene_mesh(source, nullptr, true);
+      b.update_residency();
       b.upload_skin(part);
       settle();
       SLRR_REQUIRE(part.revision == source->revision &&
@@ -511,6 +514,23 @@ struct SceneMeshCacheRegression {
                    bgfx::getStats()->numIndexBuffers == base_ib + 1);
     }
     check_implicit_group(b, part);
+    // A shadow can outlive both placements. The sweep must then drop
+    // the final reference as soon as the caster is gone.
+    b.shadow_meshes_.insert(source.get());
+    b.resident_props_.clear();
+    b.warm_props_.clear();
+    b.update_residency();
+    SLRR_REQUIRE(b.instance_meshes_.contains(source.get()));
+    ++source->revision;
+    b.update_residency();  // shadow retention alone cannot upload a revision
+    SLRR_REQUIRE(part.revision != source->revision);
+    b.shadow_meshes_.clear();
+    b.resident_props_ = {source};
+    b.update_residency();
+    SLRR_REQUIRE(part.revision == source->revision);
+    b.resident_props_.clear();
+    b.update_residency();
+    SLRR_REQUIRE(!b.instance_meshes_.contains(source.get()));
     settle();
     // Replaced deformed sources retain their already-loaded texture bindings.
     Object owner;
