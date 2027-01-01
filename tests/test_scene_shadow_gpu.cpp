@@ -5139,7 +5139,7 @@ struct SceneShadowRegression {
       probe = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
                                        bgfx::copy(white.data(), sizeof(white)));
       SLRR_REQUIRE(bgfx::isValid(probe));
-      const auto pane = [&](float nx, float nz, bool cabin) {
+      const auto pane = [&](float nx, float nz, bool cabin, bool body = false, bool tinted = false) {
         auto sheet = std::make_shared<ScxGeometry>(*geo);
         sheet->normals = {nx,0,nz, nx,0,nz, nx,0,nz};
         auto& glass = sheet->groups.front();
@@ -5148,13 +5148,25 @@ struct SceneShadowRegression {
         glass.reflection_map.channel = cabin ? 0xfffffffeu : 0u;
         glass.reflection_strength = .5f;
         glass.diffuse[3] = .35f;
+        std::fill_n(glass.diffuse, 3, tinted ? .2f : 1.f);
+        glass.reflection_index = 0;
+        if (body) {
+          auto& panel = sheet->groups.emplace_back();
+          panel.material_type = 0x0fu;
+          panel.reflection_index = 0;
+          panel.texture_index = 1;
+          panel.index_start = 0;
+          panel.index_count = 3;
+        }
         b.cache_scene_mesh(sheet, nullptr, false);
+        auto& mesh = b.instance_meshes_.at(sheet.get());
+        if (body) mesh.geo.textures.resize(2);
         instance.geometry = sheet;
         clear_colour = 0x989898ff;
         const int through = pixel(true, false, .9f, b.kWorldView, false, false, 1);
         clear_colour = 0x000000ff;
         SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView, false, false, 1) == 0);
-        if (cabin && nx == 0.f) {
+        if ((cabin || (body && tinted)) && nx == 0.f) {
           b.reflection_ready_ = true;
           const int reflected = pixel(true, false, .9f, b.kWorldView, false, false, 1);
           b.reflection_ready_ = false;
@@ -5163,6 +5175,21 @@ struct SceneShadowRegression {
           const float expected = 3 * 255 * .5f * std::sqrt(energy);
           std::printf("CABIN GLASS probe %d expected %.1f\n", reflected, expected);
           SLRR_REQUIRE(std::abs(reflected - expected) <= 3.f);
+        }
+        if (body && tinted) {
+          clear_colour = 0x989898ff;
+          b.frame_graphics_.dynamic_reflections = false;
+          SLRR_REQUIRE(std::abs(pixel(true, false, .9f, b.kWorldView, false, false, 1)
+                                - 3 * 152 * std::sqrt(.65f)) <= 3);
+          b.frame_graphics_.dynamic_reflections = true;
+          clear_colour = 0x000000ff;
+          std::fill_n(instance.lighting.ambient, 3, .8f);
+          const int tint = pixel(true, false, .9f, b.kWorldView, false, false, 1);
+          const auto old_colour = instance.color;
+          instance.color = 0xff0000u;
+          SLRR_REQUIRE(tint > 0 && tint == pixel(true, false, .9f, b.kWorldView, false, false, 1));
+          instance.color = old_colour;
+          std::fill_n(instance.lighting.ambient, 3, 0.f);
         }
         b.destroy_part(b.instance_meshes_.at(sheet.get()));
         b.instance_meshes_.erase(sheet.get());
@@ -5173,6 +5200,12 @@ struct SceneShadowRegression {
       std::printf("CABIN GLASS front %d back %d grazing %d lens %d\n", face, back, grazing, lens);
       SLRR_REQUIRE(face > 300 && std::abs(face - back) <= 3 && face > grazing + 45);
       SLRR_REQUIRE(std::abs(lens - 3 * 152 * std::sqrt(.65f)) <= 3 && face < lens);
+      const int window = pane(0,1,false,true,true);
+      const int clear_cover = pane(0,1,false,true,false);
+      const int tinted_cover = pane(0,1,false,false,true);
+      std::printf("CABIN GLASS tinted window %d clear cover %d tinted cover %d\n",
+                  window, clear_cover, tinted_cover);
+      SLRR_REQUIRE(window == face && clear_cover == lens && tinted_cover == lens);
       // A bright probe should preserve both the original texel and the
       // SCX4 colour mix on an opaque body, just as on a painted section.
       auto panel = std::make_shared<ScxGeometry>(*geo);

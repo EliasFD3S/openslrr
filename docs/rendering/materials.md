@@ -44,6 +44,18 @@ GPU readback checks both orientations, a grazing angle, an unlit black
 background and the separate lamp lens path. A white cube over black
 isolates the reflection and checks it against the two-interface value.
 
+Some SCX4 cabin panes share an empty spheremap slot with a reflective
+body section. Treating every empty slot as a lamp cover produced a
+bright additive highlight on their tinted glass. With exterior lighting
+and dynamic reflections enabled, a transparent `0x33` section with
+positive reflection strength, all tint channels below 0.5 and that
+shared slot uses the cabin response. The original tint survives body
+paint in both instanced and single draws. Tests compare the pane with
+a generated spheremap, a clear cover sharing a slot, a standalone tinted
+cover and the original fallback with reflections off. A smoked lamp
+sharing a slot with a reflective housing may be indistinguishable from
+a cabin in a custom mesh.
+
 Direct light uses a GGX highlight over the painted body. SCX shininess
 sets its width, with more filtering where normals change quickly. The
 sun contributes its actual colour and visibility. Street and vehicle

@@ -1529,6 +1529,10 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       // A batch (car draw reduction) draws every member of it here, one
       // instanced submit per section; `instance` is its leader and gives the
       // shared material state. Matrix, paint colour and fade come per member.
+      const bool point = point_light_ && point_light_->valid() && !preview && !instance.light_flags;
+      const bool exterior = !preview && !instance.light_flags && !point && outdoor_lighting_ &&
+                            !garage_ && frame_graphics().dynamic_lighting;
+      const bool dynamic_env = !preview && reflection_scene_ && frame_graphics().dynamic_reflections;
       bgfx::InstanceDataBuffer batch_data{};
       for (const auto& group : part.geo.groups) {
         // 0x40000000 only sends the section through the transparent group.
@@ -1569,21 +1573,29 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         auto mix = texture(group.mix_index);
         bool mixed = group.mix_index != 0xffff && group.mix_index != group.texture_index && mix.idx != white_tex_.idx;
         auto env = texture(group.reflection_index);
-        bool generated = group.reflection_map.channel == 0xfffffffeu;
+        const bool generated = group.reflection_map.channel == 0xfffffffeu;
         const float strength = std::isfinite(group.reflection_strength) ? std::clamp(group.reflection_strength,0.f,1.f) : .5f;
         const bool tex_missing = group.texture_index != 0xffff &&
             (group.texture_index >= part.tex.size() || !bgfx::isValid(part.tex[group.texture_index]));
         const bool chrome = !glass && kind_id == 0x33u && group.texture_index == 0xffff;
         const bool bare_cap = !glass && !chrome && tex_missing && group.material_type == 0x0cu &&
                               group.reflection_index != 0xffff;
-        // A headlight lens names a reflection slot the render leaves empty.
-        // Cabin glass already asks for a generated spheremap. Only the lens
-        // keeps the stock alpha, so the housing texture shows through.
-        const bool lens = glass && env.idx == white_tex_.idx && !generated;
+        // A clear lamp cover names an empty reflection slot. Some SCX4
+        // cabins also lack the generated mapping flag. Recover their pane
+        // only for a dark tint sharing its slot with a reflective body.
+        const bool empty_glass = glass && env.idx == white_tex_.idx && !generated;
+        const bool body_glass = empty_glass && dynamic_env && exterior && part.geo.info.version == 4 &&
+            group.reflection_index != 0xffff && strength > 0.f &&
+            std::max({group.diffuse[0], group.diffuse[1], group.diffuse[2]}) < .5f &&
+            std::any_of(part.geo.groups.begin(), part.geo.groups.end(), [&](const ScxGroup& body) {
+              return body.reflection_index == group.reflection_index && body.reflection_strength > 0.f &&
+                     body.texture_index < part.geo.textures.size() && !(body.material_flags & 0x40000000u) &&
+                     (body.material_type == 0x0cu || scx_color_mix_function(body.material_type));
+            });
+        const bool lens = empty_glass && !body_glass;
         // Paint, chrome and glass take the live cubemap, or the sun gradient
         // until that cubemap is ready. The fixed chassis spheremap stays off.
-        const bool enhanced_env = !preview && reflection_scene_ &&
-            frame_graphics().dynamic_reflections && !lens &&
+        const bool enhanced_env = dynamic_env && !lens &&
             (generated || painted || chrome || bare_cap || glass || color_mix_env ||
              group.reflection_index != 0xffff);
         const bool live_env = enhanced_env && reflection_ready_;
@@ -1592,7 +1604,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         const bool has_reflection = enhanced_env || env.idx != white_tex_.idx;
         const float reflection_strength = live_env && painted ? std::max(strength, .35f) : strength;
         const float layers[4] = {mixed?1.f:0.f, has_reflection?reflection_strength:0.f, group.material_type==0x15&&mixed?1.f:0.f, kind};
-        const float channels[4] = {static_cast<float>(group.base_map.channel),static_cast<float>(group.mix_map.channel),static_cast<float>(group.reflection_map.channel),lens?2.f:generated?1.f:0.f};
+        const float channels[4] = {static_cast<float>(group.base_map.channel),static_cast<float>(group.mix_map.channel),static_cast<float>(group.reflection_map.channel),lens?2.f:(generated || body_glass)?1.f:0.f};
         auto map = [&](bgfx::UniformHandle uniform, const ScxTextureMap& uv) {
           const float value[4]={uv.scale_u,uv.scale_v,uv.offset_u,uv.offset_v}; enc()->setUniform(uniform,value);
         };
@@ -1633,9 +1645,11 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
           std::copy(group.diffuse,group.diffuse+3,diffuse);
         // A batch applies each member's paint in fs_vehicle: 1 multiplies
         // the diffuse, 2 replaces it (the two branches below).
-        const float paint_mode = painted ? 0.f : has_tex ? 1.f : 2.f;
+        // The body's colour index must not replace the cabin tint.
+        const bool keep_tint = body_glass || (glass && generated && enhanced_env && exterior);
+        const float paint_mode = (painted || keep_tint) ? 0.f : has_tex ? 1.f : 2.f;
         // The create string's colour index. White is "no paint".
-        if (!batch && instance.color != 0xffffffu) {
+        if (!batch && !keep_tint && instance.color != 0xffffffu) {
           const float paint[3] = {((instance.color >> 16) & 255) / 255.f,
                                   ((instance.color >> 8) & 255) / 255.f,
                                   (instance.color & 255) / 255.f};
@@ -1646,16 +1660,12 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         }
         // A spheremap ColorMixTex outputs texture.a times the env factor.
         if (color_mix_env) diffuse[3] = strength;
-        const bool point = point_light_ && point_light_->valid() && !preview &&
-                           !instance.light_flags;
         SceneSun sun = instance.lighting;
         if (point)
           std::copy(point_light_->ambient.begin(), point_light_->ambient.end(),
                     sun.ambient);
         const float sun_d[4] = {sun.diffuse[0], sun.diffuse[1], sun.diffuse[2],
                                 sun.set ? 1.f : 0.f};
-        const bool exterior = !preview && !instance.light_flags && !point && outdoor_lighting_ &&
-                              !garage_ && frame_graphics().dynamic_lighting;
         const float sun_a[4] = {sun.ambient[0], sun.ambient[1], sun.ambient[2],
                                 exterior && sun.has_direction ? env_.sky_fill : 0.f};
         const float sun_s[4] = {sun.specular[0], sun.specular[1], sun.specular[2],
