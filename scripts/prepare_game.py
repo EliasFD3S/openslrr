@@ -1,5 +1,6 @@
 """Make a separate writable game tree from a stock SLRR install and the matching patch."""
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -114,7 +115,19 @@ def prepare(source, patch, destination, check=False):
                 shutil.copyfile(path, out)
         if os.path.lexists(target):
             raise ValueError(f"Destination already exists at {target}")
-        staging.rename(target)
+        # POSIX rename silently replaces an empty folder created since that
+        # check. Claim the name with mkdir, which never reuses one, and rename
+        # over the claim. Windows rename already refuses any existing path.
+        claim = os.name != "nt"
+        if claim:
+            target.mkdir()
+        try:
+            staging.rename(target)
+        except BaseException:
+            if claim:
+                with contextlib.suppress(OSError):
+                    target.rmdir()  # keeps a folder that someone has filled
+            raise
     print(f'Prepared {target}\nLaunch slrr_host --game --window --root "{target}"')
 
 
