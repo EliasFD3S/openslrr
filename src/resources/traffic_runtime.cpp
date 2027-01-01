@@ -1129,6 +1129,21 @@ void race_traffic_request_enter(Object *car, void *ground) {
     return;
   enter_requests.push_back({static_cast<Object *>(n->key), n->incarnation, ground});
 }
+std::vector<Object *> race_visible_traffic() {
+  std::vector<Object *> cars;
+  cars.reserve(registrations.size());
+  for (const auto &[id, r] : registrations) {
+    if (!r.owned || !r.visible || r.pooled)
+      continue;
+    const auto *car = gameref_get(r.car), *ground = gameref_get(r.ground);
+    if (car && ground && car->incarnation == r.car_incarnation &&
+        ground->incarnation == r.ground_incarnation && car->parent == ground->key &&
+        !car->empty && !car->streamed_hidden)
+      cars.push_back(r.car);
+  }
+  return cars;
+}
+
 int32_t race_traffic_pointer(Object *car) {
   auto *n = gameref_get(car);
   if (!n)

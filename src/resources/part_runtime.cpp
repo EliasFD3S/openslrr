@@ -300,6 +300,8 @@ struct Record {
     std::array<float, 3> position{}, direction{};
   };
   std::vector<Lamp> lamps;
+  // Native traffic CFGs put every lens directly on the chassis.
+  std::vector<TrafficFlare> markers;
   // Hinge of this part on its parent's CFG `flap` slot (flap_hinge.hpp).
   // The state belongs to one mount; a part moved or taken off starts latched.
   physics::FlapState flap;
@@ -895,6 +897,7 @@ void tree_changed(Object *part) {
 // The part's own car lights (#279), from its cfg `render` light children.
 void collect_lamps(Record &rec) {
   rec.lamps.clear();
+  rec.markers.clear();
   light_list_dirty = true;
   if (!index)
     return;
@@ -906,17 +909,24 @@ void collect_lamps(Record &rec) {
     const auto light = load_light_resource(*index, r.resource);
     if (!light)
       continue;
+    // Keep the distinct CITY anchors, including the paired CITY | BRAKE
+    // rears. The two stock fronts share a Spot resource with no cone.
+    const bool marker = rec.native_vehicle && (r.flags & 4u) && !(r.flags & 256u) &&
+        (light->type == LightResourceType::Spot || light->type == LightResourceType::FakeSpot) &&
+        light->has_flare && light->flare.texture && light->flare.max_size > 0 && light->range > 0;
     Record::Lamp lamp;
-    if (r.flags & 256u) {
-      lamp.kind = CarLightKind::Nitro;
-    } else if (!head && (r.flags & 4u) && light->type == LightResourceType::Spot) {
-      lamp.kind = CarLightKind::Headlight;
-      head = true;
-    } else if (!brake && (r.flags & 1u)) {
-      lamp.kind = CarLightKind::Brake;
-      brake = true;
-    } else {
-      continue;
+    if (!marker) {
+      if (r.flags & 256u) {
+        lamp.kind = CarLightKind::Nitro;
+      } else if (!head && (r.flags & 4u) && light->type == LightResourceType::Spot) {
+        lamp.kind = CarLightKind::Headlight;
+        head = true;
+      } else if (!brake && (r.flags & 1u)) {
+        lamp.kind = CarLightKind::Brake;
+        brake = true;
+      } else {
+        continue;
+      }
     }
     const auto frame = part_pose_matrix(r.pose);
     const auto &p = light->position, &d = light->direction;
@@ -924,6 +934,21 @@ void collect_lamps(Record &rec) {
       lamp.position[i] = frame[i] * p[0] + frame[4 + i] * p[1] +
                          frame[8 + i] * p[2] + frame[12 + i];
       lamp.direction[i] = frame[i] * d[0] + frame[4 + i] * d[1] + frame[8 + i] * d[2];
+    }
+    if (marker) {
+      TrafficFlare lens;
+      lens.position = lamp.position;
+      lens.direction = lamp.direction;
+      lens.texture = light->flare.texture;
+      lens.color = light->flare.color;
+      lens.range = light->range;
+      // SLRR_rev's metre-scale approximation to the stock screen size.
+      lens.radius = .5f * std::clamp(light->flare.max_size * .14f, .05f, 2.f);
+      lens.offset = .08f + std::clamp(light->glow_offset * .01f, .01f, .2f);
+      lens.outer = light->phi > 0 ? std::max(0.f, std::cos(.5f * std::min(light->phi, 3.14159265f))) : 0.f;
+      lens.tile = light->flare_texture_mode == 2 ? .5f : 1.f;
+      rec.markers.push_back(lens);
+      continue;
     }
     lamp.resource = r.resource;
     lamp.flags = r.flags;
@@ -2430,6 +2455,26 @@ std::vector<FlameJetView> part_flame_jets() {
   return out;
 }
 
+namespace {
+// The same interpolated pose and script-to-render Z reflection for
+// road lights, nitrous and traffic lenses.
+template <typename Light>
+void place_car_lamp(Light &light, const float *m, const std::array<float, 3> &p,
+                    const std::array<float, 3> &d) {
+  for (int i = 0; i < 3; ++i) {
+    light.position[i] = m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i];
+    light.direction[i] = m[i] * d[0] + m[4 + i] * d[1] + m[8 + i] * d[2];
+  }
+  light.position[2] = -light.position[2];
+  light.direction[2] = -light.direction[2];
+  const float length = std::sqrt(light.direction[0] * light.direction[0] +
+                                 light.direction[1] * light.direction[1] +
+                                 light.direction[2] * light.direction[2]);
+  if (length > 1e-6f)
+    for (auto &v : light.direction) v /= length;
+}
+}  // namespace
+
 std::vector<CarLight> part_car_lights(bool lit_only) {
   std::vector<CarLight> out;
   if (light_list_dirty) {
@@ -2482,18 +2527,7 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
       light.car = chassis;
       light.kind = lamp.kind;
       light.resource = lamp.resource;
-      const auto &p = lamp.position, &d = lamp.direction;
-      for (int i = 0; i < 3; ++i) {
-        light.position[i] = m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i];
-        light.direction[i] = m[i] * d[0] + m[4 + i] * d[1] + m[8 + i] * d[2];
-      }
-      light.position[2] = -light.position[2];
-      light.direction[2] = -light.direction[2];
-      const float length = std::sqrt(light.direction[0] * light.direction[0] +
-                                     light.direction[1] * light.direction[1] +
-                                     light.direction[2] * light.direction[2]);
-      if (length > 1e-6f)
-        for (auto &v : light.direction) v /= length;
+      place_car_lamp(light, m, lamp.position, lamp.direction);
       light.diffuse = lamp.light.diffuse;
       light.attenuation = lamp.light.attenuation;
       light.range = lamp.light.range;
@@ -2510,6 +2544,57 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
     return std::tie(a.car, a.part, a.kind) < std::tie(b.car, b.part, b.kind);
   });
   return out;
+}
+
+namespace {
+bool city_lamps_on() {
+  static const std::string kGameLogic = "java.game.GameLogic", kTime = "time";
+  Value time = runtime->get_static(kGameLogic, kTime);
+  float sec = 0.f;
+  if (time.tag == ValueTag::Float)
+    sec = time.v.f;
+  else if (time.tag == ValueTag::Int)
+    sec = static_cast<float>(time.v.i);
+  sec = std::fmod(sec, 86400.f);
+  if (sec < 0.f)
+    sec += 86400.f;
+  // Headlights from 17:00 to 6:00 (#313). The stock night starts at 21:00,
+  // but dusk is already dark on the default sun cycle. The selector starts at
+  // midnight and LIGHTS ON/OFF adds twelve hours.
+  constexpr float kLampOn = 17 * 3600.f, kLampOff = 6 * 3600.f;
+  return sec < kLampOff || sec >= kLampOn;
+}
+}  // namespace
+
+void part_traffic_flares(std::vector<TrafficFlare> &out) {
+  out.clear();
+  if (!runtime || !city_lamps_on())
+    return;
+  const auto *player = part_controlled_chassis();
+  for (auto *chassis : race_visible_traffic()) {
+    // Lane cars can be stopped or kinematic with engine_running cleared.
+    // Their registration, not the engine flag, owns these optical effects.
+    const auto *rec = record(chassis);
+    if (chassis == player || !rec || rec->state.parent || rec->markers.empty() ||
+        rec->renders.empty())
+      continue;
+    auto *render = rec->renders.front();
+    const auto *node = gameref_get(render);
+    float power = part_lamp_power(rec->state.wear * rec->state.tear);
+    if (!node || !node->type_id || node->light_flags || node->parent != chassis ||
+        !contact_visible(render, &power) || !(power > 0.f) || !std::isfinite(power))
+      continue;
+    float m[16];
+    if (!scene_instances_render_matrix(chassis, m))
+      continue;
+    for (const auto &local : rec->markers) {
+      auto lens = local;
+      lens.render = render;
+      lens.power = std::min(power, 1.f);
+      place_car_lamp(lens, m, local.position, local.direction);
+      out.push_back(lens);
+    }
+  }
 }
 
 bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
@@ -2535,21 +2620,7 @@ bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
     return true;
   if (!(flags & 4u))
     return false;
-  static const std::string kGameLogic = "java.game.GameLogic", kTime = "time";
-  Value time = runtime->get_static(kGameLogic, kTime);
-  float sec = 0.f;
-  if (time.tag == ValueTag::Float)
-    sec = time.v.f;
-  else if (time.tag == ValueTag::Int)
-    sec = static_cast<float>(time.v.i);
-  sec = std::fmod(sec, 86400.f);
-  if (sec < 0.f)
-    sec += 86400.f;
-  // Headlights from 17:00 to 6:00 (#313). The stock night starts at 21:00,
-  // but dusk is already dark on the default sun cycle. The selector starts at
-  // midnight and LIGHTS ON/OFF adds twelve hours.
-  constexpr float kLampOn = 17 * 3600.f, kLampOff = 6 * 3600.f;
-  return sec < kLampOff || sec >= kLampOn;
+  return city_lamps_on();
 }
 
 Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,

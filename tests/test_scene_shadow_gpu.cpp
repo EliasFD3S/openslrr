@@ -549,7 +549,10 @@ struct SceneShadowRegression {
       bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
       bgfx::setViewTransform(5,view,render);b.set_view_sequential(5);bgfx::touch(5);
       if(occluded)b.draw_instance(5,wall,wall.transform.data(),false,0);
-      if(glow)b.draw_nitro_flares(view,render,5);
+      if (glow) {
+        b.draw_nitro_flares(view, render, 5);
+        b.draw_traffic_flares(view, render, 5);
+      }
       bgfx::TextureRegion dst,src;dst.init(readback);src.init(color);bgfx::blit(100,dst,src);bgfx::frame();
       std::vector<uint8_t> bytes(width*height*4);const auto ready=bgfx::read(dst,bytes.data());
       for(int i=0;i<16;++i)if(bgfx::frame()>=ready)return bytes;
@@ -573,6 +576,42 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(capture(3,false,true)==dark);  // runtime deactivation removes glow
     std::printf("NITRO authored glow: pixels=%u energy=%llu; depth/cone/deactivation occluded, no road light, local-light option independent\n",
                 glow_pixels,static_cast<unsigned long long>(energy));
+    {
+      // Two colours in one texture batch. The wall must occlude both
+      // and the authored axes must reject a view from behind.
+      // The traffic atlas has a real texture id. The NOS resource
+      // above instead has an empty id and names a file as its fallback.
+      const auto rear = load_light_resource(f.packs, RpkIndex::make_full_id(particles, 0x20));
+      SLRR_REQUIRE(rear && rear->flare.texture && !scene_instances_texture(rear->flare.texture).empty());
+      TrafficFlare lamp;
+      lamp.texture = rear->flare.texture;
+      lamp.position = {-.75f, 0, 0};
+      lamp.direction = {0, 0, 1};
+      lamp.range = 100.f;
+      lamp.offset = .11f;
+      lamp.radius = .7f;
+      lamp.tile = .5f;
+      lamp.color = 0xff0000ffu;
+      b.scene_.traffic_flares = {lamp};
+      lamp.position[0] = .75f;
+      lamp.color = 0xffffffffu;
+      b.scene_.traffic_flares.push_back(lamp);
+      b.capture_frame_textures();
+      SLRR_REQUIRE(!b.frame_texture_path(lamp.texture).empty());
+      const auto lit = capture(3, false, true);
+      unsigned red = 0, white = 0;
+      for (size_t i = 0; i < lit.size(); i += 4) {
+        red += lit[i] > 16 && lit[i+1] == 0 && lit[i+2] == 0;
+        white += lit[i] > 16 && lit[i+1] > 16 && lit[i+2] > 16;
+      }
+      std::printf("TRAFFIC lenses %u red %u white pixels\n", red, white);
+      SLRR_REQUIRE(red > 10 && white > 10 && b.car_lamp_count_ == 0);
+      SLRR_REQUIRE(capture(3, true, true) == capture(3, true, false));
+      SLRR_REQUIRE(capture(-3, false, true) == dark);
+      for (auto& lens : b.scene_.traffic_flares) lens.range = 2.f;
+      SLRR_REQUIRE(capture(3, false, true) == dark);
+      b.scene_.traffic_flares.clear();
+    }
     // Independently exercise the real particles:1E SCX3/PNG vehicle material;
     // no timing, FakeSpot cone or halo is involved in this mesh pixel test.
     SLRR_REQUIRE(f.packs.open_lib("MW_Mod.rpk")>0);

@@ -721,6 +721,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::OcclusionQueryHandle sun_ref_query_ = BGFX_INVALID_HANDLE;
   float sun_visibility_ = 1.f;
   void draw_nitro_flares(const float* view, const float* projection, uint16_t view_id);
+  void draw_traffic_flares(const float* view, const float* projection, uint16_t view_id);
   void draw_skid_marks(uint16_t view_id);
   // Tyre smoke and ground dust (#454): volumetric impostors, after the marks.
   void draw_particles(const float* view, const float* projection, uint16_t view_id);
@@ -1063,6 +1064,7 @@ class LibBgfxBackend final : public IRenderBackend {
   struct FrameScene {
     SceneryLightsPlaced scenery;  // empty unless street lamps can light
     std::vector<VehicleFootprint> footprints;  // nearest visible cars, interpolated
+    std::vector<TrafficFlare> traffic_flares;  // visible main-world lenses by texture
     std::vector<const void*> chassis;  // per instances_ entry; null if none
     bool follow = false;               // a script camera follows a live car
     bool follow_placed = false;
@@ -1075,6 +1077,7 @@ class LibBgfxBackend final : public IRenderBackend {
   FrameScene scene_;
   std::vector<VehicleFootprint> footprint_candidates_;  // host scratch
   void collect_vehicle_footprints();
+  void collect_traffic_flares();
   // The interface the frame draws (#676), copied from the OSD registry on
   // the host before submission: widgets and text lines, what draw_osd asked
   // the registry and the scripts per widget, the hover, the loading picture

@@ -1539,9 +1539,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       static auto& t_post = dbg::stat("CPU/Submission thread/Flares, skid marks, particles", dbg::Kind::Time);
       dbg::Timer post_timer(t_post);
       if (debug_render.sun_flare && video.flares) draw_sun_flare(view, render_proj, world_view);
-      // Runtime reports only active-world nitrous children. Never submit this
-      // optical glow to previews/reflection/shadow passes or the light arrays.
-      if (video.flares) draw_nitro_flares(view, render_proj, world_view);
+      // Only the main view draws optical glows. They do not consume
+      // vehicle lights, street lamps or shadow tiles.
+      if (video.flares) {
+        draw_nitro_flares(view, render_proj, world_view);
+        draw_traffic_flares(view, render_proj, world_view);
+      }
       // Tyre marks after the world's opaque and blended draws.
       if (world_cam) {
         draw_skid_marks(world_view);
@@ -3150,6 +3153,29 @@ void LibBgfxBackend::capture_frame_osd(bool draw) {
 // Contact shading follows the same interpolated pose as the visible car.
 // Match only the primary render that survived the host scene filters. Do not
 // walk the part graph or ask the physics solver for a floor on submission.
+void LibBgfxBackend::collect_traffic_flares() {
+  auto& lenses = scene_.traffic_flares;
+  part_traffic_flares(lenses);
+  if (lenses.empty()) return;
+  // Keep only primary meshes in this collection. The traffic population
+  // can extend beyond the set currently rendered by the game.
+  std::vector<const void*> bodies;
+  bodies.reserve(lenses.size());
+  for (const auto& instance : instances_)
+    if (instance.vehicle_material && instance.geometry && instance.key && instance.opacity > 0.f)
+      bodies.push_back(instance.key);
+  std::sort(bodies.begin(), bodies.end(), std::less<>{});
+  std::erase_if(lenses, [&](const TrafficFlare& lens) {
+    return !std::binary_search(bodies.begin(), bodies.end(), static_cast<const void*>(lens.render),
+                               std::less<>{});
+  });
+  const auto by_texture = [](const TrafficFlare& a, const TrafficFlare& b) {
+    return a.texture < b.texture;
+  };
+  if (!std::is_sorted(lenses.begin(), lenses.end(), by_texture))
+    std::sort(lenses.begin(), lenses.end(), by_texture);
+}
+
 void LibBgfxBackend::collect_vehicle_footprints() {
   auto& cars = scene_.footprints;
   auto& candidates = footprint_candidates_;
@@ -3230,6 +3256,10 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
   s.player_key = player ? player->key : nullptr;
   s.player_placed = player && scene_instances_render_matrix(player->key, s.player_matrix);
   const auto& options = frame_graphics();
+  s.traffic_flares.clear();
+  if (!garage_ && outdoor_lighting_ && video.flares && options.car_lights &&
+      frame_debug().vehicles && frame_debug().car_lights)
+    collect_traffic_flares();
   s.footprints.clear();
   if (!garage_ && outdoor_lighting_ && video.shadows != 0 && options.dynamic_lighting &&
       frame_debug().vehicles && debug_overlay_.render_options().shadows)
@@ -3268,6 +3298,7 @@ void LibBgfxBackend::capture_frame_textures() {
   if (!instances_.empty()) add(instances_.front().lighting.flare.texture);
   for (const auto& light : frame_car_lights())
     if (light.kind == CarLightKind::Nitro && light.light.has_flare) add(light.light.flare.texture);
+  for (const auto& lens : scene_.traffic_flares) add(lens.texture);
   d.daylight_flare = scene_instances_daylight_flare_texture();
 }
 

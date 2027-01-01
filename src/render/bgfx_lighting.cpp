@@ -330,6 +330,89 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
   submit_counted(view_id, program_);
 }
 
+// The stock traffic front and rear lenses share one flare atlas. Batch
+// them with per-vertex colour, depth testing and fog transmission, using
+// the same additive mesh path as a self-lit window.
+void LibBgfxBackend::draw_traffic_flares(const float* view, const float* projection,
+                                         uint16_t view_id) {
+  const auto& lenses = scene_.traffic_flares;
+  if (lenses.empty() || !(projection[5] > 0.f)) return;
+  float camera[16], combined[16], inverse[16], identity[16];
+  bx::mtxInverse(camera, view);
+  bx::mtxMul(combined, view, projection);
+  bx::mtxInverse(inverse, combined);
+  bx::mtxIdentity(identity);
+  const float aspect = projection[0] / projection[5];
+  BindingScope binding(*this, view_id);
+  for (size_t first = 0, last; first < lenses.size(); first = last) {
+    const auto id = lenses[first].texture;
+    last = first + 1;
+    while (last < lenses.size() && lenses[last].texture == id && last - first < 16384) ++last;
+    const auto texture = tex_for_osd_icon(frame_texture_path(id));
+    if (texture.idx == white_tex_.idx) continue;
+    const auto count = static_cast<uint32_t>(last - first);
+    if (bgfx::getAvailTransientVertexBuffer(4 * count, layout_) < 4 * count ||
+        bgfx::getAvailTransientIndexBuffer(6 * count) < 6 * count) break;
+    bgfx::TransientVertexBuffer vb;
+    bgfx::TransientIndexBuffer ib;
+    bgfx::allocTransientVertexBuffer(&vb, 4 * count, layout_);
+    bgfx::allocTransientIndexBuffer(&ib, 6 * count);
+    auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
+    auto* indices = reinterpret_cast<uint16_t*>(ib.data);
+    unsigned drawn = 0;
+    for (size_t i = first; i < last; ++i) {
+      const auto& lens = lenses[i];
+      const auto& p = lens.position;
+      const bx::Vec3 delta{camera[12] - p[0], camera[13] - p[1], camera[14] - p[2]};
+      const float distance = bx::length(delta);
+      if (!(distance > .05f && distance < lens.range)) continue;
+      const auto& d = lens.direction;
+      const float facing = bx::dot(delta, {d[0], d[1], d[2]}) / distance;
+      if (!(facing > lens.outer)) continue;
+      const float fade = std::min(1.f, (1.f - distance / lens.range) * 4.f);
+      const float visibility = std::min(1.f, (facing - lens.outer) / std::max(.01f, 1.f - lens.outer));
+      const float alpha = fade * visibility * lens.power * float(lens.color & 255) / 255.f;
+      if (!(alpha > 0.f)) continue;
+      // Pull just the lens off its housing. Nearer vehicles and scenery
+      // still occlude the sprite through the main reversed-Z buffer.
+      const float offset = std::min(lens.offset / distance, .5f);
+      const bx::Vec3 position{p[0] + delta.x * offset, p[1] + delta.y * offset,
+                              p[2] + delta.z * offset};
+      const float depth = position.x * view[2] + position.y * view[6] +
+                          position.z * view[10] + view[14];
+      if (!(depth > .05f)) continue;
+      const auto screen = bx::mulH(position, combined);
+      const float size = lens.radius * projection[5] / depth;
+      if (!(std::abs(screen.x) < 1.f + aspect * size && std::abs(screen.y) < 1.f + size)) continue;
+      flare_sprite(vertices, indices, drawn, inverse, aspect, screen.z, screen.x, screen.y,
+                   size, size * .55f, 0.f, 0.f, 0.f, lens.tile, lens.tile);
+      const auto channel = [&](int shift) {
+        return uint32_t(alpha * float((lens.color >> shift) & 255) + .5f);
+      };
+      const uint32_t rgba = channel(24) | channel(16) << 8 | channel(8) << 16 | 0xff000000u;
+      for (unsigned j = 0; j < 4; ++j) vertices[4 * drawn + j].rgba = rgba;
+      ++drawn;
+    }
+    if (!drawn) continue;
+    const float tint[] = {1.f, 1.f, 1.f, 1.f};
+    const float settings[] = {0.f, 2.f, 0.f, -3.f};
+    // The lens texture already contains a halo. Keep its core narrow
+    // enough for the original lamp housing to show through HDR bloom.
+    const float gain[] = {std::sqrt(emissive_gain(view_id)), 0.f, 0.f, 0.f};
+    bind_baked_light(nullptr);
+    enc()->setUniform(u_color_, tint);
+    enc()->setUniform(u_alpha_test_, settings);
+    enc()->setUniform(u_emissive_, gain);
+    enc()->setTransform(identity);
+    enc()->setVertexBuffer(0, &vb, 0, drawn * 4);
+    enc()->setIndexBuffer(&ib, 0, drawn * 6);
+    set_texture(0, s_tex_, texture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_GREATER |
+                    BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE));
+    submit_bound(view_id, program_, drawn * 6);
+  }
+}
+
 // Stock flag-256 FakeSpot: central authored halo only, never a road light.
 // Like the sun, this uses the existing atlas primitive, .02 size and .32 tint
 // convention. Local size additionally follows camera perspective. Native
@@ -340,6 +423,7 @@ void LibBgfxBackend::draw_nitro_flares(const float* view, const float* projectio
                                       uint16_t view_id) {
   if (!frame_debug().car_lights || !frame_graphics().car_lights || !(projection[5] > 0.f)) return;
   const auto& lights = frame_car_lights();
+  if (lights.empty()) return;
   float camera[16], combined[16], inverse[16], identity[16];
   bx::mtxInverse(camera, view);
   bx::mtxMul(combined, view, projection);

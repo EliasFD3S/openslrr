@@ -825,6 +825,40 @@ void rails_contact_body() {
   PartMatrix drawn;
   SLRR_REQUIRE(taxi != footprints.end() && scene_instances_render_matrix(car, drawn.data()) &&
                taxi->frame == drawn && taxi->box_max[2] > taxi->box_min[2]);
+  // The Taxi owns two white front spots and two red CITY | BRAKE
+  // rear glows. The light budget stays empty on this kinematic car.
+  std::vector<TrafficFlare> lenses;
+  const auto lamps_at = [&](float hour) {
+    f.vm.set_static("java.game.GameLogic", "time", Value::make_float(hour * 3600.f));
+    part_traffic_flares(lenses);
+    return lenses.size();
+  };
+  SLRR_REQUIRE(lamps_at(6) == 0 && lamps_at(16.99f) == 0 && lamps_at(17) == 4);
+  SLRR_REQUIRE(part_car_lights().empty());
+  int fronts = 0, rears = 0;
+  for (const auto& lens : lenses) {
+    SLRR_REQUIRE(lens.render == taxi->render && lens.texture && lens.radius > 0 &&
+                 lens.power > 0 && lens.tile == .5f);
+    float z = 0, facing = 0;
+    for (int i = 0; i < 3; ++i) {
+      const float flip = i == 2 ? -1.f : 1.f;
+      z += (lens.position[i] * flip - drawn[12 + i]) * drawn[8 + i];
+      facing += lens.direction[i] * flip * drawn[8 + i];
+    }
+    if (z < -2 && facing < -.9f && (lens.color >> 8) == 0xffffffu) ++fronts;
+    if (z > 2 && facing > .9f && (lens.color >> 8) == 0xff0000u) ++rears;
+  }
+  SLRR_REQUIRE(fronts == 2 && rears == 2);
+  const float fade = n->fade;
+  n->fade = .5f;
+  SLRR_REQUIRE(lamps_at(5) == 4 && std::abs(lenses.front().power - .5f) < .001f);
+  n->fade = 0.f;
+  SLRR_REQUIRE(lamps_at(22) == 0);
+  n->fade = fade;
+  n->streamed_hidden = true;
+  SLRR_REQUIRE(lamps_at(22) == 0);
+  n->streamed_hidden = false;
+  SLRR_REQUIRE(lamps_at(22) == 4);
   const auto cfg = load_part_config(f.packs, uint32_t(n->type_id));
   SLRR_REQUIRE(cfg.wheels.size() >= 4 && cfg.wheel_springs.size() >= 4);
   for (size_t i = 0; i < 4; ++i) {
@@ -867,8 +901,12 @@ void rails_contact_body() {
   // The thrown car no longer drives into it, the lane car never entered the
   // solver and stopped where it was hit.
   SLRR_REQUIRE(toward < 4 && stepped() == 0 && lane_speed < .1f && !n->streamed_hidden);
+  // Only the stopped car is registered. An identical thrown car
+  // beside it must not acquire lamps.
+  SLRR_REQUIRE(lamps_at(22) == 4);
   part_destroy(missile);
   f.call("delTraffic", "()V");
+  SLRR_REQUIRE(lamps_at(22) == 0);
   part_destroy(f.player);
   std::puts("PASS traffic on rails: no switch beside the player; a hit lane car is a kinematic contact body");
 }void missing_lamp_stop_releases() {

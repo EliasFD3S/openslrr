@@ -70,6 +70,9 @@ void race_traffic_reset();
 void race_traffic_set_rails(bool rails);
 bool race_traffic_rails();
 int32_t race_traffic_pointer(Object *);
+// Current streamed cars, including stopped traffic. A pointer alone can
+// also name a hidden or pooled registration.
+std::vector<Object *> race_visible_traffic();
 // False while a race path or crossing halt closes this traffic curve.
 bool race_traffic_edge_open(void *ground, size_t traffic_edge);
 // A Bot returning to traffic (AI_GoToTraffic) reached a lane. The next

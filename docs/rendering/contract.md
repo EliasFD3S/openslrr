@@ -390,6 +390,13 @@ window and the brake light the brake pedal, like the part's lamp glass
 lamps in the lamp array; since #283 up to six headlight beams (the followed
 car's first) cast shadows from their own atlas.
 
+[Native traffic lenses](lighting.md#traffic-headlamps-and-taillights-713)
+are optical effects. The host captures visible traffic registrations,
+interpolated lamp poses and atlas paths while collecting the main view.
+The renderer reads only those copies and depth tests the additive batch
+against the world. This path is independent of engine RPM, physics mode,
+local lighting and the headlight atlas.
+
 | Native (owner) | Descriptor | Effect |
 | --- | --- | --- |
 | `LightSource.create` | `(Ljava.util.resource.ResourceRef;I)V` | Registers the receiver as kind 0 point, 1 spot or 2 rect, attached to the parent's canonical GameRef. A parent without GameRef state, or another kind, creates nothing and logs `[light]`. A second call restarts the light with defaults. |

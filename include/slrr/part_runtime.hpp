@@ -116,6 +116,17 @@ struct CarLight {
 // Lights of every part with a light child, whether lit or not, when `lit_only`
 // is false (diagnostics and tests); else the lit ones only.
 std::vector<CarLight> part_car_lights(bool lit_only = true);
+// Chassis-mounted CITY lamps on native street traffic. These are lens
+// sprites, independent of the road-light and shadow budgets. The render
+// key is only used to match the car's primary mesh on the host.
+struct TrafficFlare {
+  Object *render = nullptr;
+  std::array<float, 3> position{}, direction{};
+  uint32_t texture = 0, color = 0;  // full texture id and authored RGBA
+  float radius = 0, offset = 0, range = 0, outer = 0;
+  float tile = 1, power = 1;
+};
+void part_traffic_flares(std::vector<TrafficFlare> &out);
 // An exhaust backfire's jet of fire (#528), script world space: its root at
 // the outlet, its direction, its length now and half-width (m), its age
 // (0..1 of its life), seed and the pop's strength.

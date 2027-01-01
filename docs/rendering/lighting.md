@@ -40,6 +40,39 @@ curve, including the original tests for zero intensity, shadow contrast,
 one broken headlight and overlapping cones. The binned and unbinned
 paths still have to agree byte for byte.
 
+## Traffic headlamps and taillights (#713)
+
+Stock traffic mounts type-13 lights directly on the chassis. Installed
+parts use a different ownership rule, so those vehicles used to pass the
+camera with dark lenses. The Taxi, for example, shares one resource
+across the two front mounts. Its rear pair have both CITY and BRAKE
+flags. Collect each CITY spot or fake spot with the authored halo,
+including those with LOD tags. Transform the resource direction through
+its individual mount before applying the interpolated chassis pose.
+
+The lifecycle follows the traffic registration and its visible primary
+mesh. Cars on their lanes have no running engine sample and may be
+stopped at a light. A hidden, pooled, removed or player-controlled car
+has no traffic halo. The clock, wear and fade follow the normal lamp
+and vehicle rules. Each atlas gets a batch in the main view with a
+vertex colour per lens, depth test, additive blend and fog transmission.
+The flare option and car-light switch control the sprites. They occupy
+no local light slots or shadow tiles.
+
+The sizing follows the metre-scale approximation in
+[SLRR_rev's vehicle flare](https://github.com/nedobylskiy/SLRR_rev/blob/cb3820b6323e86b95b462e05f0c7ddf831ed87ef/src/render/vehicle-flare.ts).
+The stock traffic resources omit the spot cone. Fade by facing over
+the forward hemisphere in this case and over the last quarter of the
+authored range. The short vertical axis fits the glow to the housing.
+No indicator or reverse state is inferred and no extra mounts are
+synthesised. Traffic lenses do not project beams onto the road.
+
+The stock Taxi test follows a moving and a stopped lane car, checks
+the time boundaries and fade, hides it and throws a second unregistered
+Taxi at it. The real-data GPU test checks both colours in one batch,
+opposite directions, range and wall occlusion. The Valo City replay
+shows the paired front lenses and red rear lamps at night.
+
 ## Vehicle lights in heavy traffic (#713)
 
 The host selects the current camera's followed car or the controlled
@@ -641,9 +674,9 @@ city at night.
   5520 with one; 24 m ahead 1500 → 3600; 9 m behind unchanged; brake red 3.5 m
   behind 500 → 2271 with green unchanged; toggle off or option 4 off equals
   the unlit image.
-- Not done: headlight shadows came in #283 (below); the `attH`/`attV` beam pattern (a round
-  cone instead), lens flares, reverse and indicator lights, native traffic
-  cars without part records, not validated in game yet.
+- Headlight shadows came in #283 below and traffic lens sprites in #713
+  above. The original `attH`/`attV` beam pattern, individual installed-part
+  flares, reverse and indicator lights remain open.
 
 ## Exhaust backfire flames and their light (#528)
 
