@@ -329,8 +329,10 @@ cost (docs/scripting/vm-gc.md), not traffic.
 every triangle of the ground (about 450,000 over city and city2): about 6 ms
 a ray. The spawn search and the recycle view test cast some most frames. Two
 changes fix it:
-- Picks over meshes past 4,096 triangles walk a grid over the mesh's local
-  X/Z, built on the first pick (`pick_grid`).
+- Picks over meshes with at least 4,096 triangles walk a grid over the
+  mesh's local X/Z. Most build on the first pick (`pick_grid`).
+  [Large populated grounds](notes.md#traffic-visibility-on-a-new-ground-713)
+  prepare their grids while loading.
 - Traffic occlusion rays use `scene_instances_pick_static`, which keeps the
   static world list until the world or its collision changes.
 

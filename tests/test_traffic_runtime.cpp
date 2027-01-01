@@ -1,5 +1,6 @@
 #include "race_fixture.hpp"
 #include "slrr/host_game_options.hpp"
+#include "slrr/scx_mesh.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1079,6 +1080,41 @@ void native_stock_car_uses_native_drive() {
   part_destroy(car);
   part_destroy(f.player);
 }
+void lane_floor_patch_keeps_each_source_face_once() {
+  RaceFixture f(false);
+  ScxGeometry mesh;
+  mesh.info.ok = true;
+  mesh.position_scale = 1;
+  // Two broad faces meet on a crease. Keep a repeated authored face,
+  // a smaller one on a cell boundary and a large unindexed triangle.
+  mesh.positions = {-12, 1, -12, 12, 1, -12, -12, 1, 12, 12, 3, 12,
+                    0, 5, -2, 2, 5, -2, 0, 5, 0,
+                    -200, -2, -200, 200, -2, -200, 0, -2, 200,
+                    -6, 1, -6, -4, 3, -6, -6, 1, -4};
+  mesh.indices = {10, 11, 12, 0, 1, 2, 1, 3, 2, 0, 1, 2, 4, 5, 6, 7, 8, 9};
+  scene_instances_add_static_mesh(mesh);
+  SceneFloorPatch patch;
+  scene_instances_floor_patch(-11, -11, 11, 11, nullptr, patch);
+  SLRR_REQUIRE(patch.triangles.size() == 6);
+  for (float x : {-11.f, -2.f, 0.f, 1.f, 11.f})
+    for (float z : {-11.f, -1.f, 0.f, 2.f, 11.f})
+      for (float below : {0.f, 4.f, 6.f}) {
+        SceneFloorHit direct, cached;
+        SLRR_REQUIRE(scene_instances_sample_floor(x, z, below, nullptr, direct));
+        SLRR_REQUIRE(scene_instances_sample_floor(patch, x, z, below, cached));
+        SLRR_REQUIRE(cached.height == direct.height);
+        for (int axis = 0; axis < 3; ++axis)
+          SLRR_REQUIRE(cached.normal[axis] == direct.normal[axis]);
+      }
+  // At the ramp's foot the first authored face wins a single-cell query.
+  // The patch reached the flat face in an earlier mesh cell, so its normal
+  // must still win this equal-height hit even after duplicates are removed.
+  SceneFloorHit direct, cached;
+  SLRR_REQUIRE(scene_instances_sample_floor(-6, -6, 4, nullptr, direct));
+  SLRR_REQUIRE(scene_instances_sample_floor(patch, -6, -6, 4, cached));
+  SLRR_REQUIRE(direct.height == 1 && cached.height == 1);
+  SLRR_REQUIRE(direct.normal[1] < .8f && cached.normal[1] == 1);
+}
 int main() {
   natives_fix_random_seed(42);
   const standalone::Test tests[] = {
@@ -1086,6 +1122,6 @@ int main() {
       missing_lamp_stop_releases, rails_contact_body, inline_wheel_contact_and_population,
       native_day_racer_staging,   actual_city_turns_and_wheels,
       lifecycle_and_stream,       red_light_stop_and_release,
-      shared_signal_render_cache, pooled_car_order};
+      shared_signal_render_cache, pooled_car_order, lane_floor_patch_keeps_each_source_face_once};
   return standalone::run("traffic_runtime", tests);
 }

@@ -4,6 +4,51 @@ Verified notes on map placement, garage shells, pedestrians and shared
 races, moved from the knowledge base. The traffic and race audit is in
 [traffic-races.md](traffic-races.md).
 
+## Traffic visibility on a new ground (#713)
+
+The first visibility ray that reached the second Valo City ground built
+its entire spatial index during a drive. At 34.08 s this took 11.3 ms for
+252,505 triangles. A similar 198,579-triangle build took 7.0 ms near
+the start. The existing ray tests and their order are unchanged.
+
+For grounds with placements and at least 65,536 triangles that meet the
+traffic occluder size threshold, build the same grid alongside the map's
+object types. The worker reads an immutable mesh and owns its temporary
+storage. The host publishes the grid after the existing join. A new POLY
+with cached props can build on the host during loading. Expired references
+are retired at the next large ground load. Small tracks and unpopulated
+garages retain lazy picks. Replacing the mesh also invalidates the
+static traffic pick list. Otherwise the first ray after a reload can
+still hit the previous ground. The scenery test replaces a populated
+shell at different heights and checks the first prop and each hit.
+
+If bounds are invalid or the triangle lists would grow beyond the
+budget, picks test the faces directly. This decision is cached with
+the same weak mesh reference. The test covers both an unused infinite
+vertex and hundreds of overlapping map-wide faces.
+
+In instrumented 60-second Valo drives, the visibility queries at frame
+2,045 fell from 11.45 to 0.08 ms by day and from 13.80 to 0.09 ms at
+night. The grid construction cost moves into map loading. The 1,580
+rays kept the same per-frame counts and all 61 replay checkpoints
+matched in each comparison.
+
+## Repeated floor triangles during traffic spawns (#713)
+
+When a car faded in far ahead on the Valo City replay, even a pooled
+car spent over 4 ms building its floor patch.
+The coarse collision grid lists a face in each cell its bounds touch.
+The patch expanded every copy into the same 0.5 m cells, sometimes
+writing over a million entries for one car.
+
+Each face now enters the patch from the first overlapping mesh cell.
+Large faces outside the coarse grid still enter separately. The
+traffic runtime test checks repeated authored faces, height and normals
+across cells, including a tie where the patch visits the flat face
+before a smaller ramp. On one repeated spawn at frame 2,484, the
+patch went from 883 to 165 faces and from 1,275,902 to 81,977 fine
+cell entries. Time to build it fell from 5.61 to 0.31 ms.
+
 ## Shadow and reflection snapshots and traffic rays
 
 The renderer copied vehicle materials into the frozen world and then

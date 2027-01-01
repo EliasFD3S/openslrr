@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string_view>
@@ -389,6 +390,62 @@ SLRR_TEST(frozen_passes_preserve_shadows_reflections_and_shells) {
   }
 }
 
+SLRR_TEST(traffic_rays_follow_replaced_ground_meshes) {
+  Object ground;
+  SceneFixture s;
+  write_pack(s.f.root / "world.rpk", {}, {{0, 1, "native object prop.cfg\n"},
+                                           {0, 2, "", 14}, {0, 3, "", 14}});
+  std::ofstream(s.f.root / "prop.cfg") << "render 0x2\n";
+  const auto pack = s.f.packs.open_lib("world.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  const auto prop = s.mesh();
+  scene_instances_override_mesh(id(2), prop);
+  GroundMapData map;
+  map.render_id = id(3);
+  map.placements.push_back({id(1), 0, {80.f, 0.f, 0.f}});
+  s.add(ground, map.render_id, 0);
+  scene_instances_select(&s.root, nullptr, false);
+  // Reload the same populated shell. It reuses the prop cache, but
+  // visibility must see the new ground on the very next ray.
+  for (float height : {2.f, -3.f, 4.f, 5.f}) {
+    auto mesh = std::make_shared<ScxGeometry>();
+    mesh->info.ok = mesh->ground_polygons = true;
+    mesh->info.version = 4;
+    mesh->position_scale = 1.f;
+    mesh->info.bbox_min[0] = -128;
+    mesh->info.bbox_max[0] = 128;
+    mesh->info.bbox_min[1] = mesh->info.bbox_max[1] = height;
+    mesh->info.bbox_min[2] = -64;
+    mesh->info.bbox_max[2] = 64;
+    for (int z = -64; z <= 64; ++z)
+      for (int x = -128; x <= 128; ++x)
+        mesh->positions.insert(mesh->positions.end(), {float(x), height, float(z)});
+    for (uint32_t z = 0; z < 128; ++z) for (uint32_t x = 0; x < 256; ++x) {
+      const uint32_t i = z * 257 + x;
+      mesh->indices.insert(mesh->indices.end(), {i, i + 257, i + 1, i + 1, i + 257, i + 258});
+    }
+    // Rejected grids still allow direct picks. Try an unused invalid
+    // vertex, then enough overlapping faces to exceed the grid budget.
+    if (height == 4.f)
+      mesh->positions.insert(mesh->positions.end(), {std::numeric_limits<float>::infinity(), 0.f, 0.f});
+    if (height == 5.f)
+      for (int i = 0; i < 512; ++i)
+        mesh->indices.insert(mesh->indices.end(), {0u, 257u * 128, 256u});
+    mesh->groups.emplace_back().index_count = uint32_t(mesh->indices.size());
+    map.poly = mesh;
+    scene_instances_override_mesh(map.render_id, map.poly);
+    scene_instances_add_ground_props(map);
+    scene_instances_note_ground_shell(map.render_id);
+    std::vector<std::shared_ptr<const ScxGeometry>> resident;
+    scene_instances_spawned_map_resources(resident);
+    SLRR_REQUIRE(std::find(resident.begin(), resident.end(), prop) != resident.end());
+    const float origin[3]{12.25f, 9.f, 3.6f}, down[3]{0.f, -1.f, 0.f};
+    float point[3]{};
+    SLRR_REQUIRE(scene_instances_pick_static(origin, down, point) == &ground);
+    SLRR_REQUIRE(close_to(point[1], height));
+  }
+}
+
 SLRR_TEST(traffic_occluders_keep_large_children_and_live_transforms) {
   Object sky, car, driver, seated, hidden, sign, mounted, wall;
   SceneFixture s;
@@ -576,6 +633,7 @@ int main(int argc, char **argv) {
     const standalone::Test tests[] = {
         parser_keywords_and_comments, parser_rejects_malformed_values,
         frozen_passes_preserve_shadows_reflections_and_shells,
+        traffic_rays_follow_replaced_ground_meshes,
         traffic_occluders_keep_large_children_and_live_transforms,
         selection_budget_groups_and_fade, selection_frustum_and_distance};
     return standalone::run("scenery_lights", tests);
@@ -584,6 +642,7 @@ int main(int argc, char **argv) {
       parser_keywords_and_comments, parser_rejects_malformed_values,
       stock_light_resources, valo_city_lamps_registered_with_their_shell,
       frozen_passes_preserve_shadows_reflections_and_shells,
+      traffic_rays_follow_replaced_ground_meshes,
       traffic_occluders_keep_large_children_and_live_transforms,
       selection_budget_groups_and_fade, selection_frustum_and_distance};
   return standalone::run("scenery_lights", tests);

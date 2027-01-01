@@ -2176,6 +2176,13 @@ void scene_instances_floor_patch(float x0, float z0, float x1, float z1, void *i
       if (!floor_triangle(eye, mesh.positions, idx, t, mesh.scale, tri.v, tri.bounds) ||
           tri.bounds[1] < x0 || tri.bounds[0] > x1 || tri.bounds[3] < z0 || tri.bounds[2] > z1)
         continue;
+      // index_triangles puts this face in every mesh cell touched by its
+      // bounds. Only its first cell inside the patch should expand it into
+      // the fine grid. Keep the visit order for equal-height floor hits.
+      if (&idx != &mesh.large_triangles &&
+          key != floor_cell(cell_coordinate(std::max(x0, tri.bounds[0]), mesh),
+                            cell_coordinate(std::max(z0, tri.bounds[2]), mesh)))
+        continue;
       if (surfaces && t / 3 < surfaces->size()) tri.surface = mesh.surface((*surfaces)[t / 3]);
       patch.triangles.push_back(tri);
     }
@@ -3921,6 +3928,8 @@ void scene_instances_override_mesh(uint32_t id,
     std::unique_lock lock(g_mesh_mutex);
     g_overrides[id] = std::move(geo);
     ++g_mesh_generation;
+    // Cached traffic occluders hold the previous mesh by shared pointer.
+    ++g_static_revision;
   }
 }
 void scene_instances_enable_static_floor(bool enabled) {
@@ -4379,10 +4388,23 @@ SceneryLightList scene_instances_ground_lights(uint32_t render_id) {
   return found == g_ground_props.end() ? nullptr : found->second.lights;
 }
 
+// Large, populated POLY meshes can take several milliseconds to index on
+// first sight. Build alongside the prop types and publish at the same join.
+struct PickGrid;
+static std::shared_ptr<const PickGrid> build_pick_grid(const ScxGeometry& mesh);
+static bool needs_ground_pick_grid(const std::shared_ptr<const ScxGeometry>& mesh);
+static void publish_ground_pick_grid(const std::shared_ptr<const ScxGeometry>& mesh,
+                                     std::shared_ptr<const PickGrid> grid);
+
 void scene_instances_add_ground_props(const GroundMapData& map) {
   join_submission();  // a frozen world may point into these maps (#676)
-  if (!g_resources || map.placements.empty() || g_ground_props.contains(map.render_id))
+  if (!g_resources || map.placements.empty()) return;
+  const bool index_ground = needs_ground_pick_grid(map.poly);
+  if (g_ground_props.contains(map.render_id)) {
+    // A reloaded map can reuse its props but supply a new POLY mesh.
+    if (index_ground) publish_ground_pick_grid(map.poly, build_pick_grid(*map.poly));
     return;
+  }
   part_physics_join();
   auto& props_map = g_ground_props[map.render_id];
   props_map.render_id = map.render_id;
@@ -4413,10 +4435,17 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
     std::vector<char> build(types.size());
     for (size_t i = 0; i < types.size(); ++i)
       build[i] = types[i] && !g_native_collision.contains(types[i]);
-    jobs_parallel_for(types.size(), [&](size_t i) {
+    std::shared_ptr<const PickGrid> ground_grid;
+    jobs_parallel_for(types.size() + size_t(index_ground), [&](size_t slot) {
+      if (index_ground && slot == 0) {
+        ground_grid = build_pick_grid(*map.poly);
+        return;
+      }
+      const size_t i = slot - size_t(index_ground);
       ground_prop_config(*g_resources, types[i], configs[i]);
       if (build[i]) collisions[i] = build_native_collision(*g_resources, configs[i]);
     });
+    if (index_ground) publish_ground_pick_grid(map.poly, std::move(ground_grid));
     for (size_t i = 0; i < types.size(); ++i) {
       if (build[i]) g_native_collision.emplace(types[i], std::move(collisions[i]));
       auto& renders = (object_types[types[i]] = std::move(configs[i])).renders;
@@ -4759,7 +4788,7 @@ bool ray_triangle(const float o[3], const float d[3], const float a[3],
 // (about 450,000 triangles over two shells) on every ray, about 6 ms each,
 // and traffic casts some every frame to keep new cars out of sight. A mesh
 // past kPickGridTriangles gets a grid over its local X/Z, built on its first
-// pick; a ray then tests the triangles of the cells it crosses, nearest first.
+// pick or during map loading. A ray tests the cells it crosses, nearest first.
 struct PickGrid {
   float lower[2] = {}, cell = 1.f;
   int columns = 1, rows = 1;
@@ -4776,28 +4805,64 @@ std::shared_ptr<const PickGrid> pick_grid(const std::shared_ptr<const ScxGeometr
   if (!mesh || mesh->indices.size() / 3 < kPickGridTriangles) return nullptr;
   std::lock_guard lock(g_pick_grid_mutex);
   auto& entry = g_pick_grids[mesh.get()];
-  if (entry.second && entry.first.lock() == mesh) return entry.second;
-  const auto& pos = mesh->positions;
-  const auto& idx = mesh->indices;
-  const float scale = mesh->position_scale;
+  // A rejected grid uses direct picks for this mesh's entire lifetime.
+  if (entry.first.lock() == mesh) return entry.second;
+  entry = {mesh, build_pick_grid(*mesh)};
+  return entry.second;
+}
+
+static bool needs_ground_pick_grid(const std::shared_ptr<const ScxGeometry>& mesh) {
+  // Small tracks and garages can keep lazy picks. At 64K triangles
+  // the first ray alone can already cost more than 2 ms.
+  constexpr size_t kWarmTriangles = 65536;
+  if (!mesh || !mesh->ground_polygons || mesh->indices.size() / 3 < kWarmTriangles ||
+      !large_occluder(*mesh)) return false;
+  std::lock_guard lock(g_pick_grid_mutex);
+  std::erase_if(g_pick_grids, [](const auto& item) { return item.second.first.expired(); });
+  return !g_pick_grids.contains(mesh.get());
+}
+
+static void publish_ground_pick_grid(const std::shared_ptr<const ScxGeometry>& mesh,
+                                     std::shared_ptr<const PickGrid> grid) {
+  std::lock_guard lock(g_pick_grid_mutex);
+  g_pick_grids[mesh.get()] = {mesh, std::move(grid)};
+}
+
+// Pure construction. A worker sees only the immutable mesh and its own
+// buffers. The cache and the resources belong to the caller.
+static std::shared_ptr<const PickGrid> build_pick_grid(const ScxGeometry& mesh) {
+  const auto& pos = mesh.positions;
+  const auto& idx = mesh.indices;
+  const float scale = mesh.position_scale;
   const size_t count = idx.size() / 3;
+  if (idx.size() > UINT32_MAX) return nullptr;
   auto grid = std::make_shared<PickGrid>();
-  float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+  constexpr float max_coord = std::numeric_limits<float>::max();
+  float lo[2] = {max_coord, max_coord}, hi[2] = {-max_coord, -max_coord};
   for (size_t v = 0; v + 2 < pos.size(); v += 3) {
-    lo[0] = std::min(lo[0], pos[v] * scale), hi[0] = std::max(hi[0], pos[v] * scale);
-    lo[1] = std::min(lo[1], pos[v + 2] * scale), hi[1] = std::max(hi[1], pos[v + 2] * scale);
+    const float x = pos[v] * scale, z = pos[v + 2] * scale;
+    if (!std::isfinite(x) || !std::isfinite(z)) return nullptr;
+    lo[0] = std::min(lo[0], x), hi[0] = std::max(hi[0], x);
+    lo[1] = std::min(lo[1], z), hi[1] = std::max(hi[1], z);
   }
-  if (!(hi[0] >= lo[0]) || !(hi[1] >= lo[1])) return nullptr;
+  if (pos.size() < 3 || !std::isfinite(hi[0] - lo[0]) || !std::isfinite(hi[1] - lo[1]))
+    return nullptr;
   // About eight triangles per cell, at most a million cells.
   const float area = std::max((hi[0] - lo[0]) * (hi[1] - lo[1]), 1.f);
   grid->cell = std::max(std::sqrt(area * 8.f / float(count)), .5f);
-  while (double(hi[0] - lo[0]) / grid->cell * double(hi[1] - lo[1]) / grid->cell > 1e6) grid->cell *= 1.5f;
+  if (!std::isfinite(grid->cell)) return nullptr;
+  // Limit the dimensions before conversion to int. An area test alone
+  // misses long, thin meshes and the extra rows at cell boundaries.
+  const auto dimension = [&](int axis) {
+    return std::floor(double((hi[axis] - lo[axis]) / grid->cell)) + 1.;
+  };
+  while (dimension(0) * dimension(1) > 1e6) grid->cell *= 1.5f;
   grid->lower[0] = lo[0];
   grid->lower[1] = lo[1];
-  grid->columns = std::max(1, int((hi[0] - lo[0]) / grid->cell) + 1);
-  grid->rows = std::max(1, int((hi[1] - lo[1]) / grid->cell) + 1);
+  grid->columns = int(dimension(0));
+  grid->rows = int(dimension(1));
   const auto span = [&](size_t t, int out[4]) {
-    float a[2] = {1e30f, 1e30f}, b[2] = {-1e30f, -1e30f};
+    float a[2] = {max_coord, max_coord}, b[2] = {-max_coord, -max_coord};
     for (int k = 0; k < 3; ++k) {
       const size_t vi = size_t(idx[t * 3 + k]) * 3;
       if (vi + 2 >= pos.size()) return false;
@@ -4811,11 +4876,19 @@ std::shared_ptr<const PickGrid> pick_grid(const std::shared_ptr<const ScxGeometr
     return true;
   };
   grid->start.assign(size_t(grid->columns) * grid->rows + 1, 0);
+  // Overlapping giant faces can cover every cell. Bound the expansion
+  // before allocating it or overflowing a 32-bit prefix sum. Direct picks
+  // still test every face when the index would dwarf the mesh.
+  const uint64_t limit = std::min<uint64_t>(UINT32_MAX, std::max<uint64_t>(1u << 20, 32ull * count));
+  uint64_t references = 0;
   int cells[4];
-  for (size_t t = 0; t < count; ++t)
-    if (span(t, cells))
-      for (int z = cells[2]; z <= cells[3]; ++z)
-        for (int x = cells[0]; x <= cells[1]; ++x) ++grid->start[size_t(z) * grid->columns + x + 1];
+  for (size_t t = 0; t < count; ++t) {
+    if (!span(t, cells)) continue;
+    references += uint64_t(cells[1] - cells[0] + 1) * (cells[3] - cells[2] + 1);
+    if (references > limit) return nullptr;
+    for (int z = cells[2]; z <= cells[3]; ++z)
+      for (int x = cells[0]; x <= cells[1]; ++x) ++grid->start[size_t(z) * grid->columns + x + 1];
+  }
   for (size_t c = 1; c < grid->start.size(); ++c) grid->start[c] += grid->start[c - 1];
   grid->triangles.resize(grid->start.back());
   std::vector<uint32_t> fill(grid->start.begin(), grid->start.end() - 1);
@@ -4824,7 +4897,6 @@ std::shared_ptr<const PickGrid> pick_grid(const std::shared_ptr<const ScxGeometr
       for (int z = cells[2]; z <= cells[3]; ++z)
         for (int x = cells[0]; x <= cells[1]; ++x)
           grid->triangles[fill[size_t(z) * grid->columns + x]++] = uint32_t(t * 3);
-  entry = {mesh, grid};
   return grid;
 }
 
