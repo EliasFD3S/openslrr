@@ -268,10 +268,30 @@ void main()
 		grass *= smoothstep(-0.04, 0.0, tex.g - tex.r);
 		paving *= smoothstep(0.65, 0.9, n.y) * (1.0 - grass);
 	}
-	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy);
+	vec3 sun = vec3(0.0, 1.0, 0.0);
+	float sunCosine = 1.0;
+	if (u_sunDir.w > 0.5) {
+		sun = normalize(u_sunDir.xyz);
+		// A two-sided card (Track Wizard foliage) has one normal, bent up
+		// toward its authored front. With the sun behind that front, the
+		// card went dark while its crossing card stayed lit. The sun lights
+		// whichever face it reaches: mirror the normal through the card.
+		vec3 sunNormal = n;
+		float faceLength = length(face);
+		if (twoSided && faceLength > 1e-12) {
+			vec3 f = face / faceLength;
+			float across = dot(n, f);
+			if (across * dot(sun, f) < 0.0) sunNormal = n - 2.0 * across * f;
+		}
+		sunCosine = max(dot(sunNormal, sun), 0.0);
+	}
+	// Direct light vanishes on a back-facing receiver. Positional lights
+	// and the fallback shading still need their own visibility terms.
+	bool receiveSun = sunCosine > 0.0;
+	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy, receiveSun);
 	float carVisibility = 1.0;
-	float smokeTransmit = smokeShadowTransmit(v_worldPos);
-	if (u_carDepthParams.x > 0.5) {
+	float smokeTransmit = receiveSun ? smokeShadowTransmit(v_worldPos) : 1.0;
+	if (receiveSun && u_carDepthParams.x > 0.5) {
 		vec3 p = mul(u_carDepthMtx, vec4(v_worldPos, 1.0)).xyz;
 		float edge = min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y));
 		if (edge > u_carDepthParams.y && p.z > 0.0 && p.z < 1.0) {
@@ -290,19 +310,7 @@ void main()
 	                    mix(0.55, 1.0, carVisibility) * mix(0.55, 1.0, smokeTransmit);
 	if (u_sunDir.w < -0.5) illumination = u_sunAmb.rgb * ambientVisibility(gl_FragCoord.xy);
 	else if (u_sunDir.w > 0.5) {
-		vec3 sun = normalize(u_sunDir.xyz);
-		// A two-sided card (Track Wizard foliage) has one normal, bent up
-		// toward its authored front. With the sun behind that front, the
-		// card went dark while its crossing card stayed lit. The sun lights
-		// whichever face it reaches: mirror the normal through the card.
-		vec3 sunNormal = n;
-		float faceLength = length(face);
-		if (twoSided && faceLength > 1e-12) {
-			vec3 f = face / faceLength;
-			float across = dot(n, f);
-			if (across * dot(sun, f) < 0.0) sunNormal = n - 2.0 * across * f;
-		}
-		float direct = max(dot(sunNormal, sun), 0.0) * min(sunVisibility, carVisibility) * smokeTransmit;
+		float direct = sunCosine * min(sunVisibility, carVisibility) * smokeTransmit;
 		// Only sunlit receivers need the procedural noise along the sun ray.
 		// The derivative-based shadow lookup above stays outside this branch.
 		if (direct > 0.0) direct *= cloudShadow(v_worldPos, sun);

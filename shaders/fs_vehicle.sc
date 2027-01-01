@@ -216,7 +216,7 @@ void main()
     float ndl = u_sunDir.w < -0.5 ? 0.0 : max(dot(n, lightDir), 0.0);
     float shade = 0.45+0.55*ndl;
     vec3 fixtureNormal=normalize(mul(u_invView,vec4(n,0.0)).xyz);
-    float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy);
+    float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy, true);
     // Tyre smoke's shadow (#454) dims the sun on the body too.
     // The paint and glass highlights use the material specular only, not the
     // light's: at night the day cycle zeroes the sun's specular

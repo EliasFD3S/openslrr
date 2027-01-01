@@ -620,13 +620,14 @@ float smokeShadowTransmit(vec3 world)
     // light down as it stops.
     return mix(1.0,max(smoke.r,0.6),smoothstep(smoke.a-u_smokeShadowParams.y,smoke.a+u_smokeShadowParams.y,p.z));
 }
-float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy)
+float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy, bool receiveSun)
 {
     if (u_staticShadowParams.x <= 0.0) return 1.0;
     if (u_pointShadowParams.x > 0.5) return pointShadowVisibility(world);
     float distanceToEye = length(world - u_staticShadowEye.xyz);
     if (u_shadowRanges.x > 0.0) {
-        if (distanceToEye >= u_shadowRanges.w) return 1.0;
+        if ((!receiveSun && u_staticShadowParams.w <= 0.5) || distanceToEye >= u_shadowRanges.w)
+            return 1.0;
         // The visible geometric face stays flat across smoothed edges.
         vec3 face = cross(dx, dy);
         float faceLength = length(face);

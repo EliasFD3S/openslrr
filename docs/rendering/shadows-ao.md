@@ -21,6 +21,15 @@ slopes on neighbouring tiles at all three filter widths. It also checks
 a half-blend between two sun directions and the case where the previous
 atlas fails to cover the primary receiver.
 
+After resolving a two-sided card's sun-facing normal, a mesh with zero
+direct cosine skips the outdoor comparison taps, car-depth field and
+smoke shadow. Ambient and local contributions still apply. Vehicle paint
+keeps visibility even at grazing angles for its separate specular path.
+In alternating Valo City replays the world pass went from 3.80 ms to
+3.29–3.30 ms with selected projection and 3.20–3.21 ms with the
+zero-cosine skip. These are 1080p daytime averages over seconds 16–60
+on an RTX 4060 Laptop GPU.
+
 ## Vehicle contact on the road (#713)
 
 Traffic beyond the moving sun tile, or in an unlit street at night,
