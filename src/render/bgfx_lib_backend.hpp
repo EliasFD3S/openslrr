@@ -559,15 +559,19 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<DepthCell> depth_cells_;
   std::unordered_set<const ScxGeometry*> depth_cell_meshes_;
   void* depth_cells_world_ = nullptr;
-  size_t depth_cell_bytes_ = 0;
+  struct DepthCellStorage {
+    size_t bytes = 0, cells16 = 0, indices16 = 0, indices32 = 0;
+  } depth_cell_storage_;
   bgfx::ProgramHandle depth_program_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout depth_layout_;
   // Built cells not handed to bgfx yet (#703): create_depth_cells creates a
   // few megabytes of them per frame, and the cells are used once all exist.
   struct PendingDepthCell {
     std::vector<float> positions;
-    std::vector<uint32_t> indices;
-    float lower[3] = {}, upper[3] = {};
+    // Each worker fills exactly one index vector for the whole merged cell.
+    std::vector<uint16_t> indices16;
+    std::vector<uint32_t> indices32;
+    float lower[3] = {1e30f, 1e30f, 1e30f}, upper[3] = {-1e30f, -1e30f, -1e30f};
   };
   std::vector<PendingDepthCell> depth_cells_pending_;
   size_t depth_cells_next_ = 0;

@@ -28,8 +28,31 @@ are unchanged.
 
 The GPU fixture checks separate road levels, fading, the last bit in the
 mask, wraparound, and a rotated off-centre chassis with an outboard tyre
-on a banked road with no local lights. Real city captures by day and
-night show the effect under the approaching taxi and more distant traffic.
+on a banked road with no local lights. The camera looks down onto the
+bank so multiple samples fall on the tyre even on SwiftShader. At the
+street-level angle a pixel could span the entire contact patch.
+Real city captures by day and night show the effect under the approaching
+taxi and more distant traffic.
+
+## Opaque sun casters and depth cells (#713)
+
+The opaque scenery groups in a sun cascade used to run the same program
+as cutouts. They now use the depth-only cell program with the original
+position stream, floating origin, index ranges and coverage state. The
+separate cutout path still samples the authored alpha channel. The
+skinned and interior aperture passes keep their existing shaders.
+
+The static cell builder remaps only vertices used by opaque groups. A
+cell with up to 65,535 such vertices now stores 16-bit indices and leaves
+the restart value unused. Larger cells keep 32-bit indices. Draw counts
+remain 32-bit on both paths. The upload budget counts the actual bytes
+and permits a single oversized cell to progress by itself.
+
+In the ValoCity drive, 384 cells used 16-bit indices and six kept 32-bit
+indices. The same 497 meshes used 86.9 MiB in place of 110.5 MiB for
+positions and indices. The real city readback with sun, AO and six cube
+faces matched the full-range reference and worker submission matched
+serial submission.
 
 ## Sun shadow filter cost (#713)
 

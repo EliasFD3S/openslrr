@@ -1311,7 +1311,7 @@ void LibBgfxBackend::destroy_depth_cells() {
   depth_cells_next_ = 0;
   depth_cell_meshes_.clear();
   depth_cells_world_ = nullptr;
-  depth_cell_bytes_ = 0;
+  depth_cell_storage_ = {};
 }
 
 void LibBgfxBackend::ensure_depth_cells() {
@@ -1344,9 +1344,7 @@ void LibBgfxBackend::ensure_depth_cells() {
   };
   struct Building {
     std::vector<Placed> placed;  // in batch and instance order
-    std::vector<float> positions;
-    std::vector<uint32_t> indices;
-    float lower[3] = {1e30f, 1e30f, 1e30f}, upper[3] = {-1e30f, -1e30f, -1e30f};
+    PendingDepthCell cell;
   };
   // The cells are keyed in the serial order, so they keep their order; each
   // is then filled on the job pool. Serially, a city's 130 MB of cells took
@@ -1396,15 +1394,20 @@ void LibBgfxBackend::ensure_depth_cells() {
   building.reserve(cells.size());
   for (auto& [key, cell] : cells) building.push_back(&cell);
   jobs_parallel_for(building.size(), [&](size_t c) {
-    auto& cell = *building[c];
+    auto& cell = building[c]->cell;
+    const auto& placements = building[c]->placed;
     size_t vertex_total = 0, index_total = 0;
-    for (const auto& placed : cell.placed) {
+    for (const auto& placed : placements) {
       vertex_total += placed.opaque->vertices.size();
       index_total += placed.opaque->indices.size();
     }
+    // The dense remap guarantees base + index < vertex_total. Leave 0xffff
+    // unused for restart. A small cell can still have more than 65535 indices.
+    const bool narrow = vertex_total <= UINT16_MAX;
     cell.positions.reserve(vertex_total * 3);
-    cell.indices.reserve(index_total);
-    for (const auto& placed : cell.placed) {
+    if (narrow) cell.indices16.reserve(index_total);
+    else cell.indices32.reserve(index_total);
+    for (const auto& placed : placements) {
       const auto& geo = *placed.geometry;
       const float unit = geo.position_scale;
       const float* m = placed.transform;
@@ -1420,20 +1423,18 @@ void LibBgfxBackend::ensure_depth_cells() {
           cell.upper[row] = std::max(cell.upper[row], w);
         }
       }
-      for (uint32_t index : placed.opaque->indices) cell.indices.push_back(base + index);
+      if (narrow) {
+        for (uint32_t index : placed.opaque->indices) cell.indices16.push_back(uint16_t(base + index));
+      } else {
+        for (uint32_t index : placed.opaque->indices) cell.indices32.push_back(base + index);
+      }
     }
   });
   // Handed to bgfx a few megabytes per frame (create_depth_cells), in the
   // cells' order.
-  for (auto& [key, cell] : cells) {
-    if (cell.indices.empty()) continue;
-    PendingDepthCell pending;
-    pending.positions = std::move(cell.positions);
-    pending.indices = std::move(cell.indices);
-    std::copy(std::begin(cell.lower), std::end(cell.lower), pending.lower);
-    std::copy(std::begin(cell.upper), std::end(cell.upper), pending.upper);
-    depth_cells_pending_.push_back(std::move(pending));
-  }
+  depth_cells_pending_.reserve(building.size());
+  for (auto* entry : building)
+    if (!entry->cell.positions.empty()) depth_cells_pending_.push_back(std::move(entry->cell));
   create_depth_cells();
 }
 
@@ -1445,24 +1446,22 @@ void LibBgfxBackend::ensure_depth_cells() {
 void LibBgfxBackend::create_depth_cells() {
   constexpr size_t kBytesPerFrame = 8u << 20;
   size_t spent = 0;
-  while (depth_cells_next_ < depth_cells_pending_.size() && spent < kBytesPerFrame) {
-    auto& cell = depth_cells_pending_[depth_cells_next_++];
-    const auto* positions = new std::vector<float>(std::move(cell.positions));
-    const auto* indices = new std::vector<uint32_t>(std::move(cell.indices));
-    const size_t bytes = positions->size() * sizeof(float) + indices->size() * sizeof(uint32_t);
+  auto& storage = depth_cell_storage_;
+  while (depth_cells_next_ < depth_cells_pending_.size()) {
+    auto& cell = depth_cells_pending_[depth_cells_next_];
+    const bool narrow = !cell.indices16.empty();
+    const size_t count = narrow ? cell.indices16.size() : cell.indices32.size();
+    const size_t bytes = cell.positions.size() * sizeof(float) +
+                         count * (narrow ? sizeof(uint16_t) : sizeof(uint32_t));
+    // Keep a cell intact. A single oversized cell must still make progress.
+    if (spent && spent + bytes > kBytesPerFrame) break;
+    ++depth_cells_next_;
     spent += bytes;
     DepthCell out;
-    out.index_count = uint32_t(indices->size());
-    out.vbh = bgfx::createVertexBuffer(
-        bgfx::makeRef(positions->data(), uint32_t(positions->size() * sizeof(float)),
-                      [](void*, void* owner) { delete static_cast<const std::vector<float>*>(owner); },
-                      const_cast<std::vector<float>*>(positions)),
-        depth_layout_);
-    out.ibh = bgfx::createIndexBuffer(
-        bgfx::makeRef(indices->data(), uint32_t(indices->size() * sizeof(uint32_t)),
-                      [](void*, void* owner) { delete static_cast<const std::vector<uint32_t>*>(owner); },
-                      const_cast<std::vector<uint32_t>*>(indices)),
-        BGFX_BUFFER_INDEX32);
+    out.index_count = uint32_t(count);
+    out.vbh = bgfx::createVertexBuffer(owned_bgfx_memory(std::move(cell.positions)), depth_layout_);
+    out.ibh = narrow ? bgfx::createIndexBuffer(owned_bgfx_memory(std::move(cell.indices16)))
+                     : bgfx::createIndexBuffer(owned_bgfx_memory(std::move(cell.indices32)), BGFX_BUFFER_INDEX32);
     if (!bgfx::isValid(out.vbh) || !bgfx::isValid(out.ibh)) {
       if (bgfx::isValid(out.vbh)) bgfx::destroy(out.vbh);
       if (bgfx::isValid(out.ibh)) bgfx::destroy(out.ibh);
@@ -1470,14 +1469,23 @@ void LibBgfxBackend::create_depth_cells() {
     }
     std::copy(std::begin(cell.lower), std::end(cell.lower), out.lower);
     std::copy(std::begin(cell.upper), std::end(cell.upper), out.upper);
-    depth_cell_bytes_ += bytes;
+    storage.bytes += bytes;
+    if (narrow) {
+      ++storage.cells16;
+      storage.indices16 += count;
+    } else {
+      storage.indices32 += count;
+    }
     depth_cells_.push_back(out);
   }
   if (depth_cells_next_ < depth_cells_pending_.size()) return;
   depth_cells_pending_.clear();
   depth_cells_next_ = 0;
-  std::printf("[render] static depth cells: %zu cells, %zu meshes, %.1f MB\n", depth_cells_.size(),
-              depth_cell_meshes_.size(), depth_cell_bytes_ / 1048576.);
+  std::printf("[render] static depth cells: %zu cells, %zu meshes, %.1f MB "
+              "(%zu bytes, 16-bit: %zu cells / %zu indices, 32-bit: %zu cells / %zu indices, %zu bytes saved)\n",
+              depth_cells_.size(), depth_cell_meshes_.size(), storage.bytes / 1048576., storage.bytes,
+              storage.cells16, storage.indices16, depth_cells_.size() - storage.cells16, storage.indices32,
+              storage.indices16 * (sizeof(uint32_t) - sizeof(uint16_t)));
 }
 
 void LibBgfxBackend::draw_depth_cells(uint16_t view_id, const SceneFrustum& frustum,
@@ -1875,26 +1883,28 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       // border. Test the original world transform before the origin shift.
       const auto local = ground ? ground_local_frustum(frustum, instance.transform.data(),
           8.f * cascade_radius / std::max(1.f, float(static_shadow_size_))) : SceneFrustum{};
+      auto relative = instance.transform;
+      for (int axis = 0; axis < 3; ++axis) relative[12 + axis] -= origin[axis];
       for (const auto &group : part.shadow_groups) {
-        const bool v4 = part.geo.info.version == 4;
         const auto surface = scx_surface(part.geo.info.version, group);
         if (surface.blend)
           continue;
-        const bool cutout = surface.cutout;
-        const auto slot = group.texture_index;
-        const auto tex = slot < part.tex.size() && bgfx::isValid(part.tex[slot])
-                             ? part.tex[slot]
-                             : white_tex_;
-        const float threshold = !cutout ? -1.f
-                                : v4    ? group.alpha_reference / 255.f
-                                        : .5f;
-        const float params[4] = {
-            0.f, threshold, static_cast<float>(group.base_map.channel), 0.f};
+        // Opaque sun casters need neither an aperture nor an alpha test.
+        // The cell program uses the same position and split model/view
+        // transform as vs_shadow, with no UVs or fragment discard.
+        const bool depth_only = !surface.cutout && bgfx::isValid(depth_program_);
         const auto draw = [&](uint32_t first, uint32_t count) {
-          set_shadow_caster_params(params);
-          enc()->setTexture(0, s_tex_, tex);
-          auto relative=instance.transform;
-          for(int axis=0;axis<3;++axis) relative[12+axis]-=origin[axis];
+          if (!depth_only) {
+            const auto slot = group.texture_index;
+            const auto tex = slot < part.tex.size() && bgfx::isValid(part.tex[slot])
+                                 ? part.tex[slot] : white_tex_;
+            const float threshold = !surface.cutout ? -1.f
+                                    : part.geo.info.version == 4 ? group.alpha_reference / 255.f
+                                                                 : .5f;
+            const float params[4] = {0.f, threshold, static_cast<float>(group.base_map.channel), 0.f};
+            set_shadow_caster_params(params);
+            enc()->setTexture(0, s_tex_, tex);
+          }
           enc()->setTransform(relative.data());
           enc()->setVertexBuffer(0, part.vbh);
           enc()->setIndexBuffer(part.shadow_ibh(), first, count);
@@ -1905,7 +1915,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                          coverage);
           set_draw_kind(&instance);
-          submit_counted(view_id, static_shadow_program_);
+          submit_counted(view_id, depth_only ? depth_program_ : static_shadow_program_);
         };
         if (ground) part.ground->depth.visible(group.index_start, group.index_count, local, 2048, draw);
         else draw(group.index_start, group.index_count);
