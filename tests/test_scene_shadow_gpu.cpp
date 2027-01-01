@@ -1031,6 +1031,34 @@ struct SceneShadowRegression {
     // A lamp more than 45 m from every road pixel adds nothing either.
     LampLight away=street;away.position={100,7.8f,0};b.scenery_lamps_={away};
     SLRR_REQUIRE(capture()==unlit);
+    // Compare against unbinned iteration. Put visible lamps at the word
+    // boundaries, other lights at long range and the road across X/Z seams.
+    const bool reference = b.frame_debug_.lamp_shadow_reference;
+    const bool atlas = b.lamp_shadow_atlas_bound_;
+    b.lamp_shadow_atlas_bound_ = false;
+    for (int count : {7, 8, 16, 17, 24, 31, 32, 33, 48, 49, 63, 64}) {
+      b.scenery_lamps_.assign(size_t(count), away);
+      for (int i = 0; i < count; ++i) {
+        auto& source = b.scenery_lamps_[i];
+        source.position = {float(i * 3 + 60), 7.8f, -float(i * 5 + 45)};
+      }
+      for (int i : {0, 7, 15, 16, 23, 31, 32, 47, 48, 62, 63}) {
+        if (i >= count) break;
+        auto& source = b.scenery_lamps_[i];
+        source.position = {float(i % 5 - 2) * 6.f, 5.f, float(i % 3 - 1) * 9.f};
+        source.range = 11.5f;
+        source.intensity = .23f;
+      }
+      b.frame_debug_.lamp_shadow_reference = true;
+      const auto full = capture();
+      b.frame_debug_.lamp_shadow_reference = false;
+      const auto binned = capture();
+      SLRR_REQUIRE((b.lamp_grid_[2] > 0.f) == (count >= 8));
+      SLRR_REQUIRE(full != unlit && binned == full);
+    }
+    b.frame_debug_.lamp_shadow_reference = reference;
+    b.lamp_shadow_atlas_bound_ = atlas;
+    std::puts("PASS lamp masks match unbinned lighting through slot 63");
     b.scenery_lamps_.clear();
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);

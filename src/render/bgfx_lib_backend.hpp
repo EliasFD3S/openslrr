@@ -475,10 +475,11 @@ class LibBgfxBackend final : public IRenderBackend {
   void bind_scene_shadow(bool receive, uint8_t stage, bool interior_flare = false);
   void bind_fixture_lights(bool enabled, bool upload_arrays);
   // Per-frame light data texture (#254), see shaders/scene_shadow.sh.
-  static constexpr uint16_t kLightDataWidth = 256, kLightDataRows = 3;
+  static constexpr uint16_t kLightDataWidth = 256, kLightDataRows = 4;
   bgfx::TextureHandle light_data_tex_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_light_data_ = BGFX_INVALID_HANDLE;
   std::vector<float> light_data_;      // last uploaded contents
+  std::array<float, 3> lamp_grid_{};   // XZ lower corner, cells per metre
   uint64_t light_data_updates_ = 0;    // texture updates, for tests
   void upload_light_data();
   void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,

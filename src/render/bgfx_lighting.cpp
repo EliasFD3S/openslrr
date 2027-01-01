@@ -965,6 +965,46 @@ void LibBgfxBackend::draw_particles(const float* view, const float* projection,
   submit_bound(view_id, particle_program_, n * 6);
 }
 
+// The fourth light-data row covers 128 intervals on each horizontal axis.
+// Each texel holds the same 64 lamp indices in four exact 16-bit pieces.
+// Intersecting X and Z candidates only removes lamps outside their range.
+// The shader still tests the exact 3D distance, direction and visibility.
+static std::array<float, 3> pack_lamp_grid(const LampLight* lamps, size_t count, float* row) {
+  constexpr int cells = 128;
+  if (count < 8) return {};  // small lists are cheaper without grid reads
+  float low[2]{lamps[0].position[0], lamps[0].position[2]};
+  float high[2]{low[0], low[1]};
+  for (size_t i = 0; i < count; ++i) {
+    const auto& lamp = lamps[i];
+    for (int axis = 0; axis < 2; ++axis) {
+      const float c = lamp.position[2 * axis];
+      // Invalid or unreasonably large coordinates use the full list.
+      if (!(std::abs(c) < 1e6f && lamp.range > 0.f && lamp.range < 1e6f)) return {};
+      low[axis] = std::min(low[axis], c - lamp.range);
+      high[axis] = std::max(high[axis], c + lamp.range);
+    }
+  }
+  // Fit the actual lights, including distant or fading ones. Leave room
+  // for rounding at both edges, and for float differences at cell seams.
+  const float width = std::max(high[0] - low[0], high[1] - low[1]);
+  const float step = std::max(1.f, std::ceil(width / (cells - 4)));
+  const float scale = 1.f / step;
+  for (float& x : low) x = std::floor(x) - step;
+  for (size_t i = 0; i < count; ++i) {
+    const auto& lamp = lamps[i];
+    const float bit = float(1u << (i % 16));
+    for (int axis = 0; axis < 2; ++axis) {
+      const float c = lamp.position[2 * axis] - low[axis];
+      const float range = lamp.range + .25f;
+      const int first = std::max(0, int(std::floor((c - range) * scale)));
+      const int last = std::min(cells - 1, int(std::floor((c + range) * scale)));
+      for (int cell = first; cell <= last; ++cell)
+        row[4 * (axis * cells + cell) + i / 16] += bit;
+    }
+  }
+  return {low[0], low[1], scale};
+}
+
 // Fills the per-frame light data texture (#254, layout in scene_shadow.sh).
 // Called where the per-view arrays used to be uploaded (#246): on the first
 // lit draw of a Sequential view and frame, or every draw elsewhere. The
@@ -984,6 +1024,8 @@ void LibBgfxBackend::upload_light_data() {
       std::copy(m + column * 4, m + column * 4 + 4, texel(x + column, y));
   };
   const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
+  static_assert(kSceneryLamps == 64 && kLightDataWidth == 256);
+  lamp_grid_ = pack_lamp_grid(scenery_lamps_.data(), lamps, texel(0, 3));
   for (size_t i = 0; i < lamps; ++i) {
     const auto& lamp = scenery_lamps_[i];
     const int x = int(i);
@@ -1064,7 +1106,7 @@ void LibBgfxBackend::bind_fixture_lights(bool enabled, bool upload_arrays) {
   // Scenery lamps (#237) follow the same enable as the fixtures: previews and
   // emissive lamp glass receive none.
   const auto lamps=enabled?all_lamps:size_t(0);
-  const float lamp_params[4]={float(lamps),0.f,0.f,0.f};
+  const float lamp_params[4] = {float(lamps), lamp_grid_[0], lamp_grid_[1], lamp_grid_[2]};
   set_uniform(u_lamp_params_,lamp_params);
 }
 

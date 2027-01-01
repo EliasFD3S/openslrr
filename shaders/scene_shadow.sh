@@ -26,13 +26,14 @@ vec2 clampReceiverGradient(vec2 gradient,float limit)
 // Bounded ceiling emitters share one downward projection each, not six cube
 // faces per tube. The housing limits the direct source to its lower hemisphere.
 uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
-// Per-frame light data (#254): a 256 x 3 RGBA32F texture read with texelFetch
+// Per-frame light data (#254): a 256 x 4 RGBA32F texture read with texelFetch
 // instead of ~550 vec4 of fragment constants re-uploaded with every draw.
 // Row 0: lamp position+range [0,64), colour*intensity [64,128), attenuation
 // [128,192). Row 1: per shadowed lamp s, scenery tile matrix [4s,4s+4) and
 // tile [96+s], car tile matrix [120+4s,124+4s) and tile [216+s]. Row 2:
 // fixture position+range [0,12), colour+intensity [12,24), direction+outer
 // cosine [24,36), shadow matrix [36+4i,40+4i). Matrices are stored by column.
+// Row 3: 128 X and 128 Z intervals, each holding four 16-bit lamp masks.
 SAMPLER2D(s_lightData, 11);
 // Headlight shadow atlas (#283): 3 x 2 tiles, standard depth.
 SAMPLER2DSHADOW(s_headlightShadow, 12);
@@ -123,7 +124,8 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
 }
 
 // Scenery lamps (#237): street lamps outside garages, unshadowed and
-// omnidirectional, separate from the 12 garage fixtures. Count in x.
+// omnidirectional, separate from the 12 garage fixtures. Count in x,
+// grid origin in yz, cells per metre in w (zero for a short list).
 uniform vec4 u_lampParams;
 // Lamp data in s_lightData row 0 (#254): position+range, rgb*intensity,
 // D3D attenuation c, l, q for 1/(c + l*d + q*d*d).
@@ -283,9 +285,40 @@ float headlightVisibility(int t,vec3 world,vec3 toward)
     sum+=shadow2D(s_headlightShadow,vec3(clamp(uv+vec2( 0.5, 0.5)*texel,lo,hi),depth));
     return sum*0.25;
 }
+// Cull conservatively against the two horizontal intervals containing
+// this point. Bits follow the uploaded lamp order, including shadow tiles.
+uint lowLampBits(int count)
+{
+    // Keep all shift amounts in [0,31] even on predicated shader paths.
+    return count >= 32 ? 0xffffffffu : (1u << uint(clamp(count, 0, 31))) - 1u;
+}
+
+uvec2 lampCandidates(vec3 world)
+{
+    if (u_lampParams.w <= 0.0 || u_lampShadowParams.w > 0.5) {
+        int count = int(u_lampParams.x);
+        return uvec2(lowLampBits(count), lowLampBits(count - 32));
+    }
+    vec2 cell = floor((world.xz - u_lampParams.yz) * u_lampParams.w);
+    if (any(lessThan(cell, vec2(0.0, 0.0))) || any(greaterThan(cell, vec2(127.0, 127.0))))
+        return uvec2(0u, 0u);
+    uvec4 bits = uvec4(lightData(int(cell.x), 3)) & uvec4(lightData(128 + int(cell.y), 3));
+    return uvec2(bits.x | (bits.y << 16u), bits.z | (bits.w << 16u));
+}
+
+int firstLamp(uint bits)
+{
+#if BGFX_SHADER_LANGUAGE_GLSL
+    return findLSB(bits);
+#else
+    return int(firstbitlow(bits));
+#endif
+}
+
 vec3 lampLighting(vec3 n,vec3 world)
 {
     vec3 sum=vec3(0.0,0.0,0.0);
+    if (u_lampParams.x < 0.5) return sum;
     // Derivatives once, in uniform control flow, before any per-lamp branch.
     vec3 dwx=dFdx(world),dwy=dFdy(world);
     // Face normal on the lit side, for the tiles' normal offset (#595).
@@ -293,14 +326,20 @@ vec3 lampLighting(vec3 n,vec3 world)
     float faceLength=length(face);
     face=faceLength>1e-12?face/faceLength:n;
     if(dot(face,n)<0.0) face=-face;
+    uvec2 candidates = lampCandidates(world);
+    uint shadowed = lowLampBits(int(u_lampShadowParams.x));
+    uint tiles = candidates.x & shadowed;
+    candidates.x &= ~shadowed;
     if(u_lampShadowParams.w<0.5) {
     // Shadowed lamps (#250): out of range or facing away gives no light, so
     // they are skipped before the projection and the shadow lookup.
-    for(int s=0;s<24;++s) {
-        if(float(s)>=u_lampShadowParams.x) break;
-        vec3 delta=lightData(s,0).xyz-world;
+    for (int k = 0; k < 24 && tiles != 0u; ++k) {
+        int s = firstLamp(tiles);
+        tiles &= tiles - 1u;
+        vec4 lamp = lightData(s, 0);
+        vec3 delta = lamp.xyz - world;
         float d2=dot(delta,delta);
-        float r2=lightData(s,0).w*lightData(s,0).w;
+        float r2=lamp.w*lamp.w;
         if(d2>=r2 || dot(n,delta)<=0.0) continue;
         vec3 toward=delta*inversesqrt(max(d2,0.001));
         float visibility=1.0;
@@ -330,11 +369,20 @@ vec3 lampLighting(vec3 n,vec3 world)
         sum+=lampRadiance(s,n,delta,d2)*visibility;
     }
     }
-    for(int i=0;i<64;++i) {
-        if(float(i)>=u_lampParams.x) break;
-        if(float(i)<u_lampShadowParams.x) continue;
-        vec3 delta=lightData(i,0).xyz-world;
-        float r2=lightData(i,0).w*lightData(i,0).w;
+    for (int k = 0; k < 64; ++k) {
+        int i;
+        if (candidates.x != 0u) {
+            i = firstLamp(candidates.x);
+            candidates.x &= candidates.x - 1u;
+        } else if (candidates.y != 0u) {
+            i = 32 + firstLamp(candidates.y);
+            candidates.y &= candidates.y - 1u;
+        } else {
+            break;
+        }
+        vec4 lamp = lightData(i, 0);
+        vec3 delta = lamp.xyz - world;
+        float r2 = lamp.w * lamp.w;
         float d2=dot(delta,delta);
         // Most lamps are far from a given pixel: skip them before any
         // transcendental work.

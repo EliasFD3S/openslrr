@@ -3,6 +3,25 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Street and vehicle lamp selection per pixel (#713)
+
+The fragment shader walked every local light, including lamps that could
+only reach the other end of a street. The host now fits 128 intervals per
+horizontal axis to the selected light spheres. Row 3 of `s_lightData`
+holds the two sets of intervals. Each texel stores four exact 16-bit
+masks as numbers in RGBA32F. The host packs after shadow selection and
+before worker submission, so every view reads the same indices.
+
+The shader intersects the X and Z masks and visits the remaining lights
+in their original order. It still checks the exact 3D radius, facing,
+cone, attenuation and both shadow maps. Short lists, out-of-range input
+coordinates and the reference shader path use the full list. The camera
+and cars can cross interval boundaries without changing the light set.
+
+The GPU regression compares the illuminated road byte for byte against
+the full unshadowed loop at 12 list sizes through 64 lamps. Other tests
+cover shadows, headlights, camera motion and fading.
+
 ## Per-view light uniforms (#246)
 
 - bgfx uniform semantics (checked in the vendored source,
@@ -75,7 +94,7 @@ collection and batching, with in-game measurements.
 ## Light data texture (#254)
 
 - The fixture, street lamp, lamp-tile and car-tile arrays moved out of the
-  fragment constants into a 256 × 3 RGBA32F texture (`s_lightData`, stage 11)
+  fragment constants into a 256 × 4 RGBA32F texture (`s_lightData`, stage 11)
   read with `texelFetch` (`shaders/scene_shadow.sh:lightData`,
   `shaders/scene_shadow.sh:lightMatrix`; layout documented there). Matrices
   are stored by column and rebuilt with `mtxFromCols`, which reproduces the
