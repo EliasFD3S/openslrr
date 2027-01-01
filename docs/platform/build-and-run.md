@@ -133,7 +133,10 @@ The [workflow](../../.github/workflows/ci.yml) builds the host, compiler,
 Physics Lab and CTest suite for Windows, Linux and macOS on x64 and
 ARM64. The universal macOS build runs tests on an Intel runner and checks
 that each installed executable contains both Apple Silicon and Intel code.
-CI signs both slices ad hoc and verifies the signatures. On Windows the
+CI signs both slices ad hoc and verifies the signatures. The Mac-only
+`metal_view` test resizes a hidden Cocoa window and verifies that its
+drawable keeps the original size until the renderer takes over. It needs
+no Metal device and skips if Cocoa is unavailable. On Windows the
 workflow checks the build tools, installs a synthetic patch and runs the
 graphics tests when the runner includes a matching SwiftShader Vulkan
 driver and loader. The loader is placed beside the test binaries

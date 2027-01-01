@@ -47,8 +47,12 @@ The old desktop path required Win32. Linux now supplies the X11 display
 and XID or the Wayland display and surface from SDL3 to bgfx. Wayland
 maps the window before presentation so the compositor configures it.
 On macOS the host thread creates an SDL Metal view and passes its
-`CAMetalLayer` to bgfx. Keep these objects alive until the renderer has shut
-down. Resets use framebuffer pixel sizes. Shader compilation selects
+`CAMetalLayer` to bgfx. SDL normally changes the drawable size on a window
+pixel-size event, which can arrive while bgfx is drawing with the previous
+depth and multisample targets. `DesktopWindow::open` disables that callback
+before creating the view. After creation, bgfx owns the drawable size and
+updates all three together on reset. Keep the view and layer alive until
+renderer shutdown. Resets use framebuffer pixel sizes. Shader compilation selects
 `spirv` for Vulkan and `metal` for Metal, including the offscreen passes.
 
 The opt-in `desktop_smoke` test opens the real backend, resizes the window,

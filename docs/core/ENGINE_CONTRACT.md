@@ -990,6 +990,9 @@ successfully. Check it after renderer shutdown for a definitive result.
 The submission runs on the submission thread (step 2c): `open`
 creates the window on the host thread, then `bgfx::init` and the GPU
 resources run there, as do `close`'s releases and `bgfx::shutdown`.
+On macOS the host creates the Metal view with SDL's automatic drawable
+resizing disabled. After creation only bgfx changes the drawable size,
+so it always matches the depth and multisample targets for that frame.
 `flush` waits for submission N, collects frame N+1 and posts its
 submission, so submission N runs beside the game update of frame N+1. The
 two phases never overlap and their members need no second copy; the game

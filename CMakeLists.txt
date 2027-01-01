@@ -815,6 +815,16 @@ if(BUILD_TESTING)
   add_test(NAME probe_dyno COMMAND slrr_host --probe-dyno)
   add_test(NAME probe_pacejka COMMAND slrr_host --probe-pacejka)
 
+  if(APPLE)
+    # Inspect the layer in a hidden Cocoa window without a Metal device.
+    add_executable(metal_view_test tests/test_metal_view.cpp)
+    target_include_directories(metal_view_test PRIVATE "${BGFX_DIR}/3rdparty")
+    target_link_libraries(metal_view_test PRIVATE slrr_runtime)
+    add_test(NAME metal_view COMMAND metal_view_test)
+    set_tests_properties(metal_view PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+      RESOURCE_LOCK display ENVIRONMENT "SDL_VIDEO_METAL_AUTO_RESIZE_DRAWABLE=1")
+  endif()
+
   # The normal test suite needs no display. This additional test exercises
   # the real native swap chain, window events, shaders and readback.
   add_executable(desktop_smoke tests/test_desktop.cpp)

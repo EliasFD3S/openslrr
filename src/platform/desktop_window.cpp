@@ -32,6 +32,10 @@ bool DesktopWindow::open(int width, int height, const char* title) {
 #ifdef __APPLE__
   // Pass the layer directly. bgfx starts on another thread, where creating
   // an NSView or changing the window's content view is not allowed.
+  // Only bgfx can resize the drawable together with its depth and MSAA
+  // targets. SDL's pixel-size event can arrive in the middle of a frame.
+  if (!SDL_SetHintWithPriority(SDL_HINT_VIDEO_METAL_AUTO_RESIZE_DRAWABLE, "0", SDL_HINT_OVERRIDE))
+    return fail("cannot disable SDL's automatic Metal drawable resize");
   metal_view_ = SDL_Metal_CreateView(window_);
   if (!metal_view_) return fail("cannot create Metal view");
   native_ = SDL_Metal_GetLayer(metal_view_);
