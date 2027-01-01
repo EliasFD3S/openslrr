@@ -56,13 +56,15 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
     diffuse=vec3(0.0,0.0,0.0);highlight=vec3(0.0,0.0,0.0);
     for(int i=0;i<12;++i) {
         if(float(i)>=u_fixtureParams.x) break;
-        vec3 delta=lightData(i,2).xyz-world;
+        vec4 position=lightData(i,2);
+        vec4 direction=lightData(24+i,2);
+        vec3 delta=position.xyz-world;
         float d2=max(dot(delta,delta),0.001);
         vec3 toward=delta*inversesqrt(d2);
-        float cone=smoothstep(lightData(24+i,2).w,0.422618,
-                             dot(-toward,lightData(24+i,2).xyz));
-        float range=lightData(i,2).w;
-        float window=saturate(1.0-pow(d2/(range*range),2.0));
+        float cone=smoothstep(direction.w,0.422618,dot(-toward,direction.xyz));
+        float window=saturate(1.0-pow(d2/(position.w*position.w),2.0));
+        float facing=max(dot(n,toward),0.0);
+        bool lit=facing>0.0 && cone>0.0 && window>0.0;
         float visibility=1.0;
         if(u_fixtureParams.w>0.5) {
             vec4 clip=mul(lightMatrix(36+4*i,2),vec4(world+toward*0.015,1.0));
@@ -72,7 +74,8 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
             // one central depth for an entire grazing-angle PCF footprint.
             vec2 gradient=shadowReceiverGradient(p);
             visibility=0.0;
-            if(clip.w>0.0 && all(greaterThan(p,vec3(0.0,0.0,0.0))) &&
+            // Keep derivatives above every per-pixel light rejection.
+            if(lit && clip.w>0.0 && all(greaterThan(p,vec3(0.0,0.0,0.0))) &&
                all(lessThan(p,vec3(1.0,1.0,1.0)))) {
                 float row=floor(float(i)*0.25);
                 vec2 tile=vec2((float(i)-row*4.0)*0.25,row/3.0);
@@ -86,19 +89,7 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
                 vec2 weight=fract(grid);
                 // Sharp retains a narrow, continuous anti-aliased edge.
                 if(u_shadowFilter.x<0.5) weight=smoothstep(vec2(0.15,0.15),vec2(0.85,0.85),weight);
-                vec2 a=base,b=base+vec2(texel.x,0.0);
-                vec2 c=base+vec2(0.0,texel.y),d=base+texel;
-                vec2 atlasToLocal=vec2(4.0,3.0);
                 vec2 receiverUv=tile+p.xy*vec2(0.25,1.0/3.0);
-                float bias=0.000005;
-                float da=p.z+dot(gradient,(a-receiverUv)*atlasToLocal)-bias;
-                float db=p.z+dot(gradient,(b-receiverUv)*atlasToLocal)-bias;
-                float dc=p.z+dot(gradient,(c-receiverUv)*atlasToLocal)-bias;
-                float dd=p.z+dot(gradient,(d-receiverUv)*atlasToLocal)-bias;
-                visibility=mix(mix(shadow2D(s_fixtureShadow,vec3(a,da)),
-                                   shadow2D(s_fixtureShadow,vec3(b,db)),weight.x),
-                               mix(shadow2D(s_fixtureShadow,vec3(c,dc)),
-                                   shadow2D(s_fixtureShadow,vec3(d,dd)),weight.x),weight.y);
                 if(u_shadowFilter.x>1.5) {
                     visibility=0.0;
                     // Fractional tent weights move continuously across texels.
@@ -111,12 +102,25 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
                         visibility+=w*fixtureReceiverTap(tap,p,receiverUv,gradient);
                     }
                     visibility*=0.0625;
+                } else {
+                    vec2 a=base,b=base+vec2(texel.x,0.0);
+                    vec2 c=base+vec2(0.0,texel.y),d=base+texel;
+                    vec2 atlasToLocal=vec2(4.0,3.0);
+                    float bias=0.000005;
+                    float da=p.z+dot(gradient,(a-receiverUv)*atlasToLocal)-bias;
+                    float db=p.z+dot(gradient,(b-receiverUv)*atlasToLocal)-bias;
+                    float dc=p.z+dot(gradient,(c-receiverUv)*atlasToLocal)-bias;
+                    float dd=p.z+dot(gradient,(d-receiverUv)*atlasToLocal)-bias;
+                    visibility=mix(mix(shadow2D(s_fixtureShadow,vec3(a,da)),
+                                       shadow2D(s_fixtureShadow,vec3(b,db)),weight.x),
+                                   mix(shadow2D(s_fixtureShadow,vec3(c,dc)),
+                                       shadow2D(s_fixtureShadow,vec3(d,dd)),weight.x),weight.y);
                 }
             }
         }
-        vec3 radiance=lightData(12+i,2).rgb*(lightData(12+i,2).w*window*window/
-                        max(d2,0.25))*cone*visibility;
-        float facing=max(dot(n,toward),0.0);
+        if(!lit || visibility<=0.0) continue;
+        vec4 source=lightData(12+i,2);
+        vec3 radiance=source.rgb*(source.w*window*window/max(d2,0.25))*cone*visibility;
         diffuse+=radiance*facing;
         if(specular) {
             vec3 h=toward+viewDirection;h*=inversesqrt(max(dot(h,h),0.000001));

@@ -5193,6 +5193,9 @@ struct SceneShadowRegression {
       dst.init(readback);
       src.init(color);
       bgfx::blit(b.kWorldOpaqueView + b.kWorldOpaqueViews, dst, src);
+      // Each read completes a standalone frame. The next view must
+      // upload its own lights even if this view was sequential too.
+      ++b.frames_;
       bgfx::frame();
       std::vector<uint8_t> bytes(size * size * 4);
       const auto ready = bgfx::read(dst, bytes.data());
@@ -5294,6 +5297,52 @@ struct SceneShadowRegression {
     b.draw_instance(sky_view, instance, identity, false, 0);
     b.draw_sky(sky_view, eye);
     SLRR_REQUIRE(read_center() == wall);
+    if (!bgfx::getCaps()->homogeneousDepth) {
+      // Garage probe shells go through draw_scene, including alpha-tested
+      // window cards. Compare both orders on the same capture view.
+      auto parts = std::move(b.parts_);
+      b.parts_.clear();
+      const bool garage = b.garage_, outdoor = b.outdoor_lighting_;
+      b.garage_ = true;
+      b.outdoor_lighting_ = false;
+      auto card = std::make_shared<ScxGeometry>(*geo);
+      card->uvs = {0, 0, 2, 0, 0, 2};
+      card->groups.front().texture_index = 0;
+      b.cache_scene_mesh(card, nullptr, true);
+      b.parts_.push_back(std::move(b.instance_meshes_.at(card.get())));
+      b.instance_meshes_.erase(card.get());
+      auto& shell = b.parts_.back();
+      SLRR_REQUIRE(shell.tex.empty());
+      const uint32_t mask[4] = {0, 0xffffffffu, 0, 0xffffffffu};
+      shell.tex.push_back(bgfx::createTexture2D(2, 2, false, 1, bgfx::TextureFormat::RGBA8,
+          BGFX_SAMPLER_POINT, bgfx::copy(mask, sizeof(mask))));
+      SLRR_REQUIRE(bgfx::isValid(shell.tex.front()));
+      constexpr uint16_t face = 72;
+      b.set_view_sequential(face);
+      bgfx::setViewFrameBuffer(face, output);
+      bgfx::setViewRect(face, 0, 0, size, size);
+      bgfx::setViewClear(face, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x577493ff, 0.f);
+      bgfx::setViewTransform(face, identity, identity);
+      b.draw_sky(face, eye);
+      const auto sky = read_image();
+      b.draw_sky(face, eye);
+      b.draw_scene(face);
+      const auto reference = read_image();
+      b.draw_scene(face);
+      b.draw_sky(face, eye);
+      SLRR_REQUIRE(reference == read_image());
+      size_t covered = 0;
+      for (size_t i = 0; i < sky.size(); i += 4)
+        covered += !std::equal(sky.begin() + i, sky.begin() + i + 3, reference.begin() + i);
+      SLRR_REQUIRE(covered > size * size / 4 && covered < size * size * 3 / 4);
+      bgfx::setViewMode(face, bgfx::ViewMode::Default);
+      b.sequential_views_.reset(face);
+      b.destroy_part(shell);
+      b.parts_ = std::move(parts);
+      b.garage_ = garage;
+      b.outdoor_lighting_ = outdoor;
+      std::puts("PASS garage probe sky matches behind an opaque shell and through alpha holes");
+    }
     {
       // A pass-zero car can still blend. The sky must precede it, even
       // when the first car falls exactly on the start of another run.
@@ -5310,7 +5359,11 @@ struct SceneShadowRegression {
       b.draw_instance(sky_view, car, identity, false, 0);
       b.draw_sky(sky_view, eye);
       SLRR_REQUIRE(read_image() != reference);
+      // Without a directional resource the sky must still set its own
+      // disc colour, independent of the previous object's light.
       auto offscreen = instance;
+      offscreen.lighting.diffuse[0] = 0.f;
+      offscreen.lighting.diffuse[2] = 1.f;
       bx::mtxTranslate(offscreen.transform.data(), 5.f, 0.f, 0.f);
       b.instances_ = {offscreen, car};
       b.build_blended_groups();

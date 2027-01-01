@@ -2877,7 +2877,10 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       queue_or_run([this, reflection_view, face_objects, lists, capture, face_sky = frame_sky, face_origin] {
         const auto& [frustum, face_batches] = (*lists)[capture];
         enc()->touch(reflection_view);
-        if (face_sky && garage_) draw_sky(reflection_view, face_origin.data());
+        // The room depth hides most of the sky. No pass-zero vehicle
+        // blend precedes it here, since probes omit the vehicle subtree.
+        const bool early_sky = face_sky && garage_ && bgfx::getCaps()->homogeneousDepth;
+        if (early_sky) draw_sky(reflection_view, face_origin.data());
         // The garage shell is preloaded SCX geometry outside the instance list.
         // Without it the paint and glass mirror the clear colour, not the room.
         if (garage_ && !parts_.empty()) draw_scene(reflection_view);
@@ -2894,7 +2897,7 @@ void LibBgfxBackend::update_reflections(const float* eye) {
             draw_instance(reflection_view, object, object.transform.data(), false, 0, nullptr, &frustum);
         }
         draw_prop_batches(reflection_view, face_batches, false);
-        if (face_sky && !garage_) draw_sky(reflection_view, face_origin.data());
+        if (face_sky && !early_sky) draw_sky(reflection_view, face_origin.data());
         for (const auto* overlay : overlays)
           draw_instance(reflection_view, *overlay, overlay->transform.data(), false, 1, nullptr, &frustum);
       });

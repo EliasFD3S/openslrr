@@ -322,6 +322,38 @@ still waits for a complete cube. All six faces keep their original
 orientation, resolution and shared origin. The renderer debug slider
 can still freeze the probe or request one through six faces per frame.
 
+## Garage probes and fixture shadows (#713)
+
+A garage probe used to shade the full sky before drawing the room over
+most of it. On zero-to-one depth backends the shell, cutouts and opaque
+scene geometry now fill reversed depth first. The sky tests for clear
+depth before additive overlays. The capture excludes the vehicle subtree,
+so the main view's early blend boundary does not apply. Homogeneous depth
+keeps the original garage order. A sky with no directional resource
+sets the diffuse colour for its fallback sun explicitly. The new probe
+test exposed that the disc and clouds could inherit the preceding mesh's
+diffuse colour when the order changed.
+
+Each ceiling light computes its receiver gradient before any pixel can
+reject that light. Receivers facing away, outside the cone or beyond range
+skip shadow lookups and lighting. The sixteen-tap filter no longer issues
+the four comparisons of the default filter before replacing the result.
+
+Two runs per variant in opposite order used a fixed Baiern in the first
+stock garage at 1920 × 1080 on an RTX 4060 Laptop GPU. A local harness
+started the existing benchmark in the garage and left the throttle idle.
+The table covers the last 2,400 of 3,600 frames in each run.
+
+| Build | Frames/s | 99th percentile frame (ms) |
+| --- | ---: | ---: |
+| Before these two changes | 136.1–136.2 | 8.62 |
+| Sky after room depth | 163.9–164.0 | 6.68–6.72 |
+| Both changes | 170.9–173.4 | 6.36–6.41 |
+
+Separate captures matched byte for byte on all six 256 × 256 probe
+faces and full frames at three and six seconds. These measurements
+isolate the two optimizations before the interior material changes.
+
 ## Cloud noise shared by the sky and surfaces (#713)
 
 The sky, reflection captures, light shafts and outdoor sun shadows repeatedly

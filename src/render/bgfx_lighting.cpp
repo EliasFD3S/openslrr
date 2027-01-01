@@ -1478,6 +1478,13 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
                                 exterior ? pavement : 0.f};
       set_uniform(u_sun_amb_, ambient);
       set_uniform(u_sun_diff_, diffuse);
+    } else if (sky) {
+      // The sky uses a fallback direction without a directional resource.
+      // Give its disc and clouds a colour independent of the last mesh.
+      const SceneSun fallback;
+      const auto& rgb = sun ? sun->diffuse : fallback.diffuse;
+      const float diffuse[4] = {rgb[0], rgb[1], rgb[2], 0.f};
+      set_uniform(u_sun_diff_, diffuse);
     }
     set_uniform(u_sun_dir_, direction);
     float u[4] = {0.f, 0.f, 1.f, 0.f};
