@@ -270,7 +270,8 @@ void main()
         coatAlpha = sqrt(clamp(0.43 / (u_vehicleSpec.a + 2.0), 0.005, 0.05) + variance);
     }
     vec3 lampHighlight;
-    illum += lampLighting(fixtureNormal, v_worldPos, fixtureView, coatAlpha, false, lampHighlight);
+    illum += lampLighting(fixtureNormal, v_worldPos, worldDx, worldDy, fixtureView,
+                          coatAlpha, false, lampHighlight);
     vec3 color = albedo * illum;
     vec3 halfDir = lightDir + viewDir;
     halfDir *= inversesqrt(max(dot(halfDir, halfDir), 1e-6));

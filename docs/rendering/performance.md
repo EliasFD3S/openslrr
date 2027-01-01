@@ -3,6 +3,22 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Transparent areas of foliage (#713)
+
+Foliage under MSAA has a continuous coverage ramp. The renderer shaded
+even the parts of cards that covered no samples. Compute the footprint
+and the coverage first, then discard exact zero before the lighting
+loops. Keep all positive values, including the transition on leaf edges.
+The fast street-lamp path reuses world derivatives from before the first
+discard, on vehicles as well as scenery.
+
+On the 1080p Valo City route the camera crosses a busy view of the city
+in drive windows 57 and 58. The batched prop view there averaged
+4.69 and 4.68 ms in two daylight runs before the change and 4.13 and
+4.16 ms after it on an RTX 4060 Laptop GPU. At night one pair measured
+4.25 and 3.58 ms. These are GPU times for that view, with identical
+2x MSAA and the same prop detail setting.
+
 ## Sun shadow placement filtering (#713)
 
 The static depth cells can cover all opaque groups of a prop. Previously

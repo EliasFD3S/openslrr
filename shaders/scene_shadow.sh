@@ -378,14 +378,13 @@ float coatResponse(vec3 n, vec3 view, vec3 light, float alpha)
 // The ground combines reflected light with squared diffuse colour.
 // Decode each source before summing so a second lamp cannot brighten
 // another lamp's glint. Car clear coat uses its own calibrated gain.
-vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, bool squareIncident,
-                  out vec3 highlight)
+vec3 lampLighting(vec3 n, vec3 world, vec3 dwx, vec3 dwy, vec3 view,
+                  float coatAlpha, bool squareIncident, out vec3 highlight)
 {
     vec3 sum=vec3(0.0,0.0,0.0);
     highlight = sum;
     if (u_lampParams.x < 0.5) return sum;
-    // Derivatives once, in uniform control flow, before any per-lamp branch.
-    vec3 dwx=dFdx(world),dwy=dFdy(world);
+    // Derivatives come from before the material's fade or cutout discard.
     // Face normal on the lit side, for the tiles' normal offset (#595).
     vec3 face=cross(dwx,dwy);
     float faceLength=length(face);

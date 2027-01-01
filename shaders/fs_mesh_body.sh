@@ -214,6 +214,9 @@ void main()
 		// derivatives grew with distance. Evaluate derivatives before clipping.
 		float width = max(fwidth(tex.a), 1.0 / 255.0);
 		outA = tex.a > 0.0 ? saturate((tex.a - cutoff) / width + 0.5) : 0.0;
+		// Zero alpha covers no samples. Reject only after computing the
+		// ramp so the silhouette keeps every partially covered sample.
+		if (outA <= 0.0) discard;
 	}
 	vec3 tint = matColor.rgb;
 	// The instanced prop path carries the placement colour here (1 elsewhere).
@@ -335,7 +338,7 @@ void main()
     bool cutoutCard=alphaTest.x>0.5 || alphaTest.x<0.0;
 	vec3 lampSpecular;
 	vec3 lamps = lampLighting(cutoutCard ? vec3(0.0, 1.0, 0.0) : n, v_worldPos,
-	                           roadView, paving > 0.0 ? 0.5 : 0.0, true, lampSpecular);
+	                           worldDx, worldDy, roadView, paving > 0.0 ? 0.5 : 0.0, true, lampSpecular);
 	illumination += lamps;
 	illumination += interiorSunDiffuse(n,v_worldPos);
 	vec3 shaded = tex.rgb * tint * placement * illumination;
