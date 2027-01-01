@@ -530,6 +530,45 @@ void native_day_racer_staging() {
   part_destroy(chassis);
   part_destroy(f.player);
 }
+void pooled_car_order() {
+  RaceFixture f;
+  auto graph = race_ground_roads(f.packs, &f.ground);
+  SLRR_REQUIRE(graph && !graph->traffic_edges().empty());
+  auto focus = graph->traffic_edges().front().points.front();
+  f.player = f.car();
+  gameref_set_matrix(f.player, focus[0], focus[1], focus[2], 0, 0, 0);
+  race_set_observer(&f.ground, gameref_make_live(f.player), true);
+  // This fixture model has no wheels, so every instance stays on its
+  // lane and is eligible for reuse when the density drops.
+  Object model;
+  model.fields["id"] = Value::make_int(f.car_type);
+  f.call("addTrafficN", "(Ljava.util.resource.GameRef;IFFF)I",
+         {Value::make_obj(&model), Value::make_int(1), Value::make_float(2),
+          Value::make_float(5), Value::make_float(2)});
+  auto visible = [&](float density) {
+    f.vm.set_static("java.util.Config", "trafficDensity", Value::make_float(density));
+    host_game_options_load(f.vm);
+    race_traffic_tick(f.vm, 1.f / 60);
+    std::vector<int32_t> ids;
+    for (const auto &p : part_vehicle_positions())
+      if (p.chassis != f.player && uint32_t(gameref_get(p.chassis)->type_id) == f.car_type)
+        ids.push_back(race_traffic_pointer(p.chassis));
+    std::sort(ids.begin(), ids.end());
+    return ids;
+  };
+  auto initial = visible(.04f);
+  SLRR_REQUIRE(initial.size() == 4 && initial.front() > 0);
+  SLRR_REQUIRE(visible(0).empty());
+  auto first = visible(.01f);
+  SLRR_REQUIRE(first.size() == 1 && first.front() == initial[0]);
+  auto second = visible(.02f);
+  SLRR_REQUIRE(second.size() == 2 && second[0] == initial[0] && second[1] == initial[1]);
+  f.vm.set_static("java.util.Config", "trafficDensity", Value::make_float(.2f));
+  host_game_options_load(f.vm);
+  f.call("delTraffic", "()V");
+  part_destroy(f.player);
+  std::puts("PASS traffic reuses matching pooled cars in registration order");
+}
 void inline_wheel_contact_and_population() {
   RaceFixture f;
   f.packs.open_all();
@@ -967,6 +1006,6 @@ int main() {
       missing_lamp_stop_releases, rails_contact_body, inline_wheel_contact_and_population,
       native_day_racer_staging,   actual_city_turns_and_wheels,
       lifecycle_and_stream,       red_light_stop_and_release,
-      shared_signal_render_cache};
+      shared_signal_render_cache, pooled_car_order};
   return standalone::run("traffic_runtime", tests);
 }

@@ -945,26 +945,33 @@ size_t pooled_cars() {
     count += entry.second.pooled;
   return count;
 }
-// A pooled car of 	ype on ground, or 0.
+// Match the tick's registration order. Hash table iteration can pick a
+// different car on each platform and leave a different hidden pose behind.
 int32_t take_pooled(void *ground, uint32_t type) {
+  Registration *match = nullptr;
+  GameRefState *node = nullptr;
   for (auto &[id, r] : registrations) {
-    if (!r.pooled || r.ground != ground || r.type != type)
+    if (!r.pooled || r.ground != ground || r.type != type ||
+        (match && id >= match->id))
       continue;
     auto *n = gameref_get(r.car);
     if (!n || n->incarnation != r.car_incarnation)
       continue;
-    r.pooled = false;
-    r.prev_edge = r.next_edge = SIZE_MAX;
-    r.speed = 0;
-    r.cleared_crossing = 0;
-    r.stop_since = -1;
-    r.seen_checked = -1;
-    r.settled_since = -1;
-    r.ride_samples.clear();
-    n->fade = 1;
-    return id;
+    match = &r;
+    node = n;
   }
-  return 0;
+  if (!match)
+    return 0;
+  match->pooled = false;
+  match->prev_edge = match->next_edge = SIZE_MAX;
+  match->speed = 0;
+  match->cleared_crossing = 0;
+  match->stop_since = -1;
+  match->seen_checked = -1;
+  match->settled_since = -1;
+  match->ride_samples.clear();
+  node->fade = 1;
+  return match->id;
 }
 int32_t add_car(const RpkIndex &rpk, void *ground, Object *car, Object *where,
                 bool owned) {

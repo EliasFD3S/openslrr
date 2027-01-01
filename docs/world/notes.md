@@ -81,6 +81,21 @@ from 0.64 mm to 0.02 mm, while the largest difference in that group
 grew from 45 mm to 57 mm. Four of the 22 seeds got worse. These are
 short runs and do not establish identical race outcomes.
 
+## Reusing streamed cars (#55)
+
+In the menu demo with seed 30, two pooled cars of the same type were
+available for the same lane. `take_pooled` chose the first match in a
+hash table. At 3.083 s of game time Windows reused registration 8 and
+Linux reused 9. The next reuse left a different hidden car parked, so the
+scene fingerprints disagreed before the measured drive began. Hidden
+cars count in the fingerprint because they can rejoin traffic.
+
+The pool now follows the tick's ascending registration order among live
+cars of the required model on the same map. The private `traffic_runtime`
+test empties a four-car stream and requests one car at a time. It failed
+on Linux before the change and passed on both x64 hosts afterward. The
+initial fingerprints for seeds 30 and 100 now match across those hosts.
+
 ## Scene rounding across processors (#55, #772)
 
 The same five-second Valo City drive with a Baiern, seed 42 and start
