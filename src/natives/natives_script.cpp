@@ -29,6 +29,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <SDL3/SDL.h>
 #endif
 
 namespace slrr {
@@ -43,6 +45,19 @@ std::vector<VideoMode> display_modes() {
     if (mode.dmPelsWidth < 640 || mode.dmPelsHeight < 480 || mode.dmBitsPerPel != 32)
       continue;
     modes.push_back({int(mode.dmPelsWidth), int(mode.dmPelsHeight), 32, false});
+  }
+#else
+  if (SDL_WasInit(SDL_INIT_VIDEO)) {
+    const auto display = SDL_GetPrimaryDisplay();
+    int count = 0;
+    SDL_DisplayMode** available = SDL_GetFullscreenDisplayModes(display, &count);
+    for (int i = 0; available && i < count; ++i) {
+      const auto& mode = *available[i];
+      if (mode.w >= 640 && mode.h >= 480) modes.push_back({mode.w, mode.h, 32, false});
+    }
+    SDL_free(available);
+    if (const auto* desktop = SDL_GetDesktopDisplayMode(display))
+      modes.push_back({desktop->w, desktop->h, 32, false});
   }
 #endif
   modes.push_back({800, 600, 32, false});

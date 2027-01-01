@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -14,6 +15,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+union SDL_Event;
+#endif
 
 namespace slrr {
 class SectionMachine;
@@ -22,9 +26,9 @@ class DebugOverlay {
  public:
   struct RenderOptions {
     bool map_shadows = true;
-    // Cube faces captured per frame; a cubemap is published when its six
-    // faces are done. 4 refreshes it every 1.5 frames (#644).
-    int reflection_faces = 4;
+    // Six faces in two equally sized updates. Four used to leave
+    // two for the second frame, then wait for the same publication.
+    int reflection_faces = 3;
     bool vsync = true;
     bool shadows = true;
     bool sun_flare = true;
@@ -48,13 +52,17 @@ class DebugOverlay {
   // the first time and hands ImGui's draw data to bgfx. `vehicles` lists the cars the Vehicle tab can pick; it walks
   // every scene instance, so it is called only while that tab is shown
   // (#638).
-  void build(HWND hwnd, uint16_t width, uint16_t height,
+  void build(int mouse_x, int mouse_y, uint16_t width, uint16_t height,
              const std::function<std::vector<Object*>()>& vehicles);
   void render();
   void shutdown();
   bool captures_mouse() const;
+#ifdef _WIN32
   bool handle_message(HWND hwnd, UINT message, WPARAM key, LPARAM detail,
                       bool game_dragging);
+#else
+  bool handle_event(const SDL_Event& event, int x, int y, bool game_dragging);
+#endif
 
  private:
   void draw_vehicle_tab(std::span<Object* const> vehicles);

@@ -1,6 +1,8 @@
 #include "save_io_fixture.hpp"
 #include "slrr/paint_texture.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/scene_instances.hpp"
+#include <algorithm>
 #include <bit>
 
 namespace {
@@ -159,6 +161,30 @@ SLRR_TEST(stock_side_file_texture_is_loaded_for_an_empty_blob) {
   f.close();
   slrr::paint_texture_release(restored);
 }
+SLRR_TEST(file_backed_decals_resolve_game_and_host_paths) {
+  Fixture f;
+  FixtureDirectory outside;
+  slrr::gameref_clear();
+  slrr::register_resref_natives(f.vm, f.packs, f.sections);
+  auto resolve = [&](const std::string& name) {
+    slrr::Object texture, path;
+    path.str = name;
+    f.registry.invoke("java.util.resource.ResourceRef", "makeTexture",
+                      "(Ljava.util.resource.ResourceRef;Ljava.lang.String;)V", &texture,
+                      {slrr::Value::make_obj(nullptr), slrr::Value::make_obj(&path)});
+    const auto file = slrr::scene_instances_texture(uint32_t(slrr::res_id_of(&texture)));
+    slrr::gameref_remove(&texture);
+    return fs::path(file);
+  };
+  const auto decal = f.root / "Decal.PNG";
+  f.sentinel(decal);
+  for (const auto* name : {"decal.png", "/decal.png", R"(\decal.png)"})
+    SLRR_REQUIRE(fs::equivalent(resolve(name), decal));
+  const auto host = outside.root / "host.png";
+  f.sentinel(host);
+  SLRR_REQUIRE(fs::equivalent(resolve(host.string()), host));
+  SLRR_REQUIRE(resolve("D:/decals/test.png") == fs::path("D:/decals/test.png"));
+}
 SLRR_TEST(file_backed_decal_has_an_id_and_survives_save_load_and_resource_ownership) {
   Fixture f;
   slrr::gameref_clear();
@@ -171,7 +197,7 @@ SLRR_TEST(file_backed_decal_has_an_id_and_survives_save_load_and_resource_owners
   {std::ofstream out(f.root/"decal.png",std::ios::binary);
    out.write(reinterpret_cast<const char*>(png.data()),std::streamsize(png.size()));}
   slrr::Object texture,path,restored_ref,decal;
-  path.str="decal.png";
+  path.str="/decal.png";
   auto resource=[&](const char* method,const char* sig,slrr::Object* self,std::vector<slrr::Value> args={}){
     return f.registry.invoke("java.util.resource.ResourceRef",method,sig,self,args);
   };
@@ -192,10 +218,14 @@ SLRR_TEST(file_backed_decal_has_an_id_and_survives_save_load_and_resource_owners
   SLRR_REQUIRE(slrr::paint_texture_committed(uint32_t(loaded))->rgba==image.rgba);
   resource("set","(I)V",&restored_ref,{slrr::Value::make_int(loaded)});
   f.close();
-  for(int i=0;i<5;++i)slrr::painter_tick();
+  // Painter checks ownership once per 30 frames (#638). Keep the live
+  // reference through three full scans, then exercise the release delay.
+  for (int i = 0; i < 90; ++i) slrr::painter_tick();
   SLRR_REQUIRE(slrr::paint_texture_exists(uint32_t(loaded)));
   resource("deleteNative","()V",&restored_ref);
-  for(int i=0;i<3;++i)slrr::painter_tick();
+  for (int i = 0; i < 89; ++i) slrr::painter_tick();
+  SLRR_REQUIRE(slrr::paint_texture_exists(uint32_t(loaded)));
+  slrr::painter_tick();
   SLRR_REQUIRE(!slrr::paint_texture_exists(uint32_t(loaded)));
   slrr::gameref_clear();
 }
@@ -318,6 +348,24 @@ SLRR_TEST(json_resource_paths_remount_in_a_different_session_order) {
   SLRR_REQUIRE(reader.read_resource() == int32_t(slrr::RpkIndex::make_full_id(mounted, 0x56)));
   SLRR_REQUIRE(reader.read_resource() == 0); // existing dynamic-resource limitation
   SLRR_REQUIRE(reader.read_int() == 99); reader.close();
+}
+SLRR_TEST(absolute_pack_names_remount_under_another_game_root) {
+  Fixture writer;
+  auto path = (writer.root / "Maps/AddOns/Loop.rpk").string();
+  std::replace(path.begin(), path.end(), '/', '\\');
+  const int pack = writer.packs.open_lib(path);
+  SLRR_REQUIRE(writer.open("save/car", 1) == 1);
+  SLRR_REQUIRE(writer.write_resource(int32_t(slrr::RpkIndex::make_full_id(pack, 0x56))) == 4);
+  const auto& rows = slrr::g_host_files.at(&writer.file).sdat_packs;
+  SLRR_REQUIRE(rows.size() == 1 && rows[0].path == R"(Maps\AddOns\Loop.rpk)");
+  writer.close();
+  Fixture reader;
+  reader.packs.open_lib("Loop.rpk");
+  const int mounted = reader.packs.open_lib("maps/addons/loop.rpk");
+  put_file(reader, disk_text(writer.root / "save/car"));
+  SLRR_REQUIRE(reader.open("input", 0) == 1);
+  SLRR_REQUIRE(reader.read_resource() == int32_t(slrr::RpkIndex::make_full_id(mounted, 0x56)));
+  reader.close();
 }
 SLRR_TEST(legacy_sdat_type_one_and_two_still_load_without_rewriting) {
   Fixture f;
@@ -545,11 +593,13 @@ int main() {
     raw_file_resource_write_keeps_its_original_id,
     painter_texture_roundtrips_through_the_save_trailer,
     stock_side_file_texture_is_loaded_for_an_empty_blob,
+    file_backed_decals_resolve_game_and_host_paths,
     file_backed_decal_has_an_id_and_survives_save_load_and_resource_ownership,
     new_saves_are_readable_typed_json_with_bit_exact_streams,
     json_strings_preserve_byte_encoding_escapes_and_null_distinction,
     large_strings_keep_the_existing_open_and_read_string_limits,
     json_resource_paths_remount_in_a_different_session_order,
+    absolute_pack_names_remount_under_another_game_root,
     legacy_sdat_type_one_and_two_still_load_without_rewriting,
     raw_legacy_stream_including_json_like_initial_integer_still_loads,
     json_reader_accepts_reordered_fields_utf8_bom_and_edited_numbers,

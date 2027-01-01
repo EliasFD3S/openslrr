@@ -1,6 +1,7 @@
 #include "slrr/tree_eval.hpp"
 #include "slrr/jvm.hpp"
 #include "slrr/script_threads.hpp"
+#include "slrr/slot_value.hpp"
 
 #include "slrr/object.hpp"
 #include "slrr/osd_registry.hpp"
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <string_view>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -23,31 +25,27 @@ constexpr uint32_t kNativeFlag = 0x40;
 constexpr uint32_t kStaticFlag = 0x08;
 
 constexpr size_t kMaxArraySlots = 1u << 20;
-void store_array_slot(Object* array, int32_t index, Value value) {
-  if (!array || !array->is_array) return;
+Value store_array_slot(Object* array, int32_t index, Value value) {
+  if (!array || !array->is_array) return value;
   if (index < 0 || static_cast<size_t>(index) >= kMaxArraySlots) {
     static bool reported = false;
     if (!reported) {
       std::fprintf(stderr, "[TREE] ignored array store outside [0, %zu): %d\n", kMaxArraySlots, index);
       reported = true;
     }
-    return;
+    return value;
   }
+  const auto type = array_element_type(array->class_name);
+  value = numeric_slot_value(type, value);
   const auto slot = static_cast<size_t>(index);
   if (array->slots.size() <= slot) {
-    array->slots.resize(slot + 1, Value::make_obj(nullptr));
+    array->slots.resize(slot + 1, array_default(type));
     array->fields["length"] = Value::make_int(static_cast<int32_t>(array->slots.size()));
   }
   array->slots[slot] = value;
+  return value;
 }
 
-// Java's f2i is defined even for NaN, infinities and out-of-range values.
-int32_t java_f2i(float v) {
-  if (std::isnan(v)) return 0;
-  if (v >= 2147483648.f) return INT32_MAX;
-  if (v <= -2147483648.f) return INT32_MIN;
-  return static_cast<int32_t>(v);
-}
 int32_t wrap_int(uint32_t v) { return std::bit_cast<int32_t>(v); }
 Value arithmetic(int tag, const Value& a, const Value& b) {
   if (a.tag == ValueTag::Float || b.tag == ValueTag::Float) {
@@ -207,20 +205,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
   std::vector<Value> stack;
   std::vector<std::string> local_types(locals.size());
   auto local_value = [&](size_t slot, Value v) {
-    if (slot < local_types.size()) {
-      const std::string& t = local_types[slot];
-      // `int price = getPrice() * PRICERATIO` — the label prints the local,
-      // and the catalog shows whole dollars.
-      if ((t == "I" || t == "B" || t == "S" || t == "C" || t == "Z") &&
-          v.tag == ValueTag::Float) {
-        int32_t n = java_f2i(v.v.f);
-        if (t == "Z") n = n != 0 ? 1 : 0;
-        return Value::make_int(n);
-      }
-      if (t == "F" && v.tag == ValueTag::Int)
-        return Value::make_float(static_cast<float>(v.v.i));
-    }
-    return v;
+    return slot < local_types.size() ? numeric_slot_value(local_types[slot], v) : v;
   };
   int pending_expr = -1;  // TAGS index when set via 0x07
   std::string pending_class;
@@ -827,7 +812,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
     put_recv_from_path = false;
     if (pending_arr) {
       Value val = stack.empty() ? Value::make_obj(nullptr) : pop();
-      store_array_slot(pending_arr, pending_arr_idx, val);
+      val = store_array_slot(pending_arr, pending_arr_idx, val);
       pending_arr = nullptr;
       pending_arr_idx = -1;
       if (keep) push(val);
@@ -994,10 +979,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           if (len > static_cast<int>(kMaxArraySlots)) len = static_cast<int>(kMaxArraySlots);
           Object* arr = host->tree_new(raw);
           arr->is_array = true;
-          const bool refs = raw.size() >= 2 && (raw[1] == 'L' || raw[1] == '[');
-          arr->slots.assign(static_cast<size_t>(len),
-                            refs ? Value::make_obj(nullptr)
-                                 : Value::make_int(0));
+          arr->slots.assign(static_cast<size_t>(len), array_default(array_element_type(raw)));
           arr->fields["length"] = Value::make_int(len);
           push(Value::make_obj(arr));
           pending_expr = -1;
@@ -1066,6 +1048,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           } else if (prev.op == 0x20 && last_arr && last_arr->is_array &&
                      last_arr_idx >= 0 &&
                      static_cast<size_t>(last_arr_idx) < last_arr->slots.size()) {
+            next = numeric_slot_value(array_element_type(last_arr->class_name), next);
             last_arr->slots[static_cast<size_t>(last_arr_idx)] = next;
           }
           if (prefix) stack.back() = next;

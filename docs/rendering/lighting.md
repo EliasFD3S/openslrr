@@ -3,6 +3,141 @@
 Night overlays, script and scenery light sources, car lights, street lamps
 and sky/daylight. Contract: [contract.md](contract.md).
 
+## Daylight on outdoor surfaces (#713)
+
+A single ambient colour left walls, roofs and downward-facing panels
+equally bright in shade. The dynamic outdoor pass uses a world-space
+normal to blend a cooler sky contribution with a dimmer, warmer ground
+bounce. Both use the scene's ambient light. The sun height, cloud cover
+and fog set the blend once per frame. The effect fades at dusk and
+preserves the authored night lighting, point lights and previews.
+
+Under a bright sun the sum of the authored ambient and direct lights
+could clip even white diffuse paint. On exterior props, roads and
+vehicles, leave the sum unchanged up to a peak channel of 0.8. At
+full sky fill, an excess x above this level adds
+`0.75 * x / (0.75 + x)` to the peak. Scale all channels together to
+keep the light's hue. This leaves room for material reflections and
+separate highlights. Night, local lamps and emissions keep their own
+responses. The scene and the original maps remain gamma encoded.
+
+A GPU readback isolates a white surface from fog and clouds and checks
+a midtone, a 2:1:1 highlight and the same light with no sky fill. The
+1080p Valo City replay showed the bonnet seams of oncoming white
+traffic in midday sunlight. Strong specular reflections can still clip.
+
+Clear weather also lacked separation between nearby traffic and distant
+buildings inside the camera's fog range. An extra daylight optical depth
+rises with distance, reaching half its limit at 160 m. At its strongest
+it scatters about 6% at 100 m. Haze and denser fog suppress this term.
+It follows the existing fog toggles and world-view rules. Sky, shafts
+and reflection captures keep their own distance model.
+
+The GPU regression isolates sky colour from streetlamps, measures the
+near and 100 m transmission of the same panel and verifies that a cube
+face stays unchanged. Fixed-route 1080p captures exercised daytime,
+sunset, fog and night in ValoCity.
+
+## Overlapping light sources (#713)
+
+The lighting shader added local lights directly in scene colour space.
+The overlapping street lamps in the Valo City parking lot turned the road
+and red paint nearly white. Both lamp loops now accumulate diffuse light
+as `x * (x + 0.2)` per channel and convert back with
+`sqrt(sum + 0.01) - 0.1`. This is a local approximation to linear light.
+It leaves a single lamp unchanged and does not convert the rest of the
+legacy lighting pipeline. The linear term keeps dim beam edges responsive.
+The angular clear coat response remains separate.
+
+The GPU road fixture checks two brightness levels against the transfer
+curve, including the original tests for zero intensity, shadow contrast,
+one broken headlight and overlapping cones. The binned and unbinned
+paths still have to agree byte for byte.
+
+## Traffic headlamps and taillights (#713)
+
+Stock traffic mounts type-13 lights directly on the chassis. Installed
+parts use a different ownership rule, so those vehicles used to pass the
+camera with dark lenses. The Taxi, for example, shares one resource
+across the two front mounts. Its rear pair have both CITY and BRAKE
+flags. Collect each CITY spot or fake spot with the authored halo,
+including those with LOD tags. Transform the resource direction through
+its individual mount before applying the interpolated chassis pose.
+
+The lifecycle follows the traffic registration and its visible primary
+mesh. Cars on their lanes have no running engine sample and may be
+stopped at a light. A hidden, pooled, removed or player-controlled car
+has no traffic halo. The clock, wear and fade follow the normal lamp
+and vehicle rules. Each atlas gets a batch in the main view with a
+vertex colour per lens, depth test, additive blend and fog transmission.
+The flare option and car-light switch control the sprites. They occupy
+no local light slots or shadow tiles.
+
+The sizing follows the metre-scale approximation in
+[SLRR_rev's vehicle flare](https://github.com/nedobylskiy/SLRR_rev/blob/cb3820b6323e86b95b462e05f0c7ddf831ed87ef/src/render/vehicle-flare.ts).
+The stock traffic resources omit the spot cone. Fade by facing over
+the forward hemisphere in this case and over the last quarter of the
+authored range. The short vertical axis fits the glow to the housing.
+No indicator or reverse state is inferred and no extra mounts are
+synthesised.
+
+The bright lenses previously left the road ahead dark. The stock
+front CITY mounts resolve to real spots. Rear CITY mounts can use
+the same flags but resolve to fake spots. Only a real spot facing
+forward in the chassis frame can illuminate the road. Keep its
+mounted axis, diffuse RGB, attenuation, condition and fade independent
+of the optical sprite. SLRR_rev's `traffic-lamps.ts` uses sprites only.
+This short pool of light is an OpenSLRR approximation.
+
+With local and car lights enabled, the host selects up to six nearby
+mounts within the 16 vehicle light limit. Busy roads often fill all 40
+regular slots. Traffic follows installed and street lamps, including
+those fading out. The shadow pass promotes its casters first. Only
+traffic spots past the 64-light limit drop out. An explicit debug lamp
+budget also caps traffic.
+
+Distance fade covers the last quarter of the camera range, at most
+42 m and shortened to the authored range or the first omitted light. The
+lamp grid and shader draw the spots out to 9 m or the authored range,
+whichever is shorter. The low-beam cone respects narrower authored
+cones. The response favours grazing light on the road and softens
+overlap on the car ahead. The sprite keeps its full range. Turning
+flares off hides the sprite independently of the light.
+
+During collection a 20 cm radius sweep along each selected axis clips
+the light at steep walls, ignoring ordinary road slopes. It reads only
+the prepared collision index. Until physics has prepared it, the host
+skips these spots and still draws the sprites. This is a coarse check.
+Moving cars, geometry without collision and obstructions off the axis
+can still let light through. No traffic shadow tiles are rendered.
+
+The stock Taxi test follows a moving and a stopped lane car, checks
+the time boundaries and fade, hides it and throws a second unregistered
+Taxi at it. The real-data GPU test checks both colours in one batch,
+opposite directions, range and wall occlusion. A synthetic road
+fixture in `scene_shadow_gpu` checks lamp priority, fade, forward
+reach, a slope and clipping by a wall. The Valo City replay shows
+the paired front lenses and red rear lamps at night.
+
+## Vehicle lights in heavy traffic (#713)
+
+The host selects the current camera's followed car or the controlled
+vehicle before choosing up to 16 car lights. Its lights take priority,
+then the remaining emitters sort by distance. Previously a camera change
+could leave the first selection using the previous focus, so even the
+six-tile shadow pass could lose the player's beams.
+
+The host resolves each vehicle render through its installed part to the
+owning chassis when headlight shadows need it. The shadow pass compares
+that frozen identity with the lamp's car, so an attached bumper or housing
+cannot block its own beam. Other cars still cast into the headlight tile.
+
+Car lights occupy part of the local light budget. The scenery pass now
+deducts them once, leaving the full remaining allowance for active and
+fading streetlights. The GPU suite covers 22 competing headlights and a
+single remaining streetlight slot. The Baiern car-light test checks the
+owner of actual housing render nodes.
+
 ## Native building night overlays (#133)
 
 Ground placement loading previously rejected every standalone `night` word in
@@ -100,6 +235,11 @@ inventing new Java classes.
   `ResourceRef.java`), text payloads. 89 entries: 35 `spot`, 27 `fakespot`,
   15 `directional`, 5 `fakepoint`, 2 `point`, 1 `fake point` (with a space),
   4 base classes without a `type` line.
+- The original count is specific to that set of packs. On the 2.2.1 MWM
+  copy used for #55, a separate table-of-contents scan counted 49 entries
+  both before and after the patch. The full `scenery_lights` test now
+  checks minimum counts in the core packs individually and parses every
+  installed light. Windows and Linux both read all 49 with no unknown types.
 - Common keywords: `type`, `diffuse a r g b`, `specular`, `ambient`,
   `position x y z`, `direction x y z`, `range f`, usually `attenuation c l q`
   (`1 .03 0` or `0 0 0`). Spot and fake lights add `theta`/`phi` cone angles
@@ -108,8 +248,9 @@ inventing new Java classes.
 - Parser pitfalls: inline `//` comments (`type spot // thatis`), commented-out
   lines, non-zero `position` on directional lights (garage `0 3 0`).
 - `src/natives/natives_renderref.cpp:apply_directional_light` only reads
-  directional lights (diffuse/ambient/specular/direction). Range, attenuation,
-  cone, `lit_dynamic`, `fake*` and `lf_*` are not parsed anywhere yet.
+  directional lights (diffuse/ambient/specular/direction).
+  `src/resources/light_resource.cpp:parse_light_resource` handles the
+  spot, point and fake resources, including the beam and flare fields.
 - Placement: lights are render children in part/car/scenery cfgs,
   `render <light id> <pos xyz> <ypr>`, then `flags <group>` and optionally
   `colors 1 0xAARRGGBB`. 99 car/part cfgs do this. Group bits from cfg comments:
@@ -520,16 +661,15 @@ city at night.
   `render 0x00030008 0 0 0 0.087 0 0 ; CITY / flags 4` (racers.rpk 0x08,
   `type spot`, diffuse 0.2 grey, range 400, attenuation 1 .03 0, theta
   1.896, phi 2.02, `attH_texture`/`attV_texture` = `light_beams/attH.dds`,
-  `attVV.png`, flare `lf_*`). `L_taillights.cfg` has `render 0x0003000F ...
+  `attV.ptx`, flare `lf_*`). `L_taillights.cfg` has `render 0x0003000F ...
   ; BRAKE / flags 1`: `fakespot`, diffuse 1 0 0, range 5. Over the stock
   cfgs, 34 headlight parts carry a real `spot` in group 4 (range 250–400),
   some other parts too (pop-up or bumper lamps); taillight city lamps are
   `fakespot` (range 0.001 or 5); every brake child is a `fakespot`.
 - The "fake beam": the original lit the road with the headlight spot itself,
   shaped by the horizontal/vertical attenuation textures `attH`/`attV`
-  (D3D projected light). No beam quad or ground mesh exists in the data, and
-  this engine never drew those textures, so nothing doubled up and nothing
-  had to be hidden. The `_CITY`/`_BRAKE` meshes are the lamp glass, shown by
+  (D3D projected light). No beam quad or ground mesh exists in the data.
+  The #713 implementation applies both maps to the same spot. The `_CITY`/`_BRAKE` meshes are the lamp glass, shown by
   `src/resources/scene_instances.cpp` through `part_lamp_lit`; they stay.
 - Scripts: no Java class drives headlights or brake lights (no lights
   on/off or braking method in the car scripts); the engine decides.
@@ -558,7 +698,7 @@ city at night.
   by that count so the array still holds 64. Car lights are unshadowed and
   come right after the shadowed lamps. Hue from the resource diffuse
   normalised to its peak; power and cone are constants because the authored
-  0.2 diffuse and 108–116° cone were shaped by the textures above: headlight
+  0.2 diffuse and 108–116° cone were shaped by the textures above. Headlight
   intensity 3.5 × part power, range min(authored, 60 m), attenuation
   1/(1 + (d/12 m)²) and a low-beam cutoff (see "Headlight beam shape" below),
   half-angles 14°/30°; brake light intensity 1.5, range 6 m, attenuation
@@ -580,9 +720,9 @@ city at night.
   5520 with one; 24 m ahead 1500 → 3600; 9 m behind unchanged; brake red 3.5 m
   behind 500 → 2271 with green unchanged; toggle off or option 4 off equals
   the unlit image.
-- Not done: headlight shadows came in #283 (below); the `attH`/`attV` beam pattern (a round
-  cone instead), lens flares, reverse and indicator lights, native traffic
-  cars without part records, not validated in game yet.
+- Headlight shadows came in #283 below and traffic lens sprites in #713
+  above. Individual installed-part flares, reverse and indicator lights
+  remain open.
 
 ## Exhaust backfire flames and their light (#528)
 
@@ -667,8 +807,37 @@ city at night.
   and the other light paths keep the authored normal. Side effect: canopies
   above a headlight get nothing from it, and a cutout fence is lit like the
   road; street lamps above still light foliage from above.
-- Not done: no texture lookup of `attV`/`attH` (a smooth analytic cutoff);
-  bushes not yet re-checked in game.
+
+## Projected headlight patterns (#713)
+
+The analytic cone lit vertical objects much more strongly than the road
+at shallow angles. The installed headlight parts also referenced maps
+that the renderer ignored. The light loader resolves `attH_texture` and
+`attV_texture` in the light's own RPK. A zero or `0x80000000` means
+absent. The host decodes the pair once per resource index, including
+a cached failure for missing or unreadable pairs. It multiplies a
+horizontal falloff from the centre outwards by the two-dimensional
+vertical response, filters to 17 by 17 knots and normalises by the peak.
+A missing or black pair retains the analytic cone.
+
+The mounted right vector travels with the light and is orthogonalised
+against the beam direction. Each of the 16 by 16 cells stores four
+corner values in one RGBA texel. Inside the spot, `lampCone` projects
+onto the lamp's own frame, interpolates those corners and keeps the
+upper cutoff. The response ranges from 0.50 for spill to 1.15 at the
+hotspot. The horizontal field is 60 degrees and the brightest stock
+band falls about five degrees below the axis. These are calibrated
+approximations. The exact original projection is unknown.
+
+A linear incidence cosine applied to gamma-encoded values lost too
+much light on the road. Profiled beams take its square root and divide
+by one plus the cosine to limit the response on walls. The same
+condition, range, shadow and damage rules still apply. The GPU test
+compares a synthetic ramp and its reverse, pairs sharing one row,
+distinct patterns at full capacity, and pixel equality after restoring
+the unprofiled lights. Stock Baiern tests check the hotspot, axes and
+ownership. Engine-on night drives in Valo City and on the Test Track
+show more road detail while nearby vertical markings remain legible.
 
 ## Headlight shadows (#283)
 
@@ -960,9 +1129,22 @@ and chose two shadows per object.
   the view ray; the sky gets the height part along a 20 km ray
   (`applySkyFog`). The fog color is the sky-derived color, half Scene.java's
   `GroundRef.setFog` color, greyed by overcast and fog, plus the sun's
-  forward scattering (Henyey-Greenstein, g = 0.6, 8 % of the rendered sun
-  times the fog amount). Cars are fogged now (they were not). Lit facades
-  and self-lit fixtures fade too; the OSD and flares do not.
+  forward scattering (Henyey-Greenstein, g = 0.6, 15 % of the rendered sun
+  times the fog amount).
+- `LibBgfxBackend::bind_fog` binds the camera and weather for each mesh,
+  vehicle and particle draw. A vehicle can start a view on its own encoder.
+  Relying on the previous mesh left cars with stale fog after a preview or
+  reflection. Both the graphics option and debug toggle must enable fog.
+- Vehicle ColorMixTex uses straight alpha. Premultiplied glass attenuates
+  tint and reflections together and adds fog light in proportion to the
+  final opacity, including cracks. Opaque vertex-colour walls and self-lit
+  fixtures receive fog. The OSD and flares stay clear. Additive window and
+  signal masks use only fog transmission because the underlying surface
+  already includes the scattered light.
+- `scene_shadow_gpu --synthetic` checks world and preview isolation, opaque
+  split views, both toggles, ColorMixTex, glass coverage and vertex-colour
+  walls. At half transmission a green emission mask must emit half its
+  green and leave the red and blue channels dark.
 - Presets Mist (fog .35) and Fog (fog .8); `Weather.setFog`; debug slider.
 - Every outdoor world view gets fog (`refresh_distance_fog`). Before #612
   only a camera with `Camera.setFog` did, and only the host's cockpit camera
@@ -991,9 +1173,10 @@ and chose two shadows per object.
   Their smoothed ratio fades the whole flare, which no longer uses the depth
   test per sprite. When the sun leaves the screen the last value is kept.
 - Cloud shadows: `shaders/clouds.sh` holds the cloud field shared by the
-  sky and the receivers (`cloudDensityAt`). `cloudShadow` samples it four
-  times along the sun ray through the 650-1130 m layer from each world and
-  car fragment (fs_mesh, fs_vehicle) and dims the direct sun, down to a
+  sky and the receivers (`cloudDensityAt`). `cloudShadow` samples it three
+  times along the sun ray through the 650-1130 m layer. Nearby meshes and
+  cars [share the result](performance.md#near-cloud-shadows-713).
+  The clouds dim the direct sun, down to a
   third of it under a thick cloud (clouds scatter light down). The shadows
   are the visible clouds and move with the wind. `bind_scene_shadow` sets
   `u_cloudShadow` (wind offset, cover, strength) for every sun receiver,
@@ -1021,7 +1204,24 @@ and chose two shadows per object.
   13:00 scattered, 15:00 broken, 07:00 and 16:30 scattered, 13:00 clear.
   Close clouds keep soft edges (detail noise about 80 m); finer detail and
   performance are for later.
-- Fog light shafts (`shaders/fog_shafts.sh`, fs_mesh world and sky, fs_vehicle):
+- The sky uses a separate vertex and fragment program (#713). A single
+  triangle reconstructs camera-relative rays from the inverse projection
+  and view rotation. This avoids losing precision at large map coordinates.
+  It fills only reverse-Z clear samples after the opaque prop batches and
+  the initial opaque scenery, including the city ground. The first
+  vehicle is the limit because some vehicle sections with diffuse alpha
+  already blend in pass zero. With no vehicle the last opaque run fills
+  the sky. Worker submission uses the same boundary as serial submission.
+  Outdoor reflection faces use the same depth
+  test after opaque scenery. Garage shells can contain blended surfaces,
+  so their background still draws first. Explicit skydomes in script
+  viewports retain their authored transforms. The synthetic GPU test
+  checks an empty run, an opaque wall and a semitransparent vehicle at
+  a run boundary against an explicit sky-first reference.
+- The cloud march skips the fully faded horizon and noise samples outside
+  the layer. When the first octave cannot reach the cover threshold even
+  at maximum detail, density is already zero.
+- Fog light shafts (`shaders/fog_shafts.sh`, fs_mesh, fs_sky and fs_vehicle)
   the sun light the fog scatters (`fogInscatter`'s `lit`) is weighted by the
   sunlit share of the view ray: twelve jittered single taps of the sun's
   shadow cascades (`fogShadowTap`, no receiver gradient) over the shadowed

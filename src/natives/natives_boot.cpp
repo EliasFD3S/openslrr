@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/host_clock.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/natives_boot.hpp"
@@ -58,7 +59,7 @@ std::filesystem::path resolve_under_game(const std::string& root, std::string re
   if (root.empty() || rel.find('\0') != std::string::npos) return {};
   if (rel.empty() && !allow_root) return {};
   for (char& c : rel)
-    if (c == '/') c = '\\';
+    if (c == '\\') c = '/';
   // Drive names and NTFS alternate streams are not game-relative files.
   if (rel.find(':') != std::string::npos) return {};
   while (!rel.empty() && (rel.front() == '\\' || rel.front() == '/'))
@@ -73,15 +74,19 @@ std::filesystem::path resolve_under_game(const std::string& root, std::string re
   std::error_code ec;
   const fs::path base = fs::weakly_canonical(fs::path(root), ec);
   if (ec) return {};
-  const fs::path check = fs::weakly_canonical(base / relative, ec);
+  const fs::path check = fs::weakly_canonical(game_path(base / relative), ec);
   if (ec) return {};
   // Compare complete components, not a string prefix (game-other is not
   // under game). Canonicalization resolves junctions/symlinks first.
   auto parent = base.begin();
   auto child = check.begin();
   for (; parent != base.end(); ++parent, ++child) {
-    if (child == check.end() || _wcsicmp(parent->c_str(), child->c_str()) != 0)
-      return {};
+    if (child == check.end()) return {};
+#ifdef _WIN32
+    if (_wcsicmp(parent->c_str(), child->c_str()) != 0) return {};
+#else
+    if (*parent != *child) return {};
+#endif
   }
   // In particular, File.delete(".") must never address the game root.
   if (child == check.end() && !allow_root) return {};

@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/camera_director.hpp"
 
 #include "slrr/camera_config.hpp"
@@ -591,7 +592,7 @@ CameraTuning& host_camera_tuning() {
 void camera_director_set_root(const std::string& game_root) {
   auto& d = director();
   d.file = game_root.empty() ? std::filesystem::path() :
-           std::filesystem::path(game_root) / "system" / "camera.cfg";
+           game_path(std::filesystem::path(game_root) / "system" / "camera.cfg");
   load_config(d, true);
 }
 

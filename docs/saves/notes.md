@@ -4,6 +4,52 @@ File-system confinement, SDAT/JSON save fixes, save ordering in the
 garage scripts and the options save policy. The save format is in
 [json-schema.md](json-schema.md).
 
+## Paths in shared saves (#55)
+
+Opening a pack first by a backslash spelling of its absolute POSIX
+path could copy the installation folder into the save. Resolve that
+spelling through the pack index before computing the remount path.
+`save_io` writes the nested `Maps\AddOns\Loop.rpk` and loads its
+resource under a different game root that also has a top-level
+`Loop.rpk`. The nested pack must win even when it was opened second.
+
+File-backed decals can also arrive with a slash or backslash at the
+game root. `ResourceRef.makeTexture` resolves those paths under the
+game while retaining explicit host files. `save_io` checks both
+spellings and the resulting texture through a save and reload.
+
+## Temporary game roots on Windows (#55)
+
+Save fixtures removed their directory before the pack index closed its
+cached payload streams. Windows kept some directories on disk. A later
+process could receive the same PID and fail the first fixture's
+fresh-directory check, even in a GPU test.
+
+The directory now outlives the VM and pack index. Each fixture claims
+a new directory with `create_directory`, skipping existing names. It
+only removes the directory it created. The `resource_cache` test reads
+an RPK payload and checks that leaving scope removes the whole tree on
+Windows and Linux.
+
+## Car damage after a failed save (#55, #576)
+
+A failed primary file replacement still replaced or removed the previous
+car's `.damage` file. The in-memory version only kept the main stream.
+Case-sensitive volumes also missed a sibling such as `Car.Damage`.
+
+Pending saves keep their damage records with the stream. Opening, copying
+or moving a pending save uses both. Damage publication starts only after
+the main file is written. Each file uses a unique temporary sibling and
+atomic replacement. These are separate file operations, so an interruption
+between the two replacements can still leave different versions on disk.
+A repaired car clears the existing sibling with its actual on-disk spelling.
+
+`save_persistence` tests a replacement refused by Win32 file sharing or
+a Unix directory occupying the target name, the previous on-disk version,
+pending reads, copy and move, and mixed-case repairs. `options_retry` now
+round-trips an actual change for every option, including the 1–8 gamepad
+steering margin whose lower limit invalidated its previous check.
+
 ## Options save failure policy (#109)
 
 `host_game_options_update` keeps failed options dirty but suspends automatic
@@ -51,8 +97,12 @@ natives use it. The file is `save/game/openslrr_options.json`
 (`src/platform/host_options_json.cpp`): `version`, then `video`, `audio` and
 `input` objects, booleans as `true`/`false`. (The framerate mode, saved by
 name as `video.framerate_mode`, was removed; an old key is ignored and the
-next save drops it.) It is
-written to a `.tmp` file and renamed over the old one. On load a missing key
+next save drops it.) The host writes a unique sibling, flushes it and
+replaces the live file. The old fixed `.tmp` name could overwrite an
+unrelated pending save. The options test leaves a file with that name
+in place and checks its contents after a graphics settings update.
+
+On load a missing key
 keeps its default, a value out of range is clamped, a wrong type or unknown
 key is ignored; a file that does not parse is renamed to `.bad` and the
 defaults are used. When no JSON file exists, the key=value

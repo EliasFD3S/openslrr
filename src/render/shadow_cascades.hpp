@@ -14,10 +14,17 @@ namespace slrr {
 // shadow_rebase_origin).
 inline constexpr std::array<float, 4> shadow_radii{64.f, 160.f, 400.f, 1000.f};
 // The radii in use: shadow_radii times the debug cascade scale (#243).
-inline std::array<float, 4> cascade_radii() {
-  const float scale = std::clamp(render_debug().cascade_scale, .25f, 4.f);
+inline std::array<float, 4> cascade_radii(const RenderDebugOverrides& debug = render_debug()) {
+  const float scale = std::clamp(debug.cascade_scale, .25f, 4.f);
   return {shadow_radii[0] * scale, shadow_radii[1] * scale, shadow_radii[2] * scale,
           shadow_radii[3] * scale};
+}
+// A tile extends 10% beyond its receiver sphere. Keep six texels clear
+// for snapping, the normal offset, filtering and the atlas border.
+// The nearest tile limits the size of a single camera step.
+inline float shadow_focus_travel(float radius, uint16_t resolution) {
+  const float texel = 2.2f * radius / resolution;
+  return std::max(0.f, std::min(.04f * radius, .1f * radius - 6.f * texel));
 }
 inline constexpr std::array<uint16_t, 4> shadow_views{0, 2, 3, 4};
 // World-space box of a mesh under an instance transform (same convention as
@@ -89,7 +96,7 @@ inline bool shadow_bounds_visible(const ScxGeometry &mesh,
 // `sun` are in the space of `m` (render space); `sun` need not be unit.
 inline bool shadow_inside_finer_cascade(const ScxGeometry &mesh, const std::array<float, 16> &m,
                                         const float eye[3], const float sun[3],
-                                        float finer_radius, float drop_margin = 2.f) {
+                                        float finer_radius, float eye_travel = 0.f, float drop_margin = 2.f) {
   if (!std::isfinite(mesh.position_scale) || mesh.position_scale <= 0) return false;
   float center[3]{}, extent[3]{};
   for (int i = 0; i < 3; ++i) {
@@ -114,7 +121,8 @@ inline bool shadow_inside_finer_cascade(const ScxGeometry &mesh, const std::arra
     distance += d * d;
   }
   const float box = std::sqrt(extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]);
-  return std::sqrt(distance) + box + reach < finer_radius * .85f;
+  // A retained map must cover the blend band at every allowed eye.
+  return std::sqrt(distance) + box + reach < finer_radius * .85f - eye_travel;
 }
 inline void shadow_rebase_origin(std::array<float,3>& origin,const float focus[3],const float direction[3], uint16_t resolution = 2048) {
   const float delta[3]={focus[0]-origin[0],focus[1]-origin[1],focus[2]-origin[2]};

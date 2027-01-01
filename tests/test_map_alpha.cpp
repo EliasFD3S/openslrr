@@ -1,5 +1,6 @@
 #include "save_io_fixture.hpp"
 #include "slrr/scx_mesh.hpp"
+#include <string_view>
 using namespace slrr;
 void cutout_assets() {
  for(const char* path:{"game/objects/meshes/roadtest26_egyedi/roadtest26_egyedi.scx",
@@ -112,4 +113,12 @@ void roc_tent_canvas_is_not_cut(){
  for(uint32_t kind:{0x00u,0x04u,0x0cu,0x30u,0x31u,0x33u})SLRR_REQUIRE(!scx_color_mix_function(kind));
  std::printf("PASS ROC tent canvas (ColorMixTex) is not cut; %zu plain Tex sections keep the legacy cutout\n",plain);
 }
-int main(){const standalone::Test tests[]={cutout_assets,dealer_rail_alpha,opaque_paint_and_legacy,storefront_material_opacity,roc_tent_canvas_is_not_cut};return standalone::run("map_alpha",tests);}
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {opaque_paint_and_legacy};
+    return standalone::run("map_alpha", tests);
+  }
+  const standalone::Test tests[] = {cutout_assets, dealer_rail_alpha, opaque_paint_and_legacy,
+                                    storefront_material_opacity, roc_tent_canvas_is_not_cut};
+  return standalone::run("map_alpha", tests);
+}

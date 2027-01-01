@@ -1,6 +1,7 @@
 // Stock type-13 light resources, map placement registration and renderer
 // selection for street lamps (#237). Uses the local game assets read-only.
-#include "save_io_fixture.hpp"
+#include "../src/render/reflection_capture.hpp"
+#include "rpk_fixture.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/light_resource.hpp"
 #include "slrr/part_config.hpp"
@@ -12,9 +13,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <limits>
 #include <map>
+#include <memory>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace slrr {
 void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
@@ -36,6 +42,8 @@ SLRR_TEST(parser_keywords_and_comments) {
       "attenuation 1.000 .03 0\n"
       "theta 1.896\nphi 2.02\nlit_dynamic 1\n"
       "attH_texture 0x80000000\n"
+      "ATTv_TEXTURE 0x0000000C ; lens\n"
+      "attv_texture 0Xfed_123\n"
       "lf_ray_maxlenght 70.000\n"
       "unknown_keyword 1 2 3\n");
   SLRR_REQUIRE(light);
@@ -49,6 +57,7 @@ SLRR_TEST(parser_keywords_and_comments) {
                close_to(light->attenuation[1], .03f) && light->attenuation[2] == 0.f);
   SLRR_REQUIRE(close_to(light->theta, 1.896f) && close_to(light->phi, 2.02f));
   SLRR_REQUIRE(light->lit_dynamic && light->has_flare);
+  SLRR_REQUIRE(light->att_h_texture == 0 && light->att_v_texture == 0xcu);
   SLRR_REQUIRE(light_resource_lights_scene(light->type));
 
   const auto fake = parse_light_resource("type fake point\nrange 200\n");
@@ -114,10 +123,27 @@ SLRR_TEST(stock_light_resources) {
   SLRR_REQUIRE(street->has_flare);
   const auto fake = load_light_resource(g.f.packs, g.object(0x16));
   SLRR_REQUIRE(fake && fake->type == LightResourceType::FakePoint);
-  // Every stock type-13 payload parses, and the types match the #235 survey.
+  // The #235 survey counted 89 lights across one installation. A clean
+  // MWM install has a different pack set. Check the core packs separately
+  // so unrelated add-ons cannot make up for a missing stock light.
+  const auto require_lights = [&](const char *path, int minimum) {
+    const auto *pack = g.f.packs.pack_by_path(path);
+    SLRR_REQUIRE(pack);
+    const auto lights = std::count_if(pack->entries.begin(), pack->entries.end(),
+        [](const auto &entry) { return entry.typeof_ == 13; });
+    SLRR_REQUIRE(lights >= minimum);
+  };
+  require_lights("objects.rpk", 5);
+  require_lights("frontend.rpk", 3);
+  require_lights("particles.rpk", 5);
+  require_lights("cars/racers.rpk", 8);
+  require_lights("cars/fake_racers.rpk", 6);
+  require_lights("maps/city.rpk", 1);
+  require_lights("misc/garage.rpk", 2);
+  // Parse every installed type-13 payload, including optional packs.
   std::map<LightResourceType, int> types;
   int total = 0;
-  for (int32_t id = 1; id <= g.f.packs.pack_count(); ++id) {
+  for (int32_t id = 1; id < g.f.packs.pack_count(); ++id) {
     const auto *pack = g.f.packs.pack_by_id(id);
     if (!pack) continue;
     for (const auto &entry : pack->entries) {
@@ -135,7 +161,7 @@ SLRR_TEST(stock_light_resources) {
               types[LightResourceType::FakePoint], types[LightResourceType::FakeSpot],
               types[LightResourceType::Directional], types[LightResourceType::None],
               types[LightResourceType::Unknown]);
-  SLRR_REQUIRE(total >= 89 && types[LightResourceType::Unknown] == 0);
+  SLRR_REQUIRE(types[LightResourceType::Unknown] == 0);
   SLRR_REQUIRE(types[LightResourceType::Point] >= 2 &&
                types[LightResourceType::FakePoint] >= 6);
 }
@@ -258,6 +284,192 @@ SLRR_TEST(valo_city_lamps_registered_with_their_shell) {
   gameref_remove(again);
   SLRR_REQUIRE(scenery_lights_count() == 0);
   scene_instances_set_resources(nullptr);
+}
+
+// Synthetic shell, vehicle and characters shared by the pass and ray tests.
+struct SceneFixture {
+  Fixture f;
+  Object root;
+  SceneFixture() {
+    gameref_clear();
+    scene_instances_set_resources(&f.packs);
+    gameref_upsert(&root);
+  }
+  ~SceneFixture() {
+    scene_instances_bind_world(nullptr);
+    scene_instances_frame_cache(false);
+    gameref_clear();
+    scene_instances_set_resources(nullptr);
+  }
+  GameRefState* add(Object& key, uint32_t id, float z, Object* parent = nullptr) {
+    auto* node = gameref_upsert(&key, GameRefKind::RenderRef);
+    node->type_id = static_cast<int32_t>(id);
+    node->pos[2] = z;
+    gameref_set_parent(&key, parent ? parent : &root);
+    return node;
+  }
+  static std::shared_ptr<ScxGeometry> mesh(float scale = 1.f) {
+    auto g = std::make_shared<ScxGeometry>();
+    g->info.ok = true;
+    g->info.version = 4;
+    g->position_scale = scale;
+    // A 2 x 4 x 4 box has a diagonal of exactly 6 m at unit scale.
+    for (int i = 0; i < 3; ++i) {
+      g->info.bbox_max[i] = i == 0 ? 1.f : 2.f;
+      g->info.bbox_min[i] = -g->info.bbox_max[i];
+    }
+    g->positions = {-1, -2, -2, 1, -2, -2, 0, 2, -2, 0, 0, 2};
+    g->indices = {0, 1, 2};
+    g->groups.emplace_back().index_count = 3;
+    return g;
+  }
+};
+
+SLRR_TEST(frozen_passes_preserve_shadows_reflections_and_shells) {
+  Object first, car, mounted, driver, seated, sky, last;
+  SceneFixture s;
+  write_pack(s.f.root / "world.rpk", {}, {
+      {0, 1, "native object prop.cfg\n"}, {0, 2, "", 14}, {0, 3, "", 14},
+      {0, 4, "", 14}, {0, 5, "", 14}});
+  std::ofstream(s.f.root / "prop.cfg") << "render 0x2\n";
+  const auto pack = s.f.packs.open_lib("world.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  for (auto i : {2u, 3u, 4u}) scene_instances_override_mesh(id(i), s.mesh());
+  auto skinned = s.mesh();
+  skinned->skin_weights.resize(16, .25f);
+  skinned->skin_bones.resize(16);
+  scene_instances_override_mesh(id(5), skinned);
+  s.add(first, id(3), 0);
+  s.add(car, id(4), 1)->vehicle_material = true;
+  s.add(mounted, id(3), 2, &car);
+  s.add(driver, id(3), 3, &car)->alias = "driver";
+  auto* occupant = s.add(seated, id(5), 4, &car);
+  occupant->alias = "pedestrian";
+  occupant->occupant = true;
+  s.add(sky, id(3), 5)->vehicle_material = true;
+  s.add(last, id(3), 6);
+  scene_instances_select(&s.root, &sky, true);
+  // Even a filtered base must supply its map's placement and lighting.
+  GroundMapData map;
+  map.render_id = id(4);
+  map.placements.push_back({id(1), 0, {8.f, 0.f, 0.f}});
+  scene_instances_add_ground_props(map);
+  SLRR_REQUIRE(!scene_instances_freeze_passes());
+  scene_instances_frame_cache(true);
+  const float focus[3]{};
+  const auto passes = scene_instances_freeze_passes(focus, 20.f);
+  const auto full = scene_instances_freeze_world(focus, 20.f);
+  SLRR_REQUIRE(passes && full);
+  SLRR_REQUIRE(scene_instances_collect(nullptr, nullptr, false).size() == 7);
+  scene_instances_frame_cache(false);
+  // Submission must read the frozen flags and transforms after the host moves.
+  gameref_get(&car)->vehicle_material = false;
+  gameref_get(&car)->pos[2] = 50.f;
+  const auto keys = [](const std::vector<SceneInstance>& objects, bool reflected) {
+    std::vector<void*> result;
+    for (const auto& object : objects)
+      if (!reflected || reflection_capture_visible(object)) result.push_back(object.key);
+    return result;
+  };
+  for (const auto& snapshot : {full, passes}) {
+    scene_instances_bind_world(snapshot.get());
+    const auto objects = scene_instances_collect();
+    SLRR_REQUIRE(objects.size() == (snapshot == full ? 7u : 6u));
+    SLRR_REQUIRE(objects[objects.size() - 2].sky);
+    const auto& person = objects[objects.size() - 3];
+    SLRR_REQUIRE(person.key == &seated && person.vehicle_subtree && person.occupant &&
+                 person.gpu_skin && person.skin.empty() && person.geometry == skinned);
+    SLRR_REQUIRE(keys(objects, true) == std::vector<void*>({&first, &last}));
+    SLRR_REQUIRE(keys(scene_instances_collect_casters(nullptr), false) ==
+                 std::vector<void*>({&first, &mounted, &last}));
+    std::vector<SceneBatch> batches;
+    scene_instances_collect_batches(nullptr, batches);
+    SLRR_REQUIRE(batches.size() == 1 && batches[0].instances.size() == 1);
+    SLRR_REQUIRE(close_to(batches[0].instances.front().transform[14], -1.f));
+    scene_instances_bind_world(nullptr);
+  }
+}
+
+SLRR_TEST(traffic_rays_follow_replaced_ground_meshes) {
+  Object ground;
+  SceneFixture s;
+  write_pack(s.f.root / "world.rpk", {}, {{0, 1, "native object prop.cfg\n"},
+                                           {0, 2, "", 14}, {0, 3, "", 14}});
+  std::ofstream(s.f.root / "prop.cfg") << "render 0x2\n";
+  const auto pack = s.f.packs.open_lib("world.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  const auto prop = s.mesh();
+  scene_instances_override_mesh(id(2), prop);
+  GroundMapData map;
+  map.render_id = id(3);
+  map.placements.push_back({id(1), 0, {80.f, 0.f, 0.f}});
+  s.add(ground, map.render_id, 0);
+  scene_instances_select(&s.root, nullptr, false);
+  // Reload the same populated shell. It reuses the prop cache, but
+  // visibility must see the new ground on the very next ray.
+  for (float height : {2.f, -3.f, 4.f, 5.f}) {
+    auto mesh = std::make_shared<ScxGeometry>();
+    mesh->info.ok = mesh->ground_polygons = true;
+    mesh->info.version = 4;
+    mesh->position_scale = 1.f;
+    mesh->info.bbox_min[0] = -128;
+    mesh->info.bbox_max[0] = 128;
+    mesh->info.bbox_min[1] = mesh->info.bbox_max[1] = height;
+    mesh->info.bbox_min[2] = -64;
+    mesh->info.bbox_max[2] = 64;
+    for (int z = -64; z <= 64; ++z)
+      for (int x = -128; x <= 128; ++x)
+        mesh->positions.insert(mesh->positions.end(), {float(x), height, float(z)});
+    for (uint32_t z = 0; z < 128; ++z) for (uint32_t x = 0; x < 256; ++x) {
+      const uint32_t i = z * 257 + x;
+      mesh->indices.insert(mesh->indices.end(), {i, i + 257, i + 1, i + 1, i + 257, i + 258});
+    }
+    // Rejected grids still allow direct picks. Try an unused invalid
+    // vertex, then enough overlapping faces to exceed the grid budget.
+    if (height == 4.f)
+      mesh->positions.insert(mesh->positions.end(), {std::numeric_limits<float>::infinity(), 0.f, 0.f});
+    if (height == 5.f)
+      for (int i = 0; i < 512; ++i)
+        mesh->indices.insert(mesh->indices.end(), {0u, 257u * 128, 256u});
+    mesh->groups.emplace_back().index_count = uint32_t(mesh->indices.size());
+    map.poly = mesh;
+    scene_instances_override_mesh(map.render_id, map.poly);
+    scene_instances_add_ground_props(map);
+    scene_instances_note_ground_shell(map.render_id);
+    std::vector<std::shared_ptr<const ScxGeometry>> resident;
+    scene_instances_spawned_map_resources(resident);
+    SLRR_REQUIRE(std::find(resident.begin(), resident.end(), prop) != resident.end());
+    const float origin[3]{12.25f, 9.f, 3.6f}, down[3]{0.f, -1.f, 0.f};
+    float point[3]{};
+    SLRR_REQUIRE(scene_instances_pick_static(origin, down, point) == &ground);
+    SLRR_REQUIRE(close_to(point[1], height));
+  }
+}
+
+SLRR_TEST(traffic_occluders_keep_large_children_and_live_transforms) {
+  Object sky, car, driver, seated, hidden, sign, mounted, wall;
+  SceneFixture s;
+  scene_instances_override_mesh(1, s.mesh());
+  scene_instances_override_mesh(2, s.mesh(.99f));
+  s.add(sky, 1, 0);
+  s.add(car, 1, 1)->vehicle_material = true;
+  s.add(driver, 1, 2)->alias = "driver";
+  s.add(seated, 1, 3)->occupant = true;
+  s.add(hidden, 1, 4)->streamed_hidden = true;
+  s.add(sign, 2, 5);
+  s.add(mounted, 1, 5, &car);
+  s.add(wall, 1, 7);
+  scene_instances_select(&s.root, &sky, false);
+  const float origin[3]{0, 0, -10}, direction[3]{0, 0, 1};
+  float point[3]{};
+  ScenePicker picker;
+  SLRR_REQUIRE(picker.pick(origin, direction, 20.f) == &car);
+  SLRR_REQUIRE(scene_instances_pick(origin, direction) == &car);
+  SLRR_REQUIRE(scene_instances_pick_static(origin, direction, point) == &mounted);
+  SLRR_REQUIRE(close_to(point[2], 4.f));
+  gameref_get(&car)->pos[2] += 5.f;
+  SLRR_REQUIRE(scene_instances_pick_static(origin, direction, point) == &wall);
+  SLRR_REQUIRE(close_to(point[2], 5.f));
 }
 
 struct Registry {
@@ -416,10 +628,22 @@ SLRR_TEST(selection_frustum_and_distance) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {
+        parser_keywords_and_comments, parser_rejects_malformed_values,
+        frozen_passes_preserve_shadows_reflections_and_shells,
+        traffic_rays_follow_replaced_ground_meshes,
+        traffic_occluders_keep_large_children_and_live_transforms,
+        selection_budget_groups_and_fade, selection_frustum_and_distance};
+    return standalone::run("scenery_lights", tests);
+  }
   const standalone::Test tests[] = {
       parser_keywords_and_comments, parser_rejects_malformed_values,
       stock_light_resources, valo_city_lamps_registered_with_their_shell,
+      frozen_passes_preserve_shadows_reflections_and_shells,
+      traffic_rays_follow_replaced_ground_meshes,
+      traffic_occluders_keep_large_children_and_live_transforms,
       selection_budget_groups_and_fade, selection_frustum_and_distance};
   return standalone::run("scenery_lights", tests);
 }

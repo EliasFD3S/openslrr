@@ -1,6 +1,6 @@
 #pragma once
 
-#include <atomic>
+#include "slrr/atomic_ref.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -73,7 +73,7 @@ public:
     if (key <= kTombstone || slots_.empty())
       return false;
     for (size_t i = slot(key);; i = (i + 1) & mask_) {
-      std::atomic_ref<uintptr_t> s(slots_[i]);
+      AtomicRef<uintptr_t> s(slots_[i]);
       const uintptr_t v = s.load(std::memory_order_relaxed);
       if (v == kEmpty)
         return false;

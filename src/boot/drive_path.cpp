@@ -36,12 +36,23 @@ bool DrivePath::load(const std::string& path, std::string* error) {
     DrivePathSample s;
     fields >> s.t;
     for (float& v : s.local) fields >> v;
-    if (!fields || !std::isfinite(s.t)) continue;
+    if (!fields || !std::isfinite(s.t) ||
+        !std::all_of(s.local.begin(), s.local.end(), [](float v) { return std::isfinite(v); }))
+      continue;
     if (!samples_.empty() && s.t <= samples_.back().t) continue;
     samples_.push_back(s);
   }
+  if (in.bad()) {
+    if (error) *error = "cannot read " + path;
+    return false;
+  }
   if (samples_.size() < 2) {
     if (error) *error = path + ": fewer than two samples";
+    return false;
+  }
+  const float seconds = static_cast<float>(duration());
+  if (!(seconds > 0.f) || !std::isfinite(seconds)) {
+    if (error) *error = path + ": invalid drive duration";
     return false;
   }
   return true;
@@ -75,8 +86,14 @@ std::array<float, 16> DrivePath::at(double t) const {
   return m;
 }
 
-DrivePathWriter::~DrivePathWriter() {
-  if (file_) std::fclose(file_);
+DrivePathWriter::~DrivePathWriter() { close(); }
+
+bool DrivePathWriter::close() {
+  if (!file_) return true;
+  const bool written = !std::ferror(file_);
+  const int result = std::fclose(file_);
+  file_ = nullptr;
+  return written && result == 0;
 }
 
 bool DrivePathWriter::open(const std::string& path) {

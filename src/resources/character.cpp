@@ -1,8 +1,10 @@
+#include "slrr/game_path.hpp"
 #include "slrr/skeleton.hpp"
 #include "slrr/format/bon.hpp"
 #include "slrr/format/skl.hpp"
 
 #include "slrr/gameref.hpp"
+#include "slrr/part_config.hpp"
 #include "slrr/rpk_index.hpp"
 #include "slrr/scx_mesh.hpp"
 
@@ -101,9 +103,7 @@ std::string cache_key(std::string path) {
 }
 
 std::filesystem::path disk_path(const RpkIndex& packs, const std::string& relative) {
-  std::filesystem::path path(relative);
-  if (path.is_absolute()) return path;
-  return std::filesystem::path(packs.game_root()) / path;
+  return game_path(std::filesystem::path(packs.game_root()) / relative);
 }
 
 bool read_bytes(const std::filesystem::path& path, std::vector<uint8_t>* out) {
@@ -221,33 +221,6 @@ void multiply(float* out, const float* a, const float* b) {
       for (int k = 0; k < 4; ++k)
         result[col * 4 + row] += a[k * 4 + row] * b[col * 4 + k];
   std::memcpy(out, result, sizeof(result));
-}
-
-void ypr_matrix(float* m, const float position[3], const float ypr[3]) {
-  float yaw[16], pitch[16], roll[16];
-  identity(yaw);
-  identity(pitch);
-  identity(roll);
-  const float cy = std::cos(ypr[0]), sy = std::sin(ypr[0]);
-  const float cp = std::cos(ypr[1]), sp = std::sin(ypr[1]);
-  const float cr = std::cos(ypr[2]), sr = std::sin(ypr[2]);
-  yaw[0] = cy;
-  yaw[2] = -sy;
-  yaw[8] = sy;
-  yaw[10] = cy;
-  pitch[5] = cp;
-  pitch[6] = sp;
-  pitch[9] = -sp;
-  pitch[10] = cp;
-  roll[0] = cr;
-  roll[1] = sr;
-  roll[4] = -sr;
-  roll[5] = cr;
-  multiply(m, yaw, pitch);
-  multiply(m, m, roll);
-  m[12] = position[0];
-  m[13] = position[1];
-  m[14] = position[2];
 }
 
 void quat_from_matrix(const float* m, float* q) {
@@ -698,11 +671,9 @@ void character_set_bone_local(void* key, int32_t type_id, const RpkIndex& packs,
   if (!key || bone < 0) return;
   Character* character = ensure_character(key, type_id, &packs);
   if (!character) return;
-  const float position[3] = {x_m * 100.f, y_m * 100.f, z_m * 100.f};
-  const float ypr[3] = {yaw, pitch, roll};
-  float local[16];
-  ypr_matrix(local, position, ypr);
-  store_local(*character, bone, local);
+  const auto local = part_pose_matrix({{x_m * 100.f, y_m * 100.f, z_m * 100.f},
+                                       {yaw, pitch, roll}});
+  store_local(*character, bone, local.data());
 }
 
 bool character_scale_bone(void* key, int32_t type_id, const RpkIndex& packs, int bone,

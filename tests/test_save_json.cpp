@@ -181,6 +181,23 @@ SLRR_TEST(stream_without_frames_or_with_unknown_layout_falls_back_to_values) {
     SLRR_REQUIRE(text.find(needle) != std::string::npos);
 }
 
+SLRR_TEST(float_values_preserve_bits_across_the_full_exponent_range) {
+  // Exercise both the system and Boost.Charconv paths, including signed
+  // zero, subnormals, rounding boundaries, infinity and NaN payloads.
+  Builder b;
+  for (uint32_t exponent = 0; exponent < 256; ++exponent) {
+    for (uint32_t mantissa : {0u, 1u, 0x3fffffu, 0x400000u, 0x7fffffu}) {
+      for (uint32_t sign : {0u, 0x80000000u}) {
+        Leaf leaf;
+        leaf.type = LeafType::Float;
+        leaf.word = sign | (exponent << 23) | mantissa;
+        b.add(leaf);
+      }
+    }
+  }
+  require_roundtrip(b.doc, "raw");
+}
+
 SLRR_TEST(skin_file_lists_part_textures) {
   Builder b;
   b.i(static_cast<int32_t>(0x82549867u)); b.i(0);
@@ -260,6 +277,7 @@ int main() {
     career_file_uses_named_player_racers_and_market,
     vehicle_part_tree_names_stock_classes_and_keeps_mod_values,
     stream_without_frames_or_with_unknown_layout_falls_back_to_values,
+    float_values_preserve_bits_across_the_full_exponent_range,
     skin_file_lists_part_textures,
     decoder_accepts_reordered_keys_and_integer_floats,
     version_one_and_non_json_are_left_to_other_readers,

@@ -1,5 +1,6 @@
 #include "slrr/host_clipboard.hpp"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -65,3 +66,19 @@ std::string host_clipboard_get_text() {
   return out;
 }
 } // namespace slrr
+
+#else
+#include <SDL3/SDL.h>
+namespace slrr {
+bool host_clipboard_set_text(std::string_view utf8) {
+  return SDL_SetClipboardText(std::string(utf8).c_str());
+}
+
+std::string host_clipboard_get_text() {
+  char* text = SDL_GetClipboardText();
+  std::string result = text ? text : "";
+  SDL_free(text);
+  return result;
+}
+}  // namespace slrr
+#endif

@@ -3,15 +3,35 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace slrr {
+// POLY includes walls, terrain, buildings and roads. Its physical
+// surface defaults to road even on unclassified faces. Only select
+// known paving textures, never an entire shell or an arbitrary slot.
+inline float pavement_finish(std::string_view path) {
+  const auto slash = path.find_last_of("/\\");
+  if (slash != path.npos) path.remove_prefix(slash + 1);
+  std::string name(path.substr(0, path.find_last_of('.')));
+  for (char& c : name)
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  if (name == "centers" || name == "beginend" || name == "cross" ||
+      name == "asphalt02" || name == "carlotasphalt1" || name == "carlotasphalt2" ||
+      name == "rcenter1" || name == "rcenter2" || name == "g1kvonal")
+    return 1.f;
+  if (name == "parkolo01" || name == "conc02") return .55f;
+  return 0.f;
+}
+
 // Draw metadata only: vertex, index and skin arrays stay in the shared source.
 struct SceneMeshData {
   ScxMeshInfo info;
   bool ground_polygons = false;
   std::vector<ScxGroup> groups;
   std::vector<std::string> textures;
+  std::vector<float> pavement;
   float position_scale = .01f;
   size_t vertex_count = 0, index_count = 0;
   explicit SceneMeshData(const ScxGeometry &source)
@@ -19,9 +39,22 @@ struct SceneMeshData {
         groups(source.groups), textures(source.textures),
         position_scale(source.position_scale),
         vertex_count(source.positions.size() / 3),
-        index_count(source.indices.size()) {}
+        index_count(source.indices.size()) {
+    if (ground_polygons) {
+      pavement.reserve(textures.size());
+      for (const auto& path : textures) pavement.push_back(pavement_finish(path));
+    }
+  }
   SceneMeshData() = default;
 };
+// Depth cells cover the solid sections. A mixed mesh also needs the
+// independent alpha-tested draws of its selected LOD.
+inline bool shadow_has_cutout(const SceneMeshData& mesh, const std::vector<ScxGroup>& groups) {
+  return std::any_of(groups.begin(), groups.end(), [&](const ScxGroup& group) {
+    return scx_surface(mesh.info.version, group).cutout;
+  });
+}
+
 // Shadow depth ignores opaque colour/texture changes. Merge only adjacent
 // index ranges; retain alpha-cutout texture/channel/reference boundaries.
 inline std::vector<ScxGroup> shadow_draw_groups(const SceneMeshData& mesh) {

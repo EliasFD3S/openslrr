@@ -2,6 +2,9 @@ $input a_position, a_normal, a_texcoord0, a_texcoord1, a_texcoord2, a_color0
 $output v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_staticShadow, v_worldPos, v_tint
 
 #include <bgfx_shader.sh>
+#ifdef SLRR_4BIT_RASTER
+#include "subpixel_depth.sh"
+#endif
 
 uniform mat4 u_staticShadowMtx;
 uniform vec4 u_alphaTest;
@@ -16,6 +19,9 @@ void main()
 	v_color0 = a_color0;
 	v_tint = vec4(1.0, 1.0, 1.0, 1.0);
 	vec4 world = mul(u_model[0], vec4(a_position, 1.0));
+#ifdef SLRR_4BIT_RASTER
+	gl_Position.z = subpixelDepth(gl_Position, world.xyz, v_normal);
+#endif
 	// Night detail and signal glass are authored coplanar with the surface
 	// they light (#281). A relative depth bias wins the depth ties without
 	// moving the geometry: with reverse Z, scaling clip z by 1 + 1e-4 brings

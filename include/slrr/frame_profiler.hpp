@@ -94,10 +94,12 @@ struct Snapshot {
 Snapshot snapshot();
 void enable(const std::string &csv_path);
 bool enabled();
-// Drops the current window. With frames > 0 a window closes after that many
-// frames instead of one wall-clock second (one simulated second of a
-// fixed-step benchmark), so rows of different builds cover the same street.
+// Drop the current window. The next end_frame supplies the initial timestamp.
+// A positive window length uses frame count instead of one wall-clock second.
 void restart(int frames_per_window);
+// Called at drive time zero, after the last settling frame. Start timing
+// immediately so the next end_frame completes the first measured frame.
+void begin_drive(int frames_per_window);
 void add(Zone zone, int64_t ticks);
 void set_render_sample(const RenderSample &sample);
 // Call once per host frame, after the frame was presented.

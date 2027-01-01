@@ -1,5 +1,6 @@
 // Opt-in font integration regression: bake data/game first (see README).
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "../src/render/outline_font.hpp"
 #include <cmath>
 #include <cstdlib>
@@ -17,15 +18,15 @@ void test_fonts() {
   fs::create_directories(f.root / "frontend/fonts");
   for (const char* name : {"simple20", "simple40", "console10", "console5", "sl14", "sl28", "slii11", "slii17", "slii24"}) {
     Object key, alias;
-    const auto ttf = source / "frontend/fonts" / (std::string(name) + ".ttf");
-    fs::copy_file(ttf, f.root / "frontend/fonts" / ttf.filename());
+    const auto ttf = fs::path("frontend/fonts") / (std::string(name) + ".ttf");
+    fs::copy_file(slrr::game_path(source / ttf), f.root / ttf);
     slrr_font_set_game_root(f.root.string());
     SLRR_REQUIRE(slrr_font_load(&key, name)); // No SCX or PNG present in this root.
     const auto* font = slrr_font_get(&key);
     SLRR_REQUIRE(font && font->distance_field && font->glyphs.size() == 256);
     SLRR_REQUIRE(slrr_font_load(&alias, name) && slrr_font_get(&alias) == font);
     // Compare all byte advances with the authored SCX, not inferred cell widths.
-    const auto scx = bytes(source / "frontend/meshes/Fonts" / (std::string(name) + ".scx"));
+    const auto scx = bytes(slrr::game_path(source / "frontend/meshes/Fonts" / (std::string(name) + ".scx")));
     uint32_t header = 0; std::memcpy(&header, scx.data() + 8, 4);
     uint32_t stride = 44;
     if (header > 0x3c) std::memcpy(&stride, scx.data() + 8 + 0x3c, 4);
@@ -61,8 +62,8 @@ void test_fonts() {
   fs::create_directories(legacy.root / "frontend/fonts");
   fs::create_directories(legacy.root / "frontend/meshes/Fonts");
   fs::create_directories(legacy.root / "frontend/textures/Fonts");
-  fs::copy_file(source / "frontend/meshes/Fonts/slii24.scx", legacy.root / "frontend/meshes/Fonts/slii24.scx");
-  fs::copy_file(source / "frontend/textures/Fonts/SLII24.png", legacy.root / "frontend/textures/Fonts/SLII24.png");
+  for (const char* asset : {"frontend/meshes/Fonts/slii24.scx", "frontend/textures/Fonts/SLII24.png"})
+    fs::copy_file(slrr::game_path(source / asset), legacy.root / asset);
   { std::ofstream bad(legacy.root / "frontend/fonts/slii24.ttf"); bad << "invalid"; }
   slrr_font_set_game_root(legacy.root.string());
   SLRR_REQUIRE(slrr_font_load(&key, "slii24"));

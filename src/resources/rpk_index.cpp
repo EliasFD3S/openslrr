@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/rpk_index.hpp"
 #include "slrr/job_system.hpp"
 
@@ -10,15 +11,10 @@
 #include <fstream>
 #include <functional>
 #include <sstream>
+#include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <vector>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 namespace slrr {
 namespace {
@@ -34,16 +30,50 @@ float rd_f32(const uint8_t* p) {
   return f;
 }
 
-std::string norm_key(std::string p) {
-  for (char& c : p)
+std::string norm_key(std::string p, std::string_view root_prefix = {}) {
+  // A script directory can end in '\' before a native '/' join. Fold
+  // repeated separators and current-directory components in the lookup key,
+  // preserving a leading UNC pair and the stored path for disk reads and saves.
+  const auto separator = [](char c) { return c == '/' || c == '\\'; };
+#ifdef _WIN32
+  constexpr bool preserve_case = false;
+#else
+  // POSIX installations can differ only by case. Match the host prefix
+  // exactly before folding the game-relative part of an absolute path.
+  const bool preserve_case = !p.empty() && separator(p.front());
+  const bool game_slash = p.starts_with('\\') && !p.starts_with("\\\\");
+#endif
+  size_t n = 0;
+  for (size_t i = 0; i < p.size(); ++i) {
+    char c = p[i];
+    if (c == '.' && (!n || p[n - 1] == '\\') && i + 1 < p.size() && separator(p[i + 1])) {
+      while (i + 1 < p.size() && separator(p[i + 1])) ++i;
+      continue;
+    }
     if (c == '/') c = '\\';
-  for (auto& c : p) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (c == '\\' && n >= 2 && p[n - 1] == '\\') continue;
+    p[n++] = preserve_case ? c : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  p.resize(n);
+  // open_all uses game-relative paths. Only strip a complete root directory
+  // and leave parent traversals alone, since they can lead outside the root.
+  if (!root_prefix.empty() && p.starts_with(root_prefix) &&
+      p.find("\\..\\", root_prefix.size() - 1) == std::string::npos) {
+    if (preserve_case) return game_lower(std::string_view(p).substr(root_prefix.size()));
+    p.erase(0, root_prefix.size());
+  }
+#ifndef _WIN32
+  // A lone leading backslash in a game record is relative to the install
+  // unless it spells that install's complete absolute path.
+  if (game_slash && !root_prefix.empty() && !p.starts_with(root_prefix))
+    return game_lower(std::string_view(p).substr(1));
+#endif
   return p;
 }
 
 std::string basename_key(const std::string& normalized) {
   const auto slash = normalized.find_last_of('\\');
-  return slash == std::string::npos ? normalized : normalized.substr(slash + 1);
+  return slash == std::string::npos ? normalized : game_lower(std::string_view(normalized).substr(slash + 1));
 }
 
 bool path_ends_cfg(const std::string& path) {
@@ -88,6 +118,18 @@ void RpkIndex::set_root(std::string root) {
   // Root/index mutation is quiescent: stop preload readers before rebinding.
   std::scoped_lock lock(payload_mutex_,rsd_mutex_,children_mutex_);
   root_ = std::move(root);
+  root_prefix_.clear();
+  if (!root_.empty()) {
+    std::error_code ec;
+    const auto absolute = std::filesystem::absolute(root_, ec);
+    if (!ec) root_prefix_ = norm_key((absolute.lexically_normal() / "").string());
+  }
+  // Pack IDs start at one again. A new, unreferenced add-on must not
+  // inherit the previous installation's reachability for that ID.
+  for (size_t i = 1; i < packs_.size(); ++i)
+    reached_[i].store(0, std::memory_order_relaxed);
+  reach_epoch_.store(0);
+  children_reach_epoch_ = 0;
   packs_.clear();by_path_.clear();by_basename_.clear();next_id_=1;
   payload_cache_.clear();rsd_cache_.clear();pack_streams_.clear();
   children_.clear();children_generation_=0;
@@ -96,38 +138,26 @@ void RpkIndex::set_root(std::string root) {
 }
 
 std::string RpkIndex::resolve_disk_path(const std::string& path) const {
-  std::string p = path;
-  for (char& c : p)
-    if (c == '/') c = '\\';
-  if (p.size() >= 2 && p[1] == ':') return p;
-  std::string full = root_;
-  if (!full.empty() && full.back() != '\\' && full.back() != '/') full.push_back('\\');
-  full += p;
-  return full;
+#ifndef _WIN32
+  // Joining first would treat a backslash-spelled absolute path as relative.
+  if (path.starts_with('\\') && norm_key(path).starts_with(root_prefix_))
+    return game_path(path).string();
+#endif
+  return game_path(std::filesystem::path(root_) / path).string();
 }
 
 std::vector<std::string> RpkIndex::list_rpks(const std::string& dir) const {
+  namespace fs = std::filesystem;
   std::vector<std::string> out;
-  std::string path = dir;
-  for (char& c : path)
-    if (c == '/') c = '\\';
-  if (!path.empty() && path.back() != '\\') path.push_back('\\');
-
-  const std::string full = resolve_disk_path(path);
-
-#ifdef _WIN32
-  const std::string pattern = full + "*.rpk";
-  WIN32_FIND_DATAA fd{};
-  HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
-  if (h == INVALID_HANDLE_VALUE) return out;
-  do {
-    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-    out.emplace_back(fd.cFileName);
-  } while (FindNextFileA(h, &fd));
-  FindClose(h);
-#else
-  (void)full;
-#endif
+  std::error_code ec;
+  for (fs::directory_iterator it(resolve_disk_path(dir), ec), end;
+       !ec && it != end; it.increment(ec)) {
+    if (it->is_regular_file(ec) && game_lower(it->path().extension().string()) == ".rpk")
+      out.push_back(it->path().filename().string());
+  }
+  std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+    return game_lower(a) < game_lower(b);
+  });
   return out;
 }
 
@@ -242,7 +272,7 @@ int32_t RpkIndex::open_all() {
   std::error_code ec;
   if (root_.empty() || !fs::exists(root_, ec)) return 0;
   int32_t n = 0;
-  std::vector<std::string> paths;
+  std::vector<std::pair<fs::path, std::string>> paths;
   const fs::directory_options opt =
       fs::directory_options::skip_permission_denied;
   for (fs::recursive_directory_iterator it(fs::path(root_), opt, ec), end;
@@ -258,15 +288,19 @@ int32_t RpkIndex::open_all() {
     if (ext != ".rpk") continue;
     std::error_code rel_ec;
     fs::path rel = fs::relative(it->path(), fs::path(root_), rel_ec);
-    paths.push_back(rel_ec ? it->path().string() : rel.string());
+    const auto path = rel_ec ? it->path().string() : rel.string();
+    paths.emplace_back(game_lower(path), path);
     ++n;
   }
-  // Read pack metadata on the job pool, then number the results in directory
-  // order as open_lib would. Payloads stay on disk until first use.
+  // Filesystems enumerate in different orders. Keep IDs, basename fallback
+  // and child lists stable by sorting case-insensitively by path component
+  // before numbering. The original spelling breaks ties and opens the file.
+  std::sort(paths.begin(), paths.end());
   std::vector<std::string> fresh;
   std::unordered_set<std::string> keys;
-  for (const auto& path : paths) {
-    const std::string key = norm_key(path);
+  for (const auto& item : paths) {
+    const auto& path = item.second;
+    const std::string key = norm_key(path, root_prefix_);
     if (!by_path_.contains(key) && keys.insert(key).second) fresh.push_back(path);
   }
   const size_t available = static_cast<size_t>(kMaxPackId-next_id_+1);
@@ -287,7 +321,7 @@ int32_t RpkIndex::open_all() {
   if (!fresh.empty()) generation_ = ++g_index_generation;
   for (size_t i = 0; i < fresh.size(); ++i) {
     const int32_t id = next_id_++;
-    const auto key = norm_key(fresh[i]);
+    const auto key = norm_key(fresh[i], root_prefix_);
     by_path_[key] = id;
     by_basename_.try_emplace(basename_key(key),id);
     if (static_cast<size_t>(id) >= packs_.size()) packs_.resize(id + 1);
@@ -302,7 +336,7 @@ int32_t RpkIndex::open_all() {
 }
 
 int32_t RpkIndex::open_lib(const std::string& path) {
-  const std::string key = norm_key(path);
+  const std::string key = norm_key(path, root_prefix_);
   auto it = by_path_.find(key);
   if (it != by_path_.end()) {
     mark_reached(it->second);
@@ -371,7 +405,7 @@ const RpkPack* RpkIndex::pack_by_id(int32_t id) const {
 }
 
 const RpkPack* RpkIndex::pack_by_path(const std::string& path) const {
-  auto it = by_path_.find(norm_key(path));
+  auto it = by_path_.find(norm_key(path, root_prefix_));
   if (it == by_path_.end()) return nullptr;
   return pack_by_id(it->second);
 }
@@ -386,10 +420,10 @@ const RpkPack* RpkIndex::pack_by_name(const std::string& pack) const {
   if (const RpkPack* p = pack_by_path(pack)) return reached(p);
   std::string with_ext = pack;
   if (with_ext.size() < 4 ||
-      with_ext.substr(with_ext.size() - 4) != ".rpk")
+      game_lower(with_ext.substr(with_ext.size() - 4)) != ".rpk")
     with_ext += ".rpk";
   if (const RpkPack* p = pack_by_path(with_ext)) return reached(p);
-  const std::string want = norm_key(with_ext);
+  const std::string want = norm_key(with_ext, root_prefix_);
   const auto it = by_basename_.find(basename_key(want));
   return it == by_basename_.end() ? nullptr : reached(pack_by_id(it->second));
 }
@@ -609,10 +643,10 @@ std::string RpkIndex::native_config(uint32_t full_id, std::string* kind) const {
   if (split == std::string::npos) return {};
   const auto begin = native.find_first_not_of(" \t", split);
   if (begin == std::string::npos) return {};
-  std::string path = resolve_disk_path(native.substr(begin));
+  std::string path = native.substr(begin);
   while (!path.empty() && std::isspace(static_cast<unsigned char>(path.back())))
     path.pop_back();
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(resolve_disk_path(path), std::ios::binary);
   if (!in) return {};
   std::ostringstream text;
   text << in.rdbuf();
@@ -621,26 +655,17 @@ std::string RpkIndex::native_config(uint32_t full_id, std::string* kind) const {
 }
 
 std::string RpkIndex::texture_path_for_id(uint32_t id) const {
-  auto abs_under_root = [&](std::string file) -> std::string {
-    if (file.empty()) return {};
-    for (char& c : file)
-      if (c == '/') c = '\\';
-    while (!file.empty() && (file.front() == '\\' || file.front() == '/'))
-      file.erase(file.begin());
-    if (file.size() > 1 && file[1] == ':') return file;
-    if (root_.empty()) return file;
-    std::string out = root_;
-    if (!out.empty() && out.back() != '\\' && out.back() != '/') out += '\\';
-    out += file;
-    return out;
+  // Resource records sometimes start at the game root with a slash.
+  auto abs_under_root = [&](const std::string& file) -> std::string {
+    const auto begin = file.find_first_not_of("\\/");
+    return begin == std::string::npos ? std::string{} : resolve_disk_path(file.substr(begin));
   };
-
   std::function<std::string(uint32_t, int)> follow =
       [&](uint32_t fid, int depth) -> std::string {
     if (depth > 4) return {};
     std::string src = payload_prop(fid, "sourcefile");
     if (!src.empty()) {
-      std::string path = abs_under_root(std::move(src));
+      std::string path = abs_under_root(src);
       if (path_ends_cfg(path)) {
         const uint32_t rid = cfg_render_id(path);
         if (rid) {
@@ -736,7 +761,7 @@ std::vector<std::string> RpkIndex::textures_for_scx(
               auto png = dds.find("\\png\\");
               if (png == std::string::npos) png = dds.find("/png/");
               if (png != std::string::npos) dds.erase(png + 1, 4);
-              if(std::filesystem::exists(std::filesystem::path(root_)/dds))
+              if(std::filesystem::exists(resolve_disk_path(dds)))
                 file = std::move(dds);
             }
           }
@@ -814,7 +839,7 @@ RpkIndex::ModelRef RpkIndex::model_for_resource(int32_t pack_id,
     auto png = file.find("\\png\\");
     if (png == std::string::npos) png = file.find("/png/");
     if (png != std::string::npos) file.erase(png + 1, 4);
-    return std::filesystem::exists(std::filesystem::path(root_)/file)?file:original;
+    return std::filesystem::exists(resolve_disk_path(file))?file:original;
   };
 
   auto resolve_tex = [&](const std::vector<std::string>& refs) {
@@ -891,12 +916,13 @@ std::vector<uint32_t> RpkIndex::garage_render_ids(int32_t pack_id,
 std::vector<uint32_t> RpkIndex::children_of(uint32_t parent) const {
   if (!resolve(parent)) return {};
   std::lock_guard lock(children_mutex_);
-  uint64_t epoch = reach_epoch_.load();
+  const uint64_t epoch = reach_epoch_.load();
   if (children_generation_!=generation_ || children_reach_epoch_!=epoch) {
     // A newly opened dependency can change parents in already indexed packs.
     // Rebuild once per generation, preserving canonical pack/TOC order.
+    // Keep the epoch observed *before* taking the snapshot. A concurrent
+    // name lookup (or discovery of a dependency) must invalidate it again.
     const auto live = reachable_packs();
-    epoch = reach_epoch_.load();  // reachable_packs marks the dependencies it finds
     std::unordered_map<uint32_t,std::vector<uint32_t>> children;
     for (int32_t pi = 1; pi < pack_count(); ++pi) {
       const auto* pack = pack_by_id(pi);

@@ -1,3 +1,5 @@
+#include "slrr/worker_thread.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/gc_roots.hpp"
@@ -263,7 +265,9 @@ struct Record {
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
-  std::unordered_map<int, Object *> children;
+  // Mass accumulation and shell sweeps walk the installed tree. The first
+  // shell wins a tie, so use the same slot order on every standard library.
+  std::map<int, Object *> children;
   // disableSlot status: 0 absent, 1 blocked, 2 blocked-and-hidden.
   std::unordered_map<int, int> slot_status;
   std::unordered_map<int, std::string> slot_damage;
@@ -293,9 +297,12 @@ struct Record {
     CarLightKind kind = CarLightKind::Headlight;
     uint32_t resource = 0, flags = 0;
     LightResource light;
-    std::array<float, 3> position{}, direction{};
+    std::shared_ptr<const HeadlightProfile> profile;
+    std::array<float, 3> position{}, direction{}, right{};
   };
   std::vector<Lamp> lamps;
+  // Native traffic CFGs put every lens directly on the chassis.
+  std::vector<TrafficFlare> markers;
   // Hinge of this part on its parent's CFG `flap` slot (flap_hinge.hpp).
   // The state belongs to one mount; a part moved or taken off starts latched.
   physics::FlapState flap;
@@ -490,33 +497,42 @@ std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
 std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
 uint64_t records_created = 0;  // Record::created (#772)
+// Host only. A hit can wake a settled panel, and a save can restore one.
+// Removal or repair may leave this true until the next commit checks it.
+bool panel_cages_pending = false;
 // At least the number of live backfire jets in `records` (#676): with none,
 // part_flame_jets skips walking every part record (0.1 ms a frame). A
 // record erased with live jets leaves it high until the next walk recounts.
 size_t g_flame_jet_bound = 0;
-// The car chassis records ("car" kind), in `records`' iteration order
-// (#652). About 2000 to 4000 part records exist in career, and a dozen
+// The car chassis records ("car" kind), in creation order for the solver
+// and in the original records scan order for the traffic motion list.
+// About 2000 to 4000 part records exist in career, and a dozen
 // per-frame loops visited all of them to keep the cars: each visit is a
 // cache miss on a large Record. Every insertion into or erasure from
-// `records` sets `car_list_dirty`, and the list is rebuilt on its next use,
-// so its order is always the map's order. A record's kind never changes
+// `records` sets `car_list_dirty`, and both orders are rebuilt on next use
+// (#652, #772). A record's kind never changes
 // after its insertion. A loop holds the list it started with: a record
 // created inside the loop (records keep their addresses) rebuilds a new
 // list and leaves the loop's own intact.
 using CarList = std::vector<std::pair<Object*, Record*>>;
-std::shared_ptr<const CarList> car_list;
+enum class CarOrder { Creation, RecordScan };
+std::shared_ptr<const CarList> car_list, car_scan_list;
 bool car_list_dirty = true;
 // The records part_car_lights visits (#676): those with lamps or a
 // backfire flash, in `records`' order. Rebuilt with the car list, when a
 // part's lamps are collected and when a flash starts; walking every record
 // for them cost 0.2 to 0.3 ms a frame.
 CarList light_list;
+// Full ids belong to this resource index. Cache misses too so a mod
+// without complete optics keeps the analytic beam without retrying.
+std::unordered_map<uint64_t, std::shared_ptr<const HeadlightProfile>> headlight_profiles;
 bool light_list_dirty = true;
-std::shared_ptr<const CarList> car_records() {
+std::shared_ptr<const CarList> car_records(CarOrder order = CarOrder::Creation) {
   if (car_list_dirty || !car_list) {
     auto list = std::make_shared<CarList>();
     for (auto& [part, rec] : records)
       if (rec.config && rec.config->native_kind == "car") list->emplace_back(part, &rec);
+    car_scan_list = std::make_shared<const CarList>(*list);
     // In creation order, not the hash map's (#772): the AI reads its peers
     // in this order, which made two runs with the same --seed drift apart.
     std::sort(list->begin(), list->end(),
@@ -524,7 +540,7 @@ std::shared_ptr<const CarList> car_records() {
     car_list = std::move(list);
     car_list_dirty = false;
   }
-  return car_list;
+  return order == CarOrder::RecordScan ? car_scan_list : car_list;
 }
 // What a park result depends on changed somewhere (#636).
 uint64_t tree_revision = 1;
@@ -540,6 +556,7 @@ std::unordered_set<Object *> repair_relink_pending;
 std::unordered_map<Object *, std::string> pending_damage;
 void apply_pending_damage();
 struct LoosePanel {
+  Object* part = nullptr;
   physics::RigidBody body;
   PartMatrix carrier_frame{};
   int32_t vehicle = 0;
@@ -553,7 +570,10 @@ struct LoosePanel {
   // skips the car contacts while it leaves; see leaving_carrier.
   unsigned exit_ticks = 0;
 };
-std::unordered_map<Object *, LoosePanel> loose_panels;
+// Loose bodies exchange impulses with a car one after another. Keep them
+// in Record::created order so pointer layout cannot change the solution.
+// Sorting on insertion also avoids moving rigid bodies every frame.
+std::map<uint64_t, LoosePanel> loose_panels;
 // Wheel parts whose corner mount failed when a chassis cage settled during
 // a batch commit; commit_batch detaches them after the cages.
 std::vector<Object *> settled_wheel_releases;
@@ -664,7 +684,7 @@ void repair_part(Object *part, Record &rec);
 bool flap_geometry_for(Object *part, Record &rec,
                        physics::FlapGeometry *out = nullptr);
 void pose_wheels(Object *chassis, Record &rec);
-bool contact_visible(Object *chassis);
+bool contact_visible(Object *chassis, float* fade = nullptr);
 Object *object(const std::vector<Value> &args, size_t i) {
   return i < args.size() && args[i].tag == ValueTag::Obj ? args[i].v.o
                                                          : nullptr;
@@ -833,26 +853,20 @@ Selection select(Object *child, Object *root, int own, int target,
           if (consider(parent, &mount, &mate))
             return true;
     }
-    // Children in the order the parent's CFG declares their slots, then any
-    // other slot by id (#383). `children` is a hash map: walking it as is
-    // gave the first free slot in an arbitrary order, so the stock lists
-    // (front left, front right, rear left, rear right) put a GT III's rear
-    // rims and tyres on its left side and the front ones on its right.
+    // Stock installation follows CFG declaration order (#383). It can
+    // differ from slot ID order, e.g. the front and rear rims on a GT III.
+    // Any extra slots follow in ID order.
     std::vector<Object *> ordered;
     ordered.reserve(p->children.size());
     for (const auto &mount : p->config->slots)
       if (const auto it = p->children.find(mount.id); it != p->children.end())
         ordered.push_back(it->second);
     if (ordered.size() < p->children.size()) {
-      std::vector<std::pair<int, Object *>> rest;
       for (const auto &entry : p->children)
         if (std::find_if(p->config->slots.begin(), p->config->slots.end(),
                          [&](const auto &slot) { return slot.id == entry.first; }) ==
             p->config->slots.end())
-          rest.push_back(entry);
-      std::sort(rest.begin(), rest.end(),
-                [](const auto &a, const auto &b) { return a.first < b.first; });
-      for (const auto &entry : rest) ordered.push_back(entry.second);
+          ordered.push_back(entry.second);
     }
     for (Object *next : ordered)
       if (visit(visit, next))
@@ -887,6 +901,7 @@ void tree_changed(Object *part) {
 // The part's own car lights (#279), from its cfg `render` light children.
 void collect_lamps(Record &rec) {
   rec.lamps.clear();
+  rec.markers.clear();
   light_list_dirty = true;
   if (!index)
     return;
@@ -898,17 +913,24 @@ void collect_lamps(Record &rec) {
     const auto light = load_light_resource(*index, r.resource);
     if (!light)
       continue;
+    // Keep the distinct CITY anchors, including the paired CITY | BRAKE
+    // rears. The two stock fronts share a Spot resource with no cone.
+    const bool marker = rec.native_vehicle && (r.flags & 4u) && !(r.flags & 256u) &&
+        (light->type == LightResourceType::Spot || light->type == LightResourceType::FakeSpot) &&
+        light->has_flare && light->flare.texture && light->flare.max_size > 0 && light->range > 0;
     Record::Lamp lamp;
-    if (r.flags & 256u) {
-      lamp.kind = CarLightKind::Nitro;
-    } else if (!head && (r.flags & 4u) && light->type == LightResourceType::Spot) {
-      lamp.kind = CarLightKind::Headlight;
-      head = true;
-    } else if (!brake && (r.flags & 1u)) {
-      lamp.kind = CarLightKind::Brake;
-      brake = true;
-    } else {
-      continue;
+    if (!marker) {
+      if (r.flags & 256u) {
+        lamp.kind = CarLightKind::Nitro;
+      } else if (!head && (r.flags & 4u) && light->type == LightResourceType::Spot) {
+        lamp.kind = CarLightKind::Headlight;
+        head = true;
+      } else if (!brake && (r.flags & 1u)) {
+        lamp.kind = CarLightKind::Brake;
+        brake = true;
+      } else {
+        continue;
+      }
     }
     const auto frame = part_pose_matrix(r.pose);
     const auto &p = light->position, &d = light->direction;
@@ -916,6 +938,35 @@ void collect_lamps(Record &rec) {
       lamp.position[i] = frame[i] * p[0] + frame[4 + i] * p[1] +
                          frame[8 + i] * p[2] + frame[12 + i];
       lamp.direction[i] = frame[i] * d[0] + frame[4 + i] * d[1] + frame[8 + i] * d[2];
+    }
+    if (marker) {
+      TrafficFlare lens;
+      lens.position = lamp.position;
+      lens.direction = lamp.direction;
+      lens.texture = light->flare.texture;
+      lens.color = light->flare.color;
+      lens.range = light->range;
+      // SLRR_rev's metre-scale approximation to the stock screen size.
+      lens.radius = .5f * std::clamp(light->flare.max_size * .14f, .05f, 2.f);
+      lens.offset = .08f + std::clamp(light->glow_offset * .01f, .01f, .2f);
+      lens.outer = light->phi > 0 ? std::max(0.f, std::cos(.5f * std::min(light->phi, 3.14159265f))) : 0.f;
+      lens.tile = light->flare_texture_mode == 2 ? .5f : 1.f;
+      // CITY alone also occurs on rear markers, and the front spot
+      // resource can be reused for reversing. Require a real spot facing
+      // ahead in the mounted chassis frame (script -Z).
+      if (light->type == LightResourceType::Spot && lamp.direction[2] < 0.f) {
+        lens.diffuse = light->diffuse;
+        lens.attenuation = light->attenuation;
+      }
+      rec.markers.push_back(lens);
+      continue;
+    }
+    if (lamp.kind == CarLightKind::Headlight && light->att_h_texture && light->att_v_texture) {
+      const uint64_t key = (uint64_t(light->att_h_texture) << 32) | light->att_v_texture;
+      const auto [it, inserted] = headlight_profiles.try_emplace(key);
+      if (inserted) it->second = load_headlight_profile(*index, *light);
+      lamp.profile = it->second;
+      lamp.right = {frame[0], frame[1], frame[2]};
     }
     lamp.resource = r.resource;
     lamp.flags = r.flags;
@@ -1236,7 +1287,10 @@ Object *add_part(Jvm &jvm, Object *parent, uint32_t resource,
         : color->second.tag == ValueTag::Int
             ? static_cast<uint32_t>(color->second.v.i)
             : static_cast<uint32_t>(field("color", 0));
-    assign_texture(child, *rec, texture);
+    // Match paint_one and Part.setTexture. A descriptor supplies the body
+    // colour to every stock child, but only a CFG texture slot can use it
+    // or restore it from a save.
+    if (rec->config->texture) assign_texture(child, *rec, texture);
     stock_parts(jvm, child, descriptor);
   }
   return child;
@@ -1946,7 +2000,7 @@ public:
   void push(std::shared_ptr<MassJob> job) {
     std::call_once(started_, [this] {
       for (int i = 0; i < 2; ++i)
-        threads_.emplace_back([this](std::stop_token stop) { work(stop); });
+        threads_.emplace_back(mu_, wake_, [this](const WorkerStop& stop) { work(stop); });
     });
     {
       std::lock_guard lock(mu_);
@@ -1957,17 +2011,16 @@ public:
   ~MassThreads() {
     for (auto &thread : threads_)
       thread.request_stop();
-    wake_.notify_all();
   }
 
 private:
-  void work(std::stop_token stop) {
+  void work(const WorkerStop& stop) {
     while (true) {
       std::shared_ptr<MassJob> job;
       {
         std::unique_lock lock(mu_);
-        if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); }))
-          return;
+        stop.wait(lock, [this] { return !queue_.empty(); });
+        if (queue_.empty()) return;
         job = std::move(queue_.front());
         queue_.pop_front();
       }
@@ -1976,9 +2029,9 @@ private:
   }
   std::once_flag started_;
   std::mutex mu_;
-  std::condition_variable_any wake_;
+  std::condition_variable wake_;
   std::deque<std::shared_ptr<MassJob>> queue_;
-  std::vector<std::jthread> threads_;
+  std::vector<WorkerThread> threads_;
 };
 MassThreads &mass_threads() {
   static MassThreads instance;
@@ -2420,6 +2473,26 @@ std::vector<FlameJetView> part_flame_jets() {
   return out;
 }
 
+namespace {
+// The same interpolated pose and script-to-render Z reflection for
+// road lights, nitrous and traffic lenses.
+template <typename Light>
+void place_car_lamp(Light &light, const float *m, const std::array<float, 3> &p,
+                    const std::array<float, 3> &d) {
+  for (int i = 0; i < 3; ++i) {
+    light.position[i] = m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i];
+    light.direction[i] = m[i] * d[0] + m[4 + i] * d[1] + m[8 + i] * d[2];
+  }
+  light.position[2] = -light.position[2];
+  light.direction[2] = -light.direction[2];
+  const float length = std::sqrt(light.direction[0] * light.direction[0] +
+                                 light.direction[1] * light.direction[1] +
+                                 light.direction[2] * light.direction[2]);
+  if (length > 1e-6f)
+    for (auto &v : light.direction) v /= length;
+}
+}  // namespace
+
 std::vector<CarLight> part_car_lights(bool lit_only) {
   std::vector<CarLight> out;
   if (light_list_dirty) {
@@ -2472,18 +2545,28 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
       light.car = chassis;
       light.kind = lamp.kind;
       light.resource = lamp.resource;
-      const auto &p = lamp.position, &d = lamp.direction;
-      for (int i = 0; i < 3; ++i) {
-        light.position[i] = m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i];
-        light.direction[i] = m[i] * d[0] + m[4 + i] * d[1] + m[8 + i] * d[2];
+      place_car_lamp(light, m, lamp.position, lamp.direction);
+      if (lamp.profile) {
+        // Orthogonalise the mount's right vector against the actual beam.
+        // It follows body roll and moving headlight parts, even at rest.
+        const auto &x = lamp.right;
+        float axial = 0;
+        for (int j = 0; j < 3; ++j) {
+          light.right[j] = m[j]*x[0] + m[4 + j]*x[1] + m[8 + j]*x[2];
+          if (j == 2) light.right[j] = -light.right[j];
+          axial += light.right[j] * light.direction[j];
+        }
+        float length2 = 0;
+        for (int j = 0; j < 3; ++j) {
+          light.right[j] -= axial * light.direction[j];
+          length2 += light.right[j] * light.right[j];
+        }
+        if (length2 > 1e-6f && std::isfinite(length2)) {
+          const float inv = 1.f / std::sqrt(length2);
+          for (float &v : light.right) v *= inv;
+          light.profile = lamp.profile;
+        }
       }
-      light.position[2] = -light.position[2];
-      light.direction[2] = -light.direction[2];
-      const float length = std::sqrt(light.direction[0] * light.direction[0] +
-                                     light.direction[1] * light.direction[1] +
-                                     light.direction[2] * light.direction[2]);
-      if (length > 1e-6f)
-        for (auto &v : light.direction) v /= length;
       light.diffuse = lamp.light.diffuse;
       light.attenuation = lamp.light.attenuation;
       light.range = lamp.light.range;
@@ -2500,6 +2583,57 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
     return std::tie(a.car, a.part, a.kind) < std::tie(b.car, b.part, b.kind);
   });
   return out;
+}
+
+namespace {
+bool city_lamps_on() {
+  static const std::string kGameLogic = "java.game.GameLogic", kTime = "time";
+  Value time = runtime->get_static(kGameLogic, kTime);
+  float sec = 0.f;
+  if (time.tag == ValueTag::Float)
+    sec = time.v.f;
+  else if (time.tag == ValueTag::Int)
+    sec = static_cast<float>(time.v.i);
+  sec = std::fmod(sec, 86400.f);
+  if (sec < 0.f)
+    sec += 86400.f;
+  // Headlights from 17:00 to 6:00 (#313). The stock night starts at 21:00,
+  // but dusk is already dark on the default sun cycle. The selector starts at
+  // midnight and LIGHTS ON/OFF adds twelve hours.
+  constexpr float kLampOn = 17 * 3600.f, kLampOff = 6 * 3600.f;
+  return sec < kLampOff || sec >= kLampOn;
+}
+}  // namespace
+
+void part_traffic_flares(std::vector<TrafficFlare> &out) {
+  out.clear();
+  if (!runtime || !city_lamps_on())
+    return;
+  const auto *player = part_controlled_chassis();
+  for (auto *chassis : race_visible_traffic()) {
+    // Lane cars can be stopped or kinematic with engine_running cleared.
+    // Their registration, not the engine flag, owns these optical effects.
+    const auto *rec = record(chassis);
+    if (chassis == player || !rec || rec->state.parent || rec->markers.empty() ||
+        rec->renders.empty())
+      continue;
+    auto *render = rec->renders.front();
+    const auto *node = gameref_get(render);
+    float power = part_lamp_power(rec->state.wear * rec->state.tear);
+    if (!node || !node->type_id || node->light_flags || node->parent != chassis ||
+        !contact_visible(render, &power) || !(power > 0.f) || !std::isfinite(power))
+      continue;
+    float m[16];
+    if (!scene_instances_render_matrix(chassis, m))
+      continue;
+    for (const auto &local : rec->markers) {
+      auto lens = local;
+      lens.render = render;
+      lens.power = std::min(power, 1.f);
+      place_car_lamp(lens, m, local.position, local.direction);
+      out.push_back(lens);
+    }
+  }
 }
 
 bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
@@ -2525,21 +2659,7 @@ bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
     return true;
   if (!(flags & 4u))
     return false;
-  static const std::string kGameLogic = "java.game.GameLogic", kTime = "time";
-  Value time = runtime->get_static(kGameLogic, kTime);
-  float sec = 0.f;
-  if (time.tag == ValueTag::Float)
-    sec = time.v.f;
-  else if (time.tag == ValueTag::Int)
-    sec = static_cast<float>(time.v.i);
-  sec = std::fmod(sec, 86400.f);
-  if (sec < 0.f)
-    sec += 86400.f;
-  // Headlights from 17:00 to 6:00 (#313). The stock night starts at 21:00,
-  // but dusk is already dark on the default sun cycle. The selector starts at
-  // midnight and LIGHTS ON/OFF adds twelve hours.
-  constexpr float kLampOn = 17 * 3600.f, kLampOff = 6 * 3600.f;
-  return sec < kLampOff || sec >= kLampOn;
+  return city_lamps_on();
 }
 
 Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
@@ -2693,7 +2813,7 @@ bool part_install(Object *child, Object *root, int own, int target,
     p->engine_mount = 1.f;
     p->engine_lost = false;
   }
-  loose_panels.erase(child);
+  loose_panels.erase(c->created);
   if (runtime)
     if (auto *chassis = car(child)) {
       // A rim put back on the car still carries its tyre. Register the
@@ -2853,14 +2973,8 @@ bool part_command(Object *part, const std::string &command) {
     int id;
     if (!(input >> id)) return false;
     if (auto* cam = gameref_find_live(id); cam && cam->kind == GameRefKind::Camera &&
-        controlled_vehicle) {
-      cam->follow_vehicle = controlled_vehicle;
-      cam->aim_look = cam->aim_move = cam->camera_attached = cam->camera_free = false;
-      cam->camera_autozoom = false;
-      cam->cam_pose_init = false;
-      // A rebind is a fresh chase pose; native "control" keeps the angle.
-      cam->follow_hold = false;
-    }
+        controlled_vehicle)
+      gameref_follow_vehicle(*cam, controlled_vehicle);
     return true;
   }
   if (verb == "render" || verb == "hide") {
@@ -3065,14 +3179,14 @@ bool part_command(Object *part, const std::string &command) {
     auto *node = gameref_find_live(target);
     if (!node)
       return true;
-    Object *chassis = nullptr;
-    if (runtime)
-      if (chassis = car(part))
-        for (const auto &descendant : part_installed_tree(part))
-          runtime->invoke_by_name(
-              chassis->class_name, "rempart",
-              {Value::make_obj(chassis), Value::make_obj(descendant.object)},
-              false);
+    Object *chassis = runtime ? car(part) : nullptr;
+    if (chassis) {
+      for (const auto &descendant : part_installed_tree(part))
+        runtime->invoke_by_name(
+            chassis->class_name, "rempart",
+            {Value::make_obj(chassis), Value::make_obj(descendant.object)},
+            false);
+    }
     tree_changed(part);
     if (auto *parent = record(rec->state.parent))
       parent->children.erase(rec->state.parent_slot);
@@ -3222,7 +3336,7 @@ bool part_destroy(Object *part) {
       ++tree_revision;
       ++vehicle->tree_revision;
     }
-  loose_panels.erase(part);
+  loose_panels.erase(rec->created);
   repair_relink_pending.erase(part);
   pending_damage.erase(part);
   if (auto camera = part->fields.find("_hostCockpitCamera"); camera != part->fields.end())
@@ -3496,13 +3610,14 @@ bool dynamics_configure(Object *chassis, Record &rec, const PartMatrix &frame,
   if (!model.ok)
     return unavailable("missing chassis render");
   std::replace(model.source.begin(), model.source.end(), '\\', '/');
-  auto path = std::filesystem::path(index->game_root()) / model.source;
+  auto path = game_path(std::filesystem::path(index->game_root()) / model.source);
   auto ext = path.extension().string();
   for (char &c : ext)
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   if (ext == ".scy") {
     auto scx = path;
     scx.replace_extension(".scx");
+    scx = game_path(scx);
     if (std::filesystem::exists(scx))
       path = scx;
   }
@@ -4804,7 +4919,7 @@ std::string sound_rpk_wav(uint32_t local) {
     auto path =
         index->payload_prop(RpkIndex::make_full_id(index->open_lib("sound.rpk"), local), "sourcefile");
     std::replace(path.begin(), path.end(), '\\', '/');
-    const auto full = std::filesystem::path(index->game_root()) / path;
+    const auto full = game_path(std::filesystem::path(index->game_root()) / path);
     std::error_code error;
     if (!path.empty() && std::filesystem::exists(full, error)) it->second = full.string();
   }
@@ -6152,7 +6267,7 @@ void update_traffic_engine_audio() {
     std::error_code ec;
     bool all = true;
     for (size_t i = 0; i < paths.size(); ++i) {
-      const auto file = dir / kSampleFile[i];
+      const auto file = game_path(dir / kSampleFile[i]);
       all = all && std::filesystem::is_regular_file(file, ec);
       paths[i] = file.string();
     }
@@ -7681,6 +7796,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     for (const auto& [lo, hi] : wheel_boxes) into_panel(lo, hi);
     part->deformation->set_obstacles(obstacles);
     const Vec3 panel_normal{normal.dot(x), normal.dot(y), normal.dot(z)};
+    panel_cages_pending = true;
     part->deformation->crush(contact.point, panel_normal, crush, std::clamp(.3 + crush, .35, .8));
     // The mounts feel the panel's share of the hit.
     (void)panel_energy;
@@ -7767,12 +7883,13 @@ void detach_panel(Object* part, Record& rec, Object* chassis, Record& vehicle) {
       moments = {};
   }
   void* const world_parent = chassis_node->parent;
-  auto& loose = loose_panels[part];
+  auto& loose = loose_panels[rec.created];
+  loose.part = part;
   loose.vehicle = gameref_make_live(chassis);
   auto& body = loose.body;
   if (!initialize_loose_body(body, mass, lo - padding, hi + padding, center, &frame,
                              rec.state.resource, moments)) {
-    loose_panels.erase(part);
+    loose_panels.erase(rec.created);
     return;
   }
   const auto& carrier = vehicle.dynamics.body;
@@ -7954,10 +8071,11 @@ Object* part_add_dynamic_native(const PartConfig& config,
     gameref_remove(node);
     return nullptr;
   }
-  auto& loose = loose_panels[node];
+  auto& loose = loose_panels[rec.created];
+  loose.part = node;
   if (!initialize_loose_body(loose.body,mass,lo,hi,center/mass,nullptr,config.resource)) {
     invalid_dynamic_types.insert(config.resource);
-    loose_panels.erase(node);
+    loose_panels.erase(rec.created);
     part_destroy(node);
     return nullptr;
   }
@@ -8007,11 +8125,12 @@ bool leaving_carrier(const physics::RigidBody& body, const physics::RigidBody& c
 // records, audio or bgfx. GameRef publication, damage, scene changes and
 // loose-body lifetimes wait for the commit, which applies them in solver order.
 
-bool contact_visible(Object* chassis) {
+bool contact_visible(Object* chassis, float* fade) {
   unsigned depth = 0;
   for (void* key = chassis; key && ++depth <= 128;) {
     const auto* node = gameref_get(key);
     if (!node || node->empty || node->streamed_hidden) return false;
+    if (fade) *fade *= node->fade;
     if (key == scene_instances_world()) return true;
     if (node->flags & (kWorldTreeRoot | kWorldTreeLeaf)) return false;
     key = node->parent;
@@ -8083,6 +8202,7 @@ struct SimImpact {
 
 struct SimLoose {
   Object* part = nullptr;
+  uint64_t created = 0;
   uint32_t resource = 0;
   bool native_dynamic = false;
   PartMatrix parent_frame{};
@@ -8135,7 +8255,8 @@ struct SimBatch {
   bool open = false;
   unsigned tick = 0, substep = 0, steps_done = 0;
   unsigned horizon_steps = 0;  // open batch: steps expected before the next sync
-  std::vector<size_t> vehicles;  // scratch of simulate_step
+  std::vector<size_t> vehicles;  // listed contacts in live ID order
+  bool full_contact_order = false;  // every car listed with a distinct ID
   // The cars a solver step advances, and what each one's step leaves for the
   // batch; merged in car order after the step team returns.
   struct StepOut {
@@ -9158,7 +9279,9 @@ void simulate_step(SimBatch& batch) {
   {
     // SLRR_rev v221 7441a697 vehicle-physics-world.ts: all bodies share
     // substeps and each unordered pair is resolved once.
-    vehicles.clear();
+    // A batch owns a fixed set of cars and live IDs. Reuse a complete
+    // sorted list, but still decide participation and validate every step.
+    if (!batch.full_contact_order) vehicles.clear();
     auto& stepping = batch.stepping;
     stepping.clear();
     for (size_t i = 0; i < batch.cars.size(); ++i) {
@@ -9215,7 +9338,7 @@ void simulate_step(SimBatch& batch) {
       auto& out = batch.step_out[k];
       batch.impacts.insert(batch.impacts.end(), out.impacts.begin(), out.impacts.end());
       batch.wake.insert(batch.wake.end(), out.wake.begin(), out.wake.end());
-      if (batch.cars[stepping[k]].listed) vehicles.push_back(stepping[k]);
+      if (!batch.full_contact_order && batch.cars[stepping[k]].listed) vehicles.push_back(stepping[k]);
     }
     // Settled parked cars are passive participants. Two parked showroom cars
     // do not collide, but a released car can wake one without inventing a driver.
@@ -9226,11 +9349,24 @@ void simulate_step(SimBatch& batch) {
       try { physics::validate_vehicle_contact_body(car.dynamics.body); }
       catch (const std::exception& error) { sim_suspend_contact(car, error.what()); continue; }
       car.listed = true;
-      vehicles.push_back(i);
+      if (!batch.full_contact_order) vehicles.push_back(i);
     }
-    std::sort(vehicles.begin(), vehicles.end(), [&](size_t a, size_t b) {
-      return batch.cars[a].live_id < batch.cars[b].live_id;
-    });
+    if (batch.full_contact_order) {
+      // A fault or pending placement may remove a car. Filtering keeps the
+      // order of the survivors, and the next step builds a fresh list.
+      std::erase_if(vehicles, [&](size_t i) { return !batch.cars[i].listed; });
+      batch.full_contact_order = vehicles.size() == batch.cars.size();
+    } else {
+      std::sort(vehicles.begin(), vehicles.end(), [&](size_t a, size_t b) {
+        return batch.cars[a].live_id < batch.cars[b].live_id;
+      });
+      // Ties (e.g. an exhausted live ID range) retain the original sort
+      // of stepped cars followed by passive ones on every step.
+      batch.full_contact_order = vehicles.size() == batch.cars.size() &&
+          std::adjacent_find(vehicles.begin(), vehicles.end(), [&](size_t a, size_t b) {
+            return batch.cars[a].live_id == batch.cars[b].live_id;
+          }) == vehicles.end();
+    }
     // Broadphase: a pair whose swept bounding spheres are apart cannot touch
     // (resolve_swept_vehicle_contact rejects it too, after copying and
     // validating both bodies). A contact moves its cars: refresh their spheres.
@@ -9238,15 +9374,30 @@ void simulate_step(SimBatch& batch) {
     unsigned pair_sweeps = 0, pair_contacts = 0;
     stats.listed.set(double(vehicles.size()));
     spheres.resize(vehicles.size());
-    for (size_t i = 0; i < vehicles.size(); ++i) spheres[i] = contact_sphere(batch.cars[vehicles[i]]);
+    // The step team has finished with its scratch. Reuse it for positions
+    // in the sorted list, including parked cars that a contact may wake.
+    // Kinematic ownership is fixed at batch preparation, unlike release,
+    // suspension and readiness, which must still be tested in pair order.
+    auto& non_kinematic = stepping;
+    non_kinematic.clear();
+    for (size_t i = 0; i < vehicles.size(); ++i) {
+      const auto& car = batch.cars[vehicles[i]];
+      spheres[i] = contact_sphere(car);
+      if (!car.kinematic) non_kinematic.push_back(i);
+    }
+    size_t physical_seen = 0;
     for (size_t i = 0; i < vehicles.size(); ++i) {
       auto& a = batch.cars[vehicles[i]];
+      if (!a.kinematic) ++physical_seen;
       if (!sim_live(a)) continue;
-      for (size_t j = i + 1; j < vehicles.size(); ++j) {
+      // Two lane cars never collide. A lane car only needs the later
+      // non-kinematic positions, in precisely the original j order.
+      const size_t end = a.kinematic ? non_kinematic.size() : vehicles.size();
+      for (size_t k = a.kinematic ? physical_seen : i + 1; k < end; ++k) {
         if (!sim_live(a)) break;
+        const size_t j = a.kinematic ? non_kinematic[k] : k;
         auto& b = batch.cars[vehicles[j]];
-        if (!sim_live(b) || (!a.released && !b.released && !a.kinematic && !b.kinematic) ||
-            (a.kinematic && b.kinematic))
+        if (!sim_live(b) || (!a.released && !b.released && !a.kinematic && !b.kinematic))
           continue;
         const double reach = spheres[i].radius + spheres[j].radius;
         if ((spheres[i].center - spheres[j].center).length() > reach * 1.001 + 1e-6) continue;
@@ -9447,6 +9598,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   {
     std::vector<RacePeer> peers;
     const auto cars = car_records();
+    peers.reserve(cars->size());
     for (auto [chassis, rec_ptr] : *cars) {
       auto& rec = *rec_ptr;
       if (rec.state.parent || !contact_visible(chassis))
@@ -9488,6 +9640,11 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   int64_t kinematic_ns = 0, setup_ns = 0, copy_ns = 0;
   // Only cars can enter the batch or have these flags set (#652).
   const auto cars = car_records();
+  // SimCar embeds the whole dynamics state. Avoid moving earlier cars as
+  // the new batch grows, including the lane cars used only for contacts.
+  batch.cars.reserve(cars->size());
+  batch.stepping.reserve(cars->size());
+  parked.reserve(cars->size());
   for (auto [chassis, rec_ptr] : *cars) {
     auto& rec = *rec_ptr;
     const auto ineligible = [&rec = rec] {
@@ -9516,26 +9673,26 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
         continue;
       if (!rec.physics_ready && !dynamics_configure(chassis, rec, frame, true))
         continue;
-      SimCar car;
+      // Only the contact body participates (#627). Validate it first,
+      // then construct the large solver record once in its reserved slot.
+      auto body = rec.dynamics.body;
+      try {
+        body.set_frame(frame);
+      } catch (const std::exception&) {
+        continue;
+      }
+      body.velocity = {node->vel[0], node->vel[1], node->vel[2]};
+      body.set_omega({0, 0, 0});
+      parked.push_back(batch.cars.size());
+      auto& car = batch.cars.emplace_back();
       car.kinematic = true;
       car.chassis = chassis;
       car.rec = &rec;
       car.incarnation = node->incarnation;
       car.resource = rec.state.resource;
       car.world = frame;
-      // Only its body takes part: contacts, damage and loose-body hits read
-      // nothing else of a kinematic car, and the commit skips it (#627).
-      car.dynamics.body = rec.dynamics.body;
-      try {
-        car.dynamics.body.set_frame(frame);
-      } catch (const std::exception&) {
-        continue;
-      }
-      car.dynamics.body.velocity = {node->vel[0], node->vel[1], node->vel[2]};
-      car.dynamics.body.set_omega({0, 0, 0});
+      car.dynamics.body = body;
       car.ready = true;
-      parked.push_back(batch.cars.size());
-      batch.cars.push_back(std::move(car));
       continue;
     }
     auto* node = gameref_get(chassis);
@@ -9722,8 +9879,8 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
 
   for (auto it = loose_panels.begin(); it != loose_panels.end();) {
     auto current = it++;
-    auto* part = current->first;
     auto& loose = current->second;
+    auto* part = loose.part;
     auto* node = gameref_get(part);
     auto* rec = record(part);
     const bool native_dynamic = rec && rec->config->native_kind == "native_dynamic";
@@ -9754,6 +9911,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     }
     SimLoose sim;
     sim.part = part;
+    sim.created = current->first;
     sim.resource = rec ? rec->state.resource : 0;
     sim.native_dynamic = native_dynamic;
     sim.parent_frame = parent_frame;
@@ -10035,9 +10193,12 @@ void commit_batch(SimBatch& batch) {
                                      "Active crush cages stepped on the worker pool, then published");
   static auto& cage_count = dbg::stat("Physics/Cages/Active", dbg::Kind::Value, "cages");
   dbg::Timer cage_timer(cage_time);
-  for (auto& [part, rec] : records)
-    if (rec.deformation && rec.deformation->active() && rec.config->native_kind != "car")
-      cages.push_back({part, &rec, substeps, nullptr});
+  if (panel_cages_pending) {
+    for (auto& [part, rec] : records)
+      if (rec.deformation && rec.deformation->active() && rec.config->native_kind != "car")
+        cages.push_back({part, &rec, substeps, nullptr});
+    panel_cages_pending = !cages.empty();
+  }
   for (auto& car : batch.cars)
     if (car.steps && current(car) && car.rec->deformation && car.rec->deformation->active())
       cages.push_back({car.chassis, car.rec, car.steps, &car});
@@ -10093,7 +10254,7 @@ void commit_batch(SimBatch& batch) {
   }
   if (!publish.empty()) publish_deformations(publish);
   for (const auto& loose : batch.loose) {
-    const auto found = loose_panels.find(loose.part);
+    const auto found = loose_panels.find(loose.created);
     if (found == loose_panels.end()) continue;
     auto& panel = found->second;
     panel.body = loose.body;
@@ -10115,7 +10276,7 @@ void commit_batch(SimBatch& batch) {
   }
   for (size_t index : batch.loose_ended) {
     const auto& loose = batch.loose[index];
-    if (!loose_panels.contains(loose.part)) continue;
+    if (!loose_panels.contains(loose.created)) continue;
     if (loose.end == SimLoose::End::Fault) {
       std::fputs(loose.message.c_str(), stderr);
       if (loose.native_dynamic) scene_instances_settle_dynamic(loose.part, nullptr);
@@ -10123,7 +10284,7 @@ void commit_batch(SimBatch& batch) {
       scene_instances_settle_dynamic(
           loose.part, loose.end == SimLoose::End::Settle ? loose.end_frame.data() : nullptr);
     }
-    loose_panels.erase(loose.part);
+    loose_panels.erase(loose.created);
     part_destroy(loose.part);
   }
   for (const auto& free : batch.free) {
@@ -10660,7 +10821,7 @@ bool parse_ped_kind(uint32_t type_id, PedKind* out) {
     while (!relative.empty() && (relative.front() == ' ' || relative.front() == '\t'))
       relative.erase(relative.begin());
     if (relative.empty()) return false;
-    std::ifstream file(std::filesystem::path(index->game_root()) / relative, std::ios::binary);
+    std::ifstream file(game_path(std::filesystem::path(index->game_root()) / relative), std::ios::binary);
     if (!file) return false;
     std::ostringstream buffer;
     buffer << file.rdbuf();
@@ -10734,7 +10895,7 @@ PedestrianLines& city_walk() {
     loaded = true;
     const std::filesystem::path path =
         std::filesystem::path(index->game_root()) / "maps" / "city" / "ai" / "city.walk";
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(game_path(path), std::ios::binary);
     if (!in) return lines;
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (lines.load(text))
@@ -10754,21 +10915,21 @@ struct PedSlot {
 // thread that owns them; this one never calls into either.
 struct PedSim {
   std::mutex mu;
-  std::condition_variable_any cv;
+  std::condition_variable cv;
   bool posted = false;
   bool ready = false;
   float dt = 0.f;
   std::vector<PedestrianCar> cars;
   PedestrianLines* walk = nullptr;
   std::vector<PedSlot> in, out;
-  void run(std::stop_token stop);
-  std::jthread thread{[this](std::stop_token stop) { run(stop); }};
+  void run(const WorkerStop& stop);
+  WorkerThread thread{mu, cv, [this](const WorkerStop& stop) { run(stop); }};
 };
 
-void PedSim::run(std::stop_token stop) {
+void PedSim::run(const WorkerStop& stop) {
   std::unique_lock lock(mu);
   while (!stop.stop_requested()) {
-    cv.wait(lock, stop, [&] { return posted; });
+    stop.wait(lock, [&] { return posted; });
     if (stop.stop_requested()) return;
     auto slots = std::move(in);
     const float step_dt = dt;
@@ -10880,7 +11041,7 @@ void tick_pedestrians(double seconds) {
       ++it;
     }
   }
-  Object* chassis = part_controlled_chassis();
+  Object* chassis = race_population_focus();
   if (!chassis || !runtime || !index) return;
   PartMatrix car;
   if (!scene_instances_script_matrix(chassis, car.data())) return;
@@ -11417,13 +11578,13 @@ public:
   bool on_thread() const { return std::this_thread::get_id() == thread_.get_id(); }
 
 private:
-  void run(std::stop_token stop) {
+  void run(const WorkerStop& stop) {
     // Frame profiler zones belong to the host thread; the host adds this
     // thread's batch time itself.
     perf::worker_thread() = true;
     std::unique_lock lock(mutex_);
     while (true) {
-      work_.wait(lock, stop, [&] { return batch_ != nullptr; });
+      stop.wait(lock, [&] { return batch_ != nullptr; });
       if (stop.stop_requested()) return;
       SimBatch *batch = batch_;
       lock.unlock();
@@ -11441,12 +11602,12 @@ private:
     }
   }
   std::mutex mutex_;
-  std::condition_variable_any work_;
+  std::condition_variable work_;
   std::condition_variable finished_;
   SimBatch *batch_ = nullptr;
   bool done_ = true;
   std::exception_ptr error_;
-  std::jthread thread_{[this](std::stop_token stop) { run(stop); }};
+  WorkerThread thread_{mutex_, work_, [this](const WorkerStop& stop) { run(stop); }};
 };
 PhysicsWorker &physics_worker() {
   static PhysicsWorker worker;
@@ -11472,7 +11633,7 @@ public:
     anchor_wall_ = now;
     scale_ = std::clamp(scale, 0.0, 8.0);
     batch_ = &batch;
-    batch_base_ = total_steps_ - batch.steps_done;
+    ++resume_generation_;
     paused_ = false;
     work_.notify_all();
   }
@@ -11499,11 +11660,16 @@ public:
     std::unique_lock lock(mutex_);
     if (!batch_ || paused_ || scale_ <= 0) return 0;
     const auto start = Clock::now();
-    const uint64_t due = static_cast<uint64_t>(game_time(start) / physics::VehicleDynamics::timestep);
-    if (total_steps_ + 1 >= due) return 0;
+    // The worker can drop time while we wait. Apply its corrected anchor
+    // to the original sync instant so we never chase later steps.
+    const auto caught_up = [&] {
+      const double seconds = std::max(0.0, game_time(start));
+      return total_steps_ + 1 >= static_cast<uint64_t>(seconds / physics::VehicleDynamics::timestep);
+    };
+    if (caught_up()) return 0;
     idle_.wait_until(lock, start + std::chrono::duration_cast<Clock::duration>(
                                        std::chrono::duration<double>(max_seconds)),
-                     [&] { return paused_ || error_ || total_steps_ + 1 >= due; });
+                     [&] { return paused_ || error_ || caught_up(); });
     return std::chrono::duration<double>(Clock::now() - start).count();
   }
   // Game seconds dropped since the last take because the thread fell behind.
@@ -11517,11 +11683,11 @@ public:
   }
 
 private:
-  void run(std::stop_token stop) {
+  void run(const WorkerStop& stop) {
     perf::worker_thread() = true;
     std::unique_lock lock(mutex_);
     while (!stop.stop_requested()) {
-      work_.wait(lock, stop, [&] { return batch_ != nullptr && !paused_; });
+      stop.wait(lock, [&] { return batch_ != nullptr && !paused_; });
       if (stop.stop_requested()) return;
       const double step = physics::VehicleDynamics::timestep;
       const auto now = Clock::now();
@@ -11556,18 +11722,23 @@ private:
         idle_.notify_all();
         continue;
       }
+      // A pause and resume can both finish before we regain the mutex.
+      // Recheck the new batch's scale and deadline even in that case.
+      const auto rescheduled = [this, generation = resume_generation_] {
+        return paused_ || resume_generation_ != generation;
+      };
       if (scale_ <= 0) {
-        work_.wait(lock, stop, [&] { return paused_ || batch_ == nullptr; });
+        stop.wait(lock, rescheduled);
         continue;
       }
       // The wall time at which game time reaches the next step.
       const double wait = ((total_steps_ + 1) * step - game_time(now)) / scale_;
-      work_.wait_until(lock, stop, now + std::chrono::duration_cast<Clock::duration>(
-          std::chrono::duration<double>(std::max(0.0, wait))), [&] { return paused_; });
+      stop.wait_until(lock, now + std::chrono::duration_cast<Clock::duration>(
+          std::chrono::duration<double>(std::max(0.0, wait))), rescheduled);
     }
   }
   std::mutex mutex_;
-  std::condition_variable_any work_;
+  std::condition_variable work_;
   std::condition_variable idle_;
   SimBatch *batch_ = nullptr;
   bool paused_ = true, stepping_ = false;
@@ -11578,11 +11749,11 @@ private:
   double scale_ = 0;
   Clock::time_point anchor_wall_{};
   double anchor_game_ = 0;
-  uint64_t total_steps_ = 0, batch_base_ = 0;
+  uint64_t total_steps_ = 0, resume_generation_ = 0;
   std::exception_ptr error_;
   std::atomic<int64_t> busy_ticks_{0};
   std::atomic<double> dropped_{0};
-  std::jthread thread_{[this](std::stop_token stop) { run(stop); }};
+  WorkerThread thread_{mutex_, work_, [this](const WorkerStop& stop) { run(stop); }};
 };
 PhysicsClock &physics_clock() {
   static PhysicsClock clock;
@@ -11622,6 +11793,7 @@ unsigned part_physics_steps_ahead(unsigned host_ticks) {
 PartPhysicsClockStats part_physics_clock_stats() {
   auto stats = clock_stats;
   stats.hz = physics::VehicleDynamics::frequency;
+  stats.threaded = physics_threaded;
   stats.free_running = physics_threaded && physics_free_running;
   return stats;
 }
@@ -12079,7 +12251,7 @@ void part_drop_actors() {
   water_clear();
 }
 void part_set_hud_preview(const std::string &path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(game_path(path), std::ios::binary);
   if (!input) {
     std::fprintf(stderr, "[hud] cannot open %s\n", path.c_str());
     return;
@@ -12342,8 +12514,10 @@ bool part_take_lane_hit(Object *car) {
 }
 void part_physical_cars(std::vector<PartMotion> &out) {
   out.clear();
-  for (auto &[chassis, rec] : records) {
-    if (rec.external_motion || !rec.physics_ready || rec.config->native_kind != "car" || rec.state.parent ||
+  const auto cars = car_records(CarOrder::RecordScan);
+  for (auto [chassis, rec_ptr] : *cars) {
+    const auto& rec = *rec_ptr;
+    if (rec.external_motion || !rec.physics_ready || rec.state.parent ||
         !contact_visible(chassis))
       continue;
     const auto &body = rec.dynamics.body;
@@ -12501,6 +12675,15 @@ Object* part_controlled_chassis() {
   return target ? as_part(static_cast<Object*>(target->key)) : nullptr;
 }
 
+Object* part_live_chassis(int32_t id) {
+  const auto* node = gameref_find_live(id);
+  if (!node) return nullptr;
+  // Only part records are safe to inspect. An arbitrary native key need
+  // not point to a script object with a chassis field.
+  auto* key = static_cast<Object*>(node->key);
+  return car(key) == key ? key : nullptr;
+}
+
 std::vector<PartVehiclePosition> part_vehicle_positions() {
   std::vector<PartVehiclePosition> out;
   // The car list, not every part record (#671): the trigger tick asks each
@@ -12581,6 +12764,73 @@ void *part_shadow_source(void *render, float *frame) {
   }
   return nullptr;
 }
+
+void part_vehicle_footprints(std::vector<VehicleFootprint>& out) {
+  out.clear();
+  const auto cars = car_records();
+  out.reserve(cars->size());
+  for (const auto& [chassis, rec_ptr] : *cars) {
+    const auto& rec = *rec_ptr;
+    if (rec.state.parent || rec.renders.empty()) continue;
+    Object* render = rec.renders.front();
+    const auto* node = gameref_get(render);
+    if (!node || !node->type_id || node->light_flags || node->parent != chassis) continue;
+    VehicleFootprint car;
+    car.render = render;
+    if (!contact_visible(render, &car.fade) || !std::isfinite(car.fade) || car.fade <= 0 ||
+        !scene_instances_render_matrix(chassis, car.frame.data()) || !finite_frame(car.frame))
+      continue;
+
+    // dynamics_configure already measured the primary SCX in metres. Apply
+    // the render's own placement, including a mod's off-centre body. Keep
+    // the box empty for an unconfigured car to avoid loading any geometry.
+    if (rec.physics_ready) {
+      const auto& body = rec.dynamics.body;
+      const auto centre = (body.minimum + body.maximum) * .5;
+      const auto half = (body.maximum - body.minimum) * .5;
+      const auto m = node_local(render);
+      if (!finite_frame(m)) continue;
+      for (int j = 0; j < 3; ++j) {
+        const double c = m[j] * centre.x + m[4 + j] * centre.y + m[8 + j] * centre.z + m[12 + j];
+        const double r = std::abs(m[j]) * half.x + std::abs(m[4 + j]) * half.y +
+                         std::abs(m[8 + j]) * half.z;
+        car.box_min[j] = float(c - r);
+        car.box_max[j] = float(c + r);
+      }
+    }
+
+    // Parked and lane cars have posed wheels even with no solver contacts.
+    // Use only the host's configured sizes and the frames drawn this frame.
+    for (size_t i = 0; i < car.wheels.size() && i < rec.config->wheels.size(); ++i) {
+      const auto& cfg = rec.dynamics.wheels[i];
+      const auto wheel = std::find_if(rec.inline_wheels.begin(), rec.inline_wheels.end(),
+                                      [i](const auto& w) { return w.corner == i; });
+      std::array<float, 4> bottom{};
+      if (wheel != rec.inline_wheels.end()) {
+        // Lane animation writes the inline render directly. Undo the mesh
+        // offset to recover its hub, independently of the wheel's spin.
+        const auto* visual = gameref_get(wheel->node);
+        if (!visual || visual->empty || visual->streamed_hidden) continue;
+        const auto hub = part_matrix_multiply(node_local(wheel->node),
+                                               part_matrix_inverse_rigid(wheel->mesh));
+        bottom = {hub[12], hub[13] - wheel->radius, hub[14], 0.f};
+      } else {
+        if (!rec.dynamic_frames || !cfg.enabled || cfg.metal_contact) continue;
+        // pose_wheels stores the steered hub relative to the CFG wheel.
+        const auto& p = rec.config->wheels[i].position;
+        transform_point(rec.steered_frame[i], p[0], p[1], p[2], bottom.data());
+        bottom[1] -= float(cfg.radius);
+      }
+      // Inline traffic usually has no WheelRef.setWidth. Match the tyre
+      // effects' default half-width for those models.
+      bottom[3] = cfg.half_width > 0 ? float(cfg.half_width) : .1f;
+      if (std::all_of(bottom.begin(), bottom.end(), [](float v) { return std::isfinite(v); }))
+        car.wheels[i] = bottom;
+    }
+    out.push_back(car);
+  }
+}
+
 bool part_camera_pose(void* car, int camera, float* matrix) {
   auto* chassis = as_part(static_cast<Object*>(car));
   const auto* rec = record(chassis);
@@ -12738,6 +12988,8 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     release_side(rec);
   }
   records.clear();
+  headlight_profiles.clear();
+  panel_cages_pending = false;
   g_flame_jet_bound = 0;
   car_list_dirty = light_list_dirty = true;
   pending_collisions.clear();
@@ -12811,11 +13063,16 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       const auto* chassis = record(as_part(self));
       return Value::make_int(chassis ? static_cast<int>(chassis->config->cameras.size()) : 0);
     }
-    if (query == 24 && as_part(self) && runtime) {
-      auto* target = gameref_find_live(controlled_vehicle);
-      auto* controller = host_input_player_controller(*runtime);
-      if (controller && target && as_part(static_cast<Object*>(target->key)) == as_part(self))
-        return Value::make_int(gameref_make_live(controller));
+    // GII_OWNER is the driver, even before an AI starts moving. Objects
+    // without a driver still use the scene parent below.
+    if (query == 24 && runtime) {
+      if (auto* chassis = as_part(self)) {
+        if (auto* controller = host_input_player_controller(*runtime);
+            controller && part_controlled_chassis() == chassis)
+          return Value::make_int(gameref_make_live(controller));
+        if (auto* brain = race_car_brain(chassis))
+          return Value::make_int(gameref_make_live(brain));
+      }
     }
     // GII_CATEGORY: installed and loose parts, the chassis included, are
     // GIR_CAT_PART (9). Painter, CarMarket and the garage drop test it on
@@ -14311,6 +14568,7 @@ bool restore_damage(Object *object, Record &rec, const std::string &text) {
       std::getline(in, rest);
       if (auto cage = physics::DeformationCage::restore(rest)) {
         rec.deformation = std::move(cage);
+        if (rec.config->native_kind != "car") panel_cages_pending = true;
         publish_deformation(object, rec);
         restored = true;
       }

@@ -5,6 +5,83 @@ lookup and GameRef handles, moved from the knowledge base. Garbage
 collection is in [vm-gc.md](vm-gc.md); native coverage in
 [natives.md](natives.md).
 
+## Script random numbers across desktops (#55)
+
+The script natives used the host C library. After a seed of 42 the
+Windows runtime drew 175 out of 32,768, while glibc drew 71,876,166
+out of 2,147,483,648. On Windows, the first draw on a new script fiber
+also restarted at the default seed. A fixed-seed menu demo could choose
+different cars, time of day and pedestrian density across systems.
+
+The three Math natives now share one state per VM. The 32-bit update
+and choice of 15 bits follow [SLRR_rev's generator](https://github.com/nedobylskiy/SLRR_rev/blob/cb3820b6323e86b95b462e05f0c7ddf831ed87ef/src/runtime/math-native.ts#L77-L81)
+and the existing Windows sequence. Dividing by 32,768 retains OpenSLRR's
+Windows float values and keeps the upper bound exclusive. Traffic
+placement has its own generator.
+
+The `script_safety` fixture failed on the first draw on Linux and on
+the fiber's draw on Windows before the change. It now checks script
+thread continuity, VM isolation, a negative seed, the largest draw and
+the fixed-seed reset. A separate comparison of five seeds and 100,000
+draws each matched the Windows runtime. In a seed-42 Valo City demo,
+all 26 one-second Windows samples stayed the same. Linux went from no
+matching samples to matching seconds zero through five. Later positions
+can diverge during simulation.
+
+## Numeric arrays and saved gear ratios (#55)
+
+The TREE interpreter filled a new `float[]` with integer zeros and kept
+the tag of each assigned expression. In a stock Baiern, assigning `1`
+to a ratio made `File.write` select its integer overload. The transmission
+then read the bits as a float and got about `1.4e-45` in fifth gear.
+
+Array stores now use the same numeric conversions as typed locals. The
+element descriptor determines the zero value when allocating or growing
+the array. Direct and compound stores share the bounded write path.
+This follows the element-type handling in
+[SLRR_rev's JavaSourceMachine](https://github.com/nedobylskiy/SLRR_rev/blob/cb3820b6323e86b95b462e05f0c7ddf831ed87ef/packages/slrr-jvm/src/java-source.ts#L236-L244).
+OpenSLRR retains the existing growth limit and Java float-to-int rules.
+
+`System.arraycopy` previously bypassed those conversions and filled
+skipped slots with null. It now shares the TREE defaults and numeric
+conversions in `include/slrr/slot_value.hpp`. It still takes a snapshot
+for overlapping copies and grows short destinations. Invalid ranges
+and non-finite indices leave the destination unchanged.
+
+`script_safety` checks both conversion directions, gaps, overlapping
+copies and object identity. `engine_boot` writes a float array value,
+a gap and a copied integer, then reads all three as floats in a second
+process. Both passed
+on Windows and Linux x64. A fresh MWM save kept all eight gear ratios
+after reload. Existing files keep their original typed values. A ratio
+already saved with incorrect bits cannot be inferred safely from its
+magnitude.
+
+## Map entry during a timed drive (#55)
+
+A fresh career with a stock car could open the garage, then spend its
+entire headless frame budget in the first-visit notice during
+`MapRegistry.enter`. Increasing the limit from 1,600 to 5,000 frames
+only prolonged the wait.
+
+During timed map entry the host looks for the waiting `WarningDialog`
+and its single live OK button. It dispatches the ordinary OSD command,
+so the script performs the notification and removes the modal shield.
+The VM's wait rules and the player's stored hint flags are unchanged by
+the host. `menu_debounce` checks hidden and disabled buttons, extra
+choices, a yes/no dialog and a notice with no active wait.
+
+## Cooperative shutdown on desktop hosts (#55)
+
+Stopping a script must unwind its native scopes before releasing the
+stack. A native that attempted to start another script during shutdown
+could change the scheduler's thread table while it was being traversed.
+A second sleep from that cleanup could also yield a stack already being
+released. The scheduler now rejects new starts during teardown and keeps
+a stopping thread from yielding again. `gc_runtime` covers shutdown before
+the first tick, suspension, resume, cancellation in sleep, an attempted
+restart from cleanup, and the lifetime of a root held by a suspended call.
+
 ## Issues #72 / #126: exact TREE integers and integer balances
 
 `src/jvm/tree_eval.cpp:arithmetic` now handles integer operands without
@@ -14,7 +91,8 @@ and remainder handles that pair as zero. The existing divide/remainder
 by zero -> zero policy is retained. Both expression dispatchers and
 compound arithmetic use the same operation; unary negation and increment/
 decrement also avoid signed overflow. Mixed operands still promote to float.
-The deliberate MWM float-inequality behaviour remains unchanged.
+Float inequality compares values, as required by tyre inflation. The
+`tree_numbers` regression covers unequal and equal floats, signed zero and NaN.
 
 `src/jvm/tree_eval.cpp:java_f2i` defines NaN -> zero, saturation at integer
 limits and truncation otherwise for TREE conversions (locals, casts, fields,
@@ -547,6 +625,10 @@ was tried and dropped (no gain beyond noise, one 166 ms stall).
 
 ## queueEvent verbs (#748)
 
+The checks below describe the original #748 audit. The host now also
+handles [`obs_add` and `obs_rem`](../world/notes.md#map-observers-in-the-scripted-demo-55)
+for traffic and pedestrian placement.
+
 Cause: `GameRef.queueEvent` dropped every verb no handler knew, without a
 trace. The executable's vehicle command parser (around 0x00459000) and the
 Controller's (around 0x0042E000) handle them; these are now ported.
@@ -607,10 +689,16 @@ Controller's (around 0x0042E000) handle them; these are now ported.
   `move`, `height`, `nearplane`, `farplane` and part of `zoom`: false once
   meant "also forward to `garage_camera_command`", which no longer exists.
   They now return true, so the log no longer names them.
-- `camera <id>` on a brain (0x0047AC13) binds its camera to its car. City
-  sends it only when `GameLogic.klampiPatch` is at least 2, which stock never
-  sets, so `race_brain_command` accepts it for a known brain and ignores it
-  (Elias's choice); it does not create a brain for another GameRef.
+- `camera <id>` on a brain (0x0047AC13) binds its camera to its car. The
+  original audit covered the guarded call in City and missed the unconditional
+  call in `TrackScene.changeCamFollow`. In the stock demo the car has an AI
+  driver and no player controller. `GII_OWNER` returned the map, so the
+  command went to a ground reference. The owner query now returns the bound
+  script brain even before it starts driving. The camera command follows the
+  car and never creates a brain for an unrelated GameRef (#55).
+  The synthetic `race_brain` test exercises owner aliases, staged shots,
+  a player takeover, both forms of `leave`, reassignment and destruction.
+  A 25-second Valo City demo no longer logged an unhandled `camera` command.
 - The first unhandled use of each verb is now logged once
   (`natives_gameref.cpp`).
 
@@ -905,11 +993,12 @@ Loading (`src/jvm/jvm.cpp:script_folders`, `Jvm::bootstrap_classpath`):
   `java.game` when it declares none (`src/jvm/script_compiler.cpp:source_text`),
   and `compile_game_sources.exe <root> sl/Scripts` compiles every folder.
 
-The stock game and the stock exe keep everything in `sl/Scripts/game`; that
-layout still loads (one folder). The repository's `patch/sl/Scripts` uses the
-sorted folders. Installed games are not migrated: copying the patch onto a
-stock `sl/Scripts/game` leaves two copies of each patched class and stops the
-game, so the distributed game ships with the sorted layout.
+The stock layout with a single `sl/Scripts/game` folder still loads. For an
+unpatched installation, use `scripts/prepare_game.py` as described in the
+[quick start](../../README.md#quick-start). It copies a game into a new tree,
+matches replacement classes and sources across the domain and map folders,
+and omits the superseded copies from the new tree. Unchanged classes can stay
+in the stock folder. A plain file overlay can leave duplicate classes.
 
 Validation: the `class_lifetime` suite (`script_folders`) compiles a
 package-less source in two folders, loads a mod folder, resolves a stock path

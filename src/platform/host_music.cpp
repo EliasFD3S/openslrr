@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/host_music.hpp"
 #include "slrr/host_audio.hpp"
 #include <SDL3/SDL.h>
@@ -70,7 +71,7 @@ void host_music_set_root(const std::string& root) {
   const char* folders[4]={"Garage_Shop","Roam_ride","Race_chase","Main_menu"};
   for(size_t i=0;i<sets.size();++i){
     sets[i]=Playlist{};std::error_code ec;
-    for(const auto& entry:std::filesystem::directory_iterator(std::filesystem::path(root)/"music"/folders[i],ec)){
+    for(const auto& entry:std::filesystem::directory_iterator(game_path(std::filesystem::path(root)/"music"/folders[i]),ec)){
       if(!entry.is_regular_file(ec))continue;
       auto ext=entry.path().extension().string();
       std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});

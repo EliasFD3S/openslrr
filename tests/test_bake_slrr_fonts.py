@@ -340,10 +340,10 @@ class BakingTests(unittest.TestCase):
         with self.assertRaises(bake.BakeError):
             bake.bake_font(scx, png, "slii18", 18)
 
-    def make_private_root(self, base):
+    def make_private_root(self, base, frontend="frontend"):
         root = base / "private fixture game"
-        meshes = root / "frontend/meshes/Fonts"
-        textures = root / "frontend/textures/Fonts"
+        meshes = root / frontend / "meshes/Fonts"
+        textures = root / frontend / "textures/Fonts"
         meshes.mkdir(parents=True)
         textures.mkdir(parents=True)
         scx = scx_fixture({32: rectangle(0, 0, 3, 0), 65: rectangle()})
@@ -357,6 +357,27 @@ class BakingTests(unittest.TestCase):
                 (textures / (stem.upper() + ".PNG")).write_bytes(png)
                 (textures / (stem + ".tga")).write_bytes(b"not the charset")
         return root
+
+    def test_default_output_preserves_installed_directory_case(self):
+        with tempfile.TemporaryDirectory(prefix="bake-font-tests-") as tmp:
+            root = self.make_private_root(Path(tmp), frontend="FrontEnd")
+            out = root / "FrontEnd/Fonts"
+            out.mkdir()
+            for target in bake.bake_all(root):
+                self.assertEqual(target.parent.parts[-2:], ("FrontEnd", "Fonts"))
+            self.assertEqual({p.stem for p in out.iterdir()}, set(bake.FONT_HEIGHTS))
+
+    def test_existing_output_with_different_case_prevents_bake(self):
+        with tempfile.TemporaryDirectory(prefix="bake-font-tests-") as tmp:
+            root = self.make_private_root(Path(tmp))
+            out = root / "frontend/fonts"
+            out.mkdir()
+            existing = out / "SLII17.TTF"
+            existing.write_bytes(b"custom")
+            with self.assertRaisesRegex(bake.BakeError, "Refusing to overwrite"):
+                bake.bake_all(root)
+            self.assertEqual(list(out.iterdir()), [existing])
+            self.assertEqual(existing.read_bytes(), b"custom")
 
     def test_cli_all_nine_default_override_and_no_input_overwrite(self):
         with tempfile.TemporaryDirectory(prefix="bake-font-tests-") as tmp:
@@ -446,8 +467,8 @@ class BakingTests(unittest.TestCase):
 
 class CLISafetyTests(unittest.TestCase):
     def test_missing_dependencies_clear_error_and_help_still_works(self):
-        # -S disables site-packages even in the dependency-equipped test venv.
-        command = [sys.executable, "-S", str(Path(bake.__file__))]
+        # Ignore both site-packages and dependencies supplied via PYTHONPATH.
+        command = [sys.executable, "-I", "-S", str(Path(bake.__file__))]
         help_result = subprocess.run(command + ["--help"], capture_output=True, text=True)
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         result = subprocess.run(command + ["--root", "."], capture_output=True, text=True)
@@ -456,14 +477,16 @@ class CLISafetyTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
 
     def test_pristine_output_and_root_rejected_without_asset_reads(self):
-        for path in (Path("/mnt/c/openslrr/open-SL/game"),
-                     Path("/mnt/c/openslrr/open-SL/game/frontend/fonts")):
+        root = Path("C:/openslrr/open-SL/game" if sys.platform == "win32"
+                    else "/mnt/c/openslrr/open-SL/game")
+        fonts = root / "frontend/fonts"
+        for path in (root, fonts):
             self.assertTrue(bake.pristine_path(path))
         with patch.object(Path, "iterdir", side_effect=AssertionError("must not inspect pristine assets")):
             with self.assertRaisesRegex(bake.BakeError, "Refusing pristine"):
-                bake.bake_all(Path("/mnt/c/openslrr/open-SL/game"))
+                bake.bake_all(root)
             with self.assertRaisesRegex(bake.BakeError, "Refusing pristine"):
-                bake.bake_all(Path("."), Path("/mnt/c/openslrr/open-SL/game/frontend/fonts"))
+                bake.bake_all(Path("."), fonts)
 
 
 if __name__ == "__main__":

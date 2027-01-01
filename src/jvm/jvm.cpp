@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/jvm.hpp"
 #include "slrr/scene_presentation.hpp"
 #include "slrr/script_threads.hpp"
@@ -183,7 +184,7 @@ std::vector<std::string> script_folders(const std::filesystem::path& scripts_roo
 std::vector<std::string> map_script_folders(const std::filesystem::path& game_root) {
   std::vector<std::pair<std::string, std::string>> found;
   std::error_code error;
-  const auto maps = game_root / "maps";
+  const auto maps = game_path(game_root / "maps");
   if (!std::filesystem::is_directory(maps, error)) return {};
   for (auto it = std::filesystem::recursive_directory_iterator(maps, error);
        !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
@@ -208,6 +209,7 @@ std::vector<std::string> map_script_folders(const std::filesystem::path& game_ro
 
 bool Jvm::bootstrap_classpath() {
   gc_finalizer_cache_.clear();
+  classpath_ready_ = false;
   classpath_error_.clear();
   if (game_root_.empty()) {
     std::fprintf(stderr, "[jvm] bootstrap: empty game_root\n");
@@ -227,7 +229,7 @@ bool Jvm::bootstrap_classpath() {
   // map's Scripts folder (map_script_folders).
   std::unordered_map<std::string, std::string> script_class_files;
   std::vector<std::string> script_dirs;
-  for (const auto& folder : script_folders(std::filesystem::path(game_root_) / "sl" / "Scripts"))
+  for (const auto& folder : script_folders(game_path(std::filesystem::path(game_root_) / "sl" / "Scripts")))
     script_dirs.push_back("sl/Scripts/" + folder);
   for (auto& folder : map_script_folders(std::filesystem::path(game_root_)))
     script_dirs.push_back(std::move(folder));
@@ -235,7 +237,7 @@ bool Jvm::bootstrap_classpath() {
     classpath_.push_back({dir, "java.game"});
     std::error_code list_error;
     for (const auto& file :
-         std::filesystem::directory_iterator(std::filesystem::path(game_root_) / dir, list_error)) {
+         std::filesystem::directory_iterator(game_path(std::filesystem::path(game_root_) / dir), list_error)) {
       std::error_code type_error;
       const auto& path = file.path();
       if (!file.is_regular_file(type_error) || lower_name(path.extension().string()) != ".class")
@@ -263,7 +265,7 @@ bool Jvm::bootstrap_classpath() {
   // Engine/running-gear base classes live below parts/scripts. Resource
   // classes in individual car packs add their own directory when loaded.
   std::error_code directory_error;
-  const std::filesystem::path parts_root=std::filesystem::path(game_root_)/"parts/scripts";
+  const auto parts_root = game_path(std::filesystem::path(game_root_) / "parts/scripts");
   if(std::filesystem::is_directory(parts_root,directory_error))
     for(const auto& entry:std::filesystem::recursive_directory_iterator(parts_root))if(entry.is_directory()) {
       auto suffix=entry.path().lexically_relative(parts_root).generic_string();
@@ -272,7 +274,7 @@ bool Jvm::bootstrap_classpath() {
     }
   // Any other system/Scripts folder is its java.* package, as in the stock
   // engine: system/Scripts/render/osdx holds java.render.osdx.
-  const std::filesystem::path system_root=std::filesystem::path(game_root_)/"system/Scripts";
+  const auto system_root = game_path(std::filesystem::path(game_root_) / "system/Scripts");
   if(std::filesystem::is_directory(system_root,directory_error))
     for(const auto& entry:std::filesystem::recursive_directory_iterator(system_root,directory_error)) {
       if(!entry.is_directory())continue;
@@ -283,6 +285,14 @@ bool Jvm::bootstrap_classpath() {
       if(std::none_of(classpath_.begin(),classpath_.end(),[&](const auto& root){return root.first==dir;}))
         classpath_.push_back({dir,package});
     }
+  // Resolve directory spelling once. A missing optional class can be
+  // probed on every allocation. Never rescan the entire path per probe.
+  for (auto& [dir, package] : classpath_) {
+    const auto disk = game_path(std::filesystem::path(game_root_) / dir);
+    std::error_code ec;
+    const auto absolute = std::filesystem::absolute(disk, ec);
+    if (!ec) dir = absolute.lexically_normal().string();
+  }
   classpath_ready_ = true;
   std::printf("[jvm] classpath ready (%zu roots) under %s\n", classpath_.size(),
               game_root_.c_str());
@@ -296,14 +306,16 @@ std::string Jvm::resolve_class_path(const std::string& fqn) const {
   const std::string pkg =
       slash == std::string::npos ? std::string() : fqn.substr(0, slash);
 
-  for (const auto& root : classpath_) {
-    if (!pkg.empty() && root.second != pkg) continue;
-    const std::string path = (std::filesystem::path(game_root_)/root.first/(simple+".class")).string();
-    if (file_readable(path)) return path;
-  }
-  for (const auto& root : classpath_) {
-    const std::string path = (std::filesystem::path(game_root_)/root.first/(simple+".class")).string();
-    if (file_readable(path)) return path;
+  // Search the requested package before trying the other roots. Keep
+  // live directory checks so compileAll can publish new classes at runtime.
+  for (int pass = 0; pass < (pkg.empty() ? 1 : 2); ++pass) {
+    for (const auto& [dir, package] : classpath_) {
+      if (!pkg.empty() && (package == pkg) != (pass == 0)) continue;
+      std::error_code ec;
+      if (!std::filesystem::is_directory(dir, ec)) continue;
+      const auto path = game_path(std::filesystem::path(dir) / (simple + ".class")).string();
+      if (file_readable(path)) return path;
+    }
   }
   return {};
 }
@@ -507,7 +519,7 @@ std::string class_file_key(const std::string& path) {
   std::error_code error;
   auto absolute = std::filesystem::absolute(path, error);
   std::string key = (error ? std::filesystem::path(path) : absolute).lexically_normal().string();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
   std::transform(key.begin(), key.end(), key.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 #endif
@@ -520,7 +532,8 @@ std::string lower_ascii(std::string s) {
 }
 }  // namespace
 
-const TufaClass* Jvm::find_class_in_file(const std::string& path) const {
+const TufaClass* Jvm::find_class_in_file(const std::string& input) const {
+  const auto path = game_path(input).string();
   if (const auto moved = moved_script_path(path); !moved.empty()) return find_class_in_file(moved);
   const auto it = file_classes_.find(class_file_key(path));
   if (it == file_classes_.end() || it->second.empty()) return nullptr;
@@ -541,18 +554,19 @@ std::string Jvm::moved_script_path(const std::string& path) const {
   std::error_code error;
   const auto file = std::filesystem::weakly_canonical(std::filesystem::absolute(path, error), error);
   const auto scripts = std::filesystem::weakly_canonical(
-      std::filesystem::absolute(std::filesystem::path(game_root_) / "sl" / "Scripts", error), error);
+      std::filesystem::absolute(game_path(std::filesystem::path(game_root_) / "sl" / "Scripts"), error), error);
   const std::string rel = file.lexically_relative(scripts).generic_string();
   if (rel.empty() || rel.compare(0, 2, "..") == 0) return {};
   for (const auto& root : classpath_) {
     if (root.second != "java.game") continue;
-    const auto moved = (std::filesystem::path(game_root_) / root.first / file.filename()).string();
+    const auto moved = game_path(std::filesystem::path(game_root_) / root.first / file.filename()).string();
     if (moved != path && file_readable(moved)) return moved;
   }
   return {};
 }
 
-bool Jvm::load_class_file(const std::string& path) {
+bool Jvm::load_class_file(const std::string& input) {
+  const auto path = game_path(input).string();
   if (const auto moved = moved_script_path(path); !moved.empty()) return load_class_file(moved);
   const std::string path_key = class_file_key(path);
   if (loaded_paths_.contains(path_key)) return true;
@@ -599,7 +613,7 @@ bool Jvm::load_class_file(const std::string& path) {
 
 bool Jvm::load_class(const std::string& fqn_or_path) {
   if (fqn_or_path.size() >= 6 &&
-      fqn_or_path.compare(fqn_or_path.size() - 6, 6, ".class") == 0)
+      game_lower(fqn_or_path.substr(fqn_or_path.size() - 6)) == ".class")
     return load_class_file(fqn_or_path);
 
   if (!classpath_ready_) {

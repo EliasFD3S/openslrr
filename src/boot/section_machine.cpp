@@ -1,5 +1,7 @@
 #include "slrr/section_machine.hpp"
 #include "slrr/host_game_options.hpp"
+#include "slrr/natives_boot.hpp"
+#include "slrr/osd_registry.hpp"
 
 #include <cstdio>
 
@@ -126,6 +128,25 @@ void SectionMachine::dispatch_osd_command(Object* handler, int32_t command) {
                {Value::make_obj(handler), Value::make_int(command)}, false);
 }
 
+bool SectionMachine::acknowledge_drive_notice() {
+  // WarningDialog has a single OK button. Check the live wait and the
+  // actual controls too, since a mod can change the button set.
+  Object* notice = nullptr;
+  for (const auto& w : osd_widgets()) {
+    if (!w.handler || !host_wait_pending(w.handler) || w.dead || w.hidden ||
+        w.group_hidden || w.background || w.no_hit || !w.button)
+      continue;
+    if (notice || w.disabled || w.cmd != 0 ||
+        w.handler->class_name != "java.render.osd.dialog.WarningDialog")
+      return false;
+    notice = w.handler;
+  }
+  if (!notice) return false;
+  // The handler can remove the widgets, so dispatch after the scan.
+  dispatch_osd_command(notice, 0);
+  return true;
+}
+
 void SectionMachine::change_active_section(Object* next) {
   Object* old = actual_;
   if (old) {
@@ -147,45 +168,27 @@ void SectionMachine::change_active_section(Object* next) {
 }
 
 bool SectionMachine::auto_new_career(const std::string& player_name) {
-  // Stock path: MainMenu → MainMenuDialog.osdCommand(CMD_NEW=50) → Garage.
-  constexpr int32_t kCmdNew = 50;
-  std::printf("[section] auto-new via osdCommand(CMD_NEW=%d) player=%s\n",
-              kCmdNew, player_name.c_str());
+  if (!jvm_ || !garage_) return false;
+  // Garage remembers the previous section for its return button. CMD_NEW
+  // would wait for two dialogs before the input pump is running. Use the
+  // same script initializer directly and leave the initial save to the user.
+  if (!actual_ || actual_->class_name != "java.game.MainMenu")
+    change_active_section(jvm_->new_object("java.game.MainMenu"));
+  constexpr auto logic = "java.game.GameLogic";
+  jvm_->invoke(logic, "loadDefaults", "()V", {}, true);
+  const auto player = jvm_->get_static(logic, "player");
+  const auto mode = jvm_->get_static(logic, "gameMode");
+  if (player.tag != ValueTag::Obj || !player.v.o ||
+      mode.tag != ValueTag::Int || mode.v.i != 1)  // GM_CARREER
+    return false;
 
-  if (!garage_) {
-    garage_ = jvm_->new_object("java.game.Garage");
-    jvm_->invoke("java.game.Garage", "<init>", "()V",
-                 {Value::make_obj(garage_)}, false);
-    set_garage(garage_);
-  }
-
-  Object* player = ensure_player(jvm_, player_name);
-  Object* menu = jvm_->new_object("java.game.MainMenu");
-  change_active_section(menu);
-
-  Object* mmd = nullptr;
-  auto it = menu->fields.find("mmd");
-  if (it != menu->fields.end() && it->second.tag == ValueTag::Obj)
-    mmd = it->second.v.o;
-  if (!mmd) {
-    mmd = jvm_->new_object("java.game.MainMenuDialog");
-    menu->fields["mmd"] = Value::make_obj(mmd);
-  }
-  mmd->fields["player"] = Value::make_obj(player);
-  // Preferred name for StringRequesterDialog.display host leaf.
-  jvm_->set_static("java.game.GameLogic", "_autoNewPlayerName",
-                   Value::make_obj(jvm_->new_string(player_name)));
-
-  jvm_->invoke("java.game.MainMenuDialog", "osdCommand", "(I)V",
-               {Value::make_obj(mmd), Value::make_int(kCmdNew)}, false);
-
-  const bool ok =
-      actual_ && actual_->class_name.find("Garage") != std::string::npos;
-  Value cip = jvm_->get_static("java.game.GameLogic", "carrerInProgress");
-  std::printf("[section] CMD_NEW→Garage section=%s career=%d ok=%d\n",
-              actual_name_.c_str(),
-              cip.tag == ValueTag::Int ? cip.v.i : -1, ok ? 1 : 0);
-  return ok;
+  // loadDefaults chooses the default portrait and resets the name.
+  player.v.o->fields["name"] = Value::make_obj(
+      jvm_->new_string(player_name.empty() ? "Player" : player_name));
+  jvm_->set_static(logic, "carrerInProgress", Value::make_int(1));
+  change_active_section(garage_);
+  const auto state = jvm_->get_static(logic, "actualState");
+  return state.tag == ValueTag::Obj && state.v.o == garage_;
 }
 
 }  // namespace slrr

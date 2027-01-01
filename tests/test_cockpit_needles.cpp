@@ -10,6 +10,7 @@
 #include "slrr/scene_instances.hpp"
 #include <array>
 #include <cmath>
+#include <string_view>
 namespace slrr {
 void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 }
@@ -105,12 +106,7 @@ void parse_cockpit_lines() {
 void stock_pins_follow_rpm_and_speed() {
   Fixture f;
   const auto game = fs::absolute("game");
-  for (const auto &e : fs::recursive_directory_iterator(game))
-    if (e.is_regular_file() && e.path().extension() == ".class") {
-      auto out = f.root / fs::relative(e.path(), game);
-      fs::create_directories(out.parent_path());
-      fs::copy_file(e.path(), out);
-    }
+  f.copy_game_classes(game);
   f.packs.set_root(game.string());
   f.packs.open_all();
   rpk_set_active(&f.packs);
@@ -242,7 +238,11 @@ void parse_shifter_line() {
   std::puts("PASS shifter line parses, origin by default");
 }
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {parse_cockpit_lines, parse_shifter_line};
+    return standalone::run("cockpit_needles", tests);
+  }
   const standalone::Test tests[] = {parse_cockpit_lines, stock_pins_follow_rpm_and_speed,
                                     parse_shifter_line};
   return standalone::run("cockpit_needles", tests);

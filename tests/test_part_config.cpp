@@ -3,6 +3,7 @@
 #include "slrr/part_config.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <string>
 
 namespace {
@@ -13,6 +14,45 @@ const slrr::PartBody& body_at(const slrr::PartConfig& config, size_t index) {
 }
 
 }  // namespace
+
+SLRR_TEST(part_matrix_rounds_products_before_adding_them) {
+  // The two products in the X coordinate are +/-(1 - 2^-26).
+  // Each rounds to +/-1 in binary32. Contracting only the second multiply
+  // with the sum leaves a residual that can alter a scene pose (#55).
+  constexpr float step = 1.f / 8192;
+  auto parent = slrr::part_pose_matrix({});
+  auto child = slrr::part_pose_matrix({});
+  parent[0] = -(1.f + step);
+  parent[4] = 1.f + step;
+  child[12] = child[13] = 1.f - step;
+  const auto world = slrr::part_matrix_multiply(parent, child);
+  SLRR_REQUIRE(world[12] == 0.f);
+}
+
+SLRR_TEST(part_pose_preserves_matrix_product_rounding) {
+  // Include the two fast paths and signed zeros. Check the byte layout
+  // used by mesh and shadow caches, including the translation.
+  for (float yaw : {0.f, -.63f, 2.28f})
+    for (float pitch : {-0.f, -.2f, 1.6f})
+      for (float roll : {0.f, -.75f, 2.7f}) {
+        auto y = slrr::part_pose_matrix({}), x = y, z = y;
+        y[0] = y[10] = std::cos(yaw);
+        y[2] = -std::sin(yaw);
+        y[8] = std::sin(yaw);
+        x[5] = x[10] = std::cos(pitch);
+        x[6] = std::sin(pitch);
+        x[9] = -std::sin(pitch);
+        z[0] = z[5] = std::cos(roll);
+        z[1] = std::sin(roll);
+        z[4] = -std::sin(roll);
+        auto expected = slrr::part_matrix_multiply(slrr::part_matrix_multiply(y, x), z);
+        expected[12] = 1.f;
+        expected[13] = -2.f;
+        expected[14] = 3.f;
+        const auto pose = slrr::part_pose_matrix({{1.f, -2.f, 3.f}, {yaw, pitch, roll}});
+        SLRR_REQUIRE(std::memcmp(expected.data(), pose.data(), 16 * sizeof(float)) == 0);
+      }
+}
 
 SLRR_TEST(part_config_reads_native_box_sphere_and_mesh_bodies) {
   const auto config = slrr::parse_part_config(
@@ -122,6 +162,7 @@ SLRR_TEST(part_config_recovers_wing_faces_and_areas_like_the_calculator) {
 
 int main() {
   const slrr::standalone::Test tests[] = {
+      part_matrix_rounds_products_before_adding_them,
       part_config_reads_native_box_sphere_and_mesh_bodies,
       part_config_keeps_the_mass_of_malformed_native_primitives,
       part_config_keeps_unknown_body_shapes_compatible,

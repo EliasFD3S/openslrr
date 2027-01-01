@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Fetch, build, and run an OpenSLRR branch on Windows x64.
+  Fetch, build, and run an OpenSLRR branch on Windows x64 or ARM64.
 .EXAMPLE
   .\scripts\build-run-branch.ps1 -Branch main -GameRoot 'D:\Games\SLRR'
 .EXAMPLE
@@ -40,11 +40,14 @@ function Install-BranchPatch {
     if (-not (Test-Path -LiteralPath $patch -PathType Container)) {
         throw "Branch has no patch directory: $patch"
     }
-    # Top-level files (README, etc.) are documentation. Every payload folder
-    # is deployed, including system, sl, and any future asset folders.
-    $files = @(Get-ChildItem -LiteralPath $patch -Directory -Force | ForEach-Object {
-        Get-ChildItem -LiteralPath $_.FullName -File -Recurse -Force
-    })
+    # Match prepare_game.py. Root RPKs index the payload folders. Leave
+    # top-level documentation in the checkout.
+    $files = @(
+        Get-ChildItem -LiteralPath $patch -File -Force | Where-Object { $_.Extension -eq '.rpk' }
+        Get-ChildItem -LiteralPath $patch -Directory -Force | ForEach-Object {
+            Get-ChildItem -LiteralPath $_.FullName -File -Recurse -Force
+        }
+    )
     if ($files.Count -eq 0) { throw "Branch patch contains no game files: $patch" }
     $patchPrefix = $patch.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $rootPrefix = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
@@ -100,8 +103,10 @@ function Install-BranchPatch {
 }
 
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
-    throw 'OpenSLRR requires Windows x64 and Visual Studio 2022 with the C++ workload.'
+    throw 'OpenSLRR requires 64-bit Windows and Visual Studio with the C++ workload.'
 }
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or
+            $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'ARM64' } else { 'x64' }
 foreach ($command in @('git', 'cmake')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
         throw "Required command '$command' was not found in PATH."
@@ -191,7 +196,9 @@ try {
     # This checkout is reused across invocations. Reject a cache tied to a
     # different source tree or an incomplete cache instead of building stale
     # output from somewhere other than this checkout.
-    $build = Join-Path $repo 'build'
+    # A CMake build directory cannot change its target architecture.
+    $buildFolder = if ($arch -eq 'ARM64') { 'build-arm64' } else { 'build' }
+    $build = Join-Path $repo $buildFolder
     if (Test-Path -LiteralPath (Join-Path $build 'CMakeCache.txt')) {
         # CMake's -L output can omit INTERNAL entries on some versions. Read
         # the cache file directly for the authoritative source directory.
@@ -206,7 +213,7 @@ try {
             throw "Existing CMake cache points to a different source tree: $cachedSourcePath. Remove or choose another workspace: $Workspace"
         }
     }
-    $configureArgs = @('-S', $repo, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64')
+    $configureArgs = @('-S', $repo, '-B', $build, '-A', $arch)
     if ($ToolsCacheDir) { $configureArgs += "-DSLRR_TOOLS_CACHE_DIR=$ToolsCacheDir" }
     Invoke-Checked 'cmake' $configureArgs
     Invoke-Checked 'cmake' @('--build', $build, '--config', 'Release', '--target', 'slrr_host', '--parallel')

@@ -1,12 +1,13 @@
-# Continuous integration (#788): what runs without the game files, which live
-# in the private openslrr-data repository. See docs/platform/build-and-run.md.
+# Build the engine and run the suites that do not need original game data.
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -14,45 +15,217 @@ concurrency:
 
 jobs:
   docs:
-    name: Documentation references
-    runs-on: ubuntu-latest
+    name: Documentation and version checks
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: bgfx.cmake (README setup)
+      - name: Check documentation
         run: |
-          git clone https://github.com/bkaradzic/bgfx.cmake.git third_party/bgfx.cmake
-          git -C third_party/bgfx.cmake checkout 5ea74ee66662daef4089695846d6322da0dde94e
-      - run: python scripts/check_knowledge_refs.py
+          python scripts/check_knowledge_refs.py
+          python scripts/render_native_coverage.py --check
+      - name: Check incremental builds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          python tests/test_version_build.py
 
-  windows:
-    name: Windows tests and Physics Lab
-    runs-on: windows-2022
-    timeout-minutes: 60
+  desktop:
+    name: "${{ matrix.platform }}"
+    runs-on: ${{ matrix.os }}
+    # Keep Linux packages usable on glibc 2.35. Only the Linux jobs use
+    # a container. Windows and macOS build directly on the runner.
+    container: ${{ matrix.container }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x64
+            arch: x64
+          - os: windows-11-arm
+            platform: windows-arm64
+            arch: ARM64
+          - os: ubuntu-24.04
+            platform: linux-x64
+            container: &linux-image ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            container: *linux-image
+          # A single universal package also covers Apple Silicon when
+          # hosted ARM runners have no capacity.
+          - os: macos-26-intel
+            platform: macos-universal
+    env:
+      SDL_AUDIO_DRIVER: dummy
+      SLRR_PIPELINE_CACHE: "0"
+      SLRR_BUILD_REVISION: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v4
-      - name: bgfx.cmake (README setup)
-        run: |
-          git clone https://github.com/bkaradzic/bgfx.cmake.git third_party/bgfx.cmake
-          git -C third_party/bgfx.cmake checkout 5ea74ee66662daef4089695846d6322da0dde94e
-      - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
-      - name: Build
-        run: >
-          cmake --build build --config Release --parallel --target
-          vehicle_hud_damage scx_smooth_normals_test audio_recovery camera_config save_json
-          float_literal_mode crash_structure ground_surface tyre_effects
-          physics_tick_rate_test vehicle_dynamics_test vehicle_contacts_test wheel_mount_test
-          flap_hinge_test dynamic_response_test mass_properties_test missing_support_test
-          scene_collision_test water_load_test
-          physics_lab compile_game_sources
-      - name: Tests
-        # The runners have no audio device: audio_recovery uses SDL's dummy
-        # driver, which still opens the mixer and plays the test sounds.
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
         env:
-          SDL_AUDIO_DRIVER: dummy
-        run: ctest --test-dir build -C Release --output-on-failure
-      - name: Physics Lab
-        run: build/Release/physics_lab.exe --hz 1000
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates build-essential cmake \
+            python3 ninja-build libboost-context-dev pkg-config libx11-dev \
+            libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libasound2-dev \
+            libpulse-dev libudev-dev libgl1-mesa-dev libvulkan-dev mesa-vulkan-drivers \
+            libxtst-dev libxkbcommon-x11-dev libdrm-dev libgbm-dev libegl-dev \
+            libusb-1.0-0-dev xvfb xauth weston
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Apple dependencies
+        if: runner.os == 'macOS'
+        run: |
+          command -v ninja || brew install ninja
+          echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
+          xcodebuild -version
+      - name: Configure Visual Studio
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SLRR_ARCH: ${{ matrix.arch }}
+        run: |
+          # Some hosted images include a complete software Vulkan driver
+          # with Chrome. Keep it confined to these tests and out of packages.
+          # Windows on Arm can also have x64 applications installed.
+          function Test-Driver([string]$file) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+            $machine = if ($env:SLRR_ARCH -eq 'ARM64') { 'Arm64' } else { 'Amd64' }
+            $reader = [System.Reflection.PortableExecutable.PEReader]::new([IO.File]::OpenRead($file))
+            try { return $reader.PEHeaders.CoffHeader.Machine.ToString() -eq $machine }
+            finally { $reader.Dispose() }
+          }
+          $gpuTests = "OFF"
+          $chrome = Join-Path $env:ProgramFiles "Google\Chrome\Application"
+          $driver = Get-ChildItem "$chrome\*\vk_swiftshader_icd.json" -File -ErrorAction SilentlyContinue |
+            Where-Object { (Test-Driver "$($_.DirectoryName)\vulkan-1.dll") -and (Test-Driver "$($_.DirectoryName)\vk_swiftshader.dll") } |
+            Select-Object -First 1
+          if ($driver) {
+            $gpuTests = "ON"
+            "VK_DRIVER_FILES=$($driver.FullName)" >> $env:GITHUB_ENV
+            "VK_ICD_FILENAMES=$($driver.FullName)" >> $env:GITHUB_ENV
+            "BGFX_VK_PRESENT=native" >> $env:GITHUB_ENV
+            "SLRR_TEST_VULKAN_LOADER=$($driver.DirectoryName)\vulkan-1.dll" >> $env:GITHUB_ENV
+            Write-Host "Testing Vulkan with SwiftShader"
+          } else {
+            Write-Host "No bundled software Vulkan driver. Running headless checks."
+          }
+          cmake -S . -B build -A $env:SLRR_ARCH -DBUILD_TESTING=ON -DSLRR_COMPILE_JOBS=2 "-DSLRR_GPU_TESTS=$gpuTests"
+      - name: Check Windows build tools, patch installation and benchmark launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python tests/test_version_build.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/test_build_run_branch_patch.ps1
+          ./tests/test_perf_baseline.ps1
+      - name: Configure Linux
+        if: runner.os == 'Linux'
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=ON
+      - name: Configure universal macOS
+        if: runner.os == 'macOS'
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=ON '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'
+      - name: Build host, tools and tests
+        run: cmake --build build --config Release --parallel 3
+      - name: Compile private game integration programs
+        run: cmake --build build --config Release --target game_test_programs --parallel 3
+      - name: Stage the test Vulkan loader beside the Windows binaries
+        if: runner.os == 'Windows' && env.SLRR_TEST_VULKAN_LOADER != ''
+        shell: pwsh
+        run: |
+          # bx uses LoadLibraryExW with LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+          # which ignores PATH. This loader stays outside the install tree.
+          Copy-Item -LiteralPath $env:SLRR_TEST_VULKAN_LOADER -Destination build/Release/vulkan-1.dll
+      - name: Engine tests
+        if: runner.os != 'Linux'
+        run: ctest --test-dir build -C Release --timeout 240 --output-on-failure
+      - name: Verify the Visual Studio save test runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/run_save_io_tests.ps1 -Suite save_io
+      - name: Engine and Vulkan rendering tests
+        if: runner.os == 'Linux'
+        env:
+          SDL_VIDEO_DRIVER: x11
+          SLRR_TEST_DISPLAY_MODES: "1"
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          xvfb-run -a ctest --test-dir build -C Release --timeout 240 --output-on-failure
+      - name: Wayland window and Vulkan tests
+        shell: bash
+        if: runner.os == 'Linux'
+        env:
+          SDL_VIDEO_DRIVER: wayland
+          SLRR_TEST_DISPLAY_MODES: "1"
+          WAYLAND_DISPLAY: openslrr
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" \
+            --idle-time=0 --width=1440 --height=960 --no-config --log="$XDG_RUNTIME_DIR/weston.log" &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$XDG_RUNTIME_DIR/weston.log"; exit 1; }
+          ctest --test-dir build -C Release -L desktop --no-tests=error --timeout 240 --output-on-failure
+      - name: Check the default install and stage the portable package
+        shell: bash
+        run: |
+          cmake --install build --prefix build/prefix --config Release
+          ./build/prefix/bin/slrr_host --probe-dyno
+          for file in slrr_host slrr_host.exe LICENSE README.md prepare_game.py
+          do
+            test ! -e "build/prefix/$file" || { echo "Unexpected prefix file $file"; exit 1; }
+          done
+          cmake --install build --component engine --prefix engine --config Release
+          test -f engine/LICENSE
+          test -f engine/prepare_game.py
+          test ! -e engine/bin
+      - name: Verify that test drivers stayed out of the Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-ChildItem engine -Recurse -Include vulkan-1.dll,*swiftshader*) {
+            throw "A test driver was installed in the engine package"
+          }
+      - name: Ad hoc sign and verify both Mac architectures
+        if: runner.os == 'macOS'
+        run: |
+          for program in engine/slrr_host engine/compile_game_sources engine/physics_lab
+          do
+            lipo "$program" -verify_arch arm64
+            lipo "$program" -verify_arch x86_64
+            codesign --force --sign - --timestamp=none "$program"
+            codesign --verify --all-architectures --strict "$program"
+          done
+      - name: Check installed programs
+        shell: bash
+        run: |
+          version=$(./engine/slrr_host --version)
+          echo "$version"
+          [[ "$version" == *"${GITHUB_SHA:0:7}"* ]]
+          echo "$GITHUB_SHA" > engine/REVISION
+          ./engine/slrr_host --probe-pacejka --probe-dyno
+          ./engine/physics_lab --hz 1000
+          cmake -DREPORT_FORMATS=ON -P engine/check_engine.cmake
+      - name: Preserve Unix executable permissions
+        if: runner.os != 'Windows'
+        run: tar -czf OpenSLRR-${{ matrix.platform }}.tar.gz -C engine .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpenSLRR-${{ matrix.platform }}
+          path: ${{ runner.os == 'Windows' && 'engine/' || 'OpenSLRR-*.tar.gz' }}
+          if-no-files-found: error
