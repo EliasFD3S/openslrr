@@ -14,7 +14,11 @@ tree first, add `--check`. The check validates the system class marker and
 file layout. It cannot verify the game edition or the contents of every asset.
 
 The helper builds a temporary tree beside the destination, then renames
-it into place. It copies save data as separate writable files. It merges
+it into place. If another process creates the destination during the copy,
+setup stops and leaves that path alone. POSIX builds claim the destination
+with `mkdir` because a plain rename can replace an empty directory. After
+a failed copy or rename, correct the cause and retry with a free destination.
+The helper copies save data as separate writable files. It merges
 directory spellings, applies the patch including top-level RPK files, and
 omits superseded classes and Java sources from their previous script folders.
 A moved source must travel with its compiled class if one exists. A source
@@ -149,6 +153,8 @@ in each extracted package. One checksum covers the synthetic class names
 and bytecode, the other covers the save loaded by a second process. These
 checksums exclude temporary paths and file timestamps.
 
+### Private game tests
+
 To run the 25 game integration programs on any desktop, configure with
 `BUILD_TESTING=ON` and Python 3.9+ available. Install Pillow and fontTools
 in that interpreter for the outline font tests. Set `SLRR_STOCK_GAME_ROOT`
@@ -171,6 +177,37 @@ The target runs the programs serially, reports skipped checks for missing add-on
 and removes the copies on exit. It needs no display. The separate
 `game_test_programs` build target only compiles the extra programs.
 Neither CTest nor CI runs private game tests automatically.
+
+For a focused headless comparison, set the same `SLRR_STOCK_GAME_ROOT`
+and run
+
+```sh
+cmake --build build --config Release --target check_game_drive --parallel 3
+```
+
+The target drives the same Baiern twice in Valo City, with seed 42 and
+the 1,000 Hz solver. It checks that one process uses the physics thread and
+the other runs inline, that an impact occurs and that the scene fingerprints
+match at all 11 samples from zero to ten seconds. No display or font tools
+are needed. This compares two runs of one build. Small platform differences
+after an impact can cross a fingerprint's rounding boundary.
+
+To test the installed game in a window, configure with `-DSLRR_GPU_TESTS=ON`
+and keep the same `SLRR_STOCK_GAME_ROOT`. A separate target needs a display
+and Python 3.9 or newer. It skips font baking and uses dummy audio.
+
+```sh
+cmake --build build --config Release --target check_game_desktop --parallel 3
+```
+
+This target opens the splash and menu, checks the installed meshes and
+drives a Baiern in Valo City by day and by night. It checks that both
+daytime frames and the first night frame are complete and contain more
+than a single colour. The night drive deliberately blocks
+the final output path and expects the host to name the failed image and
+exit with code 13. The game copy and captures are temporary. On a software
+Vulkan driver the drives can take several minutes each. The drive and
+desktop checks allow up to 30 minutes per process.
 
 When invoked directly without arguments, the programs with a
 `--synthetic` mode run their full suite. Most expect a writable `game/`

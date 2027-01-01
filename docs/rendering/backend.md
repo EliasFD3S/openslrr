@@ -37,6 +37,12 @@ must contain the requested colours. With a directory named `t00.tga`
 in a writable capture folder, a Windows drive now returns 13 instead
 of 0 and reports the failed file.
 
+The optional [desktop game test](../platform/build-and-run.md#private-game-tests)
+also blocks `t001.tga` on the night drive. The first image must still
+arrive in full. This exercises shutdown after a successful readback and
+a failed write in the same drive. Neither the source installation nor
+its screenshot folder is used for output.
+
 The old desktop path required Win32. Linux now supplies the X11 display
 and XID or the Wayland display and surface from SDL3 to bgfx. Wayland
 maps the window before presentation so the compositor configures it.

@@ -799,6 +799,10 @@ if(BUILD_TESTING)
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_game_tests.py"
               ${_slrr_game_programs}
       USES_TERMINAL VERBATIM)
+    add_custom_target(check_game_drive
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_game_tests.py"
+              --drive "$<TARGET_FILE:slrr_host>"
+      USES_TERMINAL VERBATIM)
   endif()
   # These compiler and lighting checks exercise the bundled patch classes.
   # Stage only their inputs so tests also run with a read-only source tree.
@@ -831,6 +835,13 @@ if(BUILD_TESTING)
     endforeach()
     add_dependencies(render_programs_gpu slrr_runtime)
     add_dependencies(scene_shadow_gpu slrr_runtime)
+    if(Python3_Interpreter_FOUND)
+      add_custom_target(check_game_desktop
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_game_tests.py"
+                --desktop "$<TARGET_FILE:splash_boot_test>" "$<TARGET_FILE:scene_mesh_cache>"
+                "$<TARGET_FILE:slrr_host>"
+        USES_TERMINAL VERBATIM)
+    endif()
     add_test(NAME desktop_smoke COMMAND desktop_smoke)
     add_test(NAME render_programs_gpu COMMAND render_programs_gpu)
     add_test(NAME scene_mesh_cache COMMAND scene_mesh_cache --synthetic)
