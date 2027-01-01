@@ -1081,6 +1081,11 @@ struct SceneShadowRegression {
       // No street lighting. The chassis faces along world X on a bank
       // with the local box offset three metres and one outboard tyre.
       // Both Z signs and the chassis axes affect the projected samples.
+      // At the street-level viewing angle one pixel spans about two
+      // metres on this slope, wider than the isolated tyre. Look down
+      // onto the bank so several pixel centres cover its contact patch.
+      const auto street_view = std::to_array(view);
+      bx::mtxLookAt(view, {0,18,-8}, {0,0,0});
       const float s = .3f, c = std::sqrt(1.f - s*s);
       road.transform = {1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1};
       b.scenery_lamps_.clear();
@@ -1103,8 +1108,11 @@ struct SceneShadowRegression {
         SLRR_REQUIRE(px >= 0 && px < width && py >= 0 && py < height);
         return at(clear, px, py) - at(bank, px, py);
       };
-      SLRR_REQUIRE(shade(7,4) > 6 && shade(7,6.2f) > 2);
+      const int body = shade(7,4), tyre = shade(7,6.2f);
+      std::printf("CONTACT bank body %d, outboard tyre %d\n", body, tyre);
+      SLRR_REQUIRE(body > 6 && tyre > 2);
       SLRR_REQUIRE(shade(7,-4) == 0 && shade(7,1.8f) == 0 && shade(1,4) == 0);
+      std::copy(street_view.begin(), street_view.end(), view);
       b.scene_.footprints.clear();
       bx::mtxIdentity(road.transform.data());
     }
