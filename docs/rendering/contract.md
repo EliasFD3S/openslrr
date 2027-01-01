@@ -245,6 +245,12 @@ is a renderer-owned, read-only input during submission. The API thread
 prepares it before reflection capture. It stores lattice values only and
 never owns weather, sun or wind time.
 
+The [near cloud shadows](performance.md#near-cloud-shadows-713) use that
+grid to evaluate direct sunlight for the current frame. Meshes and
+vehicles share texture stage 8 outdoors. The active window aperture
+retains that stage indoors. Keep the original ray evaluation available
+for other light directions, higher surfaces and distant receivers.
+
 ## Shadows
 
 Map shadows and car shadows have passes and resources that must be inspected

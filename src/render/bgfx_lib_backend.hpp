@@ -1002,6 +1002,14 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::TextureHandle cloud_grid_tex_ = BGFX_INVALID_HANDLE;  // owned by the framebuffer
   std::array<float, 4> cloud_grid_{};
   bool cloud_grid_ready_ = false;
+  static constexpr uint16_t kCloudFieldView = 192;
+  bgfx::UniformHandle u_cloud_field_ = BGFX_INVALID_HANDLE;
+  bgfx::FrameBufferHandle cloud_field_fb_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle cloud_field_tex_ = BGFX_INVALID_HANDLE;  // owned by the framebuffer
+  std::array<float, 4> cloud_field_{};
+  bool cloud_field_enabled_ = true;  // tests compare against per-fragment evaluation
+  bool cloud_field_ready_ = false;
+  std::array<float, 4> cloud_shadow_params(bool enabled) const;
   void update_cloud_grid();
   bgfx::UniformHandle u_cloud_params_ = BGFX_INVALID_HANDLE;  // x cirrus (#612)
   bgfx::UniformHandle u_fog_sun_dir_ = BGFX_INVALID_HANDLE;

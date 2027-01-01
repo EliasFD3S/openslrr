@@ -6,6 +6,9 @@
 uniform vec4 u_cloudShadow; // xy wind offset, z cover, w shadow strength (0 = off)
 
 #include "cloud_hash.sh"
+// The near shadow field is centred on the camera projected onto y=0.
+// xy: centre in metres, zw: sun.xz / sun.y in render space.
+uniform vec4 u_cloudField;
 uniform vec4 u_cloudGrid; // xz origins in coarse cells (xy), fine cells (zw)
 #ifdef VEHICLE_CLOUDS
 SAMPLER2D(s_cloudGrid, 3);

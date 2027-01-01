@@ -354,6 +354,46 @@ Separate captures matched byte for byte on all six 256 × 256 probe
 faces and full frames at three and six seconds. These measurements
 isolate the two optimizations before the interior material changes.
 
+## Near cloud shadows (#713)
+
+Below the 650 m cloud base, two surfaces on one sun ray see the same
+three samples at heights of 730, 890 and 1050 m. Project each receiver
+along that ray onto the plane at zero elevation. A 256 by 256 R16F
+texture stores the transmitted share of sunlight there, at one metre
+per texel (128 KiB). Bilinear filtering approximates the original
+calculation between samples.
+
+View 192 follows the noise grid in both view orders. The centre moves
+in whole metres with the camera projected onto the same plane. Only
+the footprint snaps. Every eligible frame evaluates the live wind,
+cover and scene light before the reflection and world draws. The field
+uses stage 8 only outside the garage. Fog shafts and sky rays retain
+their own sampling.
+
+Keep the original three samples for a different sun, a normalized sun
+height of 0.15 or less, surfaces inside or above the cloud layer, or
+when the bilinear footprint leaves the map. Missing targets and short
+transient allocations also take this path. The GPU world timer includes
+the field draw.
+
+The synthetic scene shadow test compares analytic and filtered mesh
+and car images. It substitutes a white texture to detect a missing bind
+and checks the fallback, overhead sun and moving clouds. The backend
+switch `cloud_field_enabled_` disables the field for timing comparisons.
+
+On both the RTX 4060 Laptop GPU and SwiftShader, the filtered mesh and
+vehicle readbacks differed by at most one 8-bit level. The test moves
+the wind and jumps the camera 512 m. Out-of-bounds, higher surfaces
+and mismatched lights produced byte-identical results.
+
+Two 1920 × 1080 Valo City drives per version used the same 60-second
+scattered-weather path and 61 matching simulation samples. After the
+first 15 seconds the GPU world pass dropped from 3.10–3.12 ms to
+2.74–2.76 ms, including the new pass. Throughput rose from 142–143
+to 149–150 frames/s. The 99th percentile frame fell from
+10.52–10.68 ms to 9.89–10.00 ms. These compare the field with the
+three per-pixel samples on the same renderer.
+
 ## Cloud noise shared by the sky and surfaces (#713)
 
 The sky, reflection captures, light shafts and outdoor sun shadows repeatedly

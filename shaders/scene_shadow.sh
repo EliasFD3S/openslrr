@@ -1,3 +1,20 @@
+#include "clouds.sh"
+
+// Below the layer, two points on the same sun ray see the same cloud
+// samples. Stage 8 holds this frame's field outdoors and the aperture
+// indoors. Keep all four bilinear taps in bounds and reject other suns.
+float surfaceCloudShadow(vec3 world, vec3 sun)
+{
+    if (u_cloudShadow.w <= 0.0 || sun.y < 0.05) return 1.0;
+    vec2 error = sun.xz - u_cloudField.zw * sun.y;
+    if (world.y < 650.0 && dot(error, error) < 1e-12) {
+        vec2 delta = (world.xz - u_cloudField.xy) - world.y * u_cloudField.zw;
+        if (max(abs(delta.x), abs(delta.y)) <= 127.5)
+            return texture2DLod(s_sunAperture, delta / 256.0 + vec2(0.5, 0.5), 0.0).r;
+    }
+    return cloudShadow(world, sun);
+}
+
 uniform vec4 u_shadowFilter; // 0 sharp, 1 soft, 2 very soft
 // Projected depth slope on the actual receiver surface. Keep derivatives
 // outside varying bounds branches (uniform light enable/count branches are OK).

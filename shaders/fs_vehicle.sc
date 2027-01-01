@@ -9,11 +9,10 @@ SAMPLER2DSHADOW(s_interiorSun, 6);
 SAMPLER2DSHADOW(s_fixtureShadow, 7);
 SAMPLER2D(s_sunAperture, 8);
 SAMPLER2D(s_glassCrack, 15);
+#define VEHICLE_CLOUDS 1
 #include "scene_shadow.sh"
 #include "ambient_occlusion.sh"
 #include "fog.sh"
-#define VEHICLE_CLOUDS 1
-#include "clouds.sh"
 #include "fog_shafts.sh"
 // x: reflection mode, y: two-sided material, z: what an instance's paint
 // (v_tint) does to the diffuse: 1 multiplies it, 2 replaces it.
@@ -256,7 +255,7 @@ void main()
     float sunVisibility = (u_staticShadowParams.w > 0.5 ? 1.0 : visibility) *
                           smokeShadowTransmit(v_worldPos);
     if (u_sunDir.w > 0.5 && sunVisibility > 0.0 && (ndl > 0.0 || sunUp > 0.0))
-        sunVisibility *= cloudShadow(v_worldPos, normalize(u_sunDir.xyz));
+        sunVisibility *= surfaceCloudShadow(v_worldPos, normalize(u_sunDir.xyz));
     float sunHighlight = sunVisibility * sunUp;
     float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
     vec3 illum = u_sunDir.w < -0.5 ? u_sunAmb.rgb*ambientVisibility(gl_FragCoord.xy) : u_sunDiff.a > 0.5

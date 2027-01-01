@@ -685,7 +685,7 @@ bgfx_compile_shaders(
 # Append them to each receiver's compile rule.
 add_custom_command(
   OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_cloud_grid.sc.bin.h"
-  APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_hash.sh"
+  APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_hash.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh"
 )
 foreach(_caster IN ITEMS static_shadow prop_shadow)
   add_custom_command(

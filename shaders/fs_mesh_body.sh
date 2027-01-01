@@ -64,7 +64,6 @@ vec2 mapUv(vec2 uv, vec4 xf)
 	return uv * scale + xf.zw;
 }
 
-#include "clouds.sh"
 #include "fog_shafts.sh"
 
 // Share of the light along `ray` that crosses the cloud layer (#612): the
@@ -342,7 +341,7 @@ void main()
 		float direct = sunCosine * min(sunVisibility, carVisibility) * smokeTransmit;
 		// Only sunlit receivers need the procedural noise along the sun ray.
 		// The derivative-based shadow lookup above stays outside this branch.
-		if (direct > 0.0) direct *= cloudShadow(v_worldPos, sun);
+		if (direct > 0.0) direct *= surfaceCloudShadow(v_worldPos, sun);
 		roadAmbient = outdoorAmbient(u_sunAmb, n.y) * ambientVisibility(gl_FragCoord.xy);
 		illumination = daylightDiffuse(roadAmbient, u_sunDiff.rgb, direct, u_sunAmb.w);
 		if (paving > 0.0 && direct > 0.0)

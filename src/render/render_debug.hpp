@@ -280,6 +280,8 @@ inline const char *render_debug_view_name(uint16_t view) {
   case 4: return "Sun cascade 3 / point face 4";
   case 5: return "World";
   case 151: return "World opaque (sky, prop batches)";
+  case 191: return "Cloud noise grid";
+  case 192: return "Cloud shadows";
   case 152: case 153: case 154: return "World opaque (instances)";
   case 6: return "FMV layer";
   case 7: return "OSD under world";
@@ -313,7 +315,7 @@ inline perf::GpuPass render_gpu_pass(uint16_t view) {
   if (view == 64) return GpuPass::MapShadows;
   if (view == 1 || view == 139) return GpuPass::CarDepth;
   if (view == 65 || view == 66) return GpuPass::InteriorSun;
-  if (view == 5 || (view >= 151 && view <= 154)) return GpuPass::World;
+  if (view == 5 || (view >= 151 && view <= 154) || view == 192) return GpuPass::World;
   if (view == 140) return GpuPass::AoPrepass;
   if (view >= 141 && view <= 144) return GpuPass::AmbientOcclusion;
   if (view >= 72 && view < 84) return GpuPass::Reflections;

@@ -5393,6 +5393,8 @@ struct SceneShadowRegression {
       b.env_.cloud_offset[0] = 197.5f;
       b.env_.cloud_offset[1] = -610.25f;
       b.env_.weather.cloud_cover = .52f;
+      const bool field_enabled = b.cloud_field_enabled_;
+      b.cloud_field_enabled_ = false;
       b.cloud_grid_ready_ = false;
       std::fill_n(b.cull_eye_, 3, 0.f);
       const auto sky = [&] { b.draw_sky(sky_view, eye); return read_image(); };
@@ -5423,6 +5425,88 @@ struct SceneShadowRegression {
       }
       std::printf("CLOUD GRID %zu cloud bytes, %zu differ (max %d)\n", clouds, changes, peak);
       SLRR_REQUIRE(clouds > 50 && peak <= 1 && distant == procedural);
+      if (bgfx::getCaps()->formats[bgfx::TextureFormat::R16F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) {
+        // Rotate the full-screen triangle onto a 192 m patch of ground.
+        // The inverse keeps the same visible pixels at every elevation.
+        b.frame_graphics_.dynamic_lighting = true;
+        b.env_.weather.cloud_cover = .52f;
+        b.cull_eye_[0] = 0.f;
+        b.cull_eye_[1] = 16.f;
+        b.update_cloud_grid();
+        SLRR_REQUIRE(!b.cloud_field_ready_);
+        bgfx::frame();
+        b.cloud_field_enabled_ = true;
+        const auto refresh = [&] {
+          b.update_cloud_grid();
+          SLRR_REQUIRE(b.cloud_field_ready_);
+          bgfx::frame();
+        };
+        const auto compare = [&](bool vehicle, float x, float y, bool other_sun, bool inside) {
+          auto surface = instance;
+          surface.vehicle_material = vehicle;
+          surface.lighting = b.env_.light;
+          if (other_sun) surface.lighting.direction[0] = .25f;
+          // Place the ground pixels halfway between field texels in
+          // both axes so the comparison exercises bilinear sampling.
+          const float model[16] = {96,0,0,0, 0,0,-96,0, 0,1,0,0, x+.5f,y-.5f,.5f,1};
+          float camera[16];
+          bx::mtxInverse(camera, model);
+          const auto draw = [&] {
+            b.forget_uniforms();
+            bgfx::setViewTransform(sky_view, camera, identity);
+            b.draw_instance(sky_view, surface, model, false, 0);
+            return read_image();
+          };
+          b.cloud_field_ready_ = false;
+          const auto analytic = draw();
+          b.cloud_field_ready_ = true;
+          const auto filtered = draw();
+          // Prove the near draw sampled the texture and the fallback
+          // ignored it, even when both real outputs happen to match.
+          const auto saved = b.cloud_field_tex_;
+          b.cloud_field_tex_ = b.white_tex_;
+          const auto white = draw();
+          b.cloud_field_tex_ = saved;
+          size_t changed = 0, sampled = 0;
+          int worst = 0;
+          for (size_t i = 0; i < analytic.size(); ++i) {
+            const int d = std::abs(int(filtered[i]) - int(analytic[i]));
+            worst = std::max(worst, d);
+            changed += d > 0;
+            sampled += std::abs(int(white[i]) - int(analytic[i])) > 4;
+          }
+          std::printf("CLOUD SHADOW %s %s: %zu bytes sampled, %zu differ (max %d)\n",
+                      vehicle ? "vehicle" : "mesh", inside ? "near" : "fallback", sampled, changed, worst);
+          if (inside) SLRR_REQUIRE(sampled > 128 && worst <= 2);
+          else SLRR_REQUIRE(white == analytic && filtered == analytic);
+          return filtered;
+        };
+        refresh();
+        const auto before = compare(false, 0, 16, false, true);
+        compare(true, 0, 16, false, true);
+        compare(false, 300, 16, false, false);
+        compare(false, 0, 16, true, false);
+        b.env_.cloud_offset[0] = 280.f;
+        b.env_.cloud_offset[1] = -95.f;
+        refresh();
+        SLRR_REQUIRE(before != compare(false, 0, 16, false, true));
+        b.cull_eye_[0] = 512.f;  // cross the entire field in a frame
+        b.env_.cloud_offset[0] += 512.f;
+        refresh();
+        compare(false, 512, 16, false, true);
+        b.cull_eye_[0] = 0.f;
+        b.env_.light.direction[2] = 0.f;  // directly overhead
+        b.env_.cloud_offset[0] = -410.f;
+        b.env_.cloud_offset[1] = 20.f;
+        refresh();
+        compare(false, 0, 16, false, true);
+        compare(false, 0, 740, false, false);
+        b.env_.light.direction[1] = 0.f;
+        b.update_cloud_grid();
+        SLRR_REQUIRE(!b.cloud_field_ready_);
+        bgfx::setViewTransform(sky_view, identity, identity);
+      }
+      b.cloud_field_enabled_ = field_enabled;
       std::copy(old_eye.begin(), old_eye.end(), b.cull_eye_);
       b.cloud_grid_ready_ = false;
       b.frame_debug_ = debug;

@@ -313,6 +313,7 @@ uint16_t requested_gpu_vendor() {
         bgfx::createEmbeddedShader(k_fs, rt, "fs_cloud_grid"));
     s_cloud_grid_ = bgfx::createUniform("s_cloudGrid", bgfx::UniformType::Sampler);
     u_cloud_grid_ = bgfx::createUniform("u_cloudGrid", bgfx::UniformType::Vec4);
+    u_cloud_field_ = bgfx::createUniform("u_cloudField", bgfx::UniformType::Vec4);
     text_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_text, rt, "vs_osd_text"),
         bgfx::createEmbeddedShader(k_text, rt, "fs_osd_text"));
@@ -649,6 +650,12 @@ uint16_t requested_gpu_vendor() {
     cloud_grid_fb_ = BGFX_INVALID_HANDLE;
     cloud_grid_tex_ = BGFX_INVALID_HANDLE;
     cloud_grid_ready_ = false;
+    if (bgfx::isValid(u_cloud_field_)) bgfx::destroy(u_cloud_field_);
+    if (bgfx::isValid(cloud_field_fb_)) bgfx::destroy(cloud_field_fb_);
+    u_cloud_field_ = BGFX_INVALID_HANDLE;
+    cloud_field_fb_ = BGFX_INVALID_HANDLE;
+    cloud_field_tex_ = BGFX_INVALID_HANDLE;
+    cloud_field_ready_ = false;
     if (bgfx::isValid(sky_program_)) {
       bgfx::destroy(sky_program_);
       sky_program_ = BGFX_INVALID_HANDLE;
@@ -1349,6 +1356,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     float* const view = f.view;
     float* const proj = f.proj;
     ++frames_;
+    cloud_field_ready_ = false;  // a covered frame skips the outdoor passes
     // Textures of game objects that are gone (#676): the collection listed
     // the fonts; the paint registry is read under its lock.
     if (!paint_texture_take_released().empty()) release_paint_textures(false);
@@ -3631,11 +3639,12 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::apply_base_view_order()
 {
     // Reset each frame: closing the map must restore normal world/OSD order.
-    std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews + kSunBackdropViews> base_order{};
+    std::array<uint16_t, 154 + kWorldOpaqueViews + kBloomViews + kExposureViews + kSunBackdropViews> base_order{};
     size_t base_slot = 0;
     // The props' indirect arguments (#619) before any view draws them.
     base_order[base_slot++] = kPropComputeView;
     base_order[base_slot++] = kCloudGridView;
+    base_order[base_slot++] = kCloudFieldView;
     for (uint16_t c = 0; c < kSunBackdropViews; ++c)
       base_order[base_slot++] = uint16_t(kSunBackdropView + c);
     for (uint16_t i = 0; i < 64; ++i) {
@@ -3675,10 +3684,11 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
       });
-      std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews + kSunBackdropViews> order{};
+      std::array<uint16_t, 154 + kWorldOpaqueViews + kBloomViews + kExposureViews + kSunBackdropViews> order{};
       size_t slot = 0;
       order[slot++] = kPropComputeView;
       order[slot++] = kCloudGridView;
+      order[slot++] = kCloudFieldView;
       for (uint16_t c = 0; c < kSunBackdropViews; ++c)
         order[slot++] = uint16_t(kSunBackdropView + c);
       for (uint16_t i = 0; i < kWorldView; ++i) order[slot++] = i;

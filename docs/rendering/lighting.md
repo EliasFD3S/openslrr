@@ -1141,9 +1141,10 @@ and chose two shadows per object.
   Their smoothed ratio fades the whole flare, which no longer uses the depth
   test per sprite. When the sun leaves the screen the last value is kept.
 - Cloud shadows: `shaders/clouds.sh` holds the cloud field shared by the
-  sky and the receivers (`cloudDensityAt`). `cloudShadow` samples it four
-  times along the sun ray through the 650-1130 m layer from each world and
-  car fragment (fs_mesh, fs_vehicle) and dims the direct sun, down to a
+  sky and the receivers (`cloudDensityAt`). `cloudShadow` samples it three
+  times along the sun ray through the 650-1130 m layer. Nearby meshes and
+  cars [share the result](performance.md#near-cloud-shadows-713).
+  The clouds dim the direct sun, down to a
   third of it under a thick cloud (clouds scatter light down). The shadows
   are the visible clouds and move with the wind. `bind_scene_shadow` sets
   `u_cloudShadow` (wind offset, cover, strength) for every sun receiver,
