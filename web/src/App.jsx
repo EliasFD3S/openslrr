@@ -1,12 +1,11 @@
 import { useRef, useState } from "react"
 import Gauge from "./components/Gauge.jsx"
+import drive from "./drive.json"
 import { useCountUp, useInView } from "./hooks.js"
 import { Footer, Header, REPO, useInitialFragment } from "./SiteLayout.jsx"
 
-// No prebuilt release yet: Download leads to the build guide. When the first
-// release is out, point DOWNLOAD at `${REPO}/releases/latest`.
-const DOWNLOAD = "./docs/#/build"
-const BUILD_GUIDE = "./docs/#/build"
+const DOWNLOAD = `${REPO}#quick-start`
+const BUILD_GUIDE = `${REPO}#build`
 const DOCS = "./docs/"
 const NB = " " // keeps a number and its unit together
 
@@ -17,14 +16,14 @@ const FEATURES = [
     text: "A purpose-built virtual machine runs the game’s own Java classes: career, garage, dealers, races and menus behave as they were written.",
   },
   {
-    tag: "DX11",
+    tag: "bgfx",
     title: "A modern renderer",
-    text: "Direct3D 11 through bgfx: cascaded sun shadows, ambient occlusion, street lamps and headlight beams that light and shadow the scene, live reflections and volumetric clouds.",
+    text: "Sunlight, passing clouds, street lamps and headlights change the reflections on paint, glass and asphalt. Compare the same drive before and after the renderer update.",
   },
   {
-    tag: `120${NB}Hz`,
+    tag: `1000${NB}Hz`,
     title: "Vehicle dynamics",
-    text: "Tyres, suspension, sway bars, aerodynamics, nitrous and body damage, simulated at 120 Hz on a physics thread of their own.",
+    text: "Tyres, suspension, sway bars, aerodynamics, nitrous and body damage, simulated at 1000 Hz on a physics thread of their own.",
   },
   {
     tag: "City",
@@ -33,8 +32,8 @@ const FEATURES = [
   },
   {
     tag: "x64",
-    title: "Fast on modest PCs",
-    text: "Rendering is spread over every core. Every change is measured on a recorded drive, on all cores and on four efficiency cores, so it runs well beyond high-end desktops.",
+    title: "Frame times on a city drive",
+    text: "The renderer spreads work across CPU cores. See where the update saved time and where frames took longer on a recorded drive through Valo City.",
   },
   {
     tag: "Mods",
@@ -52,9 +51,9 @@ const SHOTS = [
 ]
 
 const STATS = [
-  { value: 358, suffix: "", label: "Original natives implemented", decimals: 0 },
-  { value: 120, suffix: `${NB}Hz`, label: "Vehicle physics", decimals: 0 },
-  { value: 3.96, suffix: `${NB}ms`, label: "Frame on a recorded city drive", decimals: 2 },
+  { value: 370, suffix: "", label: "Native functions with code", decimals: 0 },
+  { value: 1000, suffix: `${NB}Hz`, label: "Vehicle physics", decimals: 0 },
+  { value: drive.after.whole.fps, suffix: `${NB}FPS`, label: "1080p replay · RTX 4060 Laptop", decimals: 2, href: "./graphics/#performance" },
   { value: 64, suffix: "-bit", label: "Windows build", decimals: 0 },
 ]
 
@@ -84,7 +83,7 @@ function Hero() {
         </h1>
         <p className="hero-line">
           An open-source engine for <strong translate="no">Street Legal Racing: Redline</strong>. The original
-          scripts and cars, on a modern 64-bit Direct3D{NB}11 renderer.
+          scripts and cars, rendered with Vulkan on Windows and Linux or Metal on macOS.
         </p>
         <div className="actions">
           <a className="pill pill-primary" href={DOWNLOAD}>
@@ -94,7 +93,7 @@ function Hero() {
           <a className="pill" href={DOCS}>Read the docs</a>
           <a className="pill pill-ghost" href={REPO} target="_blank" rel="noreferrer">Source on GitHub</a>
         </div>
-        <p className="hero-note">Free &amp; open source (MIT). You need your own copy of SLRR{NB}2.2.1 MWM.</p>
+        <p className="hero-note">Free &amp; open source (GPL-3.0-only). You need your own copy of SLRR{NB}2.2.1 MWM.</p>
       </div>
       <a className="scroll-cue" href="#overview" aria-label="Scroll to the overview">
         <span aria-hidden="true" />
@@ -103,7 +102,7 @@ function Hero() {
   )
 }
 
-function Stat({ value, suffix, label, decimals, index }) {
+function Stat({ value, suffix, label, decimals, index, href }) {
   const [ref, seen] = useInView({ threshold: 0.5 })
   const shown = useCountUp(value, seen, 1300)
   return (
@@ -112,7 +111,7 @@ function Stat({ value, suffix, label, decimals, index }) {
         {shown.toFixed(decimals)}
         <small>{suffix}</small>
       </span>
-      <span className="stat-label">{label}</span>
+      <span className="stat-label">{href ? <a href={href}>{label}</a> : label}</span>
     </div>
   )
 }
@@ -133,18 +132,18 @@ function Status() {
   return (
     <section className="band status" aria-labelledby="status-title">
       <div className="wrap status-grid">
-        <Gauge value={358} max={376} label="Natives implemented" />
+        <Gauge value={370} max={376} label="Natives with code" />
         <Reveal className="status-panel">
           <h2 id="status-title" className="section-title">Under the hood</h2>
           <p>
-            SLRR’s scripts call 376 native functions of the original engine. OpenSLRR implements 358 of them, and 3
-            more do nothing on purpose. Still to come: water surfaces, the particle system and three welder calls.
+            The original game calls 376 native functions. OpenSLRR has code for 370, including some partial
+            implementations. Three calls deliberately do nothing and three are missing.
           </p>
           <dl className="readout">
-            <div><dt>Renderer</dt><dd>Direct3D{NB}11 · bgfx</dd></div>
-            <div><dt>Physics</dt><dd>120{NB}Hz · own thread</dd></div>
-            <div><dt>Platform</dt><dd>Windows 10 / 11 x64</dd></div>
-            <div><dt>Licence</dt><dd>MIT</dd></div>
+            <div><dt>Renderer</dt><dd>Vulkan &amp; Metal · bgfx</dd></div>
+            <div><dt>Physics</dt><dd>1000{NB}Hz · own thread</dd></div>
+            <div><dt>Platform</dt><dd>Windows, Linux, macOS</dd></div>
+            <div><dt>Licence</dt><dd>GPL-3.0-only</dd></div>
           </dl>
         </Reveal>
       </div>
@@ -199,7 +198,10 @@ function Screens() {
   return (
     <section className="section screens" id="screens" aria-labelledby="screens-title">
       <div className="wrap">
-        <Reveal as="h2" id="screens-title" className="section-title">Screenshots</Reveal>
+        <div className="screens-heading">
+          <Reveal as="h2" id="screens-title" className="section-title">Screenshots</Reveal>
+          <a className="pill pill-primary" href="./graphics/">Compare graphics</a>
+        </div>
         <Reveal
           className="stage"
           role="region"
@@ -267,17 +269,17 @@ function Download() {
           <Reveal className="plate plate-primary" index={0}>
             <h3>Play</h3>
             <ol>
-              <li>Install <b translate="no">Street Legal Racing: Redline 2.2.1 MWM</b>. OpenSLRR uses its data; none of it is distributed here.</li>
-              <li>Build OpenSLRR with the build guide (there is no prebuilt release yet).</li>
+              <li>Install <b translate="no">Street Legal Racing: Redline 2.2.1 MWM</b>. OpenSLRR uses the data from your copy.</li>
+              <li>Download the engine for your platform from a successful GitHub Actions build.</li>
               <li>Point it at your game folder and start it.</li>
             </ol>
-            <a className="pill pill-primary" href={DOWNLOAD}>Open the build guide</a>
+            <a className="pill pill-primary" href={DOWNLOAD}>Open the quick start</a>
           </Reveal>
           <Reveal className="plate" index={1}>
             <h3>Build from source</h3>
             <ol>
-              <li>Windows 10 or 11 x64, Visual Studio{NB}2022 &amp; CMake.</li>
-              <li>The FMOD Studio API{NB}2.04 for Windows (not included).</li>
+              <li>Install CMake, Git and a 64-bit C++20 toolchain.</li>
+              <li>Install the build dependencies for your platform.</li>
               <li>Clone the repository and follow the build guide.</li>
             </ol>
             <a className="pill" href={BUILD_GUIDE}>Open the build guide</a>
@@ -285,8 +287,8 @@ function Download() {
           <Reveal className="plate plate-wide" index={2}>
             <h3>Requirements</h3>
             <dl className="readout readout-row">
-              <div><dt>OS</dt><dd>Windows 10 / 11, 64-bit</dd></div>
-              <div><dt>GPU</dt><dd>Direct3D{NB}11</dd></div>
+              <div><dt>OS</dt><dd>Windows, Linux, macOS</dd></div>
+              <div><dt>GPU</dt><dd>Vulkan 1.1 or Metal</dd></div>
               <div><dt>Game</dt><dd>SLRR{NB}2.2.1 MWM</dd></div>
             </dl>
           </Reveal>
