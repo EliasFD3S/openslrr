@@ -4459,6 +4459,30 @@ struct SceneShadowRegression {
     update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision);
+    {
+      // A forced collection replaces both immutable vectors. Identical
+      // ordered placements retain the atlas, changed mesh data cannot.
+      const bool cached = render_debug().sun_batch_cache;
+      const auto previous = b.sun_batch_cache_;
+      render_debug().sun_batch_cache = false;
+      update_sun_shadows(b, eye, video);
+      bgfx::frame();
+      SLRR_REQUIRE(b.sun_batch_cache_ && b.sun_batch_cache_ != previous);
+      SLRR_REQUIRE(b.shadow_atlas_revision_ == revision);
+      render_debug().sun_batch_cache = true;
+      const auto& batches = *b.sun_batch_cache_;
+      const auto batch = std::find_if(batches.begin(), batches.end(), [](const auto& item) {
+        return item.geometry && !item.instances.empty();
+      });
+      SLRR_REQUIRE(batch != batches.end());
+      ++std::const_pointer_cast<ScxGeometry>(batch->geometry)->revision;
+      update_sun_shadows(b, eye, video);
+      bgfx::frame();
+      SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
+      revision = b.shadow_atlas_revision_;
+      render_debug().sun_batch_cache = cached;
+      std::puts("PASS stable sun batches survive collection and detect mesh revisions");
+    }
     // #371: the shadow light direction holds until the sun has moved
     // shadow_sun_step degrees. Seconds of game clock move it by a few
     // thousandths of a degree: the atlas stays.

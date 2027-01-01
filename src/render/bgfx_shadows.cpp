@@ -34,6 +34,22 @@ uint32_t skin_palette_hash(const std::vector<float> &palette) {
   }
   return hash;
 }
+
+// A cache refresh can produce the same ordered placements. Compare only
+// then, without copying their matrices or treating a new list as a redraw.
+bool same_sun_placements(const std::shared_ptr<const std::vector<SceneBatch>>& previous,
+                         const std::shared_ptr<const std::vector<SceneBatch>>& current) {
+  if (previous == current) return true;
+  if (!previous || !current || previous->size() != current->size()) return false;
+  for (size_t i = 0; i < current->size(); ++i) {
+    const auto& a = (*previous)[i];
+    const auto& b = (*current)[i];
+    if (a.geometry != b.geometry || a.instances.size() != b.instances.size()) return false;
+    for (size_t j = 0; j < a.instances.size(); ++j)
+      if (a.instances[j].transform != b.instances[j].transform) return false;
+  }
+  return true;
+}
 } // namespace
 
 void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
@@ -1713,6 +1729,9 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     std::vector<float> skinned_distance;
   };
   const auto sun_casters=std::make_shared<SunCasters>();
+  // Keep the preceding lists alive if sun_prop_batches replaces them below.
+  const auto previous_batches = sun_batch_cache_;
+  const auto previous_far_batches = sun_far_batch_cache_;
   {
     perf::Scope collect_scope(perf::Zone::SunCollect);
     static auto& t_instances=dbg::stat("Render/Sun casters/Instances",dbg::Kind::Time,{},
@@ -1774,7 +1793,10 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   // Moving sunlight cannot reuse the atlas: avoid building a costly snapshot
   // on that path. Once it stops, one redraw establishes an exact caster snapshot.
   std::vector<ShadowCasterStamp> stamps;
+  std::vector<SunBatchMeshStamp> batch_stamps;
+  const bool use_far_batches = sun_casters->far_batches != sun_casters->batches;
   if(same_projection) {
+    stamps.reserve(casters.size() + skinned_casters.size());
     auto stamp=[&](const auto& geo,const auto& matrix) {
       const auto& part=instance_meshes_.at(geo.get());
       stamps.push_back({geo.get(),geo->revision,part.vbh.idx,part.ibh.idx,matrix});
@@ -1782,8 +1804,17 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     for(const auto& instance:casters)
       if(instance.geometry && !instance.sky && !instance.vehicle_material && !instance.occupant && !instance.gpu_skin &&
          !instance.light_flags && !instance.emissive_overlay) stamp(instance.geometry,instance.transform);
-    for(const auto& batch:outer_batches)
-      for(const auto& instance:batch.instances) stamp(batch.geometry,instance.transform);
+    batch_stamps.reserve(outer_batches.size() + (use_far_batches ? sun_casters->far_batches->size() : 0));
+    const auto stamp_batches = [&](const std::vector<SceneBatch>& batches) {
+      for (const auto& batch : batches) {
+        if (!batch.geometry || batch.instances.empty()) continue;
+        const auto& part = instance_meshes_.at(batch.geometry.get());
+        batch_stamps.push_back({batch.geometry.get(), batch.geometry->revision,
+                                part.vbh.idx, part.ibh.idx, part.shadow_ibh().idx});
+      }
+    };
+    stamp_batches(outer_batches);
+    if (use_far_batches) stamp_batches(*sun_casters->far_batches);
     // A pose change must redraw the atlas even when the root does not move.
     for(const auto* instance:skinned_casters) {
       stamp(instance->geometry,instance->transform);
@@ -1795,8 +1826,10 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   if(sun_cascade_frame_!=frames_-1 || shadow_cached_origin_!=shadow_origin_)
     cascade_tile_valid_.fill(false);
   sun_cascade_frame_=frames_;
-  const bool unchanged=shadow_cache_valid_ && same_projection && stamps==shadow_cached_casters_ &&
-                       frame_debug().shadow_caching;
+  const bool unchanged = shadow_cache_valid_ && same_projection && frame_debug().shadow_caching &&
+                         stamps == shadow_cached_casters_ && batch_stamps == shadow_cached_batch_meshes_ &&
+                         same_sun_placements(previous_batches, sun_casters->batches) &&
+                         (!use_far_batches || same_sun_placements(previous_far_batches, sun_casters->far_batches));
   if(unchanged) {
     static_shadow_active_=true;shadow_cascades_active_=true;return;
   }
@@ -1967,6 +2000,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   }
   ++shadow_atlas_revision_;
   shadow_cached_casters_=std::move(stamps);
+  shadow_cached_batch_meshes_ = std::move(batch_stamps);
   shadow_cached_origin_=shadow_origin_;shadow_cache_valid_=same_projection;
   static_shadow_distance_ = cascade_radii().back();
   static_shadow_matrix_ = shadow_cascade_matrices_[0];

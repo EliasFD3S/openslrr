@@ -42,6 +42,27 @@ in drive windows 57 and 58. The batched prop view there averaged
 4.25 and 3.58 ms. These are GPU times for that view, with identical
 2x MSAA and the same prop detail setting.
 
+## Stationary sun shadow records (#713)
+
+When a snapped sun projection stopped moving, the renderer copied every
+map placement matrix into a second caster list and looked up its buffers
+once per placement. This happened even on frames where the immutable
+batch lists were reused. A nearby walker could still require a redraw.
+
+The existing near and selected far lists supply the placement snapshots.
+On a collection refresh, compare geometry and ordered transforms before
+reusing an atlas. On other frames the shared list identifies the same
+placements. Check the mesh revision and each draw buffer once per
+nonempty batch on every stationary frame. Loose and animated casters
+still have individual records.
+
+In two pairs of fixed-camera Valo City runs at 1080p with walkers and
+zero traffic, the CPU sun pass fell from about 2 ms to 0.33–0.35 ms
+per frame after the first 1,200 frames. GPU shadow time stayed near
+4.2 ms and throughput near 92 fps on the RTX 4060 Laptop. The installation
+test forces a new batch list with identical placements, then changes
+a mesh revision while retaining the list.
+
 ## Sun shadow placement filtering (#713)
 
 The static depth cells can cover all opaque groups of a prop. Previously

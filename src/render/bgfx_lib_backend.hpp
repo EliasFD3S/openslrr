@@ -1489,6 +1489,15 @@ class LibBgfxBackend final : public IRenderBackend {
   std::array<std::array<float,4>,kLampSpecial> lamp_shadow_tiles_{};
   bgfx::UniformHandle u_lamp_shadow_params_=BGFX_INVALID_HANDLE;
   std::vector<ShadowCasterStamp> shadow_cached_casters_;
+  // The immutable sun batches already hold each placement's transform.
+  // Only the mesh revision and GPU buffers can change between collections.
+  struct SunBatchMeshStamp {
+    const ScxGeometry* source;
+    uint32_t revision;
+    uint16_t vertex, index, depth_index;
+    bool operator==(const SunBatchMeshStamp&) const = default;
+  };
+  std::vector<SunBatchMeshStamp> shadow_cached_batch_meshes_;
   std::array<float,3> shadow_cached_origin_{};
   // Light direction of the sun shadow maps (#371), held until the sun has
   // moved frame_debug().shadow_sun_step degrees.
