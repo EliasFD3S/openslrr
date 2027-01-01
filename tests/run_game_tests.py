@@ -94,7 +94,17 @@ def check(work, label, command, *, expected=0, messages=()):
         print(result.stderr, end="", file=sys.stderr)
         raise ValueError(f"{label} exited with {result.returncode}, expected {expected}, "
                          f"missing messages {missing}")
-    return result.stdout
+    return result
+
+
+def scene_samples(label, output, seconds):
+    pattern = (r"\[fingerprint\] t=(?P<time>\d+)\.0 cars=(?P<cars>[1-9]\d*) "
+               r"hidden=(?P<hidden>\d+) impacts=(?P<impacts>\d+) hash=(?P<hash>[0-9a-f]{16})")
+    lines = [line for line in output.splitlines() if line.startswith("[fingerprint] ")]
+    samples = [re.fullmatch(pattern, line) for line in lines]
+    if len(samples) != seconds + 1 or any(not m or int(m["time"]) != i for i, m in enumerate(samples)):
+        raise ValueError(f"{label} has incomplete scene samples: {lines}")
+    return samples
 
 
 def run_drive(host, work):
@@ -108,14 +118,10 @@ def run_drive(host, work):
         label = f"{mode} drive"
         out = check(work, label, [*drive, *options],
                     messages=[f"[bench] physics={mode} hz=1000", "[bench] drive done"])
-        lines = [line for line in out.splitlines() if line.startswith("[fingerprint] ")]
-        pattern = r"\[fingerprint\] t=(\d+)\.0 cars=[1-9]\d* hidden=\d+ impacts=(\d+) hash=[0-9a-f]{16}"
-        samples = [re.fullmatch(pattern, line) for line in lines]
-        if len(samples) != 11 or any(not m or int(m[1]) != i for i, m in enumerate(samples)):
-            raise ValueError(f"{label} has incomplete scene samples: {lines}")
-        if int(samples[0][2]) or not int(samples[-1][2]):
-            raise ValueError(f"{label} did not exercise the collision: {lines[-1]}")
-        return lines
+        samples = scene_samples(label, out.stdout, 10)
+        if int(samples[0]["impacts"]) or not int(samples[-1]["impacts"]):
+            raise ValueError(f"{label} did not exercise the collision: {samples[-1][0]}")
+        return [m[0] for m in samples]
 
     threaded = sample("threaded")
     inline = sample("inline", "--physics-inline")
@@ -123,6 +129,29 @@ def run_drive(host, work):
         if left != right:
             raise ValueError(f"Drive mismatch\nthreaded {left}\ninline   {right}")
     print(f"Matched all {len(threaded)} drive samples through impact")
+
+    # Start the menu demo with default traffic and pedestrian sliders,
+    # even if someone turned them off in their original installation.
+    game = work / "data" / "game"
+    for child in game.iterdir():
+        if child.name.lower() == "save" and child.is_dir():
+            child.rename(work / "copied-saves")
+            break
+    demo = check(work, "menu demo",
+                 [host, "--game", "--root", "game", "--headless-frames", "1200", "--seed", "42",
+                  "--auto-cmd", "demo", "--bench-drive", "2", "--bench-time", "13"],
+                 messages=["[demo] measuring 2.0 s", "[bench] drive done"])
+    samples = scene_samples("menu demo", demo.stdout, 2)
+    for verb in ("obs_add", "camera"):
+        if f"command '{verb}' not handled" in demo.stdout:
+            raise ValueError(f"Menu demo dropped {verb}")
+    if max(int(m["cars"]) - int(m["hidden"]) for m in samples) <= 2:
+        raise ValueError("Menu demo has only the two racers")
+    if len({m["hash"] for m in samples}) == 1:
+        raise ValueError("Menu demo scene never changed")
+    if not re.search(r"\[ped\] want=\d+ active=[1-9]", demo.stderr):
+        raise ValueError("Menu demo has no active pedestrians")
+    print("Passed menu demo with traffic and pedestrians")
 
 
 def check_frame(image):

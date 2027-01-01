@@ -195,6 +195,12 @@ match at all 11 samples from zero to ten seconds. No display or font tools
 are needed. This compares two runs of one build. Small platform differences
 after an impact can cross a fingerprint's rounding boundary.
 
+The same target then launches the menu demo for two seconds. It sets
+aside the save folder in the disposable copy so the game starts with
+default traffic and pedestrian settings. The demo must handle the observer
+and camera commands, move the scene and populate the streets around the
+two AI cars.
+
 To test the installed game in a window, configure with `-DSLRR_GPU_TESTS=ON`
 and keep the same `SLRR_STOCK_GAME_ROOT`. A separate target needs a display
 and Python 3.9 or newer. It skips font baking and uses dummy audio.

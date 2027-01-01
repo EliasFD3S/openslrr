@@ -53,6 +53,9 @@ test leaves the controller and waits for a map observer before checking
 that cars spawn. With the fix, the same 25-second demo on Windows and
 Linux opened 81 packs and finished in 1,803 frames. The first sample
 had 22 visible cars on both hosts and both logged active pedestrians.
+The private `check_game_drive` target now enters this demo through the
+menu. Its two-second sample checks for a changing scene, traffic beyond
+the two racers, active walkers and dropped observer or camera commands.
 
 ## Scene rounding across processors (#55, #772)
 
