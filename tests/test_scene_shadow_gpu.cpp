@@ -3152,6 +3152,30 @@ struct SceneShadowRegression {
     edge[12] = 16.f;
     b.prop_batches_ = {std::move(row), std::move(blocker)};
     const float projection[16] = {1,0,0,0, 0,1,0,0, 0,0,0,1, 0,0,.1f,0};
+    {
+      // Exercise the close-foliage path on the small UV fixture. A
+      // nearer pair covers the same pixels as the distant red strip.
+      // The first green placement must win every depth tie.
+      auto& uploaded = b.prop_array_meshes_.at(mesh.get());
+      const auto triangles = uploaded.triangles;
+      uploaded.triangles = 120;
+      auto saved = std::move(b.prop_batches_);
+      b.prop_batches_ = {batch};
+      auto& trees = b.prop_batches_.front().instances;
+      trees.resize(3, trees.front());
+      for (size_t i = 0; i < trees.size(); ++i) {
+        auto& m = trees[i].transform;
+        m[14] = i == 0 ? 40.f : 4.f;
+        m[0] = m[5] = m[14] + .5f;
+        trees[i].color = i == 0 ? 0xff0000 : i == 1 ? 0x00ff00 : 0x0000ff;
+      }
+      const auto unsorted = capture(true, 0, 3, projection);
+      const auto ordered = capture(true, 0, 3, projection, true);
+      SLRR_REQUIRE(ordered == unsorted);
+      SLRR_REQUIRE(ordered[4 * (width * (height / 2) + 206) + 1] > 80);
+      uploaded.triangles = triangles;
+      b.prop_batches_ = std::move(saved);
+    }
     const auto complete = capture(true, 0, 4097, projection);
     const auto filtered = capture(true, 0, 3, projection, true);
     SLRR_REQUIRE(complete == filtered);

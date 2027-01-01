@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <vector>
 
 namespace slrr::prop_visibility {
 
@@ -13,6 +15,48 @@ struct Box {
   Point center{}, half{};
   bool valid = false;
 };
+
+inline bool affine(const Matrix& m) {
+  return m[3] == 0.f && m[7] == 0.f && m[11] == 0.f && m[15] == 1.f;
+}
+
+// Near leaves can reject large amounts of shaded foliage. Preserve the
+// order of overlapping boxes, including exact ties under reversed Z.
+// Only move a placement across its immediate predecessor if the entire
+// box is closer by the same margin as for wall occlusion below.
+template <class Placement>
+void nearer_first(const Box& box, const float* view, std::vector<const Placement*>& list) {
+  if (!box.valid || !view || list.size() < 2) return;
+  thread_local std::vector<float> nearest;
+  nearest.resize(list.size());
+  // Keep work linear even for a large, completely reversed list.
+  std::size_t budget = 8 * list.size();
+  for (std::size_t i = 0; i < list.size() && budget; ++i) {
+    const auto* item = list[i];
+    const auto& m = item->transform;
+    if (!affine(m)) break;
+    // Project local half axes on the actual camera depth row. This
+    // includes off-centre pivots, reflections and nonuniform scale.
+    float z = view[14], extent = 0.f;
+    for (int k = 0; k < 3; ++k) {
+      const float scale = view[2]*m[4*k] + view[6]*m[4*k+1] + view[10]*m[4*k+2];
+      z += view[4*k+2]*m[12+k] + scale*box.center[k];
+      extent += std::abs(scale)*box.half[k];
+    }
+    if (!std::isfinite(z) || !std::isfinite(extent)) break;
+    std::size_t j = i;
+    if (z + extent <= 200.f) {
+      while (j && budget && nearest[j-1] > z + extent + 8.f) {
+        nearest[j] = nearest[j-1];
+        list[j] = list[j-1];
+        --j;
+        --budget;
+      }
+    }
+    nearest[j] = z - extent;
+    list[j] = item;
+  }
+}
 
 struct Face {
   Point a, b, c;
@@ -48,9 +92,6 @@ class Occluders {
   const float* clip_;
   float guard_x_, guard_y_;
 
-  static bool affine(const Matrix& m) {
-    return m[3] == 0.f && m[7] == 0.f && m[11] == 0.f && m[15] == 1.f;
-  }
   static Point transform(const Point& p, const Matrix& m) {
     Point q;
     for (int i = 0; i < 3; ++i)

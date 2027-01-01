@@ -595,7 +595,8 @@ void LibBgfxBackend::prepare_prop_arrays(const float* view, const float* proj,
   // Only the main indirect colour pass consumes this temporary list.
   // Keep all placements for shadows, AO, reflections and ordinary draws.
   // In dense views a few walls can cover thousands of repeated props.
-  if (placements >= 4096 && view && prop_visibility::Occluders::supported(proj, width, height)) {
+  const bool perspective = view && prop_visibility::Occluders::supported(proj, width, height);
+  if (perspective && placements >= 4096) {
     float clip[16];
     bx::mtxMul(clip, view, proj);
     prop_visibility::Occluders walls(clip, width, height);
@@ -614,6 +615,16 @@ void LibBgfxBackend::prepare_prop_arrays(const float* view, const float* proj,
       std::erase_if(list, [&](const auto* placement) {
         return walls.hidden(mesh->bounds, placement->transform);
       });
+    }
+  }
+  if (perspective) {
+    for (size_t v = 0; v < used; ++v) {
+      auto& [mesh, list] = visible[v];
+      if (list.size() < 2 || mesh->triangles < 120) continue;
+      if (std::any_of(mesh->runs.begin(), mesh->runs.end(), [&](const auto& run) {
+            return (prop_array_keys_[run.key].state & kPropFoliage) != 0;
+          }))
+        prop_visibility::nearer_first(mesh->bounds, view, list);
     }
   }
   // Instances per mesh, then the commands key by key.

@@ -93,6 +93,25 @@ in between. Each sample had the same incoming and surviving placement
 counts. The GPU regression also checks insufficient command space and
 two frames that use different vertex programs for the same key.
 
+## Drawing overlapping tree crowns (#713)
+
+When the camera sits beside a tree, shading other crowns behind it
+can cost more than the rest of the frame. In the main indirect pass,
+consider meshes of at least 120 triangles with a foliage run. Move a
+placement ahead of its neighbour only if its whole transformed box
+ends within 200 m and more than eight metres nearer than that neighbour
+starts. Use the reversed perspective projection limits described below.
+Intersecting boxes and depth ties retain their order. The list keeps
+every placement and has a budget of eight shifts per input instance.
+
+On a laptop RTX 4060 the seed 42 Baiern at full throttle in ValoCity
+hit a fence with overlapping trees in view. Four 1080p Vulkan runs
+used 13:00, scattered clouds and 0.6 traffic. From 24 to 42 seconds the
+median prop pass took 7.59 and 7.63 ms in the two original runs and
+6.68 and 6.74 ms in the ordered runs between them. Throughput rose
+from about 75 to 80 FPS. All 43 simulation checkpoints matched.
+These figures describe this particular view.
+
 ## Distant prop visibility through the city (#713)
 
 A turn towards the trees at 57 seconds in the seed 3 ValoCity drive

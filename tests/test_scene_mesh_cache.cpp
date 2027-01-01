@@ -199,6 +199,67 @@ static void prop_visibility_tests() {
   pv::Occluders far_wall(clip.data(), 1920, 1080);
   far_wall.consider(face, wall);
   SLRR_REQUIRE(!far_wall.hidden({{}, {}, true}, target));
+
+  // A nearby placement can move across a more distant one but never
+  // across a second surface at the same depth.
+  struct Tree { pv::Matrix transform; };
+  pv::Matrix camera;
+  bx::mtxIdentity(camera.data());
+  Tree distant{camera}, closer{camera};
+  distant.transform[14] = 45.f;
+  closer.transform[14] = 4.f;
+  Tree tie = closer;
+  std::vector<const Tree*> order{&distant, &closer, &tie};
+  pv::nearer_first(child, camera.data(), order);
+  SLRR_REQUIRE(order[0] == &closer && order[1] == &tie && order[2] == &distant);
+  const auto stays = [&](const pv::Box& box) {
+    order = {&distant, &closer};
+    pv::nearer_first(box, camera.data(), order);
+    SLRR_REQUIRE(order[0] == &distant && order[1] == &closer);
+  };
+  stays({});
+  distant.transform[14] = 13.f;  // exactly eight metres between boxes
+  stays(child);
+  distant.transform[14] = 400.12f;
+  closer.transform[14] = 400.f;
+  stays(child);
+  // Pivot ordering would swap these. The reflected, scaled bounds
+  // reach from 12 to 20 m and overlap the other box at 15 m.
+  distant.transform[14] = 40.f;
+  distant.transform[10] = -8.f;
+  closer.transform[14] = 12.f;
+  stays({{0,0,3}, {.5f,.5f,.5f}, true});
+  distant.transform[10] = 1.f;
+  distant.transform[3] = .01f;
+  stays(child);
+  distant.transform[3] = 0.f;
+  distant.transform[14] = std::numeric_limits<float>::infinity();
+  stays(child);
+  // Turn the camera to face +X. A difference in Z alone no longer matters.
+  distant.transform[14] = 80.f;
+  camera[0] = camera[10] = 0.f;
+  camera[2] = 1.f;
+  camera[8] = -1.f;
+  stays(child);
+  distant.transform[12] = 45.f;
+  closer.transform[12] = 4.f;
+  pv::nearer_first(child, camera.data(), order);
+  SLRR_REQUIRE(order[0] == &closer && order[1] == &distant);
+
+  // Running out of shifts midway through an insertion still leaves
+  // exactly one copy of each placement in the list.
+  std::array<Tree, 41> trees;
+  order.clear();
+  for (std::size_t i = 0; i < trees.size(); ++i) {
+    trees[i].transform = camera;
+    trees[i].transform[12] = i < 21 ? 80.f : 4.f;
+    order.push_back(&trees[i]);
+  }
+  pv::nearer_first(child, camera.data(), order);
+  SLRR_REQUIRE(order.front() == &trees[21]);
+  SLRR_REQUIRE(order.back() == &trees.back());
+  for (const auto& tree : trees)
+    SLRR_REQUIRE(std::count(order.begin(), order.end(), &tree) == 1);
 }
 
 static void ground_visibility() {
