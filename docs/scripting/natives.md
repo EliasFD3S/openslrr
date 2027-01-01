@@ -666,6 +666,12 @@ on the cut, backfire_1-3 at random for the pops
 
 ### Math functions (#463)
 
+`Math.random()` returns a float in [0, 1). All script threads in a VM
+share the [same sequence](notes.md#script-random-numbers-across-desktops-55).
+`Math.setrandseed(int)` restarts that sequence with the supplied 32 bits.
+`Math.randomize()` uses the current time in seconds, or the fixed seed
+when the host was launched with `--seed`.
+
 The patched `system/Scripts/lang/Math.java` declares, besides the stock
 `random`, `sqrt`, `randomize`, `setrandseed` and the #450 `pow`:
 

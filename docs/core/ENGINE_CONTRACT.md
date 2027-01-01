@@ -233,6 +233,9 @@ Script threads use Win32 fibers on Windows and Boost.Context fibers on Linux
 and macOS. They keep
 their interpreter stack and their C++ call stack across a sleep/wait.
 They are not parallel Java workers. The VM stays on the host thread.
+All script threads in one VM share the same `Math.random` sequence.
+Keep this state in the VM's native registration so switching fibers
+cannot change which stream a script uses.
 
 `start` schedules execution. `sleep` suspends until a deadline. `wait` waits
 for a notification. `stop` must let scopes unwind before the stack is

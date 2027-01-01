@@ -330,8 +330,10 @@ drive lasts the recording). `scripts/perf_baseline.ps1 -SourceRoot game -Out
 DIR -ReplayPath assets\validation\perf-baseline\drive.path` replays the
 reference drive by day and night, on all cores, four P-cores and four
 E-cores, with the saved settings and a low preset, and writes a summary.
-`--seed N` fixes the script random numbers and the traffic placement
-(racers and police patrols).
+`--seed N` fixes the initial script random sequence, restarts it on
+`Math.randomize()` and seeds traffic placement (racers and police patrols).
+Script threads share a sequence, so the order of calls matters. The same
+seed does not guarantee identical physics across processors.
 
 For career-only performance issues, use `--bench-career save/carrer/NAME`
 with `--bench-map ValoCity`. The original career loader can write working

@@ -5,6 +5,29 @@ lookup and GameRef handles, moved from the knowledge base. Garbage
 collection is in [vm-gc.md](vm-gc.md); native coverage in
 [natives.md](natives.md).
 
+## Script random numbers across desktops (#55)
+
+The script natives used the host C library. After a seed of 42 the
+Windows runtime drew 175 out of 32,768, while glibc drew 71,876,166
+out of 2,147,483,648. On Windows, the first draw on a new script fiber
+also restarted at the default seed. A fixed-seed menu demo could choose
+different cars, time of day and pedestrian density across systems.
+
+The three Math natives now share one state per VM. The 32-bit update
+and choice of 15 bits follow [SLRR_rev's generator](https://github.com/nedobylskiy/SLRR_rev/blob/cb3820b6323e86b95b462e05f0c7ddf831ed87ef/src/runtime/math-native.ts#L77-L81)
+and the existing Windows sequence. Dividing by 32,768 retains OpenSLRR's
+Windows float values and keeps the upper bound exclusive. Traffic
+placement has its own generator.
+
+The `script_safety` fixture failed on the first draw on Linux and on
+the fiber's draw on Windows before the change. It now checks script
+thread continuity, VM isolation, a negative seed, the largest draw and
+the fixed-seed reset. A separate comparison of five seeds and 100,000
+draws each matched the Windows runtime. In a seed-42 Valo City demo,
+all 26 one-second Windows samples stayed the same. Linux went from no
+matching samples to matching seconds zero through five. Later positions
+can diverge during simulation.
+
 ## Numeric arrays and saved gear ratios (#55)
 
 The TREE interpreter filled a new `float[]` with integer zeros and kept

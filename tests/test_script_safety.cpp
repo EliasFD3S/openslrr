@@ -2,6 +2,7 @@
 #include "slrr/script_compiler.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/script_threads.hpp"
 #include "slrr/ui_time.hpp"
 #include <cmath>
 #include <iterator>
@@ -198,6 +199,11 @@ public class MathUse {
  public static float absmin(float a,float b){return Math.min(Math.abs(a),Math.abs(b));}
  public static float wave(float a){return Math.sin(a)+Math.max(Math.sign(a),0.0);}
  public static int pick(int n){return Math.randomInt(n);}
+ public static void seed(int n){Math.setrandseed(n);}
+ public static void reset(){Math.randomize();}
+ public static float draw(){return Math.random();}
+ public static float workerDraw;
+ public void run(){workerDraw=Math.random();}
 }
 )JAVA";
   report=script_compile_all(f.root.string(),"probe2");
@@ -213,6 +219,32 @@ public class MathUse {
   SLRR_REQUIRE(close_to(as_float(use("wave","(F)F",{F(1.5707964f)})),2.f) && close_to(as_float(use("wave","(F)F",{F(-1.5707964f)})),-1.f));
   for(int i=0;i<50;++i){const int r=use("pick","(I)I",{I(3)}).v.i;SLRR_REQUIRE(r>=0 && r<3);}
   SLRR_REQUIRE(use("pick","(I)I",{I(0)}).v.i==0);
+  // The same Windows sequence must span the host and a script fiber.
+  // The Windows CRT gives a new fiber its own default seed.
+  const auto old_seed=natives_random_seed();
+  natives_fix_random_seed(42);
+  auto draw=[&]{return as_float(use("draw","()F",{}));};
+  use("reset","()V",{});
+  SLRR_REQUIRE(draw()==175.f/32768.f);
+  auto* worker=f.vm.new_object("probe2.MathUse");
+  script_thread_start(f.vm,worker);
+  for(int i=0;i<10 && script_thread_alive(f.vm,worker);++i) script_threads_tick(f.vm);
+  SLRR_REQUIRE(!script_thread_alive(f.vm,worker));
+  script_threads_shutdown(f.vm);
+  SLRR_REQUIRE(as_float(f.vm.get_static("probe2.MathUse","workerDraw"))==400.f/32768.f);
+  {
+    Fixture other;
+    register_lang_natives(other.vm,other.packs,other.sections);
+    SLRR_REQUIRE(other.registry.invoke("java.lang.Math","random","()F",nullptr,{}).v.f==175.f/32768.f);
+  }
+  SLRR_REQUIRE(draw()==17869.f/32768.f);
+  use("seed","(I)V",{I(-1)});
+  SLRR_REQUIRE(draw()==35.f/32768.f);
+  use("seed","(I)V",{I(30091)});
+  SLRR_REQUIRE(draw()==32767.f/32768.f);
+  use("reset","()V",{});
+  SLRR_REQUIRE(draw()==175.f/32768.f);
+  natives_fix_random_seed(old_seed);
   store("store",(1<<20)-1,7);
   SLRR_REQUIRE(array.slots.size()==(1<<20) && array.slots.back().v.i==7);
   std::puts("PASS native short/mistagged/boxed arguments; bounded direct and compound array stores");

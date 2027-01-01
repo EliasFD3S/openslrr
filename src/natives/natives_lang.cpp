@@ -17,17 +17,30 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 
 namespace slrr {
 
 namespace {
 int64_t g_fixed_random_seed = -1;
+
+// One sequence per VM, including all its cooperative script threads. The
+// Windows CRT keeps rand() state per fiber and other CRTs use different
+// sequences. Use the Windows recurrence (also in SLRR_rev math-native.ts)
+// and keep OpenSLRR's exact 15-bit scaling into [0, 1).
+struct ScriptRandom {
+  uint32_t state = g_fixed_random_seed < 0 ? 1u : static_cast<uint32_t>(g_fixed_random_seed);
+
+  float next() {
+    state = state * 214013u + 2531011u;
+    return static_cast<float>((state >> 16) & 0x7fffu) / 32768.f;
+  }
+};
 
 float bits_f32(uint32_t u) {
   float f = 0.f;
@@ -238,7 +251,6 @@ void register_gc_natives(Jvm& jvm) {
 
 void natives_fix_random_seed(int64_t seed) {
   g_fixed_random_seed = seed;
-  if (seed >= 0) std::srand(static_cast<unsigned>(seed));
 }
 
 int64_t natives_random_seed() { return g_fixed_random_seed; }
@@ -391,18 +403,25 @@ void register_lang_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
                        static_cast<double>(native_arg_number(args, 1))));
         return Value::make_float(std::isfinite(r) ? r : 0.f);
       });
+  auto random = std::make_shared<ScriptRandom>();
   jvm.natives().register_method(
       "java.lang.Math", "random", "()F",
-      [](Object*, const std::vector<Value>&) {
-        return Value::make_float(
-            static_cast<float>(std::rand()) /
-            static_cast<float>(RAND_MAX + 1u));
+      [random](Object*, const std::vector<Value>&) {
+        return Value::make_float(random->next());
       });
   jvm.natives().register_method(
       "java.lang.Math", "randomize", "()V",
-      [](Object*, const std::vector<Value>&) {
-        std::srand(g_fixed_random_seed >= 0 ? static_cast<unsigned>(g_fixed_random_seed)
-                                            : static_cast<unsigned>(std::time(nullptr)));
+      [random](Object*, const std::vector<Value>&) {
+        random->state = g_fixed_random_seed >= 0 ? static_cast<uint32_t>(g_fixed_random_seed)
+                                                 : static_cast<uint32_t>(std::time(nullptr));
+        return Value::make_void();
+      });
+  jvm.natives().register_method(
+      "java.lang.Math", "setrandseed", "(I)V",
+      [random](Object*, const std::vector<Value>& args) {
+        const int32_t seed =
+            (!args.empty() && args[0].tag == ValueTag::Int) ? args[0].v.i : 0;
+        random->state = static_cast<uint32_t>(seed);
         return Value::make_void();
       });
   // Cooperative stacks resume run() from the host frame; start remains asynchronous.
@@ -640,14 +659,6 @@ void register_lang_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
           buf.push_back(static_cast<char>(ascii));
         }
         return Value::make_obj(jvm.new_string(buf));
-      });
-  jvm.natives().register_method(
-      "java.lang.Math", "setrandseed", "(I)V",
-      [](Object*, const std::vector<Value>& args) {
-        const int32_t seed =
-            (!args.empty() && args[0].tag == ValueTag::Int) ? args[0].v.i : 0;
-        std::srand(static_cast<unsigned>(seed));
-        return Value::make_void();
       });
 }
 
