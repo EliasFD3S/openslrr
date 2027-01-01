@@ -2085,35 +2085,60 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   const bool local = shadow_local < 0 ? static_shadow_local_ : shadow_local != 0;
   const auto program = shadow ? inst_shadow_program_ : inst_program_;
   if (!bgfx::isValid(program) || zone_batches.empty()) return;
-  // The collection splits a mesh's placements across world list zones
-  // (#264, #266): 852 batches for 230 meshes on the Valo City drive, and every
-  // batch costs one draw per section in every pass. Draw each mesh's visible
-  // placements as one batch (#613). Same light only: batches of one mesh
-  // under different lights stay apart. Per thread: workers draw lists at once.
-  thread_local std::vector<SceneBatch> merged;
-  thread_local std::unordered_map<const ScxGeometry*, size_t> slot_of;
-  merged.clear();
-  slot_of.clear();
-  for (const auto& batch : zone_batches) {
-    if (batch.instances.empty() || !batch.geometry) continue;
-    const auto found = slot_of.find(batch.geometry.get());
-    if (found != slot_of.end() && same_batch_light(merged[found->second].lighting, batch.lighting)) {
-      auto& into = merged[found->second].instances;
-      into.insert(into.end(), batch.instances.begin(), batch.instances.end());
-      continue;
-    }
-    slot_of[batch.geometry.get()] = merged.size();
-    merged.push_back(batch);
-  }
-  const std::vector<SceneBatch>& batches = merged;
-  if (batches.empty()) return;
-  // The world's prop batches go through the texture arrays first (#619);
-  // this path then draws only the sections they could not take.
+  // Submit the array runs even when they leave no ordinary draws (#619).
   const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();
   if (arrays) draw_prop_arrays(view_id);
-  const auto array_mesh = [&](const SceneBatch& batch) -> const PropArrayMesh* {
-    return arrays ? prop_array_mesh(batch.geometry.get(), batch.lighting) : nullptr;
+
+  // A placement belongs to one list zone (#264), but each mesh and light
+  // needs one contiguous range in the instance buffer (#613). Count the
+  // ranges first. Keep only references to the zones we will actually copy.
+  struct Range {
+    const SceneBatch* leader;
+    const ScenePart* part;
+    const PropArrayMesh* array;
+    bool cell_opaque;
+    size_t count = 0;
+    size_t first = 0;
+    size_t next = 0;
   };
+  struct Zone {
+    const SceneBatch* batch;
+    size_t range;
+  };
+  thread_local std::vector<Range> ranges;
+  thread_local std::vector<Zone> zones;
+  thread_local std::unordered_map<const ScxGeometry*, size_t> slot_of;
+  ranges.clear();
+  zones.clear();
+  slot_of.clear();
+  size_t total = 0;
+  for (const auto& batch : zone_batches) {
+    if (batch.instances.empty() || !batch.geometry) continue;
+    const auto* mesh = batch.geometry.get();
+    const auto [slot, added] = slot_of.try_emplace(mesh, ranges.size());
+    if (added || !same_batch_light(ranges[slot->second].leader->lighting, batch.lighting)) {
+      // Keep a light change as a boundary even when the array or a depth
+      // cell covers this entire range. Later zones may use a different light.
+      slot->second = ranges.size();
+      const auto* array = arrays ? prop_array_mesh(mesh, batch.lighting) : nullptr;
+      auto& range = ranges.emplace_back(Range{&batch, nullptr, array, false});
+      if (array && !array->any_legacy) continue;
+      const auto found = instance_meshes_.find(mesh);
+      if (found == instance_meshes_.end()) continue;
+      const auto& part = found->second;
+      if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh) || (shadow && part.shadow_groups.empty()))
+        continue;
+      range.cell_opaque = skip_cell_opaque && depth_cell_meshes_.contains(mesh);
+      if (range.cell_opaque && !part.shadow_cutout) continue;
+      range.part = &part;
+    }
+    auto& range = ranges[slot->second];
+    if (!range.part) continue;
+    range.count += batch.instances.size();
+    total += batch.instances.size();
+    zones.push_back({&batch, slot->second});
+  }
+  if (!total) return;
   set_draw_kind(DrawKind::Batched);
   BindingScope binding(*this, view_id);
   float identity[16];
@@ -2124,27 +2149,9 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     float color[4];
   };
   static_assert(sizeof(PropInstance) == 80);
-  const auto drawable = [&](const SceneBatch& batch) -> const ScenePart* {
-    if (batch.instances.empty() || !batch.geometry) return nullptr;
-    const auto found = instance_meshes_.find(batch.geometry.get());
-    if (found == instance_meshes_.end()) return nullptr;
-    const auto& part = found->second;
-    if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh)) return nullptr;
-    if (shadow && part.shadow_groups.empty()) return nullptr;
-    if (const auto* mesh = array_mesh(batch); mesh && !mesh->any_legacy) return nullptr;
-    // The depth cells drew this mesh's opaque sections: nothing left unless
-    // it has alpha cutouts.
-    if (skip_cell_opaque && !part.shadow_cutout && depth_cell_meshes_.contains(batch.geometry.get()))
-      return nullptr;
-    return &part;
-  };
   // One transient allocation for the whole list (#270): bgfx takes its
   // resource lock per allocation, and the worker encoders allocate too.
   const auto stride = static_cast<uint16_t>(sizeof(PropInstance));
-  size_t total = 0;
-  for (const auto& batch : batches)
-    if (drawable(batch)) total += batch.instances.size();
-  if (!total) return;
   bgfx::InstanceDataBuffer idb{};
   {
     const uint32_t want = bgfx::getAvailInstanceDataBuffer(uint32_t(std::min<size_t>(total, UINT32_MAX)), stride);
@@ -2155,36 +2162,41 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
       sun_submission_incomplete_.store(true, std::memory_order_relaxed);
     if (!idb.num) return;
   }
-  uint32_t cursor = 0;
-  for (const auto& batch : batches) {
-    const ScenePart* found_part = drawable(batch);
-    if (!found_part) continue;
-    const auto& part = *found_part;
+  size_t cursor = 0;
+  for (auto& range : ranges) {
+    range.first = range.next = cursor;
+    range.count = std::min(range.count, idb.num - cursor);
+    cursor += range.count;
+  }
+  // Copy each zone straight to its final offset. A short allocation keeps
+  // exactly the same prefix in mesh, zone and placement order.
+  auto* dst = reinterpret_cast<PropInstance*>(idb.data);
+  for (const auto& zone : zones) {
+    auto& range = ranges[zone.range];
+    const size_t count = std::min(zone.batch->instances.size(), range.first + range.count - range.next);
+    for (size_t i = 0; i < count; ++i) {
+      const auto& src = zone.batch->instances[i];
+      auto& out = dst[range.next++];
+      std::memcpy(out.matrix, src.transform.data(), sizeof(out.matrix));
+      if (shadow && !local)
+        for (int axis = 0; axis < 3; ++axis) out.matrix[12 + axis] -= shadow_origin_[axis];
+      out.color[0] = ((src.color >> 16) & 255) / 255.f;
+      out.color[1] = ((src.color >> 8) & 255) / 255.f;
+      out.color[2] = (src.color & 255) / 255.f;
+      out.color[3] = 1.f;
+    }
+  }
+  for (const auto& range : ranges) {
+    if (!range.count) continue;
+    const auto& batch = *range.leader;
+    const auto& part = *range.part;
     const auto& groups = shadow ? part.shadow_groups : part.geo.groups;
     const uint32_t group_count = groups.empty() ? 1u : static_cast<uint32_t>(groups.size());
-    for (size_t base = 0; base < batch.instances.size();) {
-      // One submit per group for up to kPropInstanceChunk placements (#262).
-      // Instance data comes from the per-frame transient vertex buffer (6 MB
-      // by default, 80 bytes per placement), whatever the chunk size: a
-      // larger chunk only means fewer submits and fewer stride paddings.
-      const auto want = static_cast<uint32_t>(std::min<size_t>(kPropInstanceChunk, batch.instances.size() - base));
-      const uint32_t count = std::min(want, idb.num - cursor);
-      if (!count) break;
-      auto* dst = reinterpret_cast<PropInstance*>(idb.data) + cursor;
-      const uint32_t first_instance = cursor;
-      cursor += count;
-      for (uint32_t i = 0; i < count; ++i) {
-        const auto& src = batch.instances[base + i];
-        std::memcpy(dst[i].matrix, src.transform.data(), sizeof(dst[i].matrix));
-        if(shadow && !local)
-          for(int axis=0;axis<3;++axis) dst[i].matrix[12+axis]-=shadow_origin_[axis];
-        dst[i].color[0] = ((src.color >> 16) & 255) / 255.f;
-        dst[i].color[1] = ((src.color >> 8) & 255) / 255.f;
-        dst[i].color[2] = (src.color & 255) / 255.f;
-        dst[i].color[3] = 1.f;
-      }
-      const bool cell_opaque = skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get());
-      const PropArrayMesh* in_arrays = array_mesh(batch);
+    const bool cell_opaque = range.cell_opaque;
+    const PropArrayMesh* in_arrays = range.array;
+    for (size_t base = 0; base < range.count;) {
+      const auto first_instance = static_cast<uint32_t>(range.first + base);
+      const auto count = static_cast<uint32_t>(std::min<size_t>(kPropInstanceChunk, range.count - base));
       for (uint32_t group_index = 0; group_index < group_count; ++group_index) {
         const ScxGroup* group = groups.empty() ? nullptr : &groups[group_index];
         if (cell_opaque && (!group || !scx_surface(part.geo.info.version, *group).cutout)) continue;

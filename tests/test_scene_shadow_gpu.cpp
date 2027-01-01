@@ -2656,7 +2656,7 @@ struct SceneShadowRegression {
     const auto readback = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA8,
                                                 BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
     SLRR_REQUIRE(bgfx::isValid(fb) && bgfx::isValid(readback));
-    const auto capture = [&](bool arrays) {
+    const auto capture = [&](bool arrays, size_t direct, size_t indirect) {
       ++b.frames_;
       b.frame_debug_.prop_arrays = arrays;
       b.apply_base_view_order();
@@ -2671,14 +2671,15 @@ struct SceneShadowRegression {
       b.prepare_prop_arrays();
       SLRR_REQUIRE(b.prop_arrays_this_frame() == arrays);
       if (arrays) {
-        SLRR_REQUIRE(b.prop_array_commands_ > 0 && b.prop_array_instances_ == 1);
+        SLRR_REQUIRE(b.prop_array_commands_ > 0 && b.prop_array_instances_ == indirect);
         const auto* entry = b.prop_array_mesh(mesh.get(), batch.lighting);
         SLRR_REQUIRE(entry && !entry->any_legacy);
       }
       const auto before = b.view_draws_[view];
       b.draw_prop_batches(view, b.prop_batches_, false);
       const auto draws = b.view_draws_[view] - before;
-      SLRR_REQUIRE(draws > 0 && draws == (arrays ? b.prop_array_draws_.size() : mesh->groups.size()));
+      const size_t expected = direct * mesh->groups.size() + (arrays ? b.prop_array_draws_.size() : 0);
+      SLRR_REQUIRE(draws > 0 && draws == expected);
       bgfx::TextureRegion dst, src;
       dst.init(readback);
       src.init(color);
@@ -2689,12 +2690,37 @@ struct SceneShadowRegression {
       for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return image;
       throw std::runtime_error("prop array readback timeout");
     };
-    const auto plain = capture(false);
+    const auto plain = capture(false, 1, 0);
+
+    // A, A, B, A, B share one mesh across five zones. The second zone
+    // spans a chunk boundary. Its only visible instance is in the next
+    // chunk. Array draws take all A zones but must keep B's two ranges.
+    const auto zone = [&](int i, bool other_light) {
+      SceneBatch copy = batch;
+      auto& instance = copy.instances.front();
+      instance.transform[0] = .2f;
+      instance.transform[12] = -.8f + .4f * i;
+      if (other_light) std::fill_n(copy.lighting.ambient, 3, .04f);
+      return copy;
+    };
+    constexpr size_t chunk = LibBgfxBackend::kPropInstanceChunk;
+    b.prop_batches_ = {zone(0, false), zone(1, false), zone(2, true), zone(3, false), zone(4, true)};
+    auto hidden = batch.instances.front();
+    hidden.transform[12] = 8.f;
+    auto& split = b.prop_batches_[1].instances;
+    split.insert(split.begin(), chunk - 1, hidden);
+    const auto direct_zones = capture(false, 5, 0);
+    const auto mixed_zones = capture(true, 2, chunk + 2);
+    for (size_t i = 0; i < direct_zones.size(); ++i)
+      SLRR_REQUIRE(std::abs(int(direct_zones[i]) - int(mixed_zones[i])) <= 1);
+    for (size_t i = 0; i < 5; ++i)
+      SLRR_REQUIRE(direct_zones[4 * (width * (height / 2) + 64 * i + 3)] > 80);
+    b.prop_batches_ = {batch};
     // Drop only the per-mesh GPU copy. A fallback submit cannot hide a
     // missing or broken indirect draw in the second capture.
     b.destroy_part(b.instance_meshes_.at(mesh.get()));
     b.instance_meshes_.erase(mesh.get());
-    const auto array = capture(true);
+    const auto array = capture(true, 0, 1);
     bgfx::resetView(view);
     b.sequential_views_.reset(view);
     bgfx::setViewOrder();

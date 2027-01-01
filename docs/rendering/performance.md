@@ -3,6 +3,27 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Prop instance uploads (#713)
+
+The world, shadow and reflection passes used to copy each zone's
+placements into a temporary vector per mesh and light before checking
+which ones needed an ordinary draw. The world repeated that work even
+when an indirect draw covered every section.
+
+Each worker now counts the placements for each ordinary draw and copies
+each participating zone directly to its final range in the transient
+buffer. Light changes still start a new range for that mesh, including
+when an intervening range goes entirely through texture arrays. A short
+allocation keeps the same ordered prefix, and an incomplete sun pass
+still invalidates its cached depth.
+
+The GPU readback test alternates two lights across five zones and places
+a visible instance just beyond the first 1,024 placements. It checks the
+draw count and compares the mixed indirect and ordinary paths at 1x and
+with MSAA. In the seed 3 daytime ValoCity replay on a laptop RTX 4060,
+the sampled world submission for 852 zones took about 70 microseconds
+after the change, down from about 150. This is one worker's CPU time.
+
 ## Array material lookups (#713)
 
 The prop shader previously read six RGBA32F texels per fragment,
