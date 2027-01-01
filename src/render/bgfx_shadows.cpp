@@ -1870,6 +1870,11 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       const auto &part = found->second;
       if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
         continue;
+      const bool ground = part.ground && ground_culling_;
+      // Allow two shadow texels for conservative coverage and the atlas
+      // border. Test the original world transform before the origin shift.
+      const auto local = ground ? ground_local_frustum(frustum, instance.transform.data(),
+          8.f * cascade_radius / std::max(1.f, float(static_shadow_size_))) : SceneFrustum{};
       for (const auto &group : part.shadow_groups) {
         const bool v4 = part.geo.info.version == 4;
         const auto surface = scx_surface(part.geo.info.version, group);
@@ -1885,21 +1890,25 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
                                         : .5f;
         const float params[4] = {
             0.f, threshold, static_cast<float>(group.base_map.channel), 0.f};
-        set_shadow_caster_params(params);
-        enc()->setTexture(0, s_tex_, tex);
-        auto relative=instance.transform;
-        for(int axis=0;axis<3;++axis) relative[12+axis]-=origin[axis];
-        enc()->setTransform(relative.data());
-        enc()->setVertexBuffer(0, part.vbh);
-        enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
-        // Preserve narrow casters that overlap a texel without covering its
-        // centre.
-        const uint64_t coverage =
-            conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0;
-        enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
-                       coverage);
-        set_draw_kind(&instance);
-        submit_counted(view_id, static_shadow_program_);
+        const auto draw = [&](uint32_t first, uint32_t count) {
+          set_shadow_caster_params(params);
+          enc()->setTexture(0, s_tex_, tex);
+          auto relative=instance.transform;
+          for(int axis=0;axis<3;++axis) relative[12+axis]-=origin[axis];
+          enc()->setTransform(relative.data());
+          enc()->setVertexBuffer(0, part.vbh);
+          enc()->setIndexBuffer(part.shadow_ibh(), first, count);
+          // Preserve narrow casters that overlap a texel without covering its
+          // centre.
+          const uint64_t coverage =
+              conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0;
+          enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
+                         coverage);
+          set_draw_kind(&instance);
+          submit_counted(view_id, static_shadow_program_);
+        };
+        if (ground) part.ground->depth.visible(group.index_start, group.index_count, local, 2048, draw);
+        else draw(group.index_start, group.index_count);
       }
     }
     std::vector<SceneBatch> shadow_batches;

@@ -7,6 +7,7 @@
 #include <atomic>
 #include "osd_text_batch.hpp"
 #include "scene_mesh_data.hpp"
+#include "ground_clusters.hpp"
 #include "slrr/dds_image.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
@@ -184,7 +185,11 @@ class LibBgfxBackend final : public IRenderBackend {
   friend struct SceneShadowRegression;
   DebugOverlay debug_overlay_;
   bool debug_was_visible_ = false;
+  struct GroundDraws {
+    GroundClusters colour, depth;
+  };
   struct ScenePart {
+    std::unique_ptr<GroundDraws> ground;
     SceneMeshData geo;
     std::vector<ScxGroup> shadow_groups;
     bool merge_groups = false;
@@ -531,7 +536,9 @@ class LibBgfxBackend final : public IRenderBackend {
   bool car_instance_data(bgfx::InstanceDataBuffer& idb, const SceneInstance* const* parts,
                          size_t count, const float* post, bool paint);
   void draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
-                     const CarBatch* batch = nullptr);
+                     const CarBatch* batch = nullptr, const SceneFrustum* reflection = nullptr);
+  std::optional<SceneFrustum> ground_camera_;  // only during submit_world
+  bool ground_culling_ = true;  // full-range reference in GPU regression
   // `shadow_local` < 0 reads static_shadow_local_; 0 / 1 override it, so a
   // worker pass never toggles a member the host thread reads (#270).
   // skip_cell_opaque (#613): in a depth pass that drew the static depth
@@ -732,6 +739,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // upload_part's CPU half (#705). update_residency builds it on the job pool
   // for a frame's new meshes; upload_part then only creates the buffers.
   struct PreparedPart {
+    std::unique_ptr<GroundDraws> ground;
     bool merge_groups = false;
     SceneMeshData geo;
     std::vector<ScxGroup> shadow_groups, depth_groups;

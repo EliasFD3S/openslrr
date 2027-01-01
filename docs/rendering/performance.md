@@ -3,6 +3,39 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Culling the city ground by index range (#713)
+
+Each of Valo City's two POLY shells covers a large area. A single
+intersection with the camera or a 150 m reflection face could submit all
+the shell's sections. Together the two shells contain 451,084 triangles.
+The prop depth cells have no effect on these meshes.
+
+For merged ground meshes of at least 4,096 triangles, `prepare_part`
+builds [local bounds](../../src/render/ground_clusters.hpp) for groups of
+64 triangles in each final material range. It builds separate bounds
+for the colour and depth index buffers. Colour, blend and cutout order
+stay intact. Only opaque triangles in a separate depth buffer are sorted
+spatially, by interleaving the bits of the X and Z centroid coordinates.
+The GPU still receives one index buffer of each kind. Only group offsets
+and bounds survive the upload, and a mesh revision rebuilds them.
+
+Each worker transforms its view planes to the mesh's local space. The sun
+uses the world transform before shifting the draw origin and includes a
+two-texel margin for conservative coverage. The camera, AO prepass and
+each reflection face use their own matrices. Consecutive visible ranges
+stay in one draw. To limit draw calls, the renderer bridges gaps shorter than 1,024
+triangles in colour or 2,048 in depth.
+Malformed or unmatched ranges use the full draw. If the dedicated depth
+buffer cannot be created, the original colour buffer and adjacent depth
+groups remain the fallback.
+
+`scene_mesh_cache --synthetic` checks transforms, crossings, gaps, winding,
+cutouts and fallback cases. With game data, `scene_shadow_gpu
+--skip-light-timings` also renders the same fixed 1280 × 720 city view
+with and without range culling, refreshing AO, sun shadows and the six
+reflection faces. On the Windows Vulkan run, draw calls fell from 3,564
+to 3,127 with zero differing bytes in the view and cubemap.
+
 ## Street and vehicle lamp selection per pixel (#713)
 
 The fragment shader walked every local light, including lamps that could

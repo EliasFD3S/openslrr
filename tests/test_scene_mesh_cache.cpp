@@ -1,10 +1,14 @@
 #include "../src/render/bgfx_lib_backend.hpp"
+#include "../src/render/ground_clusters.hpp"
 #include "../src/render/scene_mesh_data.hpp"
 #include "save_io_fixture.hpp"
 #include <bx/math.h>
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <string_view>
+#include <vector>
 using namespace slrr;
 
 static ScxGeometry fixture() {
@@ -77,6 +81,126 @@ static void shadow_material_ranges() {
   SLRR_REQUIRE(ranges[3].alpha_reference==64 && ranges[4].base_map.channel==1);
   SLRR_REQUIRE(g.groups.size()==8 && g.groups[0].index_count==3);
 }
+struct GroundVertex { float x, y, z; };
+using GroundSpans = std::vector<std::array<uint32_t, 2>>;
+
+static GroundSpans ground_spans(const GroundClusters& clusters, const SceneFrustum& planes,
+                                uint32_t start, uint32_t count, uint32_t gap = 0) {
+  GroundSpans spans;
+  clusters.visible(start, count, planes, gap,
+                   [&](uint32_t first, uint32_t size) { spans.push_back({first, size}); });
+  return spans;
+}
+
+static void ground_visibility() {
+  const std::vector<GroundVertex> vertices{{-4, 0, 0}, {-3, 0, 1}, {-4, 1, 0},
+                                           {4, 0, 0}, {3, 0, 1}, {4, 1, 0}};
+  constexpr uint32_t block = 64 * 3;
+  std::vector<uint32_t> indices{0, 1, 2};
+  for (const uint32_t base : {0u, 3u, 3u, 0u, 3u})
+    for (uint32_t i = 0; i < block; ++i) indices.push_back(base + i % 3);
+  indices.insert(indices.end(), {0, 1, 2});
+  std::vector<ScxGroup> groups(2);
+  groups[0].index_count = groups[1].index_start = 3;
+  const uint32_t count = groups[1].index_count = 5 * block + 3;
+  GroundClusters clusters;
+  clusters.build(vertices, indices, groups);
+  SLRR_REQUIRE(!clusters.empty());
+  SceneFrustum right{};
+  right[0] = {1, 0, 0, 0};
+  SLRR_REQUIRE(ground_spans(clusters, right, 0, 3).empty());
+  const GroundSpans split{{3 + block, 2 * block}, {3 + 4 * block, block}};
+  const GroundSpans joined{{3 + block, 4 * block}};
+  SLRR_REQUIRE(ground_spans(clusters, right, 3, count) == split);
+  SLRR_REQUIRE(ground_spans(clusters, right, 3, count, 64) == split);
+  SLRR_REQUIRE(ground_spans(clusters, right, 3, count, 65) == joined);
+  SLRR_REQUIRE(ground_spans(clusters, right, 3, count, UINT32_MAX) == joined);
+  SceneFrustum left{};
+  left[0] = {-1, 0, 0, 0};
+  const GroundSpans tail{{3, block}, {3 + 3 * block, block}, {3 + 5 * block, 3}};
+  SLRR_REQUIRE(ground_spans(clusters, left, 3, count) == tail);
+  // No single corner is in this slab. The triangle still crosses it.
+  SceneFrustum slab{};
+  slab[0] = {1, 0, 0, 1};
+  slab[1] = {-1, 0, 0, 1};
+  clusters.build(vertices, {0, 3, 2}, {});
+  const GroundSpans whole{{0, 3}};
+  SLRR_REQUIRE(ground_spans(clusters, slab, 0, 3) == whole);
+  // An unfamiliar range and a failed rebuild preserve the caller's draw.
+  const GroundSpans unknown{{UINT32_MAX - 2, 9}};
+  SLRR_REQUIRE(ground_spans(clusters, right, UINT32_MAX - 2, 9) == unknown);
+  SLRR_REQUIRE(ground_spans(clusters, right, 0, 0).empty());
+  clusters.build(vertices, {0, 1, 99}, {});
+  SLRR_REQUIRE(clusters.empty() && ground_spans(clusters, right, 0, 3) == whole);
+  groups[1].index_count = UINT32_MAX;
+  clusters.build(vertices, indices, groups);
+  SLRR_REQUIRE(clusters.empty());
+  groups[1].index_count = 2;
+  clusters.build(vertices, indices, groups);
+  SLRR_REQUIRE(clusters.empty());
+}
+
+static void ground_transforms() {
+  // Mirrored, non-uniformly scaled and rotated. The final renderer-space
+  // vertex (-2, .5, 3) maps to (-1, -12, 6). A point-sized bound is valid.
+  float matrix[16] = {0, 3, 0, 0, 0, 0, 4, 0, -2, 0, 0, 0, 5, -6, 4, 1};
+  std::vector<GroundVertex> points{{-2, .5f, 3}};
+  GroundClusters clusters;
+  clusters.build(points, {0, 0, 0}, {});
+  SceneFrustum world{};
+  world[3] = {2, -3, 6, -70};  // normal length 7
+  const auto kept = [&](float padding) {
+    const auto local = ground_local_frustum(world, matrix, padding);
+    return ground_spans(clusters, local, 0, 3).size() == 1;
+  };
+  SLRR_REQUIRE(kept(0));
+  world[3][3] = -70.35f;
+  SLRR_REQUIRE(!kept(0) && !kept(.04f) && kept(.05f));
+  SLRR_REQUIRE(!ground_spans(clusters, ground_local_frustum(world, nullptr, 0), 0, 3).empty());
+  matrix[1] = matrix[6] = matrix[8] = 0;
+  SLRR_REQUIRE(kept(0));
+  matrix[12] = std::numeric_limits<float>::infinity();
+  SLRR_REQUIRE(kept(0));
+  points[0].x = std::numeric_limits<float>::quiet_NaN();
+  clusters.build(points, {0, 0, 0}, {});
+  SLRR_REQUIRE(clusters.empty());
+}
+
+static void ground_depth_order() {
+  const std::vector<GroundVertex> vertices{{4, 0, 0}, {5, 0, 0}, {4, 1, 0},
+                                          {-4, 0, 0}, {-3, 0, 0}, {-4, 1, 0}};
+  // The two negative-X triangles share a key but have opposite winding.
+  std::vector<uint32_t> original, expected;
+  for (int i = 0; i < 24; ++i) {
+    original.insert(original.end(), {0, 1, 2, 4, 3, 5, 3, 4, 5});
+    expected.insert(expected.end(), {4, 3, 5, 3, 4, 5});
+  }
+  for (int i = 0; i < 24; ++i) expected.insert(expected.end(), {0, 1, 2});
+  const uint32_t count = uint32_t(original.size());
+  const auto opaque = original;
+  for (int i = 0; i < 2; ++i) {
+    original.insert(original.end(), opaque.begin(), opaque.end());
+    expected.insert(expected.end(), opaque.begin(), opaque.end());
+  }
+  std::vector<ScxGroup> groups(3);
+  for (uint32_t i = 0; i < 3; ++i) {
+    groups[i].index_start = i * count;
+    groups[i].index_count = count;
+  }
+  for (int version : {3, 4}) {
+    groups[1].material_flags = version == 3 ? 1u : 0x20000000u;
+    groups[2].material_flags = version == 3 ? 0x101u : 0x40000000u;
+    auto sorted = original;
+    GroundClusters::sort_depth(vertices, sorted, groups, version);
+    SLRR_REQUIRE(sorted == expected);
+  }
+  auto invalid = original;
+  invalid.back() = UINT32_MAX;
+  const auto before = invalid;
+  GroundClusters::sort_depth(vertices, invalid, groups, 4);
+  SLRR_REQUIRE(invalid == before);
+}
+
 static size_t payload_bytes(const ScxGeometry &g) {
   return (g.positions.size() + g.normals.size() + g.uvs.size() + g.uv2.size() +
           g.uv3.size() + g.skin_weights.size()) *
@@ -248,6 +372,9 @@ int main(int argc, char** argv) {
   try {
     metadata_and_materials();
     shadow_material_ranges();
+    ground_visibility();
+    ground_transforms();
+    ground_depth_order();
     if (argc < 2 || std::string_view(argv[1]) != "--synthetic")
       real_asset_metadata();
     SLRR_REQUIRE(backend.open(640, 480, "Shared mesh cache regression"));

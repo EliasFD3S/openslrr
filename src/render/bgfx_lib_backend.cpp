@@ -2848,12 +2848,12 @@ void LibBgfxBackend::update_reflections(const float* eye) {
         if (object.emissive_overlay)
           overlays.push_back(&object);
         else
-          draw_instance(reflection_view, object, object.transform.data(), false, 0);
+          draw_instance(reflection_view, object, object.transform.data(), false, 0, nullptr, &frustum);
       }
       draw_prop_batches(reflection_view, *face_batches, false);
       if (face_sky && !garage_) draw_sky(reflection_view, face_origin.data());
       for (const auto* overlay : overlays)
-        draw_instance(reflection_view, *overlay, overlay->transform.data(), false, 1);
+        draw_instance(reflection_view, *overlay, overlay->transform.data(), false, 1, nullptr, &frustum);
       });
       // Blits run before draws within a view, so copy in the following view
       // before the next face clears the shared 2D target.
@@ -3372,6 +3372,9 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     // Map props from texture arrays (#619): this frame's instances and
     // indirect arguments, on the host before any pass draws them.
     if (world_view == kWorldView) prepare_prop_arrays();
+    // Use the matrices actually submitted for this camera, including inset
+    // views. Reflection jobs have their own captured face frustum.
+    ground_camera_ = view_frustum(view, proj);
     std::array<float, 3> sky_eye{};
     if (sky) {
       float camera[16];
@@ -3419,6 +3422,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       }
       if (host_after) host_after();
     });
+    ground_camera_.reset();
   }
   void LibBgfxBackend::draw_dynamic_world(uint16_t view_id, const float* sky_eye) {
     build_blended_groups();
@@ -3707,6 +3711,19 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     out.vertices = build_mesh_vertices(source);
     out.indices = upload.indices(source);
     out.depth_groups = depth_draw_groups(out.geo, out.indices, out.depth_indices);
+    // POLY shells can cover the entire city. Keep culling metadata with
+    // the actual uploaded buffer order, built once in the mesh prepare job.
+    if (source.ground_polygons && merge_groups && out.indices.size() >= 4096 * 3) {
+      auto ground = std::make_unique<GroundDraws>();
+      ground->colour.build(out.vertices, out.indices, out.geo.groups);
+      if (!out.depth_groups.empty()) {
+        GroundClusters::sort_depth(out.vertices, out.depth_indices, out.depth_groups, out.geo.info.version);
+        ground->depth.build(out.vertices, out.depth_indices, out.depth_groups);
+      } else {
+        ground->depth.build(out.vertices, out.indices, out.shadow_groups);
+      }
+      out.ground = std::move(ground);
+    }
     return out;
   }
 
@@ -3722,6 +3739,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     } else {
       prepared = prepare_part(source, part.merge_groups);
     }
+    part.ground = std::move(prepared.ground);
     part.geo = std::move(prepared.geo);
     part.shadow_groups = std::move(prepared.shadow_groups);
     if (source.positions.size() < 3 || source.indices.empty()) return;
@@ -3732,6 +3750,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       part.depth_ibh = bgfx::createIndexBuffer(owned_bgfx_memory(std::move(prepared.depth_indices)),
                                                BGFX_BUFFER_INDEX32);
       if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(prepared.depth_groups);
+      else if (part.ground) part.ground->depth = {};  // original colour order
     }
   }
   // upload_part's vertices: scaled, Z reflected (#619 builds the shared prop

@@ -2539,6 +2539,67 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(single_runs==0);
       SLRR_REQUIRE(jobs_concurrency()<3||threaded_runs>0);
       SLRR_REQUIRE(differ<=64&&worst<=1);  // the known 1-LSB flake at most
+      if (day) {
+        // The city POLY shells span hundreds of thousands of triangles.
+        // Compare submitted pixels with the original full index ranges,
+        // refreshing the sun atlas, AO and every face from the same frame.
+        const auto cube = [&]() {
+          constexpr uint16_t size = 256;
+          std::vector<uint8_t> image;
+          if (!b.reflection_ready_) return image;
+          const auto dst_tex = bgfx::createTexture2D(size, 6 * size, false, 1,
+              bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+          SLRR_REQUIRE(bgfx::isValid(dst_tex));
+          for (uint16_t face = 0; face < 6; ++face) {
+            bgfx::TextureRegion dst, src;
+            dst.init(dst_tex, 0, face * size, size, size);
+            src.init(b.reflection_cubes_[b.reflection_write_ ^ 1], 0, 0, size, size);
+            src.z = face;
+            src.depth = 1;
+            bgfx::blit(100, dst, src);
+          }
+          bgfx::frame();
+          image.resize(6 * size * size * 4);
+          bgfx::TextureRegion all;
+          all.init(dst_tex);
+          const auto ready = bgfx::read(all, image.data());
+          for (int i = 0; i < 16 && bgfx::frame() < ready; ++i) {}
+          bgfx::destroy(dst_tex);
+          SLRR_REQUIRE(std::any_of(image.begin(), image.end(), [](uint8_t v) { return v != 0; }));
+          return image;
+        };
+        const auto compare = [&](bool enabled) {
+          b.ground_culling_ = enabled;
+          b.reflection_face_ = 0;
+          b.reflection_ready_ = false;
+          b.shadow_cache_valid_ = false;
+          b.cascade_tile_valid_.fill(false);
+          return run(true, 12, 6);
+        };
+        const auto whole = compare(false);
+        const auto complete_cube = cube();
+        const auto clipped = compare(true);
+        const auto clipped_cube = cube();
+        const auto error = [](const auto& a, const auto& c) {
+          SLRR_REQUIRE(a.size() == c.size());
+          size_t n = 0;
+          int max_delta = 0;
+          for (size_t i = 0; i < a.size(); ++i) {
+            const int d = std::abs(int(a[i]) - int(c[i]));
+            if (d) ++n;
+            max_delta = std::max(max_delta, d);
+          }
+          return std::pair(n, max_delta);
+        };
+        const auto [diff, peak] = error(whole.image, clipped.image);
+        const auto [cube_diff, cube_peak] = error(complete_cube, clipped_cube);
+        std::printf("GROUND %u -> %u draws, world %zu bytes differ (max %d), "
+                    "cube %zu/%zu bytes differ (max %d)\n",
+                    whole.draws, clipped.draws, diff, peak, cube_diff, complete_cube.size(), cube_peak);
+        SLRR_REQUIRE(diff <= 64 && peak <= 1);
+        SLRR_REQUIRE(cube_diff <= 64 && cube_peak <= 1);
+        SLRR_REQUIRE(clipped.draws < whole.draws);
+      }
       // #283: headlight shadow cost in this frame: the followed car's two
       // headlights and four of traffic ahead, beams along the street.
       {

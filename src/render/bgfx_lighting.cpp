@@ -1351,7 +1351,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     bind_fog(bind().binding_view);
   }
   void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
-                                     const CarBatch* batch)
+                                     const CarBatch* batch, const SceneFrustum* reflection)
 {
     set_draw_kind(&instance);
     // The view of this draw: per-view light arrays (#246), uniform values
@@ -1705,6 +1705,23 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       enc()->setState(state);
       submit_bound(view_id, procedural_sky ? sky_program_ : skinned ? skin_program_ : program_, count);
     };
+    const auto* frustum = reflection ? reflection :
+        (!preview && ground_camera_ ? &*ground_camera_ : nullptr);
+    if (part.ground && frustum && !instance.gpu_skin && ground_culling_) {
+      auto planes = *frustum;
+      // On homogeneous depth targets a subpixel depth correction in
+      // vs_mesh may move a point into the near/far interval.
+      if (bgfx::getCaps()->homogeneousDepth) planes[4] = planes[5] = {};
+      const auto local = ground_local_frustum(planes, matrix, .15f);
+      const auto section = [&](uint32_t first, uint32_t count, const ScxGroup* g) {
+        part.ground->colour.visible(first, count, local, 1024, [&](uint32_t start, uint32_t length) {
+          draw(start, length, g ? g->texture_index : 0, g ? g->material_flags : 0, g);
+        });
+      };
+      if (part.geo.groups.empty()) section(0, uint32_t(part.geo.index_count), nullptr);
+      for (const auto& g : part.geo.groups) section(g.index_start, g.index_count, &g);
+      return;
+    }
     if(part.geo.groups.empty())draw(0,static_cast<uint32_t>(part.geo.index_count),0,0,nullptr);
     else for(const auto&g:part.geo.groups)draw(g.index_start,g.index_count,g.texture_index,g.material_flags,&g);
   }
