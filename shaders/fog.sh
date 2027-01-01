@@ -31,21 +31,30 @@ vec3 fogInscatter(vec3 view, float lit)
 	return u_fogColor.rgb + u_fogSun.rgb * phase * lit;
 }
 
-vec3 applyFogLit(vec3 colour, vec3 world, float lit)
+float fogTransmissionAt(float len, float opticalDepth)
 {
-	if (u_fogColor.a < 0.5) return colour;
-	vec3 delta = world - u_fogEye.xyz;
-	float len = length(delta);
 	float span = max(u_fogRange.y - u_fogRange.x, 1.0);
 	float aerial = saturate((len - u_fogRange.x) / span);
 	aerial = aerial * aerial * (3.0 - 2.0 * aerial);
-	float transmit = exp(-min(fogHeightDepth(u_fogEye.xyz, delta, len), 30.0)) * (1.0 - aerial);
-	return mix(fogInscatter(delta / max(len, 1e-3), lit), colour, transmit);
+	return exp(-min(opticalDepth, 30.0)) * (1.0 - aerial);
+}
+
+// Additive light passes through the fog over an already fogged surface.
+float fogTransmission(vec3 world)
+{
+	if (u_fogColor.a < 0.5) return 1.0;
+	vec3 delta = world - u_fogEye.xyz;
+	float len = length(delta);
+	return fogTransmissionAt(len, fogHeightDepth(u_fogEye.xyz, delta, len));
 }
 
 vec3 applyFog(vec3 colour, vec3 world)
 {
-	return applyFogLit(colour, world, 1.0);
+	if (u_fogColor.a < 0.5) return colour;
+	vec3 delta = world - u_fogEye.xyz;
+	float len = length(delta);
+	float transmit = fogTransmissionAt(len, fogHeightDepth(u_fogEye.xyz, delta, len));
+	return mix(fogInscatter(delta / max(len, 1e-3), 1.0), colour, transmit);
 }
 
 // The sky: only the height fog, along a long ray (the aerial fade would grey

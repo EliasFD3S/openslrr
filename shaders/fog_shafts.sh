@@ -43,13 +43,22 @@ float fogSunLit(vec3 view, float len, float density, vec2 pixel)
 	return mix(1.0, nearLit, saturate(nearShare));
 }
 
-vec3 applyFogShafts(vec3 colour, vec3 world, vec2 pixel)
+// For premultiplied glass, fog covers the same fraction as the tint.
+// Reflected light is already additive and only needs attenuation.
+vec3 applyFogShaftsAlpha(vec3 colour, vec3 world, vec2 pixel, float coverage)
 {
 	if (u_fogColor.a < 0.5) return colour;
 	vec3 delta = world - u_fogEye.xyz;
 	float len = length(delta);
-	float density = fogHeightDepth(u_fogEye.xyz, delta, len) / max(len, 1e-3);
-	return applyFogLit(colour, world, fogSunLit(delta / max(len, 1e-3), len, density, pixel));
+	vec3 view = delta / max(len, 1e-3);
+	float depth = fogHeightDepth(u_fogEye.xyz, delta, len);
+	float lit = fogSunLit(view, len, depth / max(len, 1e-3), pixel);
+	return mix(fogInscatter(view, lit) * coverage, colour, fogTransmissionAt(len, depth));
+}
+
+vec3 applyFogShafts(vec3 colour, vec3 world, vec2 pixel)
+{
+	return applyFogShaftsAlpha(colour, world, pixel, 1.0);
 }
 
 vec3 applySkyFogShafts(vec3 colour, vec3 ray, vec2 pixel)

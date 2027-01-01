@@ -965,9 +965,22 @@ and chose two shadows per object.
   the view ray; the sky gets the height part along a 20 km ray
   (`applySkyFog`). The fog color is the sky-derived color, half Scene.java's
   `GroundRef.setFog` color, greyed by overcast and fog, plus the sun's
-  forward scattering (Henyey-Greenstein, g = 0.6, 8 % of the rendered sun
-  times the fog amount). Cars are fogged now (they were not). Lit facades
-  and self-lit fixtures fade too; the OSD and flares do not.
+  forward scattering (Henyey-Greenstein, g = 0.6, 15 % of the rendered sun
+  times the fog amount).
+- `LibBgfxBackend::bind_fog` binds the camera and weather for each mesh,
+  vehicle and particle draw. A vehicle can start a view on its own encoder.
+  Relying on the previous mesh left cars with stale fog after a preview or
+  reflection. Both the graphics option and debug toggle must enable fog.
+- Vehicle ColorMixTex uses straight alpha. Premultiplied glass attenuates
+  tint and reflections together and adds fog light in proportion to the
+  final opacity, including cracks. Opaque vertex-colour walls and self-lit
+  fixtures receive fog. The OSD and flares stay clear. Additive window and
+  signal masks use only fog transmission because the underlying surface
+  already includes the scattered light.
+- `scene_shadow_gpu --synthetic` checks world and preview isolation, opaque
+  split views, both toggles, ColorMixTex, glass coverage and vertex-colour
+  walls. At half transmission a green emission mask must emit half its
+  green and leave the red and blue channels dark.
 - Presets Mist (fog .35) and Fog (fog .8); `Weather.setFog`; debug slider.
 - Every outdoor world view gets fog (`refresh_distance_fog`). Before #612
   only a camera with `Camera.setFog` did, and only the host's cockpit camera

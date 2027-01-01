@@ -327,7 +327,7 @@ void main()
             pane = mix(pane, shard, max(crack.x, crack.y * 0.6));
             alpha = max(alpha, max(crack.x * 0.9, crack.y * 0.6));
         }
-        gl_FragColor = vec4(pane, alpha);
+        gl_FragColor = vec4(applyFogShafts(pane, v_worldPos, gl_FragCoord.xy), alpha);
         return;
     }
     // Stock glass is two passes. The lit tint blends by the material
@@ -346,16 +346,16 @@ void main()
         vec3 shine = (environment*weight*envK + (u_vehicleSpec.rgb*spec*sunHighlight+localSpecular))*faceWeight;
         // Shattered glass is gone; cracked glass shows its cracks (#577).
         if (u_glassCrack.w > 1.5) discard;
+        vec3 glassColour = lit*alpha + shine;
         if (u_glassCrack.w > 0.0) {
             vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
             float white = max(crack.x, crack.y * 0.6);
             vec3 shard = max(illum, vec3(0.45, 0.45, 0.45)) + u_vehicleSpec.rgb * spec * sunHighlight + 0.3;
-            vec3 color = lit*alpha + shine;
-            float cover = max(alpha, white * 0.9);
-            gl_FragColor = vec4(mix(color, shard * cover, white), cover);
-            return;
+            alpha = max(alpha, white * 0.9);
+            glassColour = mix(glassColour, shard * alpha, white);
         }
-        gl_FragColor = vec4(lit*alpha + shine, alpha);
+        // Premultiplied glass adds only its covered share of the fog light.
+        gl_FragColor = vec4(applyFogShaftsAlpha(glassColour, v_worldPos, gl_FragCoord.xy, alpha), alpha);
         return;
     } else if (u_vehicleLayers.w > 1.5) {
         // Stock chrome: lit colour + env*strength + specular. The 0.5 is the

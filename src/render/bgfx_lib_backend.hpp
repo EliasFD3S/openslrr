@@ -964,6 +964,7 @@ class LibBgfxBackend final : public IRenderBackend {
   static bool fog_view(uint16_t view) {
     return view == kWorldView || (view >= kWorldOpaqueView && view < kWorldOpaqueView + kWorldOpaqueViews);
   }
+  void bind_fog(uint16_t view);
   float fog_sun_[4] = {0.f, 0.f, 0.f, .6f};
   float fog_sun_dir_[4] = {0.f, 1.f, 0.f, 0.f};
   bool fog_enabled_ = false;

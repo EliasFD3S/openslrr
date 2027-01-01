@@ -435,10 +435,12 @@ void main()
 	// carry their HDR gain in u_emissive, set right before each of their
 	// draws; every other draw ignores it, whatever value it last held.
 	if (alphaTest.y > 1.5 || abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
-	// Fog (fog.sh). The OSD and flares (y = 1) stay sharp; foliage (y = 0.5),
-	// lit facades (y = 2) and self-lit fixtures (y = 1.25) fade like the rest
-	// of the world.
-	if (alphaTest.y < 0.9 || (alphaTest.y > 1.1 && alphaTest.y < 2.5))
+	// The wall behind an additive overlay already carries the fog light.
+	// Opaque vertex-colour walls share y = 1 with the OSD and flares.
+	bool mixedWall = alphaTest.w < -0.5 && alphaTest.w > -2.5 && coverage < 0.5;
+	if (alphaTest.y > 1.5)
+		shaded *= fogTransmission(v_worldPos);
+	else if (alphaTest.y < 0.9 || alphaTest.y > 1.1 || mixedWall)
 		shaded = applyFogShafts(shaded, v_worldPos, gl_FragCoord.xy);
 	gl_FragColor = vec4(shaded, outA * matColor.a);
 }

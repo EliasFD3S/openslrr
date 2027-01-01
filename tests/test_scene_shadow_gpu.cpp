@@ -15,6 +15,8 @@
 #include "fs_mesh.sc.bin.h"
 #include "fs_vehicle.sc.bin.h"
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <string_view>
@@ -748,6 +750,26 @@ struct SceneShadowRegression {
     group.emission_index = static_cast<uint16_t>(part.tex.size());
     part.tex.push_back(mask);
     const auto masked = capture(0.f, false);
+    // At the midpoint of the aerial fade the green mask transmits half its
+    // light. No red or blue fog light belongs to this additive pass.
+    const auto old_eye = std::to_array(b.fog_eye_);
+    const float old_near = b.fog_near_, old_far = b.fog_far_, old_density = b.fog_density_;
+    b.frame_debug_.fog = b.frame_graphics_.fog = b.fog_enabled_ = true;
+    b.frame_debug_.emissive_gain = 1.f;
+    b.fog_eye_[0] = b.fog_eye_[1] = 0.f;
+    b.fog_eye_[2] = -10.f;
+    b.fog_near_ = b.fog_density_ = 0.f;
+    b.fog_far_ = 20.f;
+    const auto hazy = capture(0.f, false);
+    const size_t centre = (height / 2 * width + width / 2) * 4;
+    SLRR_REQUIRE(hazy[centre] == 0 && hazy[centre + 2] == 0);
+    SLRR_REQUIRE(std::abs(int(hazy[centre + 1]) - 128) <= 3);
+    std::copy(old_eye.begin(), old_eye.end(), b.fog_eye_);
+    b.fog_near_ = old_near;
+    b.fog_far_ = old_far;
+    b.fog_density_ = old_density;
+    b.fog_enabled_ = false;
+    b.capture_frame_options();
     part.tex.pop_back();
     const auto missing = capture(0.f);
     group.emission_index = 0xffff;
@@ -3958,7 +3980,7 @@ struct SceneShadowRegression {
     int stripeX = -1;
     bool sloped_self_receiver=false;
     auto pixel = [&](bool vehicle, bool enabled, float shadowDepth,
-                     uint16_t view, bool preview = false, bool lamp = false) {
+                     uint16_t view, bool preview = false, bool lamp = false, int pass = 0) {
       instance.vehicle_material = vehicle;
       instance.light_flags = lamp ? 1 : 0;
       b.static_shadow_active_ = enabled;
@@ -4002,11 +4024,11 @@ struct SceneShadowRegression {
                          uint32_t(0x000000ff), 0.f);
       bgfx::setViewTransform(view, identity, identity);
       bgfx::touch(view);
-      b.draw_instance(view, instance, identity, preview, 0);
+      b.draw_instance(view, instance, identity, preview, pass);
       bgfx::TextureRegion dst, src;
       dst.init(readback);
       src.init(color);
-      bgfx::blit(100, dst, src);
+      bgfx::blit(b.kWorldOpaqueView + b.kWorldOpaqueViews, dst, src);
       bgfx::frame();
       std::vector<uint8_t> bytes(size * size * 4);
       const auto ready = bgfx::read(dst, bytes.data());
@@ -4028,6 +4050,47 @@ struct SceneShadowRegression {
     const auto meshLit = pixel(false, true, .9f, 2);
     const auto meshShadow = pixel(false, true, .2f, 2);
     const auto captureShadow = pixel(false, true, .2f, 72);
+    // The first vehicle draw after a reflection must bind its own fog.
+    // The triangle is 0.5 m away. At this density only fog light survives.
+    const auto old_colour = std::to_array(b.fog_color_);
+    const float old_density = b.fog_density_;
+    const bool old_fog = b.fog_enabled_;
+    b.frame_debug_.fog = b.frame_graphics_.fog = b.fog_enabled_ = true;
+    b.fog_density_ = 100.f;
+    std::fill_n(b.fog_color_, 3, .25f);
+    const int fogged = pixel(true, false, .9f, b.kWorldView);
+    SLRR_REQUIRE(std::abs(fogged - 192) <= 3);
+    SLRR_REQUIRE(pixel(true, false, .9f, b.kPreview0, true) == preview);
+    SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldOpaqueView) == fogged);
+    SLRR_REQUIRE(pixel(false, true, .2f, 72) == captureShadow);
+    b.frame_graphics_.fog = false;
+    SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView) == disabled);
+    b.frame_graphics_.fog = true;
+    b.frame_debug_.fog = false;
+    SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView) == disabled);
+    b.frame_debug_.fog = true;
+    auto& surface = b.instance_meshes_.at(geo.get()).geo.groups.front();
+    const auto old_surface = surface;
+    surface.mix_vertex_color = true;
+    SLRR_REQUIRE(pixel(false, false, .9f, b.kWorldView) == fogged);
+    surface.mix_vertex_color = false;
+    surface.material_type = 0x03u; // ColorMixTex
+    SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView) == fogged);
+    // One side of two-sided glass at material alpha .75 covers half the
+    // pixel. The black background must receive only half the fog light.
+    surface.material_type = 0x33u;
+    surface.material_flags |= 0x40000000u;
+    surface.diffuse[3] = .75f;
+    const int glass = pixel(true, false, .9f, b.kWorldView, false, false, 1);
+    SLRR_REQUIRE(std::abs(2 * glass - fogged) <= 3);
+    surface = old_surface;
+    b.fog_density_ = old_density;
+    std::copy(old_colour.begin(), old_colour.end(), b.fog_color_);
+    b.fog_enabled_ = old_fog;
+    b.capture_frame_options();
+    bgfx::setViewFrameBuffer(b.kPreview0, BGFX_INVALID_HANDLE);
+    bgfx::setViewFrameBuffer(b.kWorldOpaqueView, BGFX_INVALID_HANDLE);
+    std::puts("PASS vehicle, glass and wall fog follows the world view and both fog toggles");
     b.garage_ = true;
     b.outdoor_lighting_ = false;
     b.static_shadow_local_ = false;

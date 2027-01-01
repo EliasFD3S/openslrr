@@ -548,6 +548,12 @@ void LibBgfxBackend::bind_particle_uniforms(const float* view, uint16_t view_id)
   set_uniform(u_particle_depth_, depth);
   set_texture(1, s_particle_depth_, soft ? ao_depth_tex_ : white_tex_,
               BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+  bind_fog(view_id);
+}
+
+// A vehicle can be the first draw of a view, including a worker's opaque
+// split. Bind the same camera and weather as scenery on this encoder.
+void LibBgfxBackend::bind_fog(uint16_t view_id) {
   const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
                               fog_enabled_ && fog_view(view_id) && frame_debug().fog &&
                               frame_graphics().fog ? 1.f : 0.f};
@@ -1242,16 +1248,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     if (receive_car) set_uniform(u_car_depth_mtx_, car_depth_matrix_.data(), 16);
     set_texture(4, s_car_depth_, receive_car ? car_depth_tex_ : depth_white_,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
-    const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                                fog_enabled_ && fog_view(bind().binding_view) && frame_debug().fog &&
-                                frame_graphics().fog ? 1.f : 0.f};
-    const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
-    const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
-    if (bgfx::isValid(u_fog_color_)) set_uniform(u_fog_color_, fog_color);
-    if (bgfx::isValid(u_fog_range_)) set_uniform(u_fog_range_, fog_range);
-    if (bgfx::isValid(u_fog_eye_)) set_uniform(u_fog_eye_, fog_eye);
-    if (bgfx::isValid(u_fog_sun_)) set_uniform(u_fog_sun_, fog_sun_);
-    if (bgfx::isValid(u_fog_sun_dir_)) set_uniform(u_fog_sun_dir_, fog_sun_dir_);
+    bind_fog(bind().binding_view);
   }
   void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
                                      const CarBatch* batch)
@@ -1408,6 +1405,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         set_uniform(u_sun_amb_, sun_a);
         set_uniform(u_sun_spec_, sun_s);
         set_uniform(u_sun_dir_, sun_r);
+        bind_fog(view_id);
         bind_point_light(!preview && !instance.light_flags);
         bind_ambient_occlusion(!preview && !transparent && !instance.light_flags && ao_receiver_view(view_id));
         enc()->setUniform(u_diffuse_,diffuse);
