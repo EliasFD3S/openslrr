@@ -258,14 +258,105 @@ void road_speed_zones() {
   std::printf("PASS road speed zones: %d rural and %d urban lanes; off-road -1\n",
               groups[0], groups[1]);
 }
+void observers_focus_population() {
+  RaceFixture f(/*load_city=*/false);
+  f.ground.class_name = "java.util.resource.GroundRef";
+  f.controller.class_name = "java.io.Controller";
+  gameref_upsert(&f.controller);
+  auto command = [&](Object &to, const std::string &line) {
+    f.registry.invoke("java.util.resource.GameRef", "queueEvent",
+                      "(Ljava.util.resource.ResourceRef;ILjava.lang.String;)V",
+                      &to,
+                      {Value::make_obj(nullptr), Value::make_int(0x10),
+                       Value::make_obj(f.vm.new_string(line))});
+  };
+  auto id = [](Object *car) { return std::to_string(gameref_make_live(car)); };
+  SLRR_REQUIRE(race_population_focus() == nullptr);
+  auto *first = f.car(), *second = f.car();
+  command(f.ground, "obs_add " + id(first) + "x");
+  command(f.ground, "obs_add " + id(first) + " " + id(second));
+  command(f.ground, "obs_add " + id(&f.controller));
+  command(f.controller, "obs_add " + id(first));
+  SLRR_REQUIRE(race_population_focus() == nullptr);
+  command(f.ground, "obs_add " + id(first));
+  SLRR_REQUIRE(race_population_focus() == first && !part_controlled_chassis());
+  // Releasing a script handle does not release the car. Taking the car out
+  // of this ground suspends observation until it returns.
+  Object handle;
+  SLRR_REQUIRE(gameref_bind_alias(&handle, first));
+  command(f.ground, "obs_add " + id(&handle));
+  gameref_remove(&handle);
+  SLRR_REQUIRE(race_population_focus() == first);
+  gameref_set_parent(first, &f.world);
+  SLRR_REQUIRE(race_population_focus() == nullptr);
+  gameref_set_parent(first, &f.ground);
+  SLRR_REQUIRE(race_population_focus() == first);
+  for (const char *bad : {"", " car", " 0", " -1", " 2147483647", " 99999999999"})
+    for (const char *verb : {"obs_add", "obs_rem"}) {
+      command(f.ground, std::string(verb) + bad);
+      SLRR_REQUIRE(race_population_focus() == first);
+    }
+  // Adding a car twice registers it once.
+  command(f.ground, "obs_add " + id(second));
+  command(f.ground, "obs_add " + id(second));
+  SLRR_REQUIRE(race_population_focus() == second);
+  command(f.ground, "obs_rem " + id(second));
+  SLRR_REQUIRE(race_population_focus() == first);
+  // A destroyed car stops observing without obs_rem; its old ID stays dead.
+  const auto stale = id(second);
+  command(f.ground, "obs_add " + stale);
+  SLRR_REQUIRE(race_population_focus() == second);
+  part_destroy(second);
+  SLRR_REQUIRE(race_population_focus() == first);
+  command(f.ground, "obs_add " + stale);
+  command(f.ground, "obs_rem " + stale);
+  SLRR_REQUIRE(race_population_focus() == first);
+  // A newer observer on another world's map counts only while it is active.
+  Object other_world, other_ground;
+  other_ground.class_name = f.ground.class_name;
+  gameref_upsert(&other_world, GameRefKind::Dummy)->flags = kWorldTreeRoot;
+  gameref_set_parent(&other_ground, &other_world);
+  auto *away = part_create(f.vm, f.packs, &other_ground, f.car_type, "away car");
+  SLRR_REQUIRE(away);
+  command(other_ground, "obs_add " + id(away));
+  SLRR_REQUIRE(race_population_focus() == first);
+  scene_instances_select(&other_world, nullptr, false);
+  SLRR_REQUIRE(race_population_focus() == away);
+  command(other_ground, "obs_rem " + id(away));
+  SLRR_REQUIRE(race_population_focus() == nullptr);
+  scene_instances_select(&f.world, nullptr, false);
+  SLRR_REQUIRE(race_population_focus() == first);
+  part_destroy(away);
+  gameref_remove(&other_ground);
+  gameref_remove(&other_world);
+  // The driven car comes first and need not be an observer.
+  auto *driven = f.car();
+  command(f.controller, "controllable " + id(driven));
+  command(f.ground, "obs_add " + id(first));
+  SLRR_REQUIRE(race_population_focus() == driven &&
+               part_controlled_chassis() == driven);
+  command(f.controller, "leave " + id(driven));
+  SLRR_REQUIRE(race_population_focus() == first && !part_controlled_chassis());
+  command(f.ground, "obs_rem " + id(first));
+  SLRR_REQUIRE(race_population_focus() == nullptr);
+  command(f.ground, "obs_add\t" + id(first) + " ");
+  SLRR_REQUIRE(race_population_focus() == first);
+  race_traffic_reset();
+  SLRR_REQUIRE(race_population_focus() == nullptr);
+  part_destroy(driven);
+  part_destroy(first);
+  std::puts("PASS map observers focus the population of their active world; the "
+            "driven car comes first");
+}
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
-    const standalone::Test tests[] = {preview_bend_brakes};
+    const standalone::Test tests[] = {preview_bend_brakes,
+                                      observers_focus_population};
     return standalone::run("race_brain", tests);
   }
   const standalone::Test tests[] = {road_speed_zones,
       traffic_blocked_recovery, spline_wait_and_arbitration,
       city_route_drives_and_halts, preview_bend_brakes, night_finish_runout,
-      traffic_follows_peer_and_bot_takes_over};
+      traffic_follows_peer_and_bot_takes_over, observers_focus_population};
   return standalone::run("race_brain", tests);
 }

@@ -602,6 +602,10 @@ was tried and dropped (no gain beyond noise, one 166 ms stall).
 
 ## queueEvent verbs (#748)
 
+The checks below describe the original #748 audit. The host now also
+handles [`obs_add` and `obs_rem`](../world/notes.md#map-observers-in-the-scripted-demo-55)
+for traffic and pedestrian placement.
+
 Cause: `GameRef.queueEvent` dropped every verb no handler knew, without a
 trace. The executable's vehicle command parser (around 0x00459000) and the
 Controller's (around 0x0042E000) handle them; these are now ported.

@@ -10889,7 +10889,7 @@ void tick_pedestrians(double seconds) {
       ++it;
     }
   }
-  Object* chassis = part_controlled_chassis();
+  Object* chassis = race_population_focus();
   if (!chassis || !runtime || !index) return;
   PartMatrix car;
   if (!scene_instances_script_matrix(chassis, car.data())) return;
@@ -12509,6 +12509,15 @@ std::vector<std::pair<Object*, Object*>> part_take_collisions() {
 Object* part_controlled_chassis() {
   const auto* target = gameref_find_live(controlled_vehicle);
   return target ? as_part(static_cast<Object*>(target->key)) : nullptr;
+}
+
+Object* part_live_chassis(int32_t id) {
+  const auto* node = gameref_find_live(id);
+  if (!node) return nullptr;
+  // Only part records are safe to inspect. An arbitrary native key need
+  // not point to a script object with a chassis field.
+  auto* key = static_cast<Object*>(node->key);
+  return car(key) == key ? key : nullptr;
 }
 
 std::vector<PartVehiclePosition> part_vehicle_positions() {

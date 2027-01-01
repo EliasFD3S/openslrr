@@ -31,6 +31,29 @@ the bounded search for free lanes (#660). The native car test loads the
 installed classes in its temporary VM so the Baiern's constructors can
 call their inherited methods.
 
+## Map observers in the scripted demo (#55)
+
+`Track.enter` skips the controller's `controllable` command in demo mode
+but sends `obs_add` to the map. The host dropped this command and used
+only the controlled car to place traffic and pedestrians. A 25-second
+Valo City demo on Windows showed just the two racers in all 26 samples
+and never started the pedestrian crowd.
+
+`race_population_focus` keeps the controlled car first. Otherwise it
+uses the most recently registered live chassis still under its map in
+the selected world. `obs_rem` removes one registration. Removing the
+map or car also drops it, while releasing an alias leaves it intact.
+This models one local observer. SLRR_rev's `game-type-native.ts` forwards
+command events but supplies no observer policy.
+
+The synthetic `race_brain` test failed on the first valid registration
+before the fix. It covers duplicate commands, stale IDs, reparenting,
+world selection and controller takeover. The private `traffic_runtime`
+test leaves the controller and waits for a map observer before checking
+that cars spawn. With the fix, the same 25-second demo on Windows and
+Linux opened 81 packs and finished in 1,803 frames. The first sample
+had 22 visible cars on both hosts and both logged active pedestrians.
+
 ## Scene rounding across processors (#55, #772)
 
 The same five-second Valo City drive with a Baiern, seed 42 and start

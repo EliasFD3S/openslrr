@@ -281,6 +281,8 @@ PartPhysicsClockStats part_physics_clock_stats();
 unsigned part_physics_steps_ahead(unsigned host_ticks);
 bool part_physics_state(Object *car, PartPhysicsState &state);
 Object* part_controlled_chassis();
+// A live ID can also refer to a render, a wheel or another non-car object.
+Object* part_live_chassis(int32_t id);
 // Top-level cars of the active world, for trigger volumes: the chassis key,
 // the id() scripts see for its Vehicle, and the body position in script metres.
 struct PartVehiclePosition {

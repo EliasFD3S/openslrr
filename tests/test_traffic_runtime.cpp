@@ -156,8 +156,15 @@ void lifecycle_and_stream() {
              {Value::make_obj(&type), Value::make_int(10), Value::make_float(4),
               Value::make_float(4), Value::make_float(2.5f)});
   SLRR_REQUIRE(model.v.i > 0);
+  // As in the demo, leave the controller unbound. Ordinary traffic must
+  // still stream once the map observes the car.
+  const auto observed = gameref_make_live(f.player);
+  SLRR_REQUIRE(part_command(&f.controller, "leave " + std::to_string(observed)));
   traffic_step(f.vm, .1f);
-  SLRR_REQUIRE(events.size() > 0);
+  SLRR_REQUIRE(events.empty());
+  race_set_observer(&f.ground, observed, true);
+  traffic_step(f.vm, .1f);
+  SLRR_REQUIRE(!events.empty() && !part_controlled_chassis());
   std::istringstream first(events[0]);
   std::string verb;
   int32_t car_id = 0, registration = 0;

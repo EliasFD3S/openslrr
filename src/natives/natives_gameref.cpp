@@ -25,6 +25,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <unordered_set>
 
@@ -647,6 +648,14 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
           }
         }
         const std::string verb = line.substr(0, line.find_first_of(" \t"));
+        if (st && (verb == "obs_add" || verb == "obs_rem") &&
+            jvm.tree_instance_of(self, "java.util.resource.GroundRef")) {
+          std::istringstream argument(line.substr(verb.size()));
+          int32_t id;
+          if (argument >> id && (argument >> std::ws).eof())
+            race_set_observer(st->key, id, verb == "obs_add");
+          return Value::make_void();
+        }
         // MouseCursor's GameRef (Input.cursor.cursor).
         const Value input_cursor = jvm.get_static("java.io.Input", "cursor");
         Object* mouse = input_cursor.tag == ValueTag::Obj ? input_cursor.v.o : nullptr;

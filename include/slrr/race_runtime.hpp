@@ -51,6 +51,10 @@ void *race_car_ground(const RpkIndex &, Object *car);
 // brakes, settles and rejoins its lane (SLRR_rev bot.ts impact mode).
 void race_note_impact(Object *car);
 void register_traffic_natives(Jvm &, RpkIndex &, SectionMachine &);
+// Traffic and pedestrians follow the player, or a map observer when nobody
+// controls a car. Observing a car does not give it player controls.
+Object *race_population_focus();
+void race_set_observer(void *ground, int32_t car_id, bool add);
 // Motion is bounded independently of the pause/warp-aware signal clock.
 // Omit clock_seconds for callers already supplying simulation steps.
 void race_traffic_tick(Jvm &, float seconds, double clock_seconds = -1);

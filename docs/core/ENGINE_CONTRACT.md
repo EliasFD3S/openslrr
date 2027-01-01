@@ -1463,6 +1463,9 @@ documentation in the same delivery.
 
 Selected GroundRef resources own their road graph, cached route, traffic model
 weights and traffic restrictions (`race_runtime.cpp`, `traffic_runtime.cpp`).
+Traffic and pedestrians follow the controlled car. Without one they use
+the latest live `obs_add` car on a map in the selected world. These weak
+registrations grant no input, camera or HUD ownership.
 AI command interpretation belongs to `race_brain.cpp`; its controls feed the
 existing Part mechanical solver. Java still owns the race state machine and
 outcome. Visible four-wheel native traffic, native racer doubles and scripted rivals
