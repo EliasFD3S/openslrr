@@ -261,9 +261,13 @@ therefore cast nothing; only AO darkened the ground under them.
 
 `src/render/bgfx_shadows.cpp:update_static_shadow` now takes skinned casters
 from the main-view `instances_`, which are already palette-complete, within
-`kSkinnedShadowRange` (100 m). It draws them in each cascade whose radius
-covers them with the skinned depth program the AO prepass already uses
-(`vs_skin` + `fs_static_shadow`). The sun cache checks the palette and
+`kSkinnedShadowRange` (100 m). At a low sun angle the root can be
+outside a split while its shadow reaches well inside. For each caster,
+find the point on the forward sun ray closest to the eye. Draw into
+each cascade within three metres of that point using the AO prepass
+depth program (`vs_skin` + `fs_static_shadow`). The GPU fixture reads
+back the 64 m tile for a root at 68 m, then removes it, restores it
+and reverses the sun. The sun cache checks the palette and
 first participating cascade, then restores old silhouettes and redraws
 current poses where [clean depth](performance.md#stationary-sun-depth-and-moving-characters-713)
 is available.

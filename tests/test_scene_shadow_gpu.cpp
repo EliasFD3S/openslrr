@@ -5131,6 +5131,28 @@ struct SceneShadowRegression {
                  updates[3] == 1);
     debug.shadow_caching = false;
 
+    // At low sun, a caster beyond the first split can still shadow
+    // the ground inside it. The 68 m root faces a 64 m receiver range.
+    eye[0] = 0.f;
+    b.env_.light.direction[0] = -1.f;
+    b.env_.light.direction[1] = -.1f;
+    const Pose against_sun{68.f, 0.f, 0.f, true};
+    const auto low_bare = capture(poses[3]);
+    const auto low_cast = capture(against_sun);
+    SLRR_REQUIRE(!std::equal(low_cast.begin(), low_cast.begin() + side * side, low_bare.begin()));
+    debug.shadow_caching = true;
+    capture(against_sun);
+    SLRR_REQUIRE(capture(poses[3]) == low_bare);
+    SLRR_REQUIRE(capture(against_sun) == low_cast);
+    // Reverse the sun. The same rays now travel away from the eye.
+    b.env_.light.direction[0] = 1.f;
+    const auto away_bare = capture(poses[3]);
+    const auto away_cast = capture(against_sun);
+    SLRR_REQUIRE(std::equal(away_cast.begin(), away_cast.begin() + side * side, away_bare.begin()));
+    debug.shadow_caching = false;
+    b.env_.light.direction[0] = 0.f;
+    b.env_.light.direction[1] = -1.f;
+
     // Locate a point just inside the far corner of the 20 m square.
     // The script Z coordinate is reflected in the render-space matrix.
     const auto corner_depth = [&](const auto& depth, size_t level, float corner) {

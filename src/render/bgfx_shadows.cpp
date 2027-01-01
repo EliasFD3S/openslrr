@@ -1901,15 +1901,18 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           instance.light_flags || instance.emissive_overlay || instance.opacity < .99f) continue;
       const float dx = instance.transform[12] - focus[0], dy = instance.transform[13] - focus[1],
                   dz = instance.transform[14] - focus[2];
-      const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-      if (distance > kSkinnedShadowRange) continue;
+      const float distance2 = dx*dx + dy*dy + dz*dz;
+      if (distance2 > kSkinnedShadowRange * kSkinnedShadowRange) continue;
       const auto found = instance_meshes_.find(instance.geometry.get());
       if (found == instance_meshes_.end() || !bgfx::isValid(found->second.skin_vbh) ||
           !bgfx::isValid(found->second.ibh)) continue;
-      // Rest-pose bounds miss animated limbs. The live eye alone can
-      // move an unchanged pose across a radius plus its body margin.
+      // A split bounds receivers. In low sun a caster outside it
+      // can still shadow the road inside. Test the closest point of
+      // the forward light ray to the eye, allowing for animated limbs.
+      const float toward = std::min(0.f, dx*direction[0] + dy*direction[1] + dz*direction[2]);
+      const float nearest2 = distance2 - toward*toward;
       uint8_t first = 0;
-      while (first < radii.size() && distance > radii[first] + 3.f) ++first;
+      while (first < radii.size() && nearest2 > (radii[first] + 3.f) * (radii[first] + 3.f)) ++first;
       skinned_casters.push_back({&instance, first});
     }
   }

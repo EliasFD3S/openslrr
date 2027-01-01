@@ -353,8 +353,9 @@ Skinned characters (pedestrians, seated drivers) cast into the outdoor sun
 cascades only. They come from the main-view records, whose bone palettes are
 already complete; the outer shadow collection keeps skipping palette
 completion, so a character outside the camera frustum or beyond 100 m casts
-nothing. Rest-pose bounds miss animated limbs. Cull by distance to the live
-eye with a three-metre body margin on each cascade. The caster stamp includes
+nothing. Rest-pose bounds miss animated limbs. Each cascade checks how
+close the shadow ray passes to the live eye, allowing a three-metre body
+margin around the root. The caster stamp includes
 the first participating cascade and all 48 bone matrices. Changes update
 live depth even when clean scenery depth is reused. Point-light and
 interior-daylight fields still exclude skinned casters.
