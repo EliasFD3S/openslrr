@@ -3,6 +3,15 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Reflection work per frame (#713)
+
+A capture stops at the sixth face. The old budget of four submitted
+four faces in one frame and the remaining two in the next. A budget of
+three now splits that work evenly over the same two frames. Publication
+still waits for a complete cube. All six faces keep their original
+orientation, resolution and shared origin. The renderer debug slider
+can still freeze the probe or request one through six faces per frame.
+
 ## Cloud noise shared by the sky and surfaces (#713)
 
 The sky, reflection captures, light shafts and outdoor sun shadows repeatedly
