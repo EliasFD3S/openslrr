@@ -4,6 +4,7 @@
 #include "slrr/scene_instances.hpp"
 #include <cstring>
 #include <limits>
+#include <vector>
 using namespace slrr;
 const float nan_value=std::numeric_limits<float>::quiet_NaN();
 
@@ -70,6 +71,41 @@ void degenerate_chassis_is_suspended(){
  SLRR_REQUIRE(part_physics_state(f.bad,bad) && !bad.active);
  auto ticks=good.ticks;part_physics_advance(1./60.);part_physics_state(f.good,good);SLRR_REQUIRE(good.ticks>ticks);
  std::puts("PASS degenerate chassis bounds suspended locally while a healthy chassis keeps ticking");
+}
+void traffic_motion_list_tracks_chassis_lifetime() {
+  CarFixture f;
+  part_destroy(f.bad);
+  f.bad = nullptr;
+  std::vector<PartMotion> cars;
+  part_physics_advance(1. / 60);
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 1 && cars[0].car == f.good);
+
+  const auto type = part_installed_tree(f.good).front().resource;
+  f.other = part_create(f.vm, f.packs, &f.world, type, "second car");
+  SLRR_REQUIRE(f.other);
+  gameref_set_matrix(f.other, 20, 10, 0, 0, 0, 0);
+  part_command(f.other, "start");
+  part_physics_advance(1. / 60);
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 2 && cars[0].car != cars[1].car);
+  const auto both = cars;
+  // Visibility changes without rebuilding the part registry.
+  gameref_get(f.good)->streamed_hidden = true;
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 1 && cars[0].car == f.other && cars[0].position[0] > 19);
+  gameref_get(f.good)->streamed_hidden = false;
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 2 && cars[0].car == both[0].car && cars[1].car == both[1].car);
+
+  part_set_external_motion(f.good, true);
+  part_physics_advance(1. / 60);
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 1 && cars[0].car == f.other);
+  part_destroy(f.other);
+  f.other = nullptr;
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.empty());
 }
 void corrupt_chassis_restores_pose(){
  CarFixture f;part_destroy(f.bad);f.bad=nullptr;part_physics_advance(1./60.);auto* node=gameref_get(f.good);
@@ -153,4 +189,4 @@ void malformed_dynamic_native_creation_is_transactional(){
  SLRR_REQUIRE(gameref_get(&f.world)->children.size()==before);
  std::puts("PASS invalid dynamic-native creation cleans its partial state and suppresses repeated retries");
 }
-int main(){const standalone::Test tests[]={matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}
+int main(){const standalone::Test tests[]={matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,traffic_motion_list_tracks_chassis_lifetime,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}

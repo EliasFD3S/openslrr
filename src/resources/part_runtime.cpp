@@ -494,21 +494,26 @@ std::unordered_map<Object *, std::vector<SfxItem>> sfx_items;
 std::unordered_map<Object *, HostSfxEffects> sfx_effects;
 std::unordered_map<Object *, Record> records;
 uint64_t records_created = 0;  // Record::created (#772)
+// Host only. A hit can wake a settled panel, and a save can restore one.
+// Removal or repair may leave this true until the next commit checks it.
+bool panel_cages_pending = false;
 // At least the number of live backfire jets in `records` (#676): with none,
 // part_flame_jets skips walking every part record (0.1 ms a frame). A
 // record erased with live jets leaves it high until the next walk recounts.
 size_t g_flame_jet_bound = 0;
-// The car chassis records ("car" kind), in `records`' iteration order
-// (#652). About 2000 to 4000 part records exist in career, and a dozen
+// The car chassis records ("car" kind), in creation order for the solver
+// and in the original records scan order for the traffic motion list.
+// About 2000 to 4000 part records exist in career, and a dozen
 // per-frame loops visited all of them to keep the cars: each visit is a
 // cache miss on a large Record. Every insertion into or erasure from
-// `records` sets `car_list_dirty`, and the list is rebuilt on its next use,
-// so its order is always the map's order. A record's kind never changes
+// `records` sets `car_list_dirty`, and both orders are rebuilt on next use
+// (#652, #772). A record's kind never changes
 // after its insertion. A loop holds the list it started with: a record
 // created inside the loop (records keep their addresses) rebuilds a new
 // list and leaves the loop's own intact.
 using CarList = std::vector<std::pair<Object*, Record*>>;
-std::shared_ptr<const CarList> car_list;
+enum class CarOrder { Creation, RecordScan };
+std::shared_ptr<const CarList> car_list, car_scan_list;
 bool car_list_dirty = true;
 // The records part_car_lights visits (#676): those with lamps or a
 // backfire flash, in `records`' order. Rebuilt with the car list, when a
@@ -516,11 +521,12 @@ bool car_list_dirty = true;
 // for them cost 0.2 to 0.3 ms a frame.
 CarList light_list;
 bool light_list_dirty = true;
-std::shared_ptr<const CarList> car_records() {
+std::shared_ptr<const CarList> car_records(CarOrder order = CarOrder::Creation) {
   if (car_list_dirty || !car_list) {
     auto list = std::make_shared<CarList>();
     for (auto& [part, rec] : records)
       if (rec.config && rec.config->native_kind == "car") list->emplace_back(part, &rec);
+    car_scan_list = std::make_shared<const CarList>(*list);
     // In creation order, not the hash map's (#772): the AI reads its peers
     // in this order, which made two runs with the same --seed drift apart.
     std::sort(list->begin(), list->end(),
@@ -528,7 +534,7 @@ std::shared_ptr<const CarList> car_records() {
     car_list = std::move(list);
     car_list_dirty = false;
   }
-  return car_list;
+  return order == CarOrder::RecordScan ? car_scan_list : car_list;
 }
 // What a park result depends on changed somewhere (#636).
 uint64_t tree_revision = 1;
@@ -7680,6 +7686,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     for (const auto& [lo, hi] : wheel_boxes) into_panel(lo, hi);
     part->deformation->set_obstacles(obstacles);
     const Vec3 panel_normal{normal.dot(x), normal.dot(y), normal.dot(z)};
+    panel_cages_pending = true;
     part->deformation->crush(contact.point, panel_normal, crush, std::clamp(.3 + crush, .35, .8));
     // The mounts feel the panel's share of the hit.
     (void)panel_energy;
@@ -9449,6 +9456,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   {
     std::vector<RacePeer> peers;
     const auto cars = car_records();
+    peers.reserve(cars->size());
     for (auto [chassis, rec_ptr] : *cars) {
       auto& rec = *rec_ptr;
       if (rec.state.parent || !contact_visible(chassis))
@@ -9490,6 +9498,9 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   int64_t kinematic_ns = 0, setup_ns = 0, copy_ns = 0;
   // Only cars can enter the batch or have these flags set (#652).
   const auto cars = car_records();
+  // SimCar embeds the whole dynamics state. Avoid moving earlier cars as
+  // the new batch grows, including the lane cars used only for contacts.
+  batch.cars.reserve(cars->size());
   for (auto [chassis, rec_ptr] : *cars) {
     auto& rec = *rec_ptr;
     const auto ineligible = [&rec = rec] {
@@ -10038,9 +10049,12 @@ void commit_batch(SimBatch& batch) {
                                      "Active crush cages stepped on the worker pool, then published");
   static auto& cage_count = dbg::stat("Physics/Cages/Active", dbg::Kind::Value, "cages");
   dbg::Timer cage_timer(cage_time);
-  for (auto& [part, rec] : records)
-    if (rec.deformation && rec.deformation->active() && rec.config->native_kind != "car")
-      cages.push_back({part, &rec, substeps, nullptr});
+  if (panel_cages_pending) {
+    for (auto& [part, rec] : records)
+      if (rec.deformation && rec.deformation->active() && rec.config->native_kind != "car")
+        cages.push_back({part, &rec, substeps, nullptr});
+    panel_cages_pending = !cages.empty();
+  }
   for (auto& car : batch.cars)
     if (car.steps && current(car) && car.rec->deformation && car.rec->deformation->active())
       cages.push_back({car.chassis, car.rec, car.steps, &car});
@@ -12346,8 +12360,10 @@ bool part_take_lane_hit(Object *car) {
 }
 void part_physical_cars(std::vector<PartMotion> &out) {
   out.clear();
-  for (auto &[chassis, rec] : records) {
-    if (rec.external_motion || !rec.physics_ready || rec.config->native_kind != "car" || rec.state.parent ||
+  const auto cars = car_records(CarOrder::RecordScan);
+  for (auto [chassis, rec_ptr] : *cars) {
+    const auto& rec = *rec_ptr;
+    if (rec.external_motion || !rec.physics_ready || rec.state.parent ||
         !contact_visible(chassis))
       continue;
     const auto &body = rec.dynamics.body;
@@ -12751,6 +12767,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     release_side(rec);
   }
   records.clear();
+  panel_cages_pending = false;
   g_flame_jet_bound = 0;
   car_list_dirty = light_list_dirty = true;
   pending_collisions.clear();
@@ -14329,6 +14346,7 @@ bool restore_damage(Object *object, Record &rec, const std::string &text) {
       std::getline(in, rest);
       if (auto cage = physics::DeformationCage::restore(rest)) {
         rec.deformation = std::move(cage);
+        if (rec.config->native_kind != "car") panel_cages_pending = true;
         publish_deformation(object, rec);
         restored = true;
       }

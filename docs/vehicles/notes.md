@@ -5,6 +5,30 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Physics batch allocation and part scans
+
+Each physics batch grew its list of cars by moving earlier entries. Each
+entry has space for the full vehicle dynamics state, even for a traffic
+car that only needs a contact body. `prepare_batch` now reserves
+room for the chassis count before collecting cars and AI peers.
+
+Two other host loops visited every installed part on each update.
+`part_physical_cars` now reads the chassis in the original registry scan
+order. The same cache rebuild keeps the creation order used by the
+solver and AI. Visibility, external motion and physics readiness are
+still checked on each call.
+
+A hit or a saved dent flags panel cages for inspection. `commit_batch`
+checks the panels in registry order until a scan finds none active.
+Chassis cages still follow their own solver steps. Repair or removal can
+cause one extra scan. Solver rates, contact order and damage publication
+are unchanged.
+
+The synthetic `physics_recovery` case covers chassis insertion, hiding,
+external motion and deletion. The `vehicle_contacts_runtime` crash case
+checks that a hit after idle frames publishes a displaced panel mesh,
+excluding the glass that is reshaped when a lamp is assembled.
+
 ## Contact order after a panel breaks away (#55)
 
 The solver applies one impulse at a time. In the seed 42 Valo City drive

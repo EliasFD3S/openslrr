@@ -839,7 +839,7 @@ void damage_on_pair_affects_both_and_detached_parts_keep_finite_motion() {
   f.damage(true);
   f.velocity(a, 45);
   f.velocity(b, -45);
-  bool damaged_a = false, damaged_b = false, loose_moved = false;
+  bool damaged_a = false, damaged_b = false, loose_moved = false, panel_published = false;
   std::map<Object *, PartMatrix> previous_loose;
   for (unsigned i = 0; i < 90; ++i) {
     f.advance();
@@ -852,6 +852,20 @@ void damage_on_pair_affects_both_and_detached_parts_keep_finite_motion() {
     damaged_b = damaged_b || now_b.front().tear < condition_b - .001f;
     for (const auto &part : original) {
       if (part.object == a || part.object == b) continue;
+      // The first hit after undamaged frames must also wake the panel
+      // cages. Chassis wear and torn-off parts alone do not exercise them.
+      if (!panel_published) {
+        if (const auto *node = gameref_get(part.object))
+          for (auto *child : node->children) {
+            const auto *render = gameref_get(child);
+            // Lamp glass has its own deformed mesh even on a new car.
+            if (render && !render->light_flags && render->deformed_geometry &&
+                part_damage_save(part.object).starts_with("cage ")) {
+              panel_published = true;
+              break;
+            }
+          }
+      }
       const auto tree = part_installed_tree(part.object);
       if (tree.empty() || tree.front().parent) continue;
       const auto *node = gameref_get(part.object);
@@ -874,6 +888,7 @@ void damage_on_pair_affects_both_and_detached_parts_keep_finite_motion() {
   std::printf("DAMAGE both=%d/%d detached=%zu moving=%d\n", damaged_a,
               damaged_b, previous_loose.size(), loose_moved);
   SLRR_REQUIRE(damaged_a && damaged_b);
+  SLRR_REQUIRE(panel_published);
   SLRR_REQUIRE(!previous_loose.empty() && loose_moved);
   for (const auto &[part, frame] : previous_loose) f.destroy(part);
   std::puts("PASS damage-enabled real mechanical pair damages both chassis; "
