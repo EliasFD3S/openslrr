@@ -2129,12 +2129,14 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   for (const auto& batch : batches)
     if (drawable(batch)) total += batch.instances.size();
   if (!total) return;
-  bgfx::InstanceDataBuffer idb;
+  bgfx::InstanceDataBuffer idb{};
   {
     const uint32_t want = bgfx::getAvailInstanceDataBuffer(uint32_t(std::min<size_t>(total, UINT32_MAX)), stride);
-    if (!want) return;
-    // Another encoder may allocate in between: use what was granted.
-    bgfx::allocInstanceDataBuffer(&idb, want, stride);
+    // Another encoder may allocate in between. Use the granted data,
+    // but a partial sun pass must be redrawn in the next frame.
+    if (want) bgfx::allocInstanceDataBuffer(&idb, want, stride);
+    if (idb.num < total && shadow && !local && sun_depth_view(view_id))
+      sun_submission_incomplete_.store(true, std::memory_order_relaxed);
     if (!idb.num) return;
   }
   uint32_t cursor = 0;

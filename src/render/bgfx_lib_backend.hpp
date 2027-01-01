@@ -423,7 +423,7 @@ class LibBgfxBackend final : public IRenderBackend {
   static DrawPass draw_pass_of(uint16_t view) {
     if (view == kWorldView || (view >= kWorldOpaqueView && view < kWorldOpaqueView + kWorldOpaqueViews))
       return DrawPass::World;
-    if (view == 0 || (view >= 2 && view <= 4)) return DrawPass::SunCascades;
+    if (sun_depth_view(view)) return DrawPass::SunCascades;
     if (view >= 140 && view <= 144) return DrawPass::Ao;
     if (view >= 72 && view < 128) return DrawPass::Reflections;
     if ((view >= 128 && view <= 136) || (view >= 145 && view <= 150)) return DrawPass::LampTiles;
@@ -952,13 +952,23 @@ class LibBgfxBackend final : public IRenderBackend {
   std::array<std::array<float,16>,4> shadow_cascade_prev_matrices_{};
   float shadow_blend_ = 0.f;          // weight of the previous atlas this frame
   bool shadow_blending_ = false;
+  // A three-second crossfade can occupy the previous atlas continuously.
+  // Allocate clean scenery depth only after a stop with animated casters.
+  bgfx::FrameBufferHandle sun_backdrop_fb_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle sun_backdrop_tex_ = BGFX_INVALID_HANDLE;
+  bool sun_backdrop_valid_ = false;
+  std::atomic<bool> sun_submission_incomplete_{false};
   double shadow_blend_start_ = 0.;    // seconds, steady clock
   std::array<float,3> atlas_sun_direction_{};
   bool atlas_sun_valid_ = false;
-  void destroy_prev_shadow_atlas() {
+  void destroy_extra_sun_atlases() {
     if (bgfx::isValid(static_shadow_prev_fb_)) bgfx::destroy(static_shadow_prev_fb_);
     static_shadow_prev_fb_ = BGFX_INVALID_HANDLE;
     static_shadow_prev_tex_ = BGFX_INVALID_HANDLE;
+    if (bgfx::isValid(sun_backdrop_fb_)) bgfx::destroy(sun_backdrop_fb_);
+    sun_backdrop_fb_ = BGFX_INVALID_HANDLE;
+    sun_backdrop_tex_ = BGFX_INVALID_HANDLE;
+    sun_backdrop_valid_ = false;
     shadow_blending_ = false;
     shadow_blend_ = 0.f;
   }
@@ -1498,6 +1508,23 @@ class LibBgfxBackend final : public IRenderBackend {
     bool operator==(const SunBatchMeshStamp&) const = default;
   };
   std::vector<SunBatchMeshStamp> shadow_cached_batch_meshes_;
+  struct SunSkinCaster {
+    const SceneInstance* instance;
+    float distance;
+  };
+  struct SunSkinStamp {
+    ShadowCasterStamp mesh;
+    std::array<float, 48 * 16> bones;
+  };
+  std::vector<SunSkinStamp> shadow_cached_skins_;
+  struct SunCasterSettings {
+    std::array<float, 3> focus;
+    std::array<bool, 4> cascades;
+    bool cells, skip, far_lod, ground_culling;
+    bool operator==(const SunCasterSettings&) const = default;
+  } shadow_cached_settings_{};
+  void draw_sun_skins(uint16_t view, const std::vector<SunSkinCaster>& skins, float radius,
+                      const std::array<float, 3>& origin, bool conservative);
   std::array<float,3> shadow_cached_origin_{};
   // Light direction of the sun shadow maps (#371), held until the sun has
   // moved frame_debug().shadow_sun_step degrees.

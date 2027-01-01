@@ -18,9 +18,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <stdexcept>
 #include <string_view>
+#include <utility>
+#include <vector>
 #include <cstdlib>
 #include <chrono>
 #include <thread>
@@ -4326,6 +4330,169 @@ struct SceneShadowRegression {
     scene_instances_set_resources(nullptr);b.instances_.clear();
     std::puts("PASS real Drag Track: decoded bounds match vertices and retain map in all four shadow levels");
   }
+  static void sun_skin_overlay(LibBgfxBackend& b) {
+    constexpr auto format = bgfx::TextureFormat::D32F;
+    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan ||
+        !bgfx::isTextureValid(0, false, 1, format, BGFX_TEXTURE_RT | BGFX_TEXTURE_BLIT_DST)) {
+      std::puts("SKIP sun skin overlay: requires Vulkan depth blits");
+      return;
+    }
+    Fixture f;
+    scene_instances_set_resources(&f.packs);
+    Object world, ground;
+    gameref_upsert(&world)->flags = kWorldTreeRoot;
+    const auto square = [](float r) {
+      auto g = std::make_shared<ScxGeometry>();
+      g->info.ok = true;
+      g->info.version = 4;
+      g->position_scale = 1;
+      g->positions = {-r, 0, -r, r, 0, -r, -r, 0, r, r, 0, r};
+      g->indices = {0, 1, 2, 2, 1, 3};
+      g->info.bbox_min[0] = g->info.bbox_min[2] = -r;
+      g->info.bbox_max[0] = g->info.bbox_max[2] = r;
+      g->groups.emplace_back().index_count = 6;
+      return g;
+    };
+    auto* floor = gameref_upsert(&ground, GameRefKind::RenderRef);
+    floor->line_geometry = square(10.f);
+    floor->matrix_override = true;
+    bx::mtxIdentity(floor->local_matrix);
+    gameref_set_parent(&ground, &world);
+    scene_instances_select(&world, nullptr, false, SceneEnvironment::Exterior);
+
+    // The moving square sits above the floor. Clearing the old silhouette
+    // to 1 instead of restoring the floor must fail the depth comparison.
+    auto actor = square(3.f);
+    actor->skin_bones.resize(16);
+    actor->skin_weights.resize(16);
+    for (size_t i = 0; i < 4; ++i) actor->skin_weights[4 * i] = 1.f;
+    b.cache_scene_mesh(actor, nullptr, false);
+    b.upload_skin(b.instance_meshes_.at(actor.get()));
+    SceneInstance skin;
+    skin.geometry = actor;
+    skin.gpu_skin = true;
+    bx::mtxIdentity(skin.transform.data());
+    skin.transform[13] = 3.f;
+    skin.skin.resize(48 * 16);
+    for (size_t i = 0; i < 48; ++i) bx::mtxIdentity(skin.skin.data() + 16 * i);
+
+    constexpr uint16_t tile = 1024, side = 256, pad = (tile - side) / 2;
+    const auto readback = bgfx::createTexture2D(side, 4 * side, false, 1, format,
+                                               BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    SLRR_REQUIRE(bgfx::isValid(readback));
+    const auto saved_sun = b.env_.light;
+    const auto saved_outdoor = b.outdoor_lighting_;
+    const auto saved = render_debug();
+    auto& debug = render_debug();
+    debug.sun_shadow_size = tile;
+    debug.sun_cascades.fill(true);
+    debug.cascade_scale = 1.f;
+    debug.cascade_caster_skip = false;
+    debug.skinned_casters = true;
+    debug.shadow_crossfade = 5.f;
+    debug.shadow_sun_step = 0.f;
+    b.point_light_.reset();
+    b.outdoor_lighting_ = true;
+    b.env_.light = SceneSun{};  // Straight down, fixed across both runs.
+    b.env_.light.set = b.env_.light.has_direction = true;
+    VideoOptions video;
+    video.shadows = 2;
+    const float eye[3] = {0, 5, 0};
+    struct Pose { float root_x, bone_x, floor_x; bool visible; };
+    enum class Layer { Live, Backdrop, Previous };
+    const auto capture = [&](Pose pose, Layer layer = Layer::Live) {
+      floor->local_matrix[12] = pose.floor_x;
+      skin.transform[12] = pose.root_x;
+      skin.skin[12] = pose.bone_x;
+      b.instances_.assign(pose.visible ? 1 : 0, skin);
+      ++b.frames_;
+      b.capture_frame_options();
+      b.update_static_shadow(eye, video);
+      b.apply_base_view_order();
+      SLRR_REQUIRE(b.shadow_cascades_active_ && b.static_shadow_size_ == 2 * tile);
+      if (layer == Layer::Backdrop) SLRR_REQUIRE(b.sun_backdrop_valid_);
+      if (layer == Layer::Previous) SLRR_REQUIRE(b.shadow_blending_);
+      // All geometry fits the central 256 texels even at the finest split.
+      const auto atlas = layer == Layer::Backdrop ? b.sun_backdrop_tex_
+                         : layer == Layer::Previous ? b.static_shadow_prev_tex_
+                                                   : b.static_shadow_tex_;
+      SLRR_REQUIRE(bgfx::isValid(atlas));
+      for (uint16_t i = 0; i < 4; ++i) {
+        bgfx::TextureRegion dst, src;
+        dst.init(readback, 0, i * side, side, side);
+        src.init(atlas, (i % 2) * tile + pad, (i / 2) * tile + pad, side, side);
+        bgfx::blit(100, dst, src);
+      }
+      bgfx::frame();
+      bgfx::TextureRegion all;
+      all.init(readback);
+      std::vector<uint32_t> depth(4 * side * side);
+      const auto ready = bgfx::read(all, depth.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return depth;
+      throw std::runtime_error("sun overlay depth readback timeout");
+    };
+    const Pose poses[] = {{-6, 0, 0, true}, {0, 0, 0, true}, {0, 6, 0, true},
+                          {0, 6, 0, false}, {0, 6, 0, true}, {0, 6, 5, true}};
+    debug.shadow_caching = false;
+    std::vector<std::vector<uint32_t>> reference;
+    for (const auto& pose : poses) {
+      auto depth = capture(pose);
+      if (!reference.empty())
+        for (size_t i = 0; i < depth.size(); i += side * side)
+          SLRR_REQUIRE(!std::equal(depth.begin() + i, depth.begin() + i + side * side,
+                                   reference.back().begin() + i));
+      reference.push_back(std::move(depth));
+    }
+    debug.shadow_caching = true;
+    for (size_t i = 0; i < reference.size(); ++i) {
+      const auto before = b.view_draws_;
+      SLRR_REQUIRE(capture(poses[i]) == reference[i]);
+      // The palette update and disappearance must reuse the clean atlas.
+      if (i == 2 || i == 3) {
+        SLRR_REQUIRE(b.sun_backdrop_valid_);
+        for (size_t v = kSunBackdropView; v < kSunBackdropView + kSunBackdropViews; ++v)
+          SLRR_REQUIRE(b.view_draws_[v] == before[v]);
+      }
+      if (i == 2) SLRR_REQUIRE(capture(poses[i], Layer::Backdrop) == reference[3]);
+    }
+    // A partial instance allocation must invalidate both layers.
+    SLRR_REQUIRE(capture(poses[0]) == reference[0]);
+    SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.sun_backdrop_valid_);
+    const auto revision = b.shadow_atlas_revision_;
+    b.sun_submission_incomplete_.store(true);
+    SLRR_REQUIRE(capture(poses[1]) == reference[1] && !b.sun_backdrop_valid_);
+    SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
+    // During a sun step, the previous live image stays frozen even as
+    // the new direction gets its own clean backdrop and animated poses.
+    SLRR_REQUIRE(capture(poses[0]) == reference[0] && b.sun_backdrop_valid_);
+    debug.shadow_sun_step = .05f;
+    b.env_.light.direction[0] = .1f;
+    SLRR_REQUIRE(capture(poses[1], Layer::Previous) == reference[0]);
+    SLRR_REQUIRE(b.sun_backdrop_valid_);
+    const auto seeded = b.view_draws_;
+    capture(poses[2]);
+    const auto blended = capture(poses[1]);
+    for (size_t v = kSunBackdropView; v < kSunBackdropView + kSunBackdropViews; ++v)
+      SLRR_REQUIRE(b.view_draws_[v] == seeded[v]);
+    SLRR_REQUIRE(b.sun_backdrop_valid_ && b.shadow_blending_);
+    SLRR_REQUIRE(capture(poses[0], Layer::Previous) == reference[0]);
+    debug.shadow_caching = false;
+    SLRR_REQUIRE(capture(poses[1]) == blended);
+    b.instances_.clear();
+    b.update_static_shadow(nullptr, video);
+    bgfx::destroy(readback);
+    bgfx::setViewOrder();
+    b.outdoor_lighting_ = saved_outdoor;
+    b.env_.light = saved_sun;
+    b.shadow_sun_valid_ = false;
+    render_debug() = saved;
+    b.capture_frame_options();
+    gameref_remove(&ground);
+    gameref_remove(&world);
+    scene_instances_set_resources(nullptr);
+    std::puts("PASS sun depth overlay matches full redraw after root, palette, visibility and floor changes");
+  }
+
   static void scene_environment(LibBgfxBackend &b) {
     Fixture f;
     scene_instances_set_resources(&f.packs);
@@ -5252,7 +5419,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(std::abs(current - meshShadow) <= 3);
     SLRR_REQUIRE(std::abs(2 * halfway - (meshLit + current)) <= 6);
     SLRR_REQUIRE(std::abs(uncovered - current) <= 3);
-    b.destroy_prev_shadow_atlas();
+    b.destroy_extra_sun_atlases();
     b.shadow_cascade_prev_matrices_ = {};
     b.shadow_cascade_matrices_.fill(flat_matrix);
     receiver_x = 0.f;
@@ -5461,6 +5628,7 @@ int main(int argc, char** argv) {
       SLRR_CASE(addon_bounds(backend));
     }
     SLRR_CASE(scene_environment(backend));
+    SLRR_CASE(sun_skin_overlay(backend));
     SLRR_CASE(reflection_occupants());
     if (!synthetic) {
       SLRR_CASE(garage_geometry(backend));

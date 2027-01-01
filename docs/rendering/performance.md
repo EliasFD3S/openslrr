@@ -63,6 +63,37 @@ per frame after the first 1,200 frames. GPU shadow time stayed near
 test forces a new batch list with identical placements, then changes
 a mesh revision while retaining the list.
 
+## Stationary sun depth and moving characters (#713)
+
+A changing bone palette forced all four sun cascades to redraw the whole
+city. Once the camera, projections and scenery are stable, Vulkan can
+keep clean scenery depth and draw only the current character poses.
+The first changed pose allocates a separate single-sample D32F atlas for
+1024 or 2048 pixel tiles (16 or 64 MiB). The atlas used for the previous
+sun angle stays intact. At the usual time scale successive three-second
+crossfades can overlap, leaving no spare atlas for scenery.
+
+Views 155–158 precede view 0 in the normal and inset view orders. They
+draw the clean depth when needed. A copy before the live cascade draws
+restores the previous silhouettes, including when the last walker leaves.
+An unchanged pose needs neither the copy nor the draws. A held sun step
+over a parked camera refreshes the backdrop in the same redraw. This
+avoids two extra full redraws after each step.
+
+The cache compares the unsnapped eye, projection, origin, world, caster
+settings, depth cell readiness and draw records. Character records
+include the skin buffer, transform and the 48 bone matrices sent to
+the GPU. Incomplete transient allocations invalidate both layers. Other
+renderers, larger atlases and moving cameras retain direct rendering.
+Resolution changes, interior maps and shutdown release the extra depth.
+
+The synthetic Vulkan test compares depth in all four tiles against
+uncached draws after moving the root, a bone and the floor, hiding and
+restoring the character, simulating a partial submission and changing
+the sun direction during animation. It separately reads the clean floor
+and the previous angle. Use total frame and GPU time to evaluate this
+path. Per-view shadow timers exclude the copy before the first draw.
+
 ## Sun shadow placement filtering (#713)
 
 The static depth cells can cover all opaque groups of a prop. Previously

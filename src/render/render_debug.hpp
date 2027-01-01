@@ -16,6 +16,15 @@
 
 namespace slrr {
 
+// Clean sun depth is rendered before the live atlas when separating
+// stationary scenery from animated characters.
+inline constexpr uint16_t kSunBackdropView = 155;
+inline constexpr uint16_t kSunBackdropViews = 4;
+inline bool sun_depth_view(uint16_t view) {
+  return (view <= 4 && view != 1) ||
+         (view >= kSunBackdropView && view < kSunBackdropView + kSunBackdropViews);
+}
+
 struct RenderDebugOverrides {
   // Pass toggles. false removes the pass (its view stays empty).
   bool ambient_occlusion = true;
@@ -287,6 +296,8 @@ inline const char *render_debug_view_name(uint16_t view) {
   case 144: return "AO pass 3";
   default: break;
   }
+  if (view >= kSunBackdropView && view < kSunBackdropView + kSunBackdropViews)
+    return "Sun cascade scenery";
   if (view >= 8 && view < 64) return "Script viewport preview";
   if (view >= 72 && view < 84) return "Reflection face";
   if (view >= 128 && view < 136) return "Fixture / lamp shadow tile";
@@ -298,7 +309,7 @@ inline const char *render_debug_view_name(uint16_t view) {
 // The --perf-log GPU pass of a bgfx view (#362), in the view layout above.
 inline perf::GpuPass render_gpu_pass(uint16_t view) {
   using perf::GpuPass;
-  if (view <= 4 && view != 1) return GpuPass::MapShadows;
+  if (sun_depth_view(view)) return GpuPass::MapShadows;
   if (view == 64) return GpuPass::MapShadows;
   if (view == 1 || view == 139) return GpuPass::CarDepth;
   if (view == 65 || view == 66) return GpuPass::InteriorSun;

@@ -716,7 +716,7 @@ uint16_t requested_gpu_vendor() {
     }
     if (bgfx::isValid(static_shadow_program_)) bgfx::destroy(static_shadow_program_);
     if (bgfx::isValid(static_shadow_fb_)) bgfx::destroy(static_shadow_fb_);
-    destroy_prev_shadow_atlas();
+    destroy_extra_sun_atlases();
     static_shadow_program_ = BGFX_INVALID_HANDLE;
     static_shadow_fb_ = BGFX_INVALID_HANDLE;
     static_shadow_tex_ = BGFX_INVALID_HANDLE;
@@ -3614,11 +3614,13 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
   void LibBgfxBackend::apply_base_view_order()
 {
     // Reset each frame: closing the map must restore normal world/OSD order.
-    std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews> base_order{};
+    std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews + kSunBackdropViews> base_order{};
     size_t base_slot = 0;
     // The props' indirect arguments (#619) before any view draws them.
     base_order[base_slot++] = kPropComputeView;
     base_order[base_slot++] = kCloudGridView;
+    for (uint16_t c = 0; c < kSunBackdropViews; ++c)
+      base_order[base_slot++] = uint16_t(kSunBackdropView + c);
     for (uint16_t i = 0; i < 64; ++i) {
       if (i == kWorldView) {
         for(uint16_t f=128;f<151;++f) base_order[base_slot++]=f;
@@ -3656,10 +3658,12 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
       });
-      std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews> order{};
+      std::array<uint16_t, 153 + kWorldOpaqueViews + kBloomViews + kExposureViews + kSunBackdropViews> order{};
       size_t slot = 0;
       order[slot++] = kPropComputeView;
       order[slot++] = kCloudGridView;
+      for (uint16_t c = 0; c < kSunBackdropViews; ++c)
+        order[slot++] = uint16_t(kSunBackdropView + c);
       for (uint16_t i = 0; i < kWorldView; ++i) order[slot++] = i;
       for(uint16_t f=128;f<151;++f) order[slot++]=f;
       if (point_shadow_active_) order[slot++] = 64;
