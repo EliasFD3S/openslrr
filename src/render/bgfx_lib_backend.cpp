@@ -449,7 +449,7 @@ uint16_t requested_gpu_vendor() {
     s_headlight_shadow_=bgfx::createUniform("s_headlightShadow",bgfx::UniformType::Sampler);
     u_headlight_shadow_=bgfx::createUniform("u_headlightShadow",bgfx::UniformType::Vec4);
     s_light_data_=bgfx::createUniform("s_lightData",bgfx::UniformType::Sampler);
-    light_data_tex_=bgfx::createTexture2D(kLightDataWidth,kLightDataRows,false,1,
+    light_data_tex_=bgfx::createTexture2D(kLightDataWidth,kLightDataRows + kCarLights,false,1,
         bgfx::TextureFormat::RGBA32F,BGFX_SAMPLER_POINT|BGFX_SAMPLER_U_CLAMP|BGFX_SAMPLER_V_CLAMP);
     light_data_.clear();
     u_fixture_params_=bgfx::createUniform("u_fixtureParams",bgfx::UniformType::Vec4);
@@ -2204,9 +2204,9 @@ void LibBgfxBackend::publish_debug_stats() {
 // Car lights (#279): one spot per lit headlight part, one red light per lit
 // brake light part (part_car_lights). The authored D3D values light the
 // scene too weakly (headlight diffuse 0.2) and their cone (theta/phi about
-// 110 degrees) was shaped by the beam textures attH/attV, which are not
-// drawn; the hue comes from the resource, power and cone from the constants
-// below. The selected headlights can receive tiles in update_headlight_shadows.
+// 110 degrees) is wider than a low beam. Keep calibrated power and aim,
+// then project the authored attH/attV response inside that envelope.
+// The selected headlights can receive tiles in update_headlight_shadows.
 void LibBgfxBackend::update_car_lights() {
     car_lamp_count_ = 0;
     if (!frame_debug().car_lights || !frame_graphics().car_lights) return;
@@ -2253,6 +2253,8 @@ void LibBgfxBackend::update_car_lights() {
         // and a linear falloff left trees 40 m ahead at 70 % of the road.
         lamp.attenuation = {1.f, 0.f, 1.f / (kHeadlightFalloff * kHeadlightFalloff)};
         lamp.above_axis_cut = 1.f - kHeadlightAboveAxis;
+        lamp.profile = light.profile;
+        lamp.right = light.right;
         lamp.cos_inner = std::cos(kHeadlightInnerDegrees * 3.14159265f / 180.f);
         lamp.cos_outer = std::cos(kHeadlightOuterDegrees * 3.14159265f / 180.f);
       } else if (light.kind == CarLightKind::Flame) {

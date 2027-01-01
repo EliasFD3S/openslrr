@@ -477,6 +477,63 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(ahead1>ahead0+(ahead2-ahead0)/4 && ahead1<ahead2-(ahead2-ahead0)/4);
     SLRR_REQUIRE(rear2==rear0);
     SLRR_REQUIRE(red>red0+25*20 && green-green0<(red-red0)/8 && front_red==ahead0);
+    {
+      // A synthetic rising horizontal ramp makes a reversed, stale or
+      // ignored projected pattern visible independently of game data.
+      auto profile = std::make_shared<HeadlightProfile>();
+      constexpr int n = HeadlightProfile::cells;
+      for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x)
+          for (int i = 0; i < 4; ++i)
+            profile->corners[(y * n + x) * 4 + i] = float(x + i % 2) / n;
+      auto lens = headlight(0);
+      lens.profile = profile;
+      const auto difference = [&](const CarLight& lamp) {
+        b.car_lights_override_ = std::vector<CarLight>{lamp};
+        update_lights(b);
+        const auto image = capture();
+        return patch(image, 2, 10, -1) - patch(image, -2, 10, -1);
+      };
+      const auto normal = difference(lens);
+      lens.right = {-1, 0, 0};
+      const auto flipped = difference(lens);
+      lens.profile.reset();
+      const auto cone = difference(lens);
+      std::printf("Projected beam left/right difference %ld, rolled %ld, fallback %ld\n",
+                  long(normal), long(flipped), long(cone));
+      SLRR_REQUIRE(normal > cone + 120 && flipped < cone - 120);
+      auto pair = std::vector<CarLight>{headlight(-.7f), headlight(.7f)};
+      for (auto& item : pair) item.profile = profile;
+      b.car_lights_override_ = pair;
+      update_lights(b);
+      SLRR_REQUIRE(capture() != both);
+      SLRR_REQUIRE(b.light_data_.size() == (b.kLightDataRows + 1) * b.kLightDataWidth * 4u);
+      // Mixed packs may provide a different pattern for every lamp.
+      // Even the last one admitted must be able to reach its row.
+      std::vector<CarLight> mixed;
+      for (size_t i = 0; i < b.kCarLights; ++i) {
+        auto lamp = headlight(float(i) * .125f);
+        auto unique = std::make_shared<HeadlightProfile>();
+        unique->corners.fill(float(i + 1) / float(b.kCarLights));
+        lamp.profile = unique;
+        mixed.push_back(lamp);
+      }
+      b.car_lights_override_ = mixed;
+      update_lights(b);
+      capture();
+      SLRR_REQUIRE(b.light_data_.size() == (b.kLightDataRows + b.kCarLights) * b.kLightDataWidth * 4u);
+      for (size_t i = 0; i < mixed.size(); ++i) {
+        const auto& lamp = b.scenery_lamps_.at(i);
+        const size_t row = size_t(b.light_data_[(2 * b.kLightDataWidth + 128 + i) * 4 + 1]);
+        SLRR_REQUIRE(row >= b.kLightDataRows && row < b.kLightDataRows + b.kCarLights);
+        SLRR_REQUIRE(lamp.profile && b.light_data_[row * b.kLightDataWidth * 4] == lamp.profile->corners[0]);
+      }
+      for (auto& item : pair) item.profile.reset();
+      b.car_lights_override_ = pair;
+      update_lights(b);
+      SLRR_REQUIRE(capture() == both);
+      SLRR_REQUIRE(b.light_data_.size() == b.kLightDataRows * b.kLightDataWidth * 4u);
+    }
     // Debug toggle off: the stock image, no dynamic car lights.
     render_debug().car_lights=false;
     b.car_lights_override_=std::vector<CarLight>{headlight(-.7f),headlight(.7f),brake(0)};update_lights(b);

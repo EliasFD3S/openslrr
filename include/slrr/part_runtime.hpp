@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -111,7 +112,9 @@ struct CarLight {
   std::array<float, 3> diffuse{1, 1, 1}, attenuation{1, 0, 0};
   float range = 0.f, theta = 0.f, phi = 0.f;  // authored; cone full angles
   float power = 1.f;  // part_lamp_power of the owning part's condition
-  LightResource light;  // authored fake-light flare (Nitro); never a road light
+  LightResource light;
+  std::shared_ptr<const HeadlightProfile> profile;
+  std::array<float, 3> right{1, 0, 0};  // mounted beam's horizontal axis
 };
 // Lights of every part with a light child, whether lit or not, when `lit_only`
 // is false (diagnostics and tests); else the lit ones only.

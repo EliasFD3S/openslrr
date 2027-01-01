@@ -41,6 +41,8 @@ SLRR_TEST(parser_keywords_and_comments) {
       "attenuation 1.000 .03 0\n"
       "theta 1.896\nphi 2.02\nlit_dynamic 1\n"
       "attH_texture 0x80000000\n"
+      "ATTv_TEXTURE 0x0000000C ; lens\n"
+      "attv_texture 0Xfed_123\n"
       "lf_ray_maxlenght 70.000\n"
       "unknown_keyword 1 2 3\n");
   SLRR_REQUIRE(light);
@@ -54,6 +56,7 @@ SLRR_TEST(parser_keywords_and_comments) {
                close_to(light->attenuation[1], .03f) && light->attenuation[2] == 0.f);
   SLRR_REQUIRE(close_to(light->theta, 1.896f) && close_to(light->phi, 2.02f));
   SLRR_REQUIRE(light->lit_dynamic && light->has_flare);
+  SLRR_REQUIRE(light->att_h_texture == 0 && light->att_v_texture == 0xcu);
   SLRR_REQUIRE(light_resource_lights_scene(light->type));
 
   const auto fake = parse_light_resource("type fake point\nrange 200\n");

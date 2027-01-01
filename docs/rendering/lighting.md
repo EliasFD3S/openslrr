@@ -202,8 +202,9 @@ inventing new Java classes.
 - Parser pitfalls: inline `//` comments (`type spot // thatis`), commented-out
   lines, non-zero `position` on directional lights (garage `0 3 0`).
 - `src/natives/natives_renderref.cpp:apply_directional_light` only reads
-  directional lights (diffuse/ambient/specular/direction). Range, attenuation,
-  cone, `lit_dynamic`, `fake*` and `lf_*` are not parsed anywhere yet.
+  directional lights (diffuse/ambient/specular/direction).
+  `src/resources/light_resource.cpp:parse_light_resource` handles the
+  spot, point and fake resources, including the beam and flare fields.
 - Placement: lights are render children in part/car/scenery cfgs,
   `render <light id> <pos xyz> <ypr>`, then `flags <group>` and optionally
   `colors 1 0xAARRGGBB`. 99 car/part cfgs do this. Group bits from cfg comments:
@@ -614,16 +615,15 @@ city at night.
   `render 0x00030008 0 0 0 0.087 0 0 ; CITY / flags 4` (racers.rpk 0x08,
   `type spot`, diffuse 0.2 grey, range 400, attenuation 1 .03 0, theta
   1.896, phi 2.02, `attH_texture`/`attV_texture` = `light_beams/attH.dds`,
-  `attVV.png`, flare `lf_*`). `L_taillights.cfg` has `render 0x0003000F ...
+  `attV.ptx`, flare `lf_*`). `L_taillights.cfg` has `render 0x0003000F ...
   ; BRAKE / flags 1`: `fakespot`, diffuse 1 0 0, range 5. Over the stock
   cfgs, 34 headlight parts carry a real `spot` in group 4 (range 250–400),
   some other parts too (pop-up or bumper lamps); taillight city lamps are
   `fakespot` (range 0.001 or 5); every brake child is a `fakespot`.
 - The "fake beam": the original lit the road with the headlight spot itself,
   shaped by the horizontal/vertical attenuation textures `attH`/`attV`
-  (D3D projected light). No beam quad or ground mesh exists in the data, and
-  this engine never drew those textures, so nothing doubled up and nothing
-  had to be hidden. The `_CITY`/`_BRAKE` meshes are the lamp glass, shown by
+  (D3D projected light). No beam quad or ground mesh exists in the data.
+  The #713 implementation applies both maps to the same spot. The `_CITY`/`_BRAKE` meshes are the lamp glass, shown by
   `src/resources/scene_instances.cpp` through `part_lamp_lit`; they stay.
 - Scripts: no Java class drives headlights or brake lights (no lights
   on/off or braking method in the car scripts); the engine decides.
@@ -652,7 +652,7 @@ city at night.
   by that count so the array still holds 64. Car lights are unshadowed and
   come right after the shadowed lamps. Hue from the resource diffuse
   normalised to its peak; power and cone are constants because the authored
-  0.2 diffuse and 108–116° cone were shaped by the textures above: headlight
+  0.2 diffuse and 108–116° cone were shaped by the textures above. Headlight
   intensity 3.5 × part power, range min(authored, 60 m), attenuation
   1/(1 + (d/12 m)²) and a low-beam cutoff (see "Headlight beam shape" below),
   half-angles 14°/30°; brake light intensity 1.5, range 6 m, attenuation
@@ -675,8 +675,8 @@ city at night.
   behind 500 → 2271 with green unchanged; toggle off or option 4 off equals
   the unlit image.
 - Headlight shadows came in #283 below and traffic lens sprites in #713
-  above. The original `attH`/`attV` beam pattern, individual installed-part
-  flares, reverse and indicator lights remain open.
+  above. Individual installed-part flares, reverse and indicator lights
+  remain open.
 
 ## Exhaust backfire flames and their light (#528)
 
@@ -761,8 +761,37 @@ city at night.
   and the other light paths keep the authored normal. Side effect: canopies
   above a headlight get nothing from it, and a cutout fence is lit like the
   road; street lamps above still light foliage from above.
-- Not done: no texture lookup of `attV`/`attH` (a smooth analytic cutoff);
-  bushes not yet re-checked in game.
+
+## Projected headlight patterns (#713)
+
+The analytic cone lit vertical objects much more strongly than the road
+at shallow angles. The installed headlight parts also referenced maps
+that the renderer ignored. The light loader resolves `attH_texture` and
+`attV_texture` in the light's own RPK. A zero or `0x80000000` means
+absent. The host decodes the pair once per resource index, including
+a cached failure for missing or unreadable pairs. It multiplies a
+horizontal falloff from the centre outwards by the two-dimensional
+vertical response, filters to 17 by 17 knots and normalises by the peak.
+A missing or black pair retains the analytic cone.
+
+The mounted right vector travels with the light and is orthogonalised
+against the beam direction. Each of the 16 by 16 cells stores four
+corner values in one RGBA texel. Inside the spot, `lampCone` projects
+onto the lamp's own frame, interpolates those corners and keeps the
+upper cutoff. The response ranges from 0.50 for spill to 1.15 at the
+hotspot. The horizontal field is 60 degrees and the brightest stock
+band falls about five degrees below the axis. These are calibrated
+approximations. The exact original projection is unknown.
+
+A linear incidence cosine applied to gamma-encoded values lost too
+much light on the road. Profiled beams take its square root and divide
+by one plus the cosine to limit the response on walls. The same
+condition, range, shadow and damage rules still apply. The GPU test
+compares a synthetic ramp and its reverse, pairs sharing one row,
+distinct patterns at full capacity, and pixel equality after restoring
+the unprofiled lights. Stock Baiern tests check the hotspot, axes and
+ownership. Engine-on night drives in Valo City and on the Test Track
+show more road detail while nearby vertical markings remain legible.
 
 ## Headlight shadows (#283)
 

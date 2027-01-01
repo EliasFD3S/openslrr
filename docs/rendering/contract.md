@@ -394,6 +394,12 @@ window and the brake light the brake pedal, like the part's lamp glass
 lamps in the lamp array; since #283 up to six headlight beams (the followed
 car's first) cast shadows from their own atlas.
 
+[Headlight patterns](lighting.md#projected-headlight-patterns-713) follow
+the mounted light's horizontal axis. The host caches immutable response
+tables by the two resolved texture IDs. The render frame retains the
+tables with the lamps, so drawing never reads resources from the game.
+The analytic beam remains available for cars without usable maps.
+
 [Native traffic lenses](lighting.md#traffic-headlamps-and-taillights-713)
 are optical effects. The host captures visible traffic registrations,
 interpolated lamp poses and atlas paths while collecting the main view.

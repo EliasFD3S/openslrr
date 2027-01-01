@@ -1,7 +1,9 @@
 #pragma once
 #include <array>
 #include <cmath>
+#include <memory>
 namespace slrr {
+struct HeadlightProfile;
 // Renderer light contract, independent of legacy meshes and material formats.
 // Position is render-space metres; intensity uses engine units (not calibrated
 // lumens). This first implementation budgets one shadowed point source per
@@ -37,6 +39,8 @@ struct LampLight {
   // Low-beam cutoff: share of the light taken away above the beam axis
   // (0: round cone, street lamps; headlights keep 1 - this above it).
   float above_axis_cut = 0.f;
+  std::shared_ptr<const HeadlightProfile> profile;
+  std::array<float, 3> right{1, 0, 0};
   // Car lights (#283): the chassis the light is installed on, whether it is
   // a headlight beam, and its tile in the headlight shadow atlas (-1: none).
   const void *car = nullptr;

@@ -1304,8 +1304,8 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr size_t kCarLights=16;
   // Tuned in scene_shadow_gpu case car_lights; see docs/rendering/lighting.md #279.
   static constexpr float kCarLightMaxDistance=150.f;
-  // Headlights fall off as 1/(1 + (d/kHeadlightFalloff)^2): the road 8 m
-  // ahead keeps its #279 level, a tree 40 m away gets about a fifth of it.
+  // Headlights fall off as 1/(1 + (d/kHeadlightFalloff)^2). The stock
+  // optics modulate the envelope when both profiles can be read.
   // Above the beam axis kHeadlightAboveAxis of the light remains, the stock
   // attV profile (racers light_beams/attV.ptx, rows above the centre 15-40 %
   // of the band below it).

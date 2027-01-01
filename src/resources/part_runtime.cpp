@@ -297,7 +297,8 @@ struct Record {
     CarLightKind kind = CarLightKind::Headlight;
     uint32_t resource = 0, flags = 0;
     LightResource light;
-    std::array<float, 3> position{}, direction{};
+    std::shared_ptr<const HeadlightProfile> profile;
+    std::array<float, 3> position{}, direction{}, right{};
   };
   std::vector<Lamp> lamps;
   // Native traffic CFGs put every lens directly on the chassis.
@@ -522,6 +523,9 @@ bool car_list_dirty = true;
 // part's lamps are collected and when a flash starts; walking every record
 // for them cost 0.2 to 0.3 ms a frame.
 CarList light_list;
+// Full ids belong to this resource index. Cache misses too so a mod
+// without complete optics keeps the analytic beam without retrying.
+std::unordered_map<uint64_t, std::shared_ptr<const HeadlightProfile>> headlight_profiles;
 bool light_list_dirty = true;
 std::shared_ptr<const CarList> car_records(CarOrder order = CarOrder::Creation) {
   if (car_list_dirty || !car_list) {
@@ -949,6 +953,13 @@ void collect_lamps(Record &rec) {
       lens.tile = light->flare_texture_mode == 2 ? .5f : 1.f;
       rec.markers.push_back(lens);
       continue;
+    }
+    if (lamp.kind == CarLightKind::Headlight && light->att_h_texture && light->att_v_texture) {
+      const uint64_t key = (uint64_t(light->att_h_texture) << 32) | light->att_v_texture;
+      const auto [it, inserted] = headlight_profiles.try_emplace(key);
+      if (inserted) it->second = load_headlight_profile(*index, *light);
+      lamp.profile = it->second;
+      lamp.right = {frame[0], frame[1], frame[2]};
     }
     lamp.resource = r.resource;
     lamp.flags = r.flags;
@@ -2528,6 +2539,27 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
       light.kind = lamp.kind;
       light.resource = lamp.resource;
       place_car_lamp(light, m, lamp.position, lamp.direction);
+      if (lamp.profile) {
+        // Orthogonalise the mount's right vector against the actual beam.
+        // It follows body roll and moving headlight parts, even at rest.
+        const auto &x = lamp.right;
+        float axial = 0;
+        for (int j = 0; j < 3; ++j) {
+          light.right[j] = m[j]*x[0] + m[4 + j]*x[1] + m[8 + j]*x[2];
+          if (j == 2) light.right[j] = -light.right[j];
+          axial += light.right[j] * light.direction[j];
+        }
+        float length2 = 0;
+        for (int j = 0; j < 3; ++j) {
+          light.right[j] -= axial * light.direction[j];
+          length2 += light.right[j] * light.right[j];
+        }
+        if (length2 > 1e-6f && std::isfinite(length2)) {
+          const float inv = 1.f / std::sqrt(length2);
+          for (float &v : light.right) v *= inv;
+          light.profile = lamp.profile;
+        }
+      }
       light.diffuse = lamp.light.diffuse;
       light.attenuation = lamp.light.attenuation;
       light.range = lamp.light.range;
@@ -12939,6 +12971,7 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
     release_side(rec);
   }
   records.clear();
+  headlight_profiles.clear();
   panel_cages_pending = false;
   g_flame_jet_bound = 0;
   car_list_dirty = light_list_dirty = true;

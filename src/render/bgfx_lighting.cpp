@@ -1150,7 +1150,26 @@ static void pack_vehicle_contact(const VehicleFootprint& car, size_t index,
 // in the update_* functions, before any draw.
 void LibBgfxBackend::upload_light_data() {
   if (!bgfx::isValid(light_data_tex_)) return;
-  std::vector<float> data(size_t(kLightDataWidth) * kLightDataRows * 4, 0.f);
+  // Resolve the selected patterns by identity after lamp budgeting.
+  // Even if every mod uses different optics, each admitted car lamp
+  // has room for a row. Combined stock pairs take a single row.
+  // Only upload rows in use. A stale extra row is never referenced.
+  static_assert(HeadlightProfile::cells * HeadlightProfile::cells == kLightDataWidth);
+  const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
+  std::array<const HeadlightProfile*, kCarLights> patterns{};
+  std::array<uint16_t, kSceneryLamps> beam_row{};
+  uint16_t count = 0;
+  for (size_t i = 0; i < lamps; ++i) {
+    const auto* pattern = scenery_lamps_[i].profile.get();
+    if (!pattern) continue;
+    uint16_t row = 0;
+    while (row < count && patterns[row] != pattern) ++row;
+    if (row == kCarLights) continue;
+    if (row == count) patterns[count++] = pattern;
+    beam_row[i] = kLightDataRows + row;
+  }
+  const uint16_t rows = kLightDataRows + count;
+  std::vector<float> data(size_t(kLightDataWidth) * rows * 4, 0.f);
   const auto texel = [&](int x, int y) { return data.data() + (size_t(y) * kLightDataWidth + x) * 4; };
   const auto put = [&](int x, int y, float a, float b, float c, float d) {
     float* t = texel(x, y);
@@ -1163,7 +1182,10 @@ void LibBgfxBackend::upload_light_data() {
   static_assert(kVehicleFootprints * 4 == kLightDataWidth);
   for (size_t i = 0; i < std::min(scene_.footprints.size(), kVehicleFootprints); ++i)
     pack_vehicle_contact(scene_.footprints[i], i, texel(int(i)*4, 4), texel(int(i)*4, 5), texel(0, 6));
-  const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
+  for (int i = 0; i < count; ++i) {
+    const auto& values = patterns[i]->corners;
+    std::copy(values.begin(), values.end(), texel(0, kLightDataRows + i));
+  }
   static_assert(kSceneryLamps == 64 && kLightDataWidth == 256);
   lamp_grid_ = pack_lamp_grid(scenery_lamps_.data(), lamps, texel(0, 3));
   for (size_t i = 0; i < lamps; ++i) {
@@ -1177,7 +1199,9 @@ void LibBgfxBackend::upload_light_data() {
     put(128 + x, 0, lamp.attenuation[0], lamp.attenuation[1], lamp.attenuation[2], lamp.cos_inner);
     put(192 + x, 0, lamp.direction[0], lamp.direction[1], lamp.direction[2], lamp.cos_outer);
     // Row 2 from 128 (after the headlight shadow rects): beam shaping.
-    put(128 + x, 2, lamp.above_axis_cut, 0.f, 0.f, 0.f);
+    put(128 + x, 2, lamp.above_axis_cut, float(beam_row[i]), 0.f, 0.f);
+    if (beam_row[i])
+      put(192 + x, 2, lamp.right[0], lamp.right[1], lamp.right[2], 0.f);
   }
   const size_t shadowed = lamp_shadow_atlas_bound_
       ? std::min({lamp_shadow_count_, scenery_lamps_.size(), kLampSpecial}) : size_t(0);
@@ -1207,7 +1231,7 @@ void LibBgfxBackend::upload_light_data() {
   }
   if (data == light_data_) return;
   light_data_ = std::move(data);
-  bgfx::updateTexture2D(light_data_tex_, 0, 0, 0, 0, kLightDataWidth, kLightDataRows,
+  bgfx::updateTexture2D(light_data_tex_, 0, 0, 0, 0, kLightDataWidth, rows,
                         bgfx::copy(light_data_.data(), uint32_t(light_data_.size() * sizeof(float))));
   ++light_data_updates_;
 }

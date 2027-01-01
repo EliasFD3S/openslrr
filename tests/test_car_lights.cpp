@@ -8,6 +8,7 @@
 #include "slrr/part_runtime.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/scene_instances.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 namespace slrr {
@@ -182,6 +183,27 @@ void stock_baiern_lights() {
   const CarLight left = *find(all, CarLightKind::Headlight, 0);
   const CarLight right = *find(all, CarLightKind::Headlight, 1);
   SLRR_REQUIRE(left.part != right.part && left.car == car && right.car == car);
+  SLRR_REQUIRE(left.light.att_h_texture && left.light.att_v_texture);
+  SLRR_REQUIRE(left.profile && left.profile == right.profile);
+  const auto& pattern = left.profile->corners;
+  const auto limits = std::minmax_element(pattern.begin(), pattern.end());
+  SLRR_REQUIRE(*limits.first >= 0 && *limits.first < .01f && *limits.second == 1.f);
+  constexpr int cells = HeadlightProfile::cells;
+  const auto beam_centre = [&](int y) { return pattern[(y * cells + cells / 2) * 4]; };
+  std::printf("CAR LIGHTS beam profile top %.3f centre %.3f low %.3f\n",
+              beam_centre(3), beam_centre(8), beam_centre(11));
+  SLRR_REQUIRE(beam_centre(11) > beam_centre(3) + .2f && beam_centre(8) > beam_centre(3));
+  SLRR_REQUIRE(beam_centre(11) > .9f);
+  for (const auto *lens : {&left, &right}) {
+    float along = 0, length = 0;
+    for (int i = 0; i < 3; ++i) {
+      along += lens->right[i] * lens->direction[i];
+      length += lens->right[i] * lens->right[i];
+    }
+    SLRR_REQUIRE(std::abs(along) < .001f && std::abs(length - 1.f) < .001f);
+    const float up_y = lens->direction[2] * lens->right[0] - lens->direction[0] * lens->right[2];
+    SLRR_REQUIRE(up_y > .95f);
+  }
   SLRR_REQUIRE(find(all, CarLightKind::Brake, 0)->part != find(all, CarLightKind::Brake, 1)->part);
   for (const auto &light : all) {
     SLRR_REQUIRE(light.part != car);
@@ -205,6 +227,7 @@ void stock_baiern_lights() {
               left.resource,left.range,left.theta,left.diffuse[0],left.diffuse[1],left.diffuse[2],int(left.light.type));
   SLRR_REQUIRE(left.range == 250.f && left.theta > 1.8f && left.diffuse[0] < .5f);
   const CarLight rear = *find(all, CarLightKind::Brake);
+  SLRR_REQUIRE(!rear.profile);
   std::printf("CAR LIGHTS authored brake: resource=0x%x range=%g diffuse=(%g,%g,%g)\n",
               rear.resource,rear.range,rear.diffuse[0],rear.diffuse[1],rear.diffuse[2]);
   SLRR_REQUIRE(rear.diffuse[0] == .5f && rear.diffuse[1] == 0.f && rear.diffuse[2] == 0.f && rear.range == 5.f);

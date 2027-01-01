@@ -21,17 +21,21 @@ vec2 clampReceiverGradient(vec2 gradient,float limit)
 // Bounded ceiling emitters share one downward projection each, not six cube
 // faces per tube. The housing limits the direct source to its lower hemisphere.
 uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
-// Per-frame light data (#254): a 256 x 7 RGBA32F texture read with texelFetch
+// Per-frame light data (#254): a 256 x 23 RGBA32F texture read with texelFetch
 // instead of ~550 vec4 of fragment constants re-uploaded with every draw.
 // Row 0: lamp position+range [0,64), colour*intensity [64,128), attenuation
-// [128,192). Row 1: per shadowed lamp s, scenery tile matrix [4s,4s+4) and
+// [128,192), direction + outer cone [192,256).
+// Row 1: per shadowed lamp s, scenery tile matrix [4s,4s+4) and
 // tile [96+s], car tile matrix [120+4s,124+4s) and tile [216+s]. Row 2:
 // fixture position+range [0,12), colour+intensity [12,24), direction+outer
-// cosine [24,36), shadow matrix [36+4i,40+4i). Matrices are stored by column.
+// cosine [24,36), shadow matrix [36+4i,40+4i). Headlight shadow matrices
+// [96,120), tiles [120,126), cutoff + profile row [128,192), horizontal
+// axis [192,256). Matrices are stored by column.
 // Row 3: 128 X and 128 Z intervals, each holding four 16-bit lamp masks.
 // Rows 4 and 5: per vehicle, centre/fade, right/half-width, forward/
 // half-length, reserved, then four chassis-relative tyre contact points.
 // Row 6: 128 X and 128 Z intervals for vehicle contacts (2 m, wrapped).
+// Rows 7 to 22 as needed: packed headlight responses, one profile per row.
 SAMPLER2D(s_lightData, 11);
 // Headlight shadow atlas (#283): 3 x 2 tiles, standard depth.
 SAMPLER2DSHADOW(s_headlightShadow, 12);
@@ -242,13 +246,34 @@ float lampTileVisibilityFast(mat4 sampleMatrix,vec4 tileInfo,vec2 size,vec3 worl
 // lightData(128+i,2).x is the low-beam cutoff: that share of the light goes
 // above the beam axis (+1 to +3.4 degrees), so trees and walls ahead are not
 // lit like the road the beam is aimed at.
-float lampCone(int i,vec3 toward)
+float lampCone(int i, vec3 toward, inout float facing)
 {
     vec4 spot=lightData(192+i,0);
     if(spot.w<-1.5) return 1.0;
-    float cone=smoothstep(spot.w,lightData(128+i,0).w,dot(-toward,spot.xyz));
-    float above=-toward.y-spot.y;
-    return cone*(1.0-lightData(128+i,2).x*smoothstep(0.02,0.06,above));
+    float axial = dot(-toward, spot.xyz);
+    float cone = smoothstep(spot.w, lightData(128+i,0).w, axial);
+    if (cone <= 0.0) return 0.0;
+    vec2 beam = lightData(128+i,2).xy;
+    float above = -toward.y - spot.y;
+    if (beam.y > 0.0) {
+        // Project the authored low-beam pattern with the actual mount.
+        // The horizontal field spans 60 degrees. Place the lower hotspot
+        // about five degrees down and retain some spill near the edges.
+        vec3 right = lightData(192+i,2).xyz;
+        above = dot(-toward, cross(spot.xyz, right));
+        vec2 uv = 0.5 + vec2(dot(-toward, right) * 0.8660254, -above * 1.75) / max(axial, 0.001);
+        vec2 grid = clamp(uv, vec2(0.0,0.0), vec2(1.0,1.0)) * 16.0;
+        vec2 cell = min(floor(grid), vec2(15.0,15.0));
+        vec2 f = grid - cell;
+        vec4 h = lightData(int(cell.x + cell.y * 16.0), int(beam.y));
+        vec2 pair = mix(h.xz, h.yw, f.x);
+        cone *= mix(0.50, 1.15, mix(pair.x, pair.y, f.y));
+        // This path accumulates gamma-encoded radiance. A linear cosine
+        // here effectively squared the grazing-angle loss on the road.
+        // Roll off high incidence to keep kerbs and walls readable.
+        facing = sqrt(facing) / (1.0 + facing);
+    }
+    return cone * (1.0 - beam.x * smoothstep(0.02, 0.06, above));
 }
 vec3 lampRadiance(int i,vec3 n,vec3 delta,float d2)
 {
@@ -259,7 +284,8 @@ vec3 lampRadiance(int i,vec3 n,vec3 delta,float d2)
     float facing=max(dot(n,delta*inv),0.0);
     float window=saturate(1.0-(d2/r2)*(d2/r2));
     vec3 a=lightData(128+i,0).xyz;
-    return lightData(64+i,0).rgb*(facing*window*window*lampCone(i,delta*inv)/max(a.x+a.y*d2*inv+a.z*d2,0.25));
+    float cone=lampCone(i,delta*inv,facing);
+    return lightData(64+i,0).rgb*(facing*window*window*cone/max(a.x+a.y*d2*inv+a.z*d2,0.25));
 }
 // Headlight shadow (#283): tile t of the headlight atlas, 2 x 2 compare taps,
 // 3 cm normal offset toward the lamp. No derivatives: it runs after the
@@ -440,7 +466,7 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, bool squareInc
         float inv=inversesqrt(d2);
         float facing=max(dot(n,delta*inv),0.0);
         if(facing<=0.0) continue;
-        float cone=lampCone(i,delta*inv);
+        float cone=lampCone(i,delta*inv,facing);
         if(cone<=0.0) continue;
         float window=saturate(1.0-(d2/r2)*(d2/r2));
         vec3 a=lightData(128+i,0).xyz;

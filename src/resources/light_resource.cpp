@@ -1,4 +1,6 @@
 #include "slrr/light_resource.hpp"
+#include "slrr/paint_texture.hpp"
+#include "slrr/ptx_image.hpp"
 #include "slrr/rpk_index.hpp"
 
 #include <algorithm>
@@ -8,10 +10,21 @@
 #include <cmath>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace slrr {
 namespace {
+bool texture_id(std::string_view id, uint32_t &value) {
+  if (id.starts_with("0x") || id.starts_with("0X")) id.remove_prefix(2);
+  if (id.empty()) return false;
+  uint32_t parsed = 0;
+  const auto result = std::from_chars(id.data(), id.data() + id.size(), parsed, 16);
+  if (result.ec != std::errc{} || result.ptr != id.data() + id.size()) return false;
+  value = parsed;
+  return true;
+}
+
 std::string_view trim(std::string_view s) {
   while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front())))
     s.remove_prefix(1);
@@ -134,15 +147,18 @@ std::optional<LightResource> parse_light_resource(std::string_view text) {
       float value = 0.f;
       if (t.size() > 1 && number(t[1], value))
         out.lit_dynamic = value != 0.f;
+    } else if (key == "atth_texture" || key == "attv_texture") {
+      auto &id = key == "atth_texture" ? out.att_h_texture : out.att_v_texture;
+      if (t.size() > 1 && texture_id(t[1], id)) {
+        // Light resources use this sentinel for an absent map. Resolving
+        // it as a dependency would instead address the pack's entry zero.
+        if (id == 0x80000000u) id = 0;
+        any = true;
+      }
     } else if (key.starts_with("lf_")) {
       out.has_flare = true;
       if (key == "lf_texture" && t.size() > 1) {
-        auto id = t[1];
-        if (id.starts_with("0x") || id.starts_with("0X")) id.remove_prefix(2);
-        uint32_t value = 0;
-        const auto parsed = std::from_chars(id.data(), id.data() + id.size(), value, 16);
-        if (parsed.ec == std::errc{} && parsed.ptr == id.data() + id.size()) {
-          out.flare.texture = value;
+        if (texture_id(t[1], out.flare.texture)) {
           out.flare_texture_path = t.size() > 2
               ? std::string(trim(line.substr(size_t(t[2].data() - line.data())))) : std::string{};
           any = true;
@@ -195,10 +211,10 @@ std::optional<LightResource> load_light_resource(const RpkIndex &rpk,
   const auto bytes = rpk.read_payload(full_id);
   auto light = parse_light_resource(
       {reinterpret_cast<const char *>(bytes.data()), bytes.size()});
-  if (light && light->flare.texture)
-    light->flare.texture = rpk.resolve_embedded_id(
-        RpkIndex::pack_from_full(full_id), light->flare.texture);
-  if (light && !light->flare_texture_path.empty()) {
+  if (!light) return std::nullopt;
+  for (auto *id : {&light->flare.texture, &light->att_h_texture, &light->att_v_texture})
+    if (*id) *id = rpk.resolve_embedded_id(RpkIndex::pack_from_full(full_id), *id);
+  if (!light->flare_texture_path.empty()) {
     auto path = light->flare_texture_path;
     std::replace(path.begin(), path.end(), '\\', '/');
     const auto relative = std::filesystem::path(path).lexically_normal();
@@ -211,5 +227,58 @@ std::optional<LightResource> load_light_resource(const RpkIndex &rpk,
         (std::filesystem::path(rpk.game_root()) / relative).string();
   }
   return light;
+}
+
+std::shared_ptr<const HeadlightProfile> load_headlight_profile(
+    const RpkIndex &rpk, const LightResource &light) {
+  if (light.type != LightResourceType::Spot || !light.att_h_texture || !light.att_v_texture)
+    return {};
+  const auto load = [&](uint32_t id, PaintImage &image) {
+    const auto path = rpk.texture_path_for_id(id);
+    return !path.empty() && paint_image_from_texture(load_texture_file(path), &image) && image.valid();
+  };
+  PaintImage horizontal, vertical;
+  if (!load(light.att_h_texture, horizontal) || !load(light.att_v_texture, vertical))
+    return {};
+
+  // Average over a small neighbourhood so thin JPEG and DXT details do
+  // not alias in a moving projection. The stock H strip starts bright
+  // and falls off toward its far end. V contains the asymmetric hotspot.
+  constexpr int n = HeadlightProfile::cells;
+  const auto sample = [](const PaintImage &image, int x, int y) {
+    const auto bounds = [](int i, int size) {
+      const int centre = i * size / n;
+      const int half = std::max(1, size / (2 * n));
+      return std::pair{std::max(0, centre - half), std::min(size, centre + half)};
+    };
+    const auto [left, right] = bounds(x, int(image.width));
+    const auto [top, bottom] = bounds(y, int(image.height));
+    float total = 0;
+    for (int row = top; row < bottom; ++row)
+      for (int col = left; col < right; ++col) {
+        const auto *p = &image.rgba[(row * image.width + col) * 4];
+        total += .2126f * p[0] + .7152f * p[1] + .0722f * p[2];
+      }
+    return total / float((right - left) * (bottom - top));
+  };
+  float peak = 0.f;
+  std::array<float, (n + 1) * (n + 1)> values{};
+  for (int x = 0; x <= n; ++x) {
+    // Use the first full footprint at the centre of the beam. Sampling
+    // only the half cell at the strip's black border splits the hotspot.
+    const float rolloff = sample(horizontal, std::max(1, std::abs(2 * x - n)), n / 2);
+    for (int y = 0; y <= n; ++y) {
+      const float value = rolloff * sample(vertical, x, y);
+      values[y * (n + 1) + x] = value;
+      peak = std::max(peak, value);
+    }
+  }
+  if (!(peak > 0.f)) return {};
+  auto result = std::make_shared<HeadlightProfile>();
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x)
+      for (int i = 0; i < 4; ++i)
+        result->corners[(y * n + x) * 4 + i] = values[(y + i / 2) * (n + 1) + x + i % 2] / peak;
+  return result;
 }
 } // namespace slrr
