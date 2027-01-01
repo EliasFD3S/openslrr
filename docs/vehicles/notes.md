@@ -5,6 +5,28 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Contact order after a panel breaks away (#55)
+
+The solver applies one impulse at a time. In the seed 42 Valo City drive
+the Baiern lost two panels on the first impact. Two runs of a Linux
+build could then differ because detached bodies came from a hash table
+keyed by pointers. Forcing creation order on that build gave one result
+five times. Reversing it gave the other result five times.
+
+The host now keeps the loose bodies in a map keyed by the part's creation
+number. It uses the same number to commit a batch and to remove an entry
+when a part settles, is destroyed or is fitted again. Free PhysicsRef
+bodies are collected by live ID. The `physicsref` test activates six boxes
+out of order and fixes and releases one of them again.
+
+Installed shells also broke ties in different orders on Windows and Linux.
+Before the fix, a detached panel's position differed by about 4 cm one
+frame after release. The installed tree now visits siblings by slot ID.
+Stock assembly still chooses mounts in CFG order (#383). On both hosts a
+two-slot reassembly test in `save_persistence` failed before this change
+and passed afterwards. The [city test](../world/notes.md#desktop-game-checks-55)
+also compares worker and inline batches through the collision.
+
 ## Physics shutdown in short sessions (#55)
 
 On Windows the two-frame dialog fixture intermittently hung after

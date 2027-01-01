@@ -265,7 +265,9 @@ struct Record {
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
-  std::unordered_map<int, Object *> children;
+  // Mass accumulation and shell sweeps walk the installed tree. The first
+  // shell wins a tie, so use the same slot order on every standard library.
+  std::map<int, Object *> children;
   // disableSlot status: 0 absent, 1 blocked, 2 blocked-and-hidden.
   std::unordered_map<int, int> slot_status;
   std::unordered_map<int, std::string> slot_damage;
@@ -542,6 +544,7 @@ std::unordered_set<Object *> repair_relink_pending;
 std::unordered_map<Object *, std::string> pending_damage;
 void apply_pending_damage();
 struct LoosePanel {
+  Object* part = nullptr;
   physics::RigidBody body;
   PartMatrix carrier_frame{};
   int32_t vehicle = 0;
@@ -555,7 +558,10 @@ struct LoosePanel {
   // skips the car contacts while it leaves; see leaving_carrier.
   unsigned exit_ticks = 0;
 };
-std::unordered_map<Object *, LoosePanel> loose_panels;
+// Loose bodies exchange impulses with a car one after another. Keep them
+// in Record::created order so pointer layout cannot change the solution.
+// Sorting on insertion also avoids moving rigid bodies every frame.
+std::map<uint64_t, LoosePanel> loose_panels;
 // Wheel parts whose corner mount failed when a chassis cage settled during
 // a batch commit; commit_batch detaches them after the cages.
 std::vector<Object *> settled_wheel_releases;
@@ -835,26 +841,20 @@ Selection select(Object *child, Object *root, int own, int target,
           if (consider(parent, &mount, &mate))
             return true;
     }
-    // Children in the order the parent's CFG declares their slots, then any
-    // other slot by id (#383). `children` is a hash map: walking it as is
-    // gave the first free slot in an arbitrary order, so the stock lists
-    // (front left, front right, rear left, rear right) put a GT III's rear
-    // rims and tyres on its left side and the front ones on its right.
+    // Stock installation follows CFG declaration order (#383). It can
+    // differ from slot ID order, e.g. the front and rear rims on a GT III.
+    // Any extra slots follow in ID order.
     std::vector<Object *> ordered;
     ordered.reserve(p->children.size());
     for (const auto &mount : p->config->slots)
       if (const auto it = p->children.find(mount.id); it != p->children.end())
         ordered.push_back(it->second);
     if (ordered.size() < p->children.size()) {
-      std::vector<std::pair<int, Object *>> rest;
       for (const auto &entry : p->children)
         if (std::find_if(p->config->slots.begin(), p->config->slots.end(),
                          [&](const auto &slot) { return slot.id == entry.first; }) ==
             p->config->slots.end())
-          rest.push_back(entry);
-      std::sort(rest.begin(), rest.end(),
-                [](const auto &a, const auto &b) { return a.first < b.first; });
-      for (const auto &entry : rest) ordered.push_back(entry.second);
+          ordered.push_back(entry.second);
     }
     for (Object *next : ordered)
       if (visit(visit, next))
@@ -2697,7 +2697,7 @@ bool part_install(Object *child, Object *root, int own, int target,
     p->engine_mount = 1.f;
     p->engine_lost = false;
   }
-  loose_panels.erase(child);
+  loose_panels.erase(c->created);
   if (runtime)
     if (auto *chassis = car(child)) {
       // A rim put back on the car still carries its tyre. Register the
@@ -3226,7 +3226,7 @@ bool part_destroy(Object *part) {
       ++tree_revision;
       ++vehicle->tree_revision;
     }
-  loose_panels.erase(part);
+  loose_panels.erase(rec->created);
   repair_relink_pending.erase(part);
   pending_damage.erase(part);
   if (auto camera = part->fields.find("_hostCockpitCamera"); camera != part->fields.end())
@@ -7772,12 +7772,13 @@ void detach_panel(Object* part, Record& rec, Object* chassis, Record& vehicle) {
       moments = {};
   }
   void* const world_parent = chassis_node->parent;
-  auto& loose = loose_panels[part];
+  auto& loose = loose_panels[rec.created];
+  loose.part = part;
   loose.vehicle = gameref_make_live(chassis);
   auto& body = loose.body;
   if (!initialize_loose_body(body, mass, lo - padding, hi + padding, center, &frame,
                              rec.state.resource, moments)) {
-    loose_panels.erase(part);
+    loose_panels.erase(rec.created);
     return;
   }
   const auto& carrier = vehicle.dynamics.body;
@@ -7959,10 +7960,11 @@ Object* part_add_dynamic_native(const PartConfig& config,
     gameref_remove(node);
     return nullptr;
   }
-  auto& loose = loose_panels[node];
+  auto& loose = loose_panels[rec.created];
+  loose.part = node;
   if (!initialize_loose_body(loose.body,mass,lo,hi,center/mass,nullptr,config.resource)) {
     invalid_dynamic_types.insert(config.resource);
-    loose_panels.erase(node);
+    loose_panels.erase(rec.created);
     part_destroy(node);
     return nullptr;
   }
@@ -8088,6 +8090,7 @@ struct SimImpact {
 
 struct SimLoose {
   Object* part = nullptr;
+  uint64_t created = 0;
   uint32_t resource = 0;
   bool native_dynamic = false;
   PartMatrix parent_frame{};
@@ -9727,8 +9730,8 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
 
   for (auto it = loose_panels.begin(); it != loose_panels.end();) {
     auto current = it++;
-    auto* part = current->first;
     auto& loose = current->second;
+    auto* part = loose.part;
     auto* node = gameref_get(part);
     auto* rec = record(part);
     const bool native_dynamic = rec && rec->config->native_kind == "native_dynamic";
@@ -9759,6 +9762,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     }
     SimLoose sim;
     sim.part = part;
+    sim.created = current->first;
     sim.resource = rec ? rec->state.resource : 0;
     sim.native_dynamic = native_dynamic;
     sim.parent_frame = parent_frame;
@@ -10098,7 +10102,7 @@ void commit_batch(SimBatch& batch) {
   }
   if (!publish.empty()) publish_deformations(publish);
   for (const auto& loose : batch.loose) {
-    const auto found = loose_panels.find(loose.part);
+    const auto found = loose_panels.find(loose.created);
     if (found == loose_panels.end()) continue;
     auto& panel = found->second;
     panel.body = loose.body;
@@ -10120,7 +10124,7 @@ void commit_batch(SimBatch& batch) {
   }
   for (size_t index : batch.loose_ended) {
     const auto& loose = batch.loose[index];
-    if (!loose_panels.contains(loose.part)) continue;
+    if (!loose_panels.contains(loose.created)) continue;
     if (loose.end == SimLoose::End::Fault) {
       std::fputs(loose.message.c_str(), stderr);
       if (loose.native_dynamic) scene_instances_settle_dynamic(loose.part, nullptr);
@@ -10128,7 +10132,7 @@ void commit_batch(SimBatch& batch) {
       scene_instances_settle_dynamic(
           loose.part, loose.end == SimLoose::End::Settle ? loose.end_frame.data() : nullptr);
     }
-    loose_panels.erase(loose.part);
+    loose_panels.erase(loose.created);
     part_destroy(loose.part);
   }
   for (const auto& free : batch.free) {
@@ -11627,6 +11631,7 @@ unsigned part_physics_steps_ahead(unsigned host_ticks) {
 PartPhysicsClockStats part_physics_clock_stats() {
   auto stats = clock_stats;
   stats.hz = physics::VehicleDynamics::frequency;
+  stats.threaded = physics_threaded;
   stats.free_running = physics_threaded && physics_free_running;
   return stats;
 }

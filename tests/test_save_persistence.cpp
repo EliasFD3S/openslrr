@@ -1,4 +1,5 @@
 #include "save_io_fixture.hpp"
+#include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 
 namespace {
@@ -63,7 +64,8 @@ struct PartFixture : Fixture {
   slrr::Object* part=nullptr;
   PartFixture() {
     {std::ofstream cfg(root/"part.cfg");
-      cfg<<"mass 1\nslot 0 0 0 0 0 0 10\nslot 0 0 0 0 0 0 20\n";}
+      cfg<<"mass 1\nslot 0 0 0 0 0 0 10\nattach 0x0006 10\n"
+          <<"slot 0 0 0 0 0 0 20\nattach 0x0006 10\n";}
     const std::string payload="native part part.cfg\r\n";
     std::vector<uint8_t> bytes(55,0);
     auto put=[&](size_t offset,uint32_t value){
@@ -219,6 +221,31 @@ SLRR_TEST(damage_roundtrips_and_clearing_restores_null) {
   f.set_damage(0,nullptr);
   SLRR_REQUIRE(f.damage(0).v.o==nullptr);
 }
+SLRR_TEST(installed_parts_keep_slot_order_after_reassembly) {
+  PartFixture f;
+  const auto root = slrr::part_installed_tree(f.part);
+  SLRR_REQUIRE(root.size() == 1);
+  const auto resource = root.front().resource;
+  auto* left = slrr::part_create(f.vm, f.packs, nullptr, resource, "left");
+  auto* right = slrr::part_create(f.vm, f.packs, nullptr, resource, "right");
+  SLRR_REQUIRE(left && right);
+  const auto check_order = [&] {
+    const auto tree = slrr::part_installed_tree(f.part);
+    SLRR_REQUIRE(tree.size() == 3 && tree[0].object == f.part);
+    SLRR_REQUIRE(tree[1].object == left && tree[1].parent_slot == 10);
+    SLRR_REQUIRE(tree[2].object == right && tree[2].parent_slot == 20);
+  };
+  SLRR_REQUIRE(slrr::part_install(right, f.part, 10, 20));
+  SLRR_REQUIRE(slrr::part_install(left, f.part, 10, 10));
+  check_order();
+  slrr::Object storage;
+  const auto remove = "remove 0 " + std::to_string(slrr::gameref_make_live(&storage));
+  SLRR_REQUIRE(slrr::part_command(right, remove));
+  SLRR_REQUIRE(slrr::part_installed_tree(f.part).size() == 2);
+  SLRR_REQUIRE(slrr::part_install(right, f.part, 10, 20));
+  slrr::gameref_remove(&storage);
+  check_order();
+}
 int main() {
   const slrr::standalone::Test tests[]={
     locked_replacement_preserves_disk_and_latest_in_memory_save,
@@ -233,6 +260,7 @@ int main() {
     empty_and_null_strings_keep_distinct_wire_lengths_and_roundtrip,
     undamaged_and_invalid_slots_return_null_without_allocating_strings,
     damage_roundtrips_and_clearing_restores_null,
+    installed_parts_keep_slot_order_after_reassembly,
   };
   return slrr::standalone::run("save_persistence",tests);
 }

@@ -268,7 +268,12 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   const bool fixed_step_bench =
       (opt.bench_drive_seconds > 0 || !opt.replay_path.empty() || !opt.bench_map.empty() ||
        opt.auto_demo) && !opt.bench_realtime;
-  if (fixed_step_bench) host_clock_lock_to_frames();
+  if (fixed_step_bench) {
+    host_clock_lock_to_frames();
+    const auto physics = part_physics_clock_stats();
+    std::printf("[bench] physics=%s hz=%u\n",
+                physics.threaded ? "threaded" : "inline", physics.hz);
+  }
 
   host_sfx_set_game_root(opt.game_root);
   camera_director_set_root(opt.game_root);

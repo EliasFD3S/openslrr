@@ -411,10 +411,12 @@ void gameref_set_physics_simulated(void* key, bool simulated) {
   GameRefState* st = gameref_get(key);
   if (!st) return;
   st->physics_simulated = simulated;
-  if (simulated)
+  if (simulated) {
+    gameref_make_live(st->key);
     g_simulated_refs.insert(st->key);
-  else
+  } else {
     g_simulated_refs.erase(st->key);
+  }
 }
 
 std::vector<GameRefState*> gameref_simulated_bodies() {
@@ -425,6 +427,10 @@ std::vector<GameRefState*> gameref_simulated_bodies() {
         found->second.physics_shape != PhysicsShape::None)
       bodies.push_back(&found->second);
   }
+  // Contacts with each body can change the same car's velocity. Its live
+  // ID remains stable across setStatic calls and changes in pointer layout.
+  std::sort(bodies.begin(), bodies.end(),
+            [](const auto* a, const auto* b) { return a->live_id < b->live_id; });
   return bodies;
 }
 

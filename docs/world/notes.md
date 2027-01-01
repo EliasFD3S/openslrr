@@ -49,8 +49,16 @@ enabled and passed with it disabled. The packaged Windows and Linux
 x64 executables and the Linux ARM64 executable under QEMU then matched
 at all six checkpoints, including the initial positions.
 
-This comparison covers the approach to the first collision. After
-contact, repeated city drives can diverge even on the same machine.
+Extending that drive to ten seconds exposed a second issue. After the
+first impact the player car could diverge on the same machine. With
+[ordered contacts](../vehicles/notes.md#contact-order-after-a-panel-breaks-away-55),
+12 Windows and 12 Linux x64 runs each repeated all 11 samples on their
+own host, alternating the worker and `--physics-inline`. All ran 723
+frames with 21 cars and one impact. The two builds agreed through eight
+seconds. At nine and ten seconds the player car differed by millimetres
+and crossed rounding boundaries. The 20 traffic cars still matched at
+the fingerprint precision. Use `check_game_drive` to repeat the comparison
+on one build without relying on a particular platform's hashes.
 
 ## Garage lifetime correction (#122)
 
@@ -531,7 +539,8 @@ Not fixed:
   t=2 s; the mouse over the window is the likely cause, not proven.
 - Other `records` walks keep the hash map's order (11 loops); none showed
   in these runs.
-- `traffic_runtime` tests 6 and 7 fail (above).
+- The two `traffic_runtime` failures above are historical. See the
+  [desktop checks](#desktop-game-checks-55) for the updated fixtures.
 
 ## Maps as scenes (#765)
 

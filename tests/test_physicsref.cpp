@@ -3,6 +3,7 @@
 #include "natives_internal.hpp"
 #include "slrr/gameref.hpp"
 
+#include <array>
 #include <cmath>
 
 namespace {
@@ -154,6 +155,27 @@ SLRR_TEST(physicsref_matrix_orientation_and_velocity_getters_use_body_state) {
   SLRR_REQUIRE(near(field(angular, "z"), 0));
 }
 
+SLRR_TEST(free_body_contacts_keep_live_id_order_after_reactivation) {
+  Fixture fixture;
+  std::array<slrr::Object, 6> objects;
+  for (auto& body : objects) {
+    slrr::physicsref_create_box(&body, &fixture.parent, 1, 1, 1, "contact");
+    SLRR_REQUIRE(slrr::gameref_make_live(&body) != 0);
+  }
+  const auto set_static = [&](size_t i, bool fixed) {
+    fixture.registry.invoke(kPhysicsRef, "setStatic", "(I)V", &objects[i],
+                            {slrr::Value::make_int(fixed)});
+  };
+  for (size_t i : std::array<size_t, 6>{3, 2, 5, 0, 4, 1}) set_static(i, false);
+  set_static(2, true);
+  SLRR_REQUIRE(slrr::gameref_simulated_bodies().size() == objects.size() - 1);
+  set_static(2, false);
+  const auto active = slrr::gameref_simulated_bodies();
+  SLRR_REQUIRE(active.size() == objects.size());
+  for (size_t i = 0; i < objects.size(); ++i)
+    SLRR_REQUIRE(active[i]->key == &objects[i]);
+}
+
 SLRR_TEST(collision_activation_is_idempotent_and_commits_at_physics_boundary) {
   slrr::GameRefState state;
   slrr::gameref_queue_collision_state(state);
@@ -183,6 +205,7 @@ int main() {
       physicsref_registers_all_remaining_stock_descriptors,
       physicsref_world_box_and_sphere_create_real_shapes,
       physicsref_matrix_orientation_and_velocity_getters_use_body_state,
+      free_body_contacts_keep_live_id_order_after_reactivation,
       collision_activation_is_idempotent_and_commits_at_physics_boundary,
   };
   return slrr::standalone::run("physicsref", tests);

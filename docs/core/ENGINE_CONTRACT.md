@@ -304,7 +304,13 @@ fixed-step benchmark gives the same states either way. The fixed-step
 benchmark is also repeatable from run to run (#772): code that the
 simulation depends on reads time from `host_clock_seconds()`
 (`include/slrr/host_clock.hpp`), not from the steady clock, and walks the
-cars in `car_records()` order, not in the `records` map's.
+cars in `car_records()` order. Installed subtrees visit siblings by
+parent slot ID. Stock installation still follows the CFG slot declarations.
+Loose panels and promoted props enter the solver in part creation order.
+Free PhysicsRef bodies enter in live ID order, including after reactivation.
+Contact resolution can change the velocity seen by the next body, so these
+orders matter even for serial steps. For the limits of comparing two
+different builds, see [the city drive checks](../world/notes.md#desktop-game-checks-55).
 
 Loading work that only reads files goes to the shared worker pool in
 `src/platform/job_system.cpp`: one worker per logical processor besides
