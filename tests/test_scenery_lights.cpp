@@ -1,6 +1,7 @@
 // Stock type-13 light resources, map placement registration and renderer
 // selection for street lamps (#237). Uses the local game assets read-only.
-#include "save_io_fixture.hpp"
+#include "../src/render/reflection_capture.hpp"
+#include "rpk_fixture.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/light_resource.hpp"
 #include "slrr/part_config.hpp"
@@ -12,10 +13,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <map>
+#include <memory>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace slrr {
 void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
@@ -278,6 +282,136 @@ SLRR_TEST(valo_city_lamps_registered_with_their_shell) {
   scene_instances_set_resources(nullptr);
 }
 
+// Synthetic shell, vehicle and characters shared by the pass and ray tests.
+struct SceneFixture {
+  Fixture f;
+  Object root;
+  SceneFixture() {
+    gameref_clear();
+    scene_instances_set_resources(&f.packs);
+    gameref_upsert(&root);
+  }
+  ~SceneFixture() {
+    scene_instances_bind_world(nullptr);
+    scene_instances_frame_cache(false);
+    gameref_clear();
+    scene_instances_set_resources(nullptr);
+  }
+  GameRefState* add(Object& key, uint32_t id, float z, Object* parent = nullptr) {
+    auto* node = gameref_upsert(&key, GameRefKind::RenderRef);
+    node->type_id = static_cast<int32_t>(id);
+    node->pos[2] = z;
+    gameref_set_parent(&key, parent ? parent : &root);
+    return node;
+  }
+  static std::shared_ptr<ScxGeometry> mesh(float scale = 1.f) {
+    auto g = std::make_shared<ScxGeometry>();
+    g->info.ok = true;
+    g->info.version = 4;
+    g->position_scale = scale;
+    // A 2 x 4 x 4 box has a diagonal of exactly 6 m at unit scale.
+    for (int i = 0; i < 3; ++i) {
+      g->info.bbox_max[i] = i == 0 ? 1.f : 2.f;
+      g->info.bbox_min[i] = -g->info.bbox_max[i];
+    }
+    g->positions = {-1, -2, -2, 1, -2, -2, 0, 2, -2, 0, 0, 2};
+    g->indices = {0, 1, 2};
+    g->groups.emplace_back().index_count = 3;
+    return g;
+  }
+};
+
+SLRR_TEST(frozen_passes_preserve_shadows_reflections_and_shells) {
+  Object first, car, mounted, driver, seated, sky, last;
+  SceneFixture s;
+  write_pack(s.f.root / "world.rpk", {}, {
+      {0, 1, "native object prop.cfg\n"}, {0, 2, "", 14}, {0, 3, "", 14},
+      {0, 4, "", 14}, {0, 5, "", 14}});
+  std::ofstream(s.f.root / "prop.cfg") << "render 0x2\n";
+  const auto pack = s.f.packs.open_lib("world.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  for (auto i : {2u, 3u, 4u}) scene_instances_override_mesh(id(i), s.mesh());
+  auto skinned = s.mesh();
+  skinned->skin_weights.resize(16, .25f);
+  skinned->skin_bones.resize(16);
+  scene_instances_override_mesh(id(5), skinned);
+  s.add(first, id(3), 0);
+  s.add(car, id(4), 1)->vehicle_material = true;
+  s.add(mounted, id(3), 2, &car);
+  s.add(driver, id(3), 3, &car)->alias = "driver";
+  auto* occupant = s.add(seated, id(5), 4, &car);
+  occupant->alias = "pedestrian";
+  occupant->occupant = true;
+  s.add(sky, id(3), 5)->vehicle_material = true;
+  s.add(last, id(3), 6);
+  scene_instances_select(&s.root, &sky, true);
+  // Even a filtered base must supply its map's placement and lighting.
+  GroundMapData map;
+  map.render_id = id(4);
+  map.placements.push_back({id(1), 0, {8.f, 0.f, 0.f}});
+  scene_instances_add_ground_props(map);
+  SLRR_REQUIRE(!scene_instances_freeze_passes());
+  scene_instances_frame_cache(true);
+  const float focus[3]{};
+  const auto passes = scene_instances_freeze_passes(focus, 20.f);
+  const auto full = scene_instances_freeze_world(focus, 20.f);
+  SLRR_REQUIRE(passes && full);
+  SLRR_REQUIRE(scene_instances_collect(nullptr, nullptr, false).size() == 7);
+  scene_instances_frame_cache(false);
+  // Submission must read the frozen flags and transforms after the host moves.
+  gameref_get(&car)->vehicle_material = false;
+  gameref_get(&car)->pos[2] = 50.f;
+  const auto keys = [](const std::vector<SceneInstance>& objects, bool reflected) {
+    std::vector<void*> result;
+    for (const auto& object : objects)
+      if (!reflected || reflection_capture_visible(object)) result.push_back(object.key);
+    return result;
+  };
+  for (const auto& snapshot : {full, passes}) {
+    scene_instances_bind_world(snapshot.get());
+    const auto objects = scene_instances_collect();
+    SLRR_REQUIRE(objects.size() == (snapshot == full ? 7u : 6u));
+    SLRR_REQUIRE(objects[objects.size() - 2].sky);
+    const auto& person = objects[objects.size() - 3];
+    SLRR_REQUIRE(person.key == &seated && person.vehicle_subtree && person.occupant &&
+                 person.gpu_skin && person.skin.empty() && person.geometry == skinned);
+    SLRR_REQUIRE(keys(objects, true) == std::vector<void*>({&first, &last}));
+    SLRR_REQUIRE(keys(scene_instances_collect_casters(nullptr), false) ==
+                 std::vector<void*>({&first, &mounted, &last}));
+    std::vector<SceneBatch> batches;
+    scene_instances_collect_batches(nullptr, batches);
+    SLRR_REQUIRE(batches.size() == 1 && batches[0].instances.size() == 1);
+    SLRR_REQUIRE(close_to(batches[0].instances.front().transform[14], -1.f));
+    scene_instances_bind_world(nullptr);
+  }
+}
+
+SLRR_TEST(traffic_occluders_keep_large_children_and_live_transforms) {
+  Object sky, car, driver, seated, hidden, sign, mounted, wall;
+  SceneFixture s;
+  scene_instances_override_mesh(1, s.mesh());
+  scene_instances_override_mesh(2, s.mesh(.99f));
+  s.add(sky, 1, 0);
+  s.add(car, 1, 1)->vehicle_material = true;
+  s.add(driver, 1, 2)->alias = "driver";
+  s.add(seated, 1, 3)->occupant = true;
+  s.add(hidden, 1, 4)->streamed_hidden = true;
+  s.add(sign, 2, 5);
+  s.add(mounted, 1, 5, &car);
+  s.add(wall, 1, 7);
+  scene_instances_select(&s.root, &sky, false);
+  const float origin[3]{0, 0, -10}, direction[3]{0, 0, 1};
+  float point[3]{};
+  ScenePicker picker;
+  SLRR_REQUIRE(picker.pick(origin, direction, 20.f) == &car);
+  SLRR_REQUIRE(scene_instances_pick(origin, direction) == &car);
+  SLRR_REQUIRE(scene_instances_pick_static(origin, direction, point) == &mounted);
+  SLRR_REQUIRE(close_to(point[2], 4.f));
+  gameref_get(&car)->pos[2] += 5.f;
+  SLRR_REQUIRE(scene_instances_pick_static(origin, direction, point) == &wall);
+  SLRR_REQUIRE(close_to(point[2], 5.f));
+}
+
 struct Registry {
   Object parent, hidden;
   Registry() {
@@ -438,12 +572,16 @@ int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
     const standalone::Test tests[] = {
         parser_keywords_and_comments, parser_rejects_malformed_values,
+        frozen_passes_preserve_shadows_reflections_and_shells,
+        traffic_occluders_keep_large_children_and_live_transforms,
         selection_budget_groups_and_fade, selection_frustum_and_distance};
     return standalone::run("scenery_lights", tests);
   }
   const standalone::Test tests[] = {
       parser_keywords_and_comments, parser_rejects_malformed_values,
       stock_light_resources, valo_city_lamps_registered_with_their_shell,
+      frozen_passes_preserve_shadows_reflections_and_shells,
+      traffic_occluders_keep_large_children_and_live_transforms,
       selection_budget_groups_and_fade, selection_frustum_and_distance};
   return standalone::run("scenery_lights", tests);
 }

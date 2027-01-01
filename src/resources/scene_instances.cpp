@@ -2485,10 +2485,11 @@ bool node_drawn(const GameRefState* n, void* root, bool osd) {
 // A new car or scene brings many meshes at once: read them on the job pool
 // instead of one by one. Lamp renders keep their lazy load, as they are only
 // drawn while lit.
-void preload_missing(const std::vector<PosedNode>& posed, const std::vector<uint8_t>& osd) {
+template <typename NodeAt>
+void preload_missing(const std::vector<uint8_t>& osd, NodeAt node_at) {
   std::vector<uint32_t> missing;
-  for (size_t i = 0; i < posed.size(); ++i) {
-    const auto* n = posed[i].node;
+  for (size_t i = 0; i < osd.size(); ++i) {
+    const auto* n = node_at(i);
     if ((n->sky_render && n->key != g_sky) || n->light_flags || n->line_geometry ||
         (n->deformed_geometry && n->deformed_type == n->type_id) || osd[i])
       continue;
@@ -2501,6 +2502,16 @@ void preload_missing(const std::vector<PosedNode>& posed, const std::vector<uint
     missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
     preload_meshes(missing);
   }
+}
+
+void preload_missing(const std::vector<PosedNode>& posed, const std::vector<uint8_t>& osd) {
+  preload_missing(osd, [&](size_t i) { return posed[i].node; });
+}
+
+// Script drivers of other cars ("driver" RenderRefs, TestTrack's police
+// bot) and the player's seated render.
+bool seated_occupant(const GameRefState& node) {
+  return node.occupant || node.alias == "driver";
 }
 
 // Texture keys of paint and replacement sources, per resource id: every
@@ -2609,9 +2620,7 @@ bool build_instance(GameRefState* n, const PosedNode& posed, void* root, bool de
   instance.sky = n->key == g_sky;
   instance.color = n->color;
   instance.vehicle_material = n->vehicle_material;
-  // Script drivers of other cars ("driver" RenderRefs, TestTrack's police
-  // bot) and the player's seated render.
-  instance.occupant = n->occupant || n->alias == "driver";
+  instance.occupant = seated_occupant(*n);
   instance.light_flags = n->light_flags;
   instance.glass_crack = n->glass_crack;
   instance.glass_seed = n->glass_seed;
@@ -2961,29 +2970,51 @@ bool pick_instance(GameRefState* n, SceneInstance& instance) {
   instance.type_id = n->type_id;
   instance.sky = n->key == g_sky;
   instance.vehicle_material = n->vehicle_material;
-  instance.occupant = n->occupant || n->alias == "driver";
+  instance.occupant = seated_occupant(*n);
   return true;
 }
-// collect_root's instances as pick_instance builds them: what a pick tests,
-// at a fraction of the cost of a full collection (about 6 ms in a busy
-// career).
-std::vector<SceneInstance> collect_pick_root(void *root) {
+
+// Lamp posts, signs and trees do not hide a car: only meshes 6 m across
+// or more (buildings, walls, the ground) occlude.
+bool large_occluder(const ScxGeometry& geometry) {
+  const auto& info = geometry.info;
+  const float scale = geometry.position_scale;
+  const float dx = (info.bbox_max[0] - info.bbox_min[0]) * scale;
+  const float dy = (info.bbox_max[1] - info.bbox_min[1]) * scale;
+  const float dz = (info.bbox_max[2] - info.bbox_min[2]) * scale;
+  return std::sqrt(dx * dx + dy * dy + dz * dz) >= 6.f;
+}
+
+enum class PickSet { All, TrafficOccluders };
+
+std::vector<SceneInstance> collect_pick_root(void* root, PickSet set) {
   std::vector<SceneInstance> out;
   if (!g_resources || !root)
     return out;
-  thread_local std::vector<PosedNode> posed;
-  posed.clear();
-  collect_posed(gameref_get(root), nullptr, 1.f, posed);
-  out.reserve(posed.size());
+  // pick_surface_in reads script matrices at ray time. Visit the same
+  // nodes in the same order as collect_posed, without building draw poses.
+  thread_local std::vector<GameRefState*> nodes;
+  nodes.clear();
+  collect_render_nodes(gameref_get(root), nodes);
+  if (set == PickSet::TrafficOccluders) {
+    // Filter after traversal: a child may occlude even if its parent cannot.
+    std::erase_if(nodes, [](const GameRefState* n) {
+      return n->vehicle_material || seated_occupant(*n) || n->key == g_sky;
+    });
+  }
+  out.reserve(nodes.size());
   thread_local std::vector<uint8_t> osd;
-  osd.resize(posed.size());
-  for (size_t i = 0; i < posed.size(); ++i) osd[i] = osd_rectangle(posed[i].node) ? 1 : 0;
-  preload_missing(posed, osd);
-  for (size_t i = 0; i < posed.size(); ++i) {
-    auto* n = posed[i].node;
+  osd.resize(nodes.size());
+  for (size_t i = 0; i < nodes.size(); ++i) osd[i] = osd_rectangle(nodes[i]) ? 1 : 0;
+  preload_missing(osd, [&](size_t i) { return nodes[i]; });
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    auto* n = nodes[i];
     if (!node_drawn(n, root, osd[i])) continue;
     SceneInstance instance;
-    if (pick_instance(n, instance)) out.push_back(std::move(instance));
+    if (!pick_instance(n, instance)) continue;
+    if (set == PickSet::TrafficOccluders && (instance.gpu_skin || !large_occluder(*instance.geometry)))
+      continue;
+    out.push_back(std::move(instance));
   }
   return out;
 }
@@ -3281,7 +3312,6 @@ namespace {
 // once, in the collection; the queries the passes run later in the
 // submission read only this and the world list.
 struct WorldShell {
-  size_t base = 0;  // index in the world list
   GroundPropMap* map = nullptr;
   PartMatrix shell{};
   SceneSun lighting{};
@@ -3315,15 +3345,14 @@ void build_world_frame(const std::vector<SceneInstance>& bases, WorldFrame& fram
   frame.night = night_props_visible();
   frame.shells.clear();
   if (g_ground_props.empty()) return;
-  for (size_t i = 0; i < bases.size(); ++i) {
-    const auto found = g_ground_props.find(static_cast<uint32_t>(bases[i].type_id));
+  for (const auto& base : bases) {
+    const auto found = g_ground_props.find(static_cast<uint32_t>(base.type_id));
     if (found == g_ground_props.end()) continue;
     WorldShell entry;
-    if (!scene_instances_script_matrix(bases[i].key, entry.shell.data())) continue;
+    if (!scene_instances_script_matrix(base.key, entry.shell.data())) continue;
     refresh_world_cache(found->second, entry.shell);
-    entry.base = i;
     entry.map = &found->second;
-    entry.lighting = bases[i].lighting;
+    entry.lighting = base.lighting;
     entry.glow = signal_geometry(found->second);
     frame.shells.push_back(std::move(entry));
   }
@@ -3343,10 +3372,9 @@ const WorldFrame& world_frame(const std::vector<SceneInstance>& bases, WorldFram
   }
   return g_world_frame;
 }
-}  // namespace
 
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const float* vehicle_focus,
-                                                                       float vehicle_reach) {
+std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focus,
+                                                       float vehicle_reach, bool passes_only) {
   if (!g_frame_cache || t_bound_world) return nullptr;
   static auto& t_freeze = dbg::stat("CPU/Main thread/Render flush/World snapshot", dbg::Kind::Time, {},
                                     "Copying the world list and prop shells for the submission (#676)");
@@ -3356,7 +3384,16 @@ std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const flo
   const auto& list = world_instances(local);
   const auto& frame = world_frame(list, unused);
   auto snapshot = std::make_shared<SceneWorldSnapshot>();
-  snapshot->list = list;
+  if (passes_only) {
+    // Both static_caster and reflection_capture_visible reject vehicles.
+    // Keep the sky for the probe's sky decision. Shells above use every
+    // base, and a vehicle's unmarked children may still cast shadows.
+    snapshot->list.reserve(list.size());
+    for (const auto& instance : list)
+      if (!instance.vehicle_material || instance.sky) snapshot->list.push_back(instance);
+  } else {
+    snapshot->list = list;
+  }
   if (vehicle_focus) {
     // The reflection faces leave vehicles out (#676): the submission reads
     // the flag, not the GameRef tree the game keeps changing. Only the
@@ -3411,6 +3448,17 @@ std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const flo
   for (const auto& [key, character] : g_frame_characters)
     if (!character.pending) snapshot->characters.emplace(key, character);
   return snapshot;
+}
+}  // namespace
+
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const float* vehicle_focus,
+                                                                       float vehicle_reach) {
+  return freeze_world(vehicle_focus, vehicle_reach, false);
+}
+
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes(const float* vehicle_focus,
+                                                                        float vehicle_reach) {
+  return freeze_world(vehicle_focus, vehicle_reach, true);
 }
 
 void scene_instances_bind_world(const SceneWorldSnapshot* world) { t_bound_world = world; }
@@ -5013,7 +5061,7 @@ bool scene_instances_pick_surface(const float origin[3], const float direction[3
 void *ScenePicker::pick(const float origin[3], const float direction[3], float max_distance,
                         float *point) {
   if (!collected_) {
-    list_ = collect_pick_root(g_world);
+    list_ = collect_pick_root(g_world, PickSet::All);
     frames_.assign(list_.size(), {});
     collected_ = true;
   }
@@ -5030,18 +5078,7 @@ void *scene_instances_pick_static(const float origin[3], const float direction[3
   if (g_static_pick.world != g_world || g_static_pick.static_revision != g_static_revision ||
       (g_static_pick.floor_revision != g_floor_revision &&
        now - g_static_pick.collected >= 2)) {
-    g_static_pick.list = scene_instances_collect_root(g_world);
-    std::erase_if(g_static_pick.list, [](const SceneInstance &instance) {
-      if (instance.vehicle_material || instance.occupant || instance.gpu_skin || instance.sky || !instance.geometry)
-        return true;
-      // Lamp posts, signs and trees do not hide a car: only meshes 6 m across
-      // or more (buildings, walls, the ground) occlude.
-      const auto &info = instance.geometry->info;
-      const float scale = instance.geometry->position_scale;
-      const float dx = (info.bbox_max[0] - info.bbox_min[0]) * scale, dy = (info.bbox_max[1] - info.bbox_min[1]) * scale,
-                  dz = (info.bbox_max[2] - info.bbox_min[2]) * scale;
-      return !(std::sqrt(dx * dx + dy * dy + dz * dz) >= 6.f);
-    });
+    g_static_pick.list = collect_pick_root(g_world, PickSet::TrafficOccluders);
     g_static_pick.world = g_world;
     g_static_pick.static_revision = g_static_revision;
     g_static_pick.floor_revision = g_floor_revision;

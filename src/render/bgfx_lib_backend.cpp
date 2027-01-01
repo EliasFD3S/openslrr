@@ -1231,7 +1231,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       const bool reflections = frame_graphics().dynamic_reflections && frame_debug().reflections;
       const float* around = scene_.follow_placed ? scene_.follow_matrix + 12 : world_eye;
       const float focus[3] = {around[0], around[1] + .8f, -around[2]};
-      f.world = scene_instances_freeze_world(reflections ? focus : nullptr, kReflectionFar + 50.f);
+      f.world = scene_instances_freeze_passes(reflections ? focus : nullptr, kReflectionFar + 50.f);
       capture_frame_textures();
     }
     // The debug menu (#676): its widgets read and edit the game, so it is

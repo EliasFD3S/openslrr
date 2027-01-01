@@ -4,6 +4,27 @@ Verified notes on map placement, garage shells, pedestrians and shared
 races, moved from the knowledge base. The traffic and race audit is in
 [traffic-races.md](traffic-races.md).
 
+## Shadow and reflection snapshots and traffic rays
+
+The renderer copied vehicle materials into the frozen world and then
+copied them again for the reflection faces. Both static shadows and
+reflections discard those entries. `scene_instances_freeze_passes` skips
+the copies, keeps the sky marker and builds prop shells from the full
+world. A child of a vehicle can still cast a static shadow. The main view,
+previews and `scene_instances_freeze_world` keep the full collection.
+
+Rebuilding the traffic occluder list also prepared lighting, draw poses
+and materials for the entire world. The ray collector now visits render
+nodes in tree order and filters cars, seated characters and sky after
+traversal, so eligible children remain. The six-metre mesh cutoff, skin
+and pose selection, cache invalidation and per-ray script transforms are
+unchanged.
+
+The synthetic `scenery_lights` and `prop_lod` CTest suites passed. They
+cover pass ordering, deferred skinning, shell placements, worker LOD,
+the occluder size boundary and moving parents. These checks do not
+measure frame times or establish visual parity in a populated city.
+
 ## Desktop game checks (#55)
 
 The demo shortcut sent command 59 to `MainMenu`. Its dialog owns the
