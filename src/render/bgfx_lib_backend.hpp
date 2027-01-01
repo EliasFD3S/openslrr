@@ -604,6 +604,7 @@ class LibBgfxBackend final : public IRenderBackend {
   struct PropArrayRun {
     uint16_t key = 0;
     uint32_t first_index = 0, index_count = 0;
+    bool base_only = true;  // all sections use UV0 and no secondary colour
   };
   struct PropArrayMesh {
     std::vector<PropArrayRun> runs;  // one per key, contiguous in prop_array_ibh_
@@ -632,6 +633,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::IndirectBufferHandle prop_indirect_ = BGFX_INVALID_HANDLE;
   uint32_t prop_indirect_capacity_ = 0;
   bgfx::ProgramHandle prop_array_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle prop_base_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_indirect_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_prop_materials_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_prop_command_count_ = BGFX_INVALID_HANDLE;
@@ -643,6 +645,7 @@ class LibBgfxBackend final : public IRenderBackend {
   struct PropArrayDraw {
     uint16_t key = 0;
     uint32_t first = 0, count = 0;  // commands in prop_indirect_
+    bool base_only = false;
   };
   std::vector<PropArrayDraw> prop_array_draws_;
   SceneSun prop_array_light_{};

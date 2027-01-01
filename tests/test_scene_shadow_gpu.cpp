@@ -2555,6 +2555,7 @@ struct SceneShadowRegression {
       return;
     }
     SLRR_REQUIRE(bgfx::isValid(b.prop_array_program_) && bgfx::isValid(b.prop_indirect_program_));
+    SLRR_REQUIRE(bgfx::isValid(b.prop_base_program_));
     Fixture f;
     write_pack(f.root / "world.rpk", {}, {{0, 1, "native object prop.cfg\n"},
                                           {0, 2, "", 14}, {0, 3, "", 14}});
@@ -2603,6 +2604,8 @@ struct SceneShadowRegression {
         group.diffuse[0] = .8f;
         group.diffuse[1] = group.diffuse[2] = .1f;
       } else if (strip == 3) {
+        group.base_map.scale_u = -1.f;
+        group.base_map.offset_u = 1.f;
         group.material_flags |= 0x20000000u;
         group.alpha_reference = 128;
       } else if (strip == 4) group.mix_vertex_color = true;
@@ -2674,6 +2677,12 @@ struct SceneShadowRegression {
         SLRR_REQUIRE(b.prop_array_commands_ > 0 && b.prop_array_instances_ == indirect);
         const auto* entry = b.prop_array_mesh(mesh.get(), batch.lighting);
         SLRR_REQUIRE(entry && !entry->any_legacy);
+        // Only the leaf has its own key with a single base map. The
+        // plain strip shares a key with two material colour operations.
+        const auto& keys = b.prop_array_draws_;
+        const auto base_count = std::count_if(keys.begin(), keys.end(),
+            [](const auto& draw) { return draw.base_only; });
+        SLRR_REQUIRE(keys.size() > 1 && base_count == 1);
       }
       const auto before = b.view_draws_[view];
       b.draw_prop_batches(view, b.prop_batches_, false);
@@ -2739,7 +2748,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(channel(0, 16, 0) > 100 && channel(0, 48, 2) > 100);
     SLRR_REQUIRE(channel(1, 16, 1) > 100 && channel(1, 40, 2) > 100 && channel(1, 56, 0) > 100);
     SLRR_REQUIRE(channel(2, 16, 0) > 100 && channel(2, 16, 1) < 60);
-    SLRR_REQUIRE(channel(3, 16, 1) == 0 && channel(3, 48, 1) > 100);
+    SLRR_REQUIRE(channel(3, 16, 1) > 100 && channel(3, 48, 1) == 0);
     SLRR_REQUIRE(channel(4, 16, 2) > 100 && channel(4, 48, 1) > 100);
     int max_error = 0;
     for (size_t i = 0; i < plain.size(); ++i)
@@ -3117,6 +3126,27 @@ struct SceneShadowRegression {
         SLRR_REQUIRE(diff <= 64 && peak <= 1);
         SLRR_REQUIRE(cube_diff <= 64 && cube_peak <= 1);
         SLRR_REQUIRE(clipped.draws < whole.draws);
+        // Compare the two shader layouts with the same crowd, sun, map
+        // arrays and camera. A live replay can advance a walker's pose.
+        if (bgfx::isValid(b.prop_base_program_)) {
+          std::vector<uint32_t> maps;
+          scene_instances_world_map_ids(maps);
+          b.ensure_prop_arrays(maps);
+          const auto base = b.prop_base_program_;
+          b.prop_base_program_ = BGFX_INVALID_HANDLE;
+          const auto full = compare(true);
+          b.prop_base_program_ = base;
+          const auto minimal = compare(true);
+          const auto& draws = b.prop_array_draws_;
+          const auto simple = std::count_if(draws.begin(), draws.end(),
+              [](const auto& draw) { return draw.base_only; });
+          const auto [changed, maximum] = error(full.image, minimal.image);
+          std::printf("CITY ARRAY %zu/%zu base draws, %zu bytes differ (max %d)\n",
+                      size_t(simple), draws.size(), changed, maximum);
+          b.destroy_prop_arrays();
+          SLRR_REQUIRE(simple > 0 && full.draws == minimal.draws);
+          SLRR_REQUIRE(changed <= 64 && maximum <= 1);
+        }
       }
       // #283: headlight shadow cost in this frame: the followed car's two
       // headlights and four of traffic ahead, beams along the street.

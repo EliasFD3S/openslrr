@@ -658,7 +658,7 @@ uint16_t requested_gpu_vendor() {
     // The white array belongs to the programs and survives map changes.
     if (bgfx::isValid(prop_white_array_)) bgfx::destroy(prop_white_array_);
     prop_white_array_ = BGFX_INVALID_HANDLE;
-    for (auto* handle : {&prop_array_program_, &prop_indirect_program_})
+    for (auto* handle : {&prop_array_program_, &prop_base_program_, &prop_indirect_program_})
       if (bgfx::isValid(*handle)) {
         bgfx::destroy(*handle);
         *handle = BGFX_INVALID_HANDLE;

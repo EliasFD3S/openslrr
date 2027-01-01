@@ -201,6 +201,9 @@ void main()
 	float coverage = twoSided ? alphaTest.z - 4.0 : alphaTest.z;
 	vec3 n = normalize(v_normal);
 	float ndl = max(abs(dot(n, normalize(vec3(0.35, 0.85, 0.45)))), 0.22);
+#ifdef PROP_ARRAY_BASE_ONLY
+	vec4 tex = SAMPLE_BASE( mapUv(v_texcoord0, baseUv));
+#else
 	vec4 tex = SAMPLE_BASE( mapUv(uvSet(baseChannel, v_texcoord0, v_texcoord1, v_texcoord2), baseUv));
 	if (mixChannel > 0.5) {
 #ifdef PROP_ARRAY
@@ -209,6 +212,7 @@ void main()
 		vec4 layer = SAMPLE_MIX( mapUv(uvSet(mixChannel - 1.0, v_texcoord0, v_texcoord1, v_texcoord2), mixUv));
 		tex.rgb = mix(tex.rgb, layer.rgb, layer.a);
 	}
+#endif
 	// MSAA coverage must retain both sides of the authored cutoff. A hard
 	// discard first would remove the partially covered edge samples.
 	if (coverage < 1.5 && ((alphaTest.x > 0.5 && tex.a < 0.5)
@@ -227,12 +231,13 @@ void main()
 		// ramp so the silhouette keeps every partially covered sample.
 		if (outA <= 0.0) discard;
 	}
-#ifdef PROP_ARRAY
+#if defined(PROP_ARRAY) && !defined(PROP_ARRAY_BASE_ONLY)
 	if (alphaTest.w < -1.5) matColor = texelFetch(s_propMaterials, ivec2(4, material), 0);
 #endif
 	vec3 tint = matColor.rgb;
 	// The instanced prop path carries the placement colour here (1 elsewhere).
 	vec3 placement = v_tint.rgb;
+#ifndef PROP_ARRAY_BASE_ONLY
 	if (alphaTest.w < -2.5) {
 		tex.rgb *= v_color0.rgb;
 	} else if (alphaTest.w < -1.5) {
@@ -249,6 +254,7 @@ void main()
 		// City window textures provide the mix weight for the vertex-coloured wall.
 		tex.rgb = mix(v_color0.rgb, tex.rgb, tex.a);
 	}
+#endif
 #ifndef PROP_ARRAY
 	else if (alphaTest.w > 1.5) {
 		// ColorMixTex over white diffuse, in premultiplied alpha space.
@@ -306,7 +312,12 @@ void main()
 	// Direct light vanishes on a back-facing receiver. Positional lights
 	// and the fallback shading still need their own visibility terms.
 	bool receiveSun = sunCosine > 0.0;
+#ifdef PROP_ARRAY_BASE_ONLY
+	// The fitted shadow field always uses the full vertex layout.
+	float visibility = sceneShadowVisibility(vec3(0.0, 0.0, 0.0), v_worldPos, worldDx, worldDy, receiveSun, twoSided);
+#else
 	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy, receiveSun, twoSided);
+#endif
 	float carVisibility = 1.0;
 	float smokeTransmit = receiveSun ? smokeShadowTransmit(v_worldPos) : 1.0;
 	if (receiveSun && u_carDepthParams.x > 0.5) {

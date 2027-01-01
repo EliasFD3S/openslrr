@@ -47,6 +47,34 @@ for the batched prop view fell from 0.991 and 0.994 ms to 0.926 and
 0.918 ms. The busiest turn fell from 4.16 and 4.18 ms to 4.04 and
 3.94 ms. All 61 simulation checkpoints matched.
 
+## Single-texture prop draws (#713)
+
+A sharp turn in ValoCity sent over three million triangles per frame
+through the prop shader. Most belonged to distant trees with one base
+texture. Carrying two unused UV sets, vertex colour and a projected
+shadow coordinate through each triangle was expensive.
+
+The renderer now selects the smaller vertex and fragment pair only
+when every visible section of a draw uses UV0 without a mix map or
+colour operation. UV transforms, material rows, placement colour, leaf
+coverage, grid16 depth and the original indices are shared. Fitted
+shadow fields need the projected coordinate and use the full pair.
+A missing optional program also selects the full pair. No additional
+draws or changes to LOD switching are required.
+
+The GPU test compares a flipped leaf texture with the ordinary draw
+and checks that mixed keys retain the full layout. In a frozen daytime
+city frame on Vulkan, 16 of 20 indirect draws used the smaller pair.
+The readback was byte-identical to using the full pair throughout.
+
+Four 1080p Vulkan runs on a laptop RTX 4060 alternated full, smaller,
+smaller and full layouts. On the daytime seed 3 replay with scattered
+clouds and 0.6 traffic, the prop pass at seconds 57 and 58 averaged
+3.86 ms with the full pair and 3.14 ms with both available. The 99th
+percentile host frame interval after the first 900 frames was 11.53
+and 11.65 ms with the full pair and 10.84 ms on both comparison runs.
+The replay matched at all 61 simulation checkpoints in each run.
+
 ## Transparent areas of foliage (#713)
 
 Foliage under MSAA has a continuous coverage ramp. The renderer shaded
