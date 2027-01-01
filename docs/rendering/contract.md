@@ -413,12 +413,15 @@ tables by the two resolved texture IDs. The render frame retains the
 tables with the lamps, so drawing never reads resources from the game.
 The analytic beam remains available for cars without usable maps.
 
-[Native traffic lenses](lighting.md#traffic-headlamps-and-taillights-713)
-are optical effects. The host captures visible traffic registrations,
-interpolated lamp poses and atlas paths while collecting the main view.
-The renderer reads only those copies and depth tests the additive batch
-against the world. This path is independent of engine RPM, physics mode,
-local lighting and the headlight atlas.
+For [native traffic lamps](lighting.md#traffic-headlamps-and-taillights-713)
+the host captures visible traffic registrations, interpolated lamp poses
+and resource values during main-view collection. The renderer depth
+tests the additive sprites against the world. They remain independent
+of engine RPM, physics mode, local lighting and the headlight atlas.
+Forward CITY spots can also use spare local light slots after installed
+and scenery lights. Collection checks the prepared collision index for
+walls before handing the bounded spots to the renderer. No traffic spot
+takes a shadow tile. Fake spots remain optical only.
 
 | Native (owner) | Descriptor | Effect |
 | --- | --- | --- |

@@ -1828,6 +1828,7 @@ void scene_instances_prepare_physics() {
       ++it;
   g_floor_prepared = true;
 }
+bool scene_instances_floor_prepared() { return g_floor_prepared; }
 uint64_t scene_instances_floor_builds() { return g_floor_builds; }
 uint64_t scene_instances_floor_revision() { return g_floor_revision; }
 

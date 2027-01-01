@@ -868,7 +868,7 @@ void rails_contact_body() {
   SLRR_REQUIRE(taxi != footprints.end() && scene_instances_render_matrix(car, drawn.data()) &&
                taxi->frame == drawn && taxi->box_max[2] > taxi->box_min[2]);
   // The Taxi owns two white front spots and two red CITY | BRAKE
-  // rear glows. The light budget stays empty on this kinematic car.
+  // rear glows. The kinematic car has no installed-part headlights.
   std::vector<TrafficFlare> lenses;
   const auto lamps_at = [&](float hour) {
     f.vm.set_static("java.game.GameLogic", "time", Value::make_float(hour * 3600.f));
@@ -887,8 +887,15 @@ void rails_contact_body() {
       z += (lens.position[i] * flip - drawn[12 + i]) * drawn[8 + i];
       facing += lens.direction[i] * flip * drawn[8 + i];
     }
-    if (z < -2 && facing < -.9f && (lens.color >> 8) == 0xffffffu) ++fronts;
-    if (z > 2 && facing > .9f && (lens.color >> 8) == 0xff0000u) ++rears;
+    if (z < -2 && facing < -.9f && (lens.color >> 8) == 0xffffffu) {
+      SLRR_REQUIRE(lens.diffuse[0] > 0 && lens.diffuse[1] > 0 && lens.diffuse[2] > 0 &&
+                   lens.range > 0 && lens.attenuation[1] > 0);
+      ++fronts;
+    }
+    if (z > 2 && facing > .9f && (lens.color >> 8) == 0xff0000u) {
+      SLRR_REQUIRE(lens.diffuse[0] == 0 && lens.diffuse[1] == 0 && lens.diffuse[2] == 0);
+      ++rears;
+    }
   }
   SLRR_REQUIRE(fronts == 2 && rears == 2);
   const float fade = n->fade;

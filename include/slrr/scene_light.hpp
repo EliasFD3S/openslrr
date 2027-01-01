@@ -45,6 +45,7 @@ struct LampLight {
   // a headlight beam, and its tile in the headlight shadow atlas (-1: none).
   const void *car = nullptr;
   bool headlight = false;
+  bool traffic_spot = false;  // Short road pool without a shadow tile.
   int shadow_tile = -1;
   const void *source = nullptr; // stable identity (the registry entry)
   bool valid() const {

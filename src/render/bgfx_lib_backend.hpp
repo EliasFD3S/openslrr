@@ -1349,6 +1349,8 @@ class LibBgfxBackend final : public IRenderBackend {
   static constexpr float kBrakeLightInnerDegrees=55.f, kBrakeLightOuterDegrees=85.f;
   size_t car_lamp_count_=0;
   void update_car_lights();
+  size_t local_lamp_budget() const;
+  void update_traffic_lights();
   // Harness hook: when set, used instead of part_car_lights().
   std::optional<std::vector<CarLight>> car_lights_override_;
   bgfx::UniformHandle u_lamp_params_=BGFX_INVALID_HANDLE;

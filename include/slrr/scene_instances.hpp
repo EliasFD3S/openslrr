@@ -343,6 +343,9 @@ bool scene_instances_floor(float x, float z, float below, void *ignore,
                            float *height);
 // Refresh once per frame; unchanged terrain keeps its spatial index.
 void scene_instances_prepare_physics();
+// Host-side visual queries may read the current index, but must not trigger
+// a physics sync or service pending collision requests to build one.
+bool scene_instances_floor_prepared();
 struct SceneSphereHit {
   float fraction = 1.f;
   float normal[3] = {};

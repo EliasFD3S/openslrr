@@ -721,6 +721,9 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
   lamp_shadow_count_ = ordered.size();
   for (size_t i = 0; i < scenery_lamps_.size(); ++i)
     if (!taken[i]) ordered.push_back(scenery_lamps_[i]);
+  // Traffic spots are appended last. Only they may spill past the
+  // shader limit when additional street lamps need shadow slots.
+  if (ordered.size() > kSceneryLamps) ordered.resize(kSceneryLamps);
   scenery_lamps_ = std::move(ordered);
   lamp_shadow_atlas_bound_ = lamp_shadow_count_ > 0;
 }

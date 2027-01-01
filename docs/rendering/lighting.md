@@ -79,13 +79,45 @@ The stock traffic resources omit the spot cone. Fade by facing over
 the forward hemisphere in this case and over the last quarter of the
 authored range. The short vertical axis fits the glow to the housing.
 No indicator or reverse state is inferred and no extra mounts are
-synthesised. Traffic lenses do not project beams onto the road.
+synthesised.
+
+The bright lenses previously left the road ahead dark. The stock
+front CITY mounts resolve to real spots. Rear CITY mounts can use
+the same flags but resolve to fake spots. Only a real spot facing
+forward in the chassis frame can illuminate the road. Keep its
+mounted axis, diffuse RGB, attenuation, condition and fade independent
+of the optical sprite. SLRR_rev's `traffic-lamps.ts` uses sprites only.
+This short pool of light is an OpenSLRR approximation.
+
+With local and car lights enabled, the host selects up to six nearby
+mounts within the 16 vehicle light limit. Busy roads often fill all 40
+regular slots. Traffic follows installed and street lamps, including
+those fading out. The shadow pass promotes its casters first. Only
+traffic spots past the 64-light limit drop out. An explicit debug lamp
+budget also caps traffic.
+
+Distance fade covers the last quarter of the camera range, at most
+42 m and shortened to the authored range or the first omitted light. The
+lamp grid and shader draw the spots out to 9 m or the authored range,
+whichever is shorter. The low-beam cone respects narrower authored
+cones. The response favours grazing light on the road and softens
+overlap on the car ahead. The sprite keeps its full range. Turning
+flares off hides the sprite independently of the light.
+
+During collection a 20 cm radius sweep along each selected axis clips
+the light at steep walls, ignoring ordinary road slopes. It reads only
+the prepared collision index. Until physics has prepared it, the host
+skips these spots and still draws the sprites. This is a coarse check.
+Moving cars, geometry without collision and obstructions off the axis
+can still let light through. No traffic shadow tiles are rendered.
 
 The stock Taxi test follows a moving and a stopped lane car, checks
 the time boundaries and fade, hides it and throws a second unregistered
 Taxi at it. The real-data GPU test checks both colours in one batch,
-opposite directions, range and wall occlusion. The Valo City replay
-shows the paired front lenses and red rear lamps at night.
+opposite directions, range and wall occlusion. A synthetic road
+fixture in `scene_shadow_gpu` checks lamp priority, fade, forward
+reach, a slope and clipping by a wall. The Valo City replay shows
+the paired front lenses and red rear lamps at night.
 
 ## Vehicle lights in heavy traffic (#713)
 

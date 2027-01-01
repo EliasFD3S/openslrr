@@ -33,6 +33,7 @@
 #include <bx/math.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -1273,6 +1274,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       set_lamp_shadow_focus(scene_.player_placed ? scene_.player_matrix + 12 : nullptr);
       set_headlight_focus(scene_.player_key);
       update_local_light();
+      if (!video.flares) scene_.traffic_flares.clear();  // no optical textures to resolve
       // The world queries of the passes read only this frame's frozen world
       // list, prop shells and LOD view (#676, steps 2a and 2b). With dynamic
       // reflections it marks the vehicles the faces can collect, which they
@@ -2066,6 +2068,7 @@ void LibBgfxBackend::update_local_light() {
     if (!garage_) {
       update_car_lights();
       update_scenery_lights();
+      update_traffic_lights();
       return;
     }
     // Script lights (java.render.LightSource, #235) come first. Position and
@@ -2305,6 +2308,89 @@ void LibBgfxBackend::update_car_lights() {
     }
 }
 
+size_t LibBgfxBackend::local_lamp_budget() const {
+  constexpr int available = int(kSceneryLamps - kLampSpecial);
+  return size_t(render_debug_budget(frame_debug().lamp_budget, available, available));
+}
+
+// Host collection only. Native traffic can be stationary without an engine
+// sample. Its visible, powered CITY anchors already follow the drawn pose.
+void LibBgfxBackend::update_traffic_lights() {
+  if (scene_.traffic_flares.empty() || !outdoor_lighting_ ||
+      !frame_graphics().car_lights || !frame_debug().car_lights || !frame_debug().vehicles ||
+      !scene_instances_floor_prepared()) return;
+
+  // Append after the ordinary lamp budget. The shadow pass promotes
+  // its actual casters to the front before the upload clamps to 64. A
+  // busy intersection can use spare slots without dropping any street,
+  // shadow or player lights. Respect a smaller explicit debug budget.
+  const size_t budget = frame_debug().lamp_budget < 0 ? kSceneryLamps : local_lamp_budget();
+  if (scenery_lamps_.size() >= budget || car_lamp_count_ >= kCarLights) return;
+  constexpr size_t max_spots = 6;
+  constexpr float reach = 9.f, distance = 42.f;
+  const size_t count = std::min({max_spots, budget - scenery_lamps_.size(), kCarLights - car_lamp_count_});
+  const auto frustum = view_frustum(cull_view_, cull_proj_);
+  // Keep one extra candidate. Fade down to the distance of the first
+  // omitted light so that a change of rank does not blink a pair on/off.
+  struct Candidate {
+    const TrafficFlare* lens;
+    float d2;
+  };
+  std::array<Candidate, max_spots + 1> nearest;
+  nearest.fill({nullptr, distance * distance});
+  for (const auto& lens : scene_.traffic_flares) {
+    if (!(lens.power > 0.f && lens.range > .1f &&
+          std::max({lens.diffuse[0], lens.diffuse[1], lens.diffuse[2]}) > 0.f)) continue;
+    const auto& p = lens.position;
+    const float x = p[0] - cull_eye_[0], y = p[1] - cull_eye_[1], z = p[2] + cull_eye_[2];
+    const float d2 = x*x + y*y + z*z;
+    if (!(d2 < nearest[count].d2 && d2 < lens.range * lens.range)) continue;
+    if (std::any_of(frustum.begin(), frustum.end(), [&](const auto& plane) {
+          return plane[0]*p[0] + plane[1]*p[1] + plane[2]*p[2] + plane[3] < -reach;
+        })) continue;
+    size_t at = count;
+    while (at && d2 < nearest[at - 1].d2) {
+      nearest[at] = nearest[at - 1];
+      --at;
+    }
+    nearest[at] = {&lens, d2};
+  }
+
+  const float limit = std::sqrt(nearest[count].d2);
+  for (size_t i = 0; i < count && nearest[i].lens; ++i) {
+    const auto& lens = *nearest[i].lens;
+    const float end = std::min(limit, lens.range);
+    if (!(end > .1f && nearest[i].d2 < end * end)) continue;
+    const float fade = std::min(1.f, 4.f * (1.f - std::sqrt(nearest[i].d2) / end));
+    LampLight lamp;
+    lamp.position = lens.position;
+    lamp.direction = lens.direction;
+    lamp.color = lens.diffuse;
+    lamp.attenuation = lens.attenuation;
+    lamp.intensity = lens.power * fade * fade * (3.f - 2.f * fade);
+    // Stock mounts omit a cone. Keep narrower authored cones and the
+    // actual axes. Only the nearby pool of light uses the short range.
+    lamp.range = std::min(reach, lens.range);
+    lamp.cos_outer = std::max(lens.outer, std::cos(kHeadlightOuterDegrees * 3.14159265f / 180.f));
+    lamp.cos_inner = std::max((1.f + lamp.cos_outer) * .5f,
+                              std::cos(kHeadlightInnerDegrees * 3.14159265f / 180.f));
+    lamp.above_axis_cut = 1.f;
+    lamp.traffic_spot = true;
+    const auto& d = lamp.direction;
+    const float length2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+    if (!(length2 > .99f && length2 < 1.01f && lamp.cos_outer < lamp.cos_inner && lamp.valid())) continue;
+
+    // The shared collision index is already prepared and read-only here.
+    // Sweep in script space against walls. A narrow radius avoids
+    // clipping the whole pool on a kerb near a low bumper.
+    const float from[] = {lamp.position[0], lamp.position[1], -lamp.position[2]};
+    const float delta[] = {d[0] * lamp.range, d[1] * lamp.range, -d[2] * lamp.range};
+    SceneSphereHit hit;
+    if (scene_instances_sweep_sphere(from, delta, .2f, hit, .65f)) lamp.range *= hit.fraction;
+    if (lamp.range > .1f) scenery_lamps_.push_back(lamp);
+  }
+}
+
 void LibBgfxBackend::update_scenery_lights() {
     perf::Scope lamp_scope(perf::Zone::LampSelect);
     // Street lamps follow the sun the scene is lit by, not a clock window
@@ -2331,9 +2417,7 @@ void LibBgfxBackend::update_scenery_lights() {
     const auto frustum = view_frustum(cull_view_, cull_proj_);
     // Leave room for shadowed lamps outside this set (update_lamp_shadows).
     const auto& overrides = frame_debug();
-    const int budget = std::max(0, render_debug_budget(overrides.lamp_budget,
-        int(kSceneryLamps - kLampSpecial), int(kSceneryLamps - kLampSpecial)) -
-        int(car_lamp_count_));
+    const int budget = std::max(0, int(local_lamp_budget()) - int(car_lamp_count_));
     const float distance = overrides.lamp_distance > 0.f
         ? std::min(overrides.lamp_distance, 2000.f) : kSceneryLightMaxDistance;
     // #608: a quarter of the budget stays free for lamps still fading out.
@@ -3290,8 +3374,8 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
   s.player_placed = player && scene_instances_render_matrix(player->key, s.player_matrix);
   const auto& options = frame_graphics();
   s.traffic_flares.clear();
-  if (!garage_ && outdoor_lighting_ && video.flares && options.car_lights &&
-      frame_debug().vehicles && frame_debug().car_lights)
+  if (!garage_ && outdoor_lighting_ && options.car_lights && frame_debug().vehicles &&
+      frame_debug().car_lights && (video.flares || options.local_lights))
     collect_traffic_flares();
   s.footprints.clear();
   if (!garage_ && outdoor_lighting_ && video.shadows != 0 && options.dynamic_lighting &&

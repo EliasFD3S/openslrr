@@ -307,7 +307,7 @@ float lampCone(int i, vec3 toward, inout float facing)
     float axial = dot(-toward, spot.xyz);
     float cone = smoothstep(spot.w, lightData(128+i,0).w, axial);
     if (cone <= 0.0) return 0.0;
-    vec2 beam = lightData(128+i,2).xy;
+    vec3 beam = lightData(128+i,2).xyz;
     float above = -toward.y - spot.y;
     if (beam.y > 0.0) {
         // Project the authored low-beam pattern with the actual mount.
@@ -326,6 +326,10 @@ float lampCone(int i, vec3 toward, inout float facing)
         // here effectively squared the grazing-angle loss on the road.
         // Roll off high incidence to keep kerbs and walls readable.
         facing = sqrt(facing) / (1.0 + facing);
+    } else if (beam.z > 0.5) {
+        // Traffic lamps have no shadow tiles. Keep the grazing response
+        // on the road but limit the two overlapping spots on a bumper.
+        facing = sqrt(facing) / (1.0 + 2.5 * facing);
     }
     return cone * (1.0 - beam.x * smoothstep(0.02, 0.06, above));
 }

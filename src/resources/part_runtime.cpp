@@ -951,6 +951,13 @@ void collect_lamps(Record &rec) {
       lens.offset = .08f + std::clamp(light->glow_offset * .01f, .01f, .2f);
       lens.outer = light->phi > 0 ? std::max(0.f, std::cos(.5f * std::min(light->phi, 3.14159265f))) : 0.f;
       lens.tile = light->flare_texture_mode == 2 ? .5f : 1.f;
+      // CITY alone also occurs on rear markers, and the front spot
+      // resource can be reused for reversing. Require a real spot facing
+      // ahead in the mounted chassis frame (script -Z).
+      if (light->type == LightResourceType::Spot && lamp.direction[2] < 0.f) {
+        lens.diffuse = light->diffuse;
+        lens.attenuation = light->attenuation;
+      }
       rec.markers.push_back(lens);
       continue;
     }

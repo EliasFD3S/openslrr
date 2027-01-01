@@ -551,6 +551,102 @@ struct SceneShadowRegression {
     b.car_lights_override_=std::vector<CarLight>{};update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.empty() && b.car_lamp_count_==0);
     const auto unlit=capture();
+    {
+      // A captured traffic spot uses the source diffuse and mounted
+      // axis without sampling its sprite. Fake spots are optical only.
+      TrafficFlare spot;
+      spot.position = {0, .8f, 0};
+      spot.direction = {0, 0, 1};
+      spot.range = 100;
+      spot.diffuse = {1, .5f, .25f};
+      spot.attenuation = {1, .03f, 0};
+      TrafficFlare marker = spot;
+      marker.color = 0xffffffffu;
+      marker.diffuse = {};
+      b.scene_.traffic_flares = {marker, spot};
+      // A world change can precede the first physics tick. Merely drawing
+      // traffic must not prepare collision or pause a running simulation.
+      b.update_local_light();
+      SLRR_REQUIRE(!scene_instances_floor_prepared() && b.scenery_lamps_.empty());
+      scene_instances_prepare_physics();
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.size() == 1 && !b.scenery_lamps_[0].headlight &&
+                   b.scenery_lamps_[0].color == spot.diffuse && b.scenery_lamps_[0].direction == spot.direction &&
+                   b.scenery_lamps_[0].attenuation == spot.attenuation && b.scenery_lamps_[0].range < spot.range);
+      const auto pool = capture();
+      const long dark = patch(unlit, 0, 4, -1), lit = patch(pool, 0, 4, -1);
+      SLRR_REQUIRE(lit > dark + 100 && patch(pool, 0, 12, -1) == patch(unlit, 0, 12, -1) &&
+                   patch(pool, 0, -4, -1) == patch(unlit, 0, -4, -1));
+      b.scene_.traffic_flares[1].power = .5f;
+      b.update_local_light();
+      const long fading = patch(capture(), 0, 4, -1);
+      SLRR_REQUIRE(dark < fading && fading < lit);
+      b.scene_.traffic_flares[1] = spot;
+      b.frame_graphics_.dynamic_lighting = false;
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.size() == 1 && b.scenery_lamps_[0].traffic_spot);
+      b.frame_graphics_.dynamic_lighting = true;
+      b.frame_graphics_.local_lights = false;
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.empty());
+      b.frame_graphics_.local_lights = true;
+      b.frame_graphics_.car_lights = false;
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.empty());
+      b.frame_graphics_.car_lights = true;
+      const int budget = b.frame_debug_.lamp_budget;
+      b.frame_debug_.lamp_budget = 1;
+      b.car_lights_override_ = std::vector<CarLight>{headlight(0)};
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.size() == 1 && b.scenery_lamps_[0].headlight);
+      b.car_lights_override_ = std::vector<CarLight>{};
+      auto farther = spot;
+      farther.position[2] = 2.f;
+      b.scene_.traffic_flares = {farther, spot};
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.size() == 1 && b.scenery_lamps_[0].position == spot.position &&
+                   b.scenery_lamps_[0].intensity > 0 && b.scenery_lamps_[0].intensity < .5f);
+      // The busy avenue fills every regular slot. A street lamp
+      // outside the view may still be promoted when shadows run.
+      b.scene_.traffic_flares = {spot};
+      b.frame_debug_.lamp_budget = -1;
+      const size_t full = b.local_lamp_budget();
+      LampLight off;
+      off.intensity = 0.f;
+      b.scenery_lamps_.assign(full, off);
+      b.update_traffic_lights();
+      ++b.light_uniform_revision_;
+      SLRR_REQUIRE(b.scenery_lamps_.size() == full + 1 && b.scenery_lamps_.back().traffic_spot &&
+                   b.scenery_lamps_[full - 1].intensity == 0.f && capture() == pool);
+      b.frame_debug_.lamp_budget = budget;
+      // Script Z runs opposite to the drawn beam. Its centre ray enters
+      // this incline, then a vertical barrier at 3.5 m in a separate test.
+      ScxGeometry obstacle;
+      obstacle.info.ok = true;
+      obstacle.position_scale = 1;
+      obstacle.indices = {0, 1, 2, 1, 3, 2};
+      obstacle.positions = {-3,0,0, 3,0,0, -3,1.4f,-7, 3,1.4f,-7};
+      scene_instances_add_static_mesh(obstacle);
+      b.update_local_light();
+      SLRR_REQUIRE(capture() == pool);
+      // A low bumper clearing the kerb should keep its full light.
+      b.scene_.traffic_flares[0].position[1] = .45f;
+      obstacle.positions = {-3,0,-3.5f, 3,0,-3.5f, -3,.2f,-3.5f, 3,.2f,-3.5f};
+      scene_instances_add_static_mesh(obstacle);
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.size() == 1 && b.scenery_lamps_[0].range == 9.f);
+      b.scene_.traffic_flares[0] = spot;
+      obstacle.positions = {-3,0,-3.5f, 3,0,-3.5f, -3,2,-3.5f, 3,2,-3.5f};
+      scene_instances_add_static_mesh(obstacle);
+      b.update_local_light();
+      SLRR_REQUIRE(b.scenery_lamps_.size() == 1 && std::abs(b.scenery_lamps_[0].range - 3.3f) < .01f);
+      const auto clipped = capture();
+      SLRR_REQUIRE(patch(clipped, 0, 6, -1) == patch(unlit, 0, 6, -1) &&
+                   patch(pool, 0, 6, -1) > patch(unlit, 0, 6, -1));
+      b.scene_.traffic_flares.clear();
+      std::printf("Traffic spot road: dark %ld, fading %ld, lit %ld, wall reach %.2f m\n",
+                  dark, fading, lit, b.scenery_lamps_[0].range);
+    }
     b.car_lights_override_=std::vector<CarLight>{headlight(-.7f),headlight(.7f)};update_lights(b);
     SLRR_REQUIRE(b.car_lamp_count_==2 && b.scenery_lamps_.size()==2);
     SLRR_REQUIRE(b.scenery_lamps_[0].cos_outer>-1.f && b.scenery_lamps_[0].range==LibBgfxBackend::kHeadlightRange);
