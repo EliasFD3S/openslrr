@@ -198,8 +198,12 @@ change default completion for ordinary/reflection views. Depth draws may merge
 adjacent opaque material sections, but must preserve alpha-cutout and blended
 index boundaries, rebuilding their metadata with every geometry revision.
 Outdoor shadow comparisons align to depth texel centres and evaluate each
-reference depth on the receiver plane. Derivatives are evaluated for every
-cascade before distance selection. Sharp uses four continuous comparisons,
+reference depth on the receiver plane. Both mesh and vehicle shaders take
+world-position derivatives before coverage or fade discards. Only the
+selected orthographic tile and its transition neighbour project these
+vectors, with homogeneous W of zero. Translation and the grazing-angle
+normal offset affect the sample position only. The previous sun atlas
+projects the same derivatives through its own matrices. Sharp uses four continuous comparisons,
 Soft a 4x4 cubic/tent filter, and Very Soft a broader 4x4 fractional tent. A constant
 reference across a wide footprint produces moire/acne on sloped receivers;
 inflating a single slope bias is not an adequate replacement. Only sample an

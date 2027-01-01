@@ -4330,17 +4330,21 @@ struct SceneShadowRegression {
         bgfx::setViewClear(0, BGFX_CLEAR_DEPTH, uint32_t(0), shadowDepth);
         bgfx::touch(0);
       }
-      if(sloped_self_receiver) {
+      const auto draw_slope = [&](uint16_t id, float slope) {
         float sloped_projection[16];bx::mtxIdentity(sloped_projection);
-        sloped_projection[2]=.2f;sloped_projection[6]=.15f;sloped_projection[10]=0;sloped_projection[14]=.5f;
+        sloped_projection[2]=slope;sloped_projection[6]=.15f;sloped_projection[10]=0;sloped_projection[14]=.5f;
         if(bgfx::getCaps()->homogeneousDepth) for(int row:{2,6,10,14}) sloped_projection[row]=2*sloped_projection[row]-sloped_projection[row+1];
-        bgfx::setViewTransform(0,identity,sloped_projection);
+        bgfx::setViewTransform(id,identity,sloped_projection);
         const auto& part=b.instance_meshes_.at(geo.get());
         const float params[4]={0,-1,0,0};b.set_uniform(b.u_static_shadow_params_,params);
         const float opaque[4]{};bgfx::setUniform(b.u_alpha_test_,opaque);bgfx::setUniform(b.u_aperture_params_,opaque);
         bgfx::setTransform(identity);bgfx::setVertexBuffer(0,part.vbh);bgfx::setIndexBuffer(part.ibh);
         bgfx::setState(BGFX_STATE_WRITE_Z|BGFX_STATE_DEPTH_TEST_LESS);
-        bgfx::submit(0,b.static_shadow_program_);
+        bgfx::submit(id,b.static_shadow_program_);
+      };
+      if (sloped_self_receiver) {
+        draw_slope(shadow_views[0], .2f);
+        if (b.shadow_cascades_active_) draw_slope(shadow_views[1], -.2f);
       }
       if (stripeX >= 0) {
         bgfx::setViewFrameBuffer(1, b.static_shadow_fb_);
@@ -4736,29 +4740,84 @@ struct SceneShadowRegression {
     b.static_shadow_matrix_[0]=.5f;b.static_shadow_matrix_[5]=bgfx::getCaps()->originBottomLeft?.5f:-.5f;
     b.static_shadow_matrix_[2]=.2f;b.static_shadow_matrix_[6]=.15f;b.static_shadow_matrix_[10]=0;
     b.static_shadow_matrix_[12]=b.static_shadow_matrix_[13]=b.static_shadow_matrix_[14]=.5f;
+    const auto sloped_matrix = b.static_shadow_matrix_;
     sloped_self_receiver=true;
     for(int filter=0;filter<3;++filter) {
       host_enhanced_graphics().shadow_smoothing=filter;
+      b.capture_frame_options();
       const auto self=pixel(false,true,1.f,5);
       std::printf("Outdoor grazing plane filter %d: lit=%d self=%d\n",filter,meshLit,self);
       SLRR_REQUIRE(std::abs(self-meshLit)<=3);
     }
     sloped_self_receiver=false;b.static_shadow_matrix_=flat_matrix;
     host_enhanced_graphics()=saved_filters;
+    b.capture_frame_options();
     // Distinct depth in each tile detects wrong atlas selection or clears
     // accidentally overwriting other view rectangles.
     bgfx::destroy(b.static_shadow_fb_);
-    const auto atlas = bgfx::createTexture2D(
-        size * 2, size * 2, false, 1, bgfx::TextureFormat::D32F,
-        BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-    b.static_shadow_fb_ = bgfx::createFrameBuffer(1, &atlas, true);
-    b.static_shadow_tex_ = atlas;
+    const auto create_atlas = [&] {
+      const auto atlas = bgfx::createTexture2D(
+          size * 2, size * 2, false, 1, bgfx::TextureFormat::D32F,
+          BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+      SLRR_REQUIRE(bgfx::isValid(atlas));
+      b.static_shadow_fb_ = bgfx::createFrameBuffer(1, &atlas, true);
+      SLRR_REQUIRE(bgfx::isValid(b.static_shadow_fb_));
+      b.static_shadow_tex_ = atlas;
+    };
+    create_atlas();
     b.static_shadow_size_ = size * 2;
     b.shadow_cascades_active_ = true;
     b.static_shadow_local_ = false;
     b.local_light_ = {};
-    for (auto &matrix : b.shadow_cascade_matrices_)
-      matrix = b.static_shadow_matrix_;
+    // Opposite depth slopes in the overlap require a separate gradient per
+    // tile. Sample half a texel off centre so even Sharp needs both taps.
+    b.static_shadow_eye_ = {-.925f * shadow_radii[0], 0, 0};
+    receiver_x = 1.f / size;
+    sloped_self_receiver = true;
+    b.shadow_cascade_matrices_.fill(sloped_matrix);
+    b.shadow_cascade_matrices_[1][2] = -.2f;
+    const auto cascade_pixel = [&] {
+      b.forget_uniforms(); // The test changes the matrices between draws.
+      return pixel(false, true, .9f, 5);
+    };
+    // A receiver behind the same planes proves both tiles contain casters.
+    for (auto& m : b.shadow_cascade_matrices_) m[14] = .54f;
+    SLRR_REQUIRE(std::abs(cascade_pixel() - meshShadow) <= 3);
+    for (auto& m : b.shadow_cascade_matrices_) m[14] = .5f;
+    for (int filter = 0; filter < 3; ++filter) {
+      host_enhanced_graphics().shadow_smoothing = filter;
+      b.capture_frame_options();
+      const int self = cascade_pixel();
+      std::printf("Cascade slope overlap filter %d: lit=%d self=%d\n", filter, meshLit, self);
+      SLRR_REQUIRE(std::abs(self - meshLit) <= 3);
+    }
+    // Freeze those sloped tiles as the previous sun step. The new atlas
+    // clears to .9 and the flat receiver projects to .95 in both tiles.
+    sloped_self_receiver = false;
+    b.static_shadow_prev_fb_ = b.static_shadow_fb_;
+    b.static_shadow_prev_tex_ = b.static_shadow_tex_;
+    b.shadow_cascade_prev_matrices_ = b.shadow_cascade_matrices_;
+    create_atlas();
+    b.shadow_cascade_matrices_.fill(flat_matrix);
+    for (auto& m : b.shadow_cascade_matrices_) m[14] = .45f;
+    const int current = cascade_pixel();
+    b.shadow_blend_ = .5f;
+    const int halfway = cascade_pixel();
+    // The previous primary no longer covers this pixel. The adjacent
+    // tile still does, but the current atlas alone must win.
+    b.shadow_cascade_prev_matrices_[0][12] = 1.5f;
+    const int uncovered = cascade_pixel();
+    std::printf("Cascade previous atlas: current=%d half=%d uncovered=%d\n", current, halfway, uncovered);
+    SLRR_REQUIRE(std::abs(current - meshShadow) <= 3);
+    SLRR_REQUIRE(std::abs(2 * halfway - (meshLit + current)) <= 6);
+    SLRR_REQUIRE(std::abs(uncovered - current) <= 3);
+    b.destroy_prev_shadow_atlas();
+    b.shadow_cascade_prev_matrices_ = {};
+    b.shadow_cascade_matrices_.fill(flat_matrix);
+    receiver_x = 0.f;
+    host_enhanced_graphics() = saved_filters;
+    b.capture_frame_options();
+    b.forget_uniforms();
     const float distances[4] = {10, 70, 220, 700};
     for (int i = 0; i < 4; ++i) {
       darkTile = i;

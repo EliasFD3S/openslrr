@@ -11,12 +11,7 @@ vec2 receiverGradientFrom(vec3 dx,vec3 dy)
 }
 vec2 shadowReceiverGradient(vec3 p)
 {
-    vec3 dx=dFdx(p),dy=dFdy(p);
-    float determinant=dx.x*dy.y-dx.y*dy.x;
-    float scale=max(dot(dx.xy,dx.xy),dot(dy.xy,dy.xy));
-    if(abs(determinant)>max(scale*0.00001,1e-18))
-        return vec2(dy.y*dx.z-dx.y*dy.z,dx.x*dy.z-dy.x*dx.z)/determinant;
-    return vec2(0.0,0.0);
+    return receiverGradientFrom(dFdx(p), dFdy(p));
 }
 vec2 clampReceiverGradient(vec2 gradient,float limit)
 {
@@ -583,6 +578,7 @@ uniform vec4 u_shadowBlend;
 #define SHADOW_CASCADES u_shadowCascades
 #define SHADOW_FIELD_TAP fieldReceiverTap
 #define SHADOW_TAP_FIELD shadowTapField
+#define SHADOW_SAMPLE_LEVEL shadowSampleLevel
 #define SHADOW_CASCADE_VISIBILITY cascadeVisibility
 #define SHADOW_COVERAGE 0
 #include "scene_shadow_cascade.sh"
@@ -590,12 +586,14 @@ uniform vec4 u_shadowBlend;
 #undef SHADOW_CASCADES
 #undef SHADOW_FIELD_TAP
 #undef SHADOW_TAP_FIELD
+#undef SHADOW_SAMPLE_LEVEL
 #undef SHADOW_CASCADE_VISIBILITY
 #undef SHADOW_COVERAGE
 #define SHADOW_ATLAS s_staticShadowPrev
 #define SHADOW_CASCADES u_shadowCascadesPrev
 #define SHADOW_FIELD_TAP fieldReceiverTapPrev
 #define SHADOW_TAP_FIELD shadowTapFieldPrev
+#define SHADOW_SAMPLE_LEVEL shadowSampleLevelPrev
 #define SHADOW_CASCADE_VISIBILITY cascadeVisibilityPrev
 #define SHADOW_COVERAGE 1
 #include "scene_shadow_cascade.sh"
@@ -603,6 +601,7 @@ uniform vec4 u_shadowBlend;
 #undef SHADOW_CASCADES
 #undef SHADOW_FIELD_TAP
 #undef SHADOW_TAP_FIELD
+#undef SHADOW_SAMPLE_LEVEL
 #undef SHADOW_CASCADE_VISIBILITY
 #undef SHADOW_COVERAGE
 // Tyre smoke's shadow (#454): an orthographic map from the sun fitted to the
@@ -621,26 +620,30 @@ float smokeShadowTransmit(vec3 world)
     // light down as it stops.
     return mix(1.0,max(smoke.r,0.6),smoothstep(smoke.a-u_smokeShadowParams.y,smoke.a+u_smokeShadowParams.y,p.z));
 }
-float sceneShadowVisibility(vec3 p,vec3 world)
+float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy)
 {
-    if(u_staticShadowParams.x<=0.0) return 1.0;
-    if(u_pointShadowParams.x>0.5) return pointShadowVisibility(world);
-    float distanceToEye=length(world-u_staticShadowEye.xyz);
-    // Face normal of the visible side (interpolated normals bend at smoothed
-    // edges); derivatives stay in uniform control flow.
-    vec3 face=cross(dFdx(world),dFdy(world));
-    float faceLength=length(face);
-    face=faceLength>1e-12?face/faceLength:vec3(0.0,0.0,0.0);
-    if(dot(face,u_staticShadowEye.xyz-world)<0.0) face=-face;
-    if(u_shadowRanges.x>0.0) {
-        float visible=cascadeVisibility(world,face,distanceToEye);
-        // Crossfade from the previous sun direction (#371). A uniform branch:
-        // the derivatives inside stay in uniform control flow.
-        if(u_shadowBlend.x>0.0) {
-            float previous=cascadeVisibilityPrev(world,face,distanceToEye);
-            if(previous>=0.0) visible=mix(visible,previous,u_shadowBlend.x);
+    if (u_staticShadowParams.x <= 0.0) return 1.0;
+    if (u_pointShadowParams.x > 0.5) return pointShadowVisibility(world);
+    float distanceToEye = length(world - u_staticShadowEye.xyz);
+    if (u_shadowRanges.x > 0.0) {
+        if (distanceToEye >= u_shadowRanges.w) return 1.0;
+        // The visible geometric face stays flat across smoothed edges.
+        vec3 face = cross(dx, dy);
+        float faceLength = length(face);
+        face = faceLength > 1e-12 ? face / faceLength : vec3(0.0,0.0,0.0);
+        if (dot(face, u_staticShadowEye.xyz - world) < 0.0) face = -face;
+        int level = distanceToEye < u_shadowRanges.x ? 0 : distanceToEye < u_shadowRanges.y ? 1 :
+                    distanceToEye < u_shadowRanges.z ? 2 : 3;
+        float radius = u_shadowRanges[level];
+        float blend = level < 3 ? smoothstep(radius * 0.85, radius, distanceToEye) : 0.0;
+        vec3 relative = world - u_shadowOrigin.xyz;
+        float visible = cascadeVisibility(relative, face, dx, dy, level, blend);
+        if (u_shadowBlend.x > 0.0) {
+            float previous = cascadeVisibilityPrev(relative, face, dx, dy, level, blend);
+            if (previous >= 0.0) visible = mix(visible, previous, u_shadowBlend.x);
         }
-        return mix(1.0,visible,u_staticShadowParams.x);
+        float fade = smoothstep(u_shadowRanges.w * 0.9, u_shadowRanges.w, distanceToEye);
+        return mix(1.0, mix(visible, 1.0, fade), u_staticShadowParams.x);
     }
     float edge=min(min(p.x,1.0-p.x),min(p.y,1.0-p.y));
     // A fitted interior field (w=0) covers its complete footprint. The

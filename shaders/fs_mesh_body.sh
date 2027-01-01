@@ -142,6 +142,8 @@ float vehicleContact(vec3 world, vec3 face)
 
 void main()
 {
+	// Differentiate the surface before fade or cutout can discard a lane.
+	vec3 worldDx = dFdx(v_worldPos), worldDy = dFdy(v_worldPos);
 #ifdef PROP_ARRAY
 	// Rows of the section's material (bgfx_prop_arrays.cpp, kPropMaterialRows).
 	int material = int(v_material + 0.5);
@@ -188,8 +190,7 @@ void main()
         gl_FragColor=vec4(gl_FragCoord.z,1.0-SAMPLE_BASE(uv).a,0.0,1.0);
         return;
     }
-	// Geometric facing, before any discard keeps the derivatives defined.
-	vec3 face = cross(dFdx(v_worldPos), dFdy(v_worldPos));
+	vec3 face = cross(worldDx, worldDy);
 	bool twoSided = alphaTest.z > 3.5;
 	float coverage = twoSided ? alphaTest.z - 4.0 : alphaTest.z;
 	vec3 n = normalize(v_normal);
@@ -267,7 +268,7 @@ void main()
 		grass *= smoothstep(-0.04, 0.0, tex.g - tex.r);
 		paving *= smoothstep(0.65, 0.9, n.y) * (1.0 - grass);
 	}
-	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos);
+	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy);
 	float carVisibility = 1.0;
 	float smokeTransmit = smokeShadowTransmit(v_worldPos);
 	if (u_carDepthParams.x > 0.5) {

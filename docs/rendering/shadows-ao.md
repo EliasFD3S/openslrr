@@ -3,6 +3,24 @@
 Shadow cascades and receivers, pedestrian and lamp shadows, and AO.
 Contract: [contract.md](contract.md#shadows).
 
+## Shadow projection on visible surfaces (#713)
+
+Formerly every participating fragment projected an unshifted and
+normal-offset position for all four cascades. Crossfades repeated
+that work for the previous sun. Differentiating a projection chosen
+per pixel would pick up the change of tile across a pixel quad.
+Instead, the shader differentiates the absolute surface once, ahead
+of fade and alpha tests. Each selected orthographic matrix maps
+those vectors without its translation. The camera radius selects a
+single level plus the next only over the outer 15% of a transition.
+
+The projection keeps the receiver's 20:1 slope limit, 2 cm bias,
+grazing offset, comparison taps and final distance fade. Floating point
+rounding can change a shadow edge. A GPU test covers opposite receiver
+slopes on neighbouring tiles at all three filter widths. It also checks
+a half-blend between two sun directions and the case where the previous
+atlas fails to cover the primary receiver.
+
 ## Vehicle contact on the road (#713)
 
 Traffic beyond the moving sun tile, or in an unlit street at night,
