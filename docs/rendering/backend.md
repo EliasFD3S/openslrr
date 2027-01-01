@@ -904,8 +904,9 @@ What changed:
   leaves no torn blob; the driver checks the blob's header and ignores one
   from another driver or GPU. The callback keeps bgfx's default TGA writer,
   which `--bench-shots` uses. A Valo City drive leaves 52 files, 7.8 MB.
-  Since #737 the blobs are read into memory and written by the cache's own
-  thread, and a blob no run used for 30 days is deleted (below).
+  The cache thread preloads the newest 64 MiB, handles writes and removes
+  files unused for 30 days. Other entries can load on demand. See the
+  [cache preload measurements](#vulkan-pipeline-cache-preload-713).
 
 Measurements: i7-13700KF, RTX 4080 (`10de:2704`), 2560x1440, Valo City career
 drive (`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13
@@ -1004,6 +1005,47 @@ and `scene_environment` (`static_shadow_active_`) and then crashes in the
 garage case, with `[jvm] load_class: classpath not ready` before each; `main`
 does the same on Direct3D 11 and on Vulkan, so this change does not cause
 it. Not validated in game by a player yet.
+
+## Vulkan pipeline cache preload (#713)
+
+The old preload took the same mutex as `cacheReadSize` while computing
+digests for the entire folder. A renderer looking up even a resident
+pipeline could block for the duration of that pass.
+
+The worker now sorts files by last use and reads up to 64 MiB ahead.
+It publishes each entry separately, without holding the mutex during
+file reads or hashing. An early pipeline or one outside that budget can
+still request its file. After a read the caller looks up the id again
+so a concurrent replacement wins. A size of zero records a deferred
+entry. The limit covers speculative reads only.
+
+The I/O thread writes an immutable snapshot beside the destination,
+with a process id in the temporary name. Only a successful rename of
+the current snapshot releases its bytes. A newer replacement stays
+queued. An unchanged write can retry after failure, and a missing
+released file can be rebuilt. Reopening the cache starts with an empty
+index. The format of the pipeline files stays the same.
+
+In a local Windows test a helper polled the size of one resident entry
+while the worker scanned 1,104 synthetic 192 KiB files. A queued marker
+file signalled that the scan had finished. Across four runs per build
+in alternating order the median time to the marker fell from 387 to
+150 ms. The median of each run's longest sampled lookup fell from 160 ms
+to under 2 microseconds. Windows timer granularity limited sampling to
+9–16 lookups per run. This test isolates contention in a large cache
+and does not predict a particular game's time to first frame.
+
+A second test launched Valo City four times using separate copies of
+the same warm 1,312-file cache. Each drive used 58 pipelines and all
+four simulation traces matched. The preload fell from 245.7 MiB to
+64.0 MiB. Pipeline creation during draws fell from 62–63 ms to
+1–12 ms in total. First-frame times overlapped (895–999 ms before,
+675–915 ms after), so the test does not establish an equal improvement
+in total launch time.
+
+The headless `pipeline_cache` test covers deferred reads, sizes followed
+by release, expiry, same-id replacements, failed rename and retry,
+a deleted file, reopening a different folder and disabling the cache.
 
 ## bgfx fork (#717)
 

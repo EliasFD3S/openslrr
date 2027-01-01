@@ -25,12 +25,13 @@ class BgfxCallback final : public bgfx::CallbackI {
   // A blob not read or written for this long is deleted when the cache
   // opens (#737).
   static constexpr int kPipelineCacheMaxIdleDays = 30;
+  static constexpr uint32_t kPipelinePreloadBytes = 64u * 1024u * 1024u;
 
   ~BgfxCallback() override { close_pipeline_cache(); }
   // SLRR_PIPELINE_CACHE=<directory> moves the cache, SLRR_PIPELINE_CACHE=0
   // turns it off; otherwise %LOCALAPPDATA%\OpenSLRR\pipeline-cache. Starts
-  // the cache's I/O thread, which deletes stale blobs and reads the others
-  // into memory (#737).
+  // the cache's I/O thread, which preloads recent blobs up to the
+  // read-ahead limit and deletes unused entries (#737, #713).
   void open_pipeline_cache();
   // Writes the blobs still queued and stops the I/O thread; after
   // bgfx::shutdown.
@@ -66,23 +67,25 @@ class BgfxCallback final : public bgfx::CallbackI {
   // the bytes are freed and only the size and digest stay, to recognise the
   // next identical write; a later read reloads the file (#737).
   struct Blob {
-    std::vector<uint8_t> data;
+    // An outstanding write can keep its own immutable snapshot while
+    // the renderer replaces the bytes for the same id.
+    std::shared_ptr<const std::vector<uint8_t>> data;
     uint64_t digest = 0;
-    uint32_t size = 0;
-    bool read = false;      // handed to bgfx this run
-    bool released = false;  // `data` freed, the file holds it
-    bool dirty = false;     // new bytes queued for the I/O thread
+    uint32_t size = 0;       // zero for an id awaiting its first demand read
+    bool read = false;       // handed to bgfx this run
+    bool persisted = false;  // the file contains these bytes
+    bool dirty = false;      // queued or being written
   };
   // What the I/O thread does with a queued id.
   enum class Io : uint8_t { write, touch };
 
   std::filesystem::path cache_path(uint64_t id) const;
-  bool load_blob_locked(uint64_t id, Blob& blob);
+  static Blob read_blob(const std::filesystem::path& path, uint32_t limit = UINT32_MAX);
+  Blob* find_blob(uint64_t id, std::unique_lock<std::mutex>& lock);
   void cache_io_loop();
   std::filesystem::path cache_dir_;
-  // Blobs by pipeline hash: those on disk once `loaded_`, and every one
-  // bgfx wrote since. The I/O thread writes or touches the ids in
-  // `pending_`.
+  // Once loaded_, every known file has a record, including deferred
+  // ones. The I/O thread writes or touches the ids in pending_.
   std::mutex cache_mutex_;
   std::condition_variable cache_cv_;
   std::unordered_map<uint64_t, Blob> blobs_;

@@ -777,7 +777,7 @@ if(BUILD_TESTING)
                          vm_lookup sdl_input job_system
                          rpk_validation resource_cache asset_bounds
                          tree_numbers tufa_validation video_safety osd_text_batch
-                         catalog_resources frame_profiler gameref_alias live_lookup map_views
+                         catalog_resources frame_profiler pipeline_cache gameref_alias live_lookup map_views
                          pad_fallback paint_texture part_config physics_position physics_recovery
                          physicsref scx_skin sun_cycle time_format trigger_volume weather_natives
                          car_select_view menu_debounce driver_mask script_lights script_safety
@@ -791,6 +791,7 @@ if(BUILD_TESTING)
       add_test(NAME ${suite} COMMAND ${suite}_test)
     endif()
   endforeach()
+  target_include_directories(pipeline_cache_test PRIVATE "$<TARGET_PROPERTY:slrr_runtime,INCLUDE_DIRECTORIES>")
   set_tests_properties(video_safety PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
   # Build additional integration programs on any desktop on request. They
   # access a private installation, so CTest must never launch them implicitly.
