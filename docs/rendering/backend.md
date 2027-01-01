@@ -3,6 +3,62 @@
 Mesh ownership and skinning, shader varyings, removed passes and
 fallbacks, review findings and the debug menu.
 
+## Uniform ownership per draw (#728)
+
+With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
+write. The OSD now binds the plate's tint and alpha once. The lighting
+pass chooses the sun or point light before writing direction and ambient.
+
+Valo City, the garage and the mesh cache test exposed five more cases.
+
+- An empty depth pass could leave `u_apertureParams` on the encoder.
+  Bind it with the shadow parameters of each submitted caster. The AO
+  depth pass has no alpha uniform to reset.
+- The array pass replaced a white 2D `s_meshMix` with the prop array.
+  It now passes the final array, including the white array fallback, to
+  the lighting pass. That fallback survives map changes and is released
+  when the renderer closes.
+- Night overlays replaced `s_lightmap` and its UVs after lighting had
+  bound the defaults. Both individual and instanced draws now supply the
+  emission mask to lighting. A missing mask skips the overlay before
+  any draw state is written.
+- The garage flare overwrote `u_interiorSunDir` and the other interior
+  sun bindings. Lighting now takes the flare camera position and enables
+  the aperture when it first binds the sun. The scene and car shadow
+  receivers stay disabled for this draw. With the clock at 16:00, a
+  focused Vulkan readback through a stock garage window showed the flare.
+  The same test through the roof and the window frame returned black.
+- A mesh without material groups set the identity UV transform twice.
+  bgfx stopped on `u_meshBaseUv` when uniform caching was disabled.
+  The garage shell had the opposite problem. Explicit groups could
+  inherit another draw's transforms. Lighting now binds both UVs once
+  for each mesh draw, using the group's scale and offset or the identity
+  transform. This also covers the garage window mask. `scene_mesh_cache`
+  checks the actual base and mix values of a garage draw and compares
+  the uncached uniform counts of implicit and explicit identity groups.
+
+Closing during an intro can stop the game before `Init` runs. The splash
+test checks that `GameLogic` is already loaded before reading its fields.
+Otherwise its initializers could run with a destroyed RPK index. On
+Windows an early close returned 0 from the game and 1 from the test.
+
+On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
+reached a visible menu and completed three-second hardware Vulkan drives
+at 13:00 and 23:00 without an assertion or a leaked bgfx handle. The
+windowed test samples the installed intros, advances the splash at
+60 Hz and checks the menu's active textured background and absence of
+loading overlays. Run from the checkout with a writable game copy in
+`game/`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/run_save_io_tests.ps1 -Suite splash_boot
+build\splash-boot-tests\splash-boot-after.exe --window
+powershell -ExecutionPolicy Bypass -File scripts/run_save_io_tests.ps1 -Suite scene_mesh_cache
+foreach ($hour in 13, 23) {
+  build\Release\slrr_host.exe --game --window --root game --seed 42 --spawn-car cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-time $hour --bench-drive 3
+}
+```
+
 ## GPU mesh source ownership (#83)
 
 `ScenePart` stores `SceneMeshData` (mesh info, groups, texture paths, scale and

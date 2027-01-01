@@ -114,8 +114,6 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
       fixture_cached_matrices_ == fixture_shadow_matrices_ &&
       stamps == fixture_shadow_casters_)
     return;
-  const float no_apertures[4]{};
-  enc()->setUniform(u_aperture_params_, no_apertures);
   for (size_t i = 0; i < fixture_lights_.size(); ++i) {
     const uint16_t view = uint16_t(128 + i);
     bgfx::setViewFrameBuffer(view, fixture_shadow_fb_);
@@ -139,7 +137,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
         const float params[4] = {0, threshold, float(group.base_map.channel),
                                  0};
         const auto slot = group.texture_index;
-        set_uniform(u_static_shadow_params_, params);
+        set_shadow_caster_params(params);
         enc()->setTexture(0, s_tex_,
                          slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                              ? part.tex[slot]
@@ -388,7 +386,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
                               : part.geo.info.version == 4 ? group.alpha_reference / 255.f
                                                            : .5f;
       const float params[4] = {0, threshold, float(group.base_map.channel), 0};
-      set_uniform(u_static_shadow_params_, params);
+      set_shadow_caster_params(params);
       const auto slot = group.texture_index;
       enc()->setTexture(0, s_tex_, slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                                       ? part.tex[slot] : white_tex_);
@@ -405,8 +403,6 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
       submit_counted(view, skinned ? ao_skin_depth_program_ : static_shadow_program_);
     }
   };
-  const float no_apertures[4]{};
-  enc()->setUniform(u_aperture_params_, no_apertures);
   // Car tiles: the shadowed lamps (#608: one shadow per shadowed lamp, not
   // one from every lamp reaching the car, which multiplied the car's shadow)
   // whose light reaches the cover sphere around the followed car, nearest
@@ -557,7 +553,7 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
             const auto surface = scx_surface(part.geo.info.version, group);
             if (surface.blend) continue;
             const float params[4] = {0, -1.f, 0, 0};
-            set_uniform(u_static_shadow_params_, params);
+            set_shadow_caster_params(params);
             enc()->setTexture(0, s_tex_, white_tex_);
             if (instanced) enc()->setInstanceDataBuffer(&idb, 0, idb.num);
             else enc()->setTransform(model);
@@ -834,8 +830,6 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
     // One job per tile view (#270): it may run on a worker encoder.
     queue_or_run([this, view_id, casters, batches, conservative] {
       enc()->touch(view_id);
-      const float no_apertures[4]{};
-      enc()->setUniform(u_aperture_params_, no_apertures);
       for (const auto *instance : *casters) {
         const auto &part = instance_meshes_.at(instance->geometry.get());
         const bool skinned = instance->gpu_skin;
@@ -845,7 +839,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
           const float threshold = !surface.cutout ? -1.f
                                   : part.geo.info.version == 4 ? group.alpha_reference / 255.f : .5f;
           const float params[4] = {0, threshold, float(group.base_map.channel), 0};
-          set_uniform(u_static_shadow_params_, params);
+          set_shadow_caster_params(params);
           const auto slot = group.texture_index;
           enc()->setTexture(0, s_tex_, slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                                           ? part.tex[slot] : white_tex_);
@@ -1077,8 +1071,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
                                   ? group.alpha_reference / 255.f
                                   : .5f;
       const float params[4] = {0, threshold, float(group.base_map.channel), 0};
-      set_uniform(u_static_shadow_params_, params);
-      enc()->setUniform(u_aperture_params_, aperture_params);
+      set_shadow_caster_params(params, aperture_params);
       if (part.geo.ground_polygons) {
         enc()->setUniform(u_aperture_matrices_, matrices.data(),
                          uint16_t(apertures.size()));
@@ -1103,8 +1096,6 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
       submit_counted(view, static_shadow_program_);
     }
   }
-  const float none[4]{};
-  enc()->setUniform(u_aperture_params_, none);
   // Only authored apertures may admit direct sunlight into this interior.
   // Store their light-space depth as well as transmission, so a window
   // behind the receiver cannot illuminate it. The regular depth field still
@@ -1120,12 +1111,9 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
       if(group.name!="ablak" || !scx_surface(part.geo.info.version,group).blend ||
          group.texture_index>=part.geo.textures.size() ||
          tex_for_osd_icon(part.geo.textures[group.texture_index]).idx!=window_texture.idx) continue;
-      bind_baked_light(&group,nullptr);
+      bind_baked_light(&group);
       const float mode[4]={0,4,0,0};
-      const auto& uv=group.base_map;
-      const float transform[4]={uv.scale_u,uv.scale_v,uv.offset_u,uv.offset_v};
       enc()->setUniform(u_alpha_test_,mode);
-      set_uniform(u_mesh_base_uv_,transform);
       enc()->setTexture(0,s_tex_,window_texture);
       enc()->setTransform(stamp.transform.data());
       enc()->setVertexBuffer(0,part.vbh);enc()->setIndexBuffer(part.ibh,group.index_start,group.index_count);
@@ -1133,7 +1121,6 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
       submit_counted(66,program_);
     }
   }
-  const float reset_mode[4]{};enc()->setUniform(u_alpha_test_,reset_mode);
   interior_sun_mask_ = window_texture.idx;
   interior_sun_casters_ = std::move(stamps);
   interior_sun_cached_matrix_ = interior_sun_matrix_;
@@ -1529,8 +1516,6 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   const uint16_t resolution=scenery_shadow_resolution(frame_debug(), frame_graphics());
   perf::Scope perf_scope(perf::Zone::Shadows);
   perf::Scope detail_scope(perf::Zone::SunShadows);
-  const float no_apertures[4]{};
-  enc()->setUniform(u_aperture_params_, no_apertures);
   static_shadow_active_ = false;
   static_shadow_local_ = false;
   shadow_cascades_active_ = false;
@@ -1632,7 +1617,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
                                       : .5f;
           const float params[4] = {0, threshold, float(group.base_map.channel),
                                    0};
-          set_uniform(u_static_shadow_params_, params);
+          set_shadow_caster_params(params);
           enc()->setTexture(0, s_tex_, texture);
           enc()->setTransform(matrix.data());
           enc()->setVertexBuffer(0, part.vbh);
@@ -1900,7 +1885,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
                                         : .5f;
         const float params[4] = {
             0.f, threshold, static_cast<float>(group.base_map.channel), 0.f};
-        set_uniform(u_static_shadow_params_, params);
+        set_shadow_caster_params(params);
         enc()->setTexture(0, s_tex_, tex);
         auto relative=instance.transform;
         for(int axis=0;axis<3;++axis) relative[12+axis]-=origin[axis];
@@ -1949,7 +1934,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           const float threshold=!surface.cutout ? -1.f
                                 : part.geo.info.version==4 ? group.alpha_reference/255.f : .5f;
           const float params[4]={0.f,threshold,static_cast<float>(group.base_map.channel),0.f};
-          set_uniform(u_static_shadow_params_,params);
+          set_shadow_caster_params(params);
           const auto slot=group.texture_index;
           enc()->setTexture(0,s_tex_,slot<part.tex.size() && bgfx::isValid(part.tex[slot])
                                         ? part.tex[slot] : white_tex_);
@@ -2059,7 +2044,7 @@ void LibBgfxBackend::update_car_depth(const float* position, const VideoOptions&
     for (const auto& group : part.geo.groups) {
       if ((group.material_flags & 0x40000000u) || group.diffuse[3] < .99f) continue;
       const float opaque[4] = {0.f, -1.f, 0.f, 0.f};
-      set_uniform(u_static_shadow_params_, opaque);
+      set_shadow_caster_params(opaque);
       enc()->setTexture(0, s_tex_, white_tex_);
       if (batch) enc()->setInstanceDataBuffer(&idb, 0, idb.num);
       else enc()->setTransform(instance.transform.data());

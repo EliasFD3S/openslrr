@@ -126,9 +126,6 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
   // The prepass draws are one job (#270): it may run on a worker encoder.
   queue_or_run([this, ao_frustum] {
   enc()->touch(140);
-  const float no_apertures[4]{};
-  enc()->setUniform(u_alpha_test_, no_apertures);
-  enc()->setUniform(u_aperture_params_, no_apertures);
   auto draw = [&](const ScenePart &part, const float *matrix,
                   const SceneInstance *object) {
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
@@ -144,7 +141,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                                   ? group.alpha_reference / 255.f
                                   : .5f;
       const float params[4] = {0, threshold, float(group.base_map.channel), 0};
-      set_uniform(u_static_shadow_params_, params);
+      set_shadow_caster_params(params);
       enc()->setTransform(matrix);
       if (skin)
         enc()->setUniform(u_skin_bones_, object->skin.data(), 48);
@@ -180,7 +177,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                                   ? group.alpha_reference / 255.f
                                   : .5f;
       const float params[4] = {0, threshold, float(group.base_map.channel), 0};
-      set_uniform(u_static_shadow_params_, params);
+      set_shadow_caster_params(params);
       enc()->setInstanceDataBuffer(&idb, 0, idb.num);
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);

@@ -19,6 +19,7 @@
 #include <bx/math.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -133,6 +134,10 @@ void LibBgfxBackend::submit_bound(uint16_t view, bgfx::ProgramHandle program, ui
 }
 
 namespace {
+std::array<float, 4> mesh_uv_transform(const ScxTextureMap& uv) {
+  return {uv.scale_u, uv.scale_v, uv.offset_u, uv.offset_v};
+}
+
 // Shared sun/local flare billboard primitive. z is the source's NDC depth,
 // rather than a screen overlay: local glows test against ordinary scene depth.
 void flare_sprite(MeshVertex* vertices, uint16_t* indices, unsigned next,
@@ -202,7 +207,7 @@ float LibBgfxBackend::probe_sun_visibility(const float* inverse, float aspect, f
     flare_sprite(reinterpret_cast<MeshVertex*>(vb.data), reinterpret_cast<uint16_t*>(ib.data), 0,
                  inverse, aspect, .001f, x, y, half, half, 0, 0, 0, 0, 0);
     const float sky[4] = {camera_position[0], camera_position[1], camera_position[2], 0.f};
-    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, nullptr, sky);
+    bind_baked_light(nullptr, BGFX_INVALID_HANDLE, false, nullptr, sky);
     // Pass 0 tests depth (sky only) and the clouds; pass 1 is the reference.
     const float settings[4] = {pass == 0 && clouds ? 1.f : 0.f, 6.f, 0.f, 0.f};
     enc()->setUniform(u_alpha_test_, settings);
@@ -308,11 +313,11 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
                         alpha * float((flare.color >> 16) & 255) / 255.f,
                         alpha * float((flare.color >> 8) & 255) / 255.f, 1.f};
   const float settings[] = {0.f, 1.f, 0.f, interior_sun_active_ ? -4.f : 0.f};
-  bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, nullptr,
-                   interior_sun_active_ ? camera_position : nullptr);
   // Gate every ghost/ray with the same camera-to-sun visibility, not its own
-  // screen position. This includes the alpha window/frame and room occluders.
-  bind_interior_sun(interior_sun_active_, 5);
+  // screen position. Select the aperture before binding the shadow uniforms
+  // so the flare never rebinds the interior sun in the same draw (#728).
+  bind_baked_light(nullptr, BGFX_INVALID_HANDLE, false, nullptr, nullptr,
+                   BGFX_INVALID_HANDLE, interior_sun_active_ ? camera_position : nullptr);
   enc()->setUniform(u_color_, tint);
   enc()->setUniform(u_alpha_test_, settings);
   enc()->setTransform(identity);
@@ -409,7 +414,7 @@ void LibBgfxBackend::draw_nitro_flares(const float* view, const float* projectio
                            alpha * float((flare.color >> 16) & 255) / 255.f,
                            alpha * float((flare.color >> 8) & 255) / 255.f, 1.f};
     const float settings[4] = {0.f, 1.f, 0.f, 0.f};
-    bind_baked_light(nullptr, nullptr, BGFX_INVALID_HANDLE, false, nullptr, nullptr);
+    bind_baked_light(nullptr);
     enc()->setUniform(u_color_, tint);
     enc()->setUniform(u_alpha_test_, settings);
     enc()->setTransform(identity);
@@ -1071,7 +1076,7 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
       BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
 }
 
-  void LibBgfxBackend::bind_scene_shadow(bool enabled, uint8_t stage)
+  void LibBgfxBackend::bind_scene_shadow(bool enabled, uint8_t stage, bool interior_flare)
 {
     const float filter[4]={float(std::clamp(frame_graphics().shadow_smoothing,0,2)),0,0,0};
     set_uniform(u_shadow_filter_,filter);
@@ -1091,7 +1096,7 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
       bind().light_arrays_frame = frames_;
       bind().light_arrays_revision = light_uniform_revision_;
     }
-    bind_interior_sun(enabled, stage == 5 ? 6 : 5);
+    bind_interior_sun(enabled || interior_flare, stage == 5 ? 6 : 5);
     const bool receive = enabled && static_shadow_active_ &&
                          debug_overlay_.render_options().map_shadows;
     const float params[4] = {receive ? 1.f : 0.f,
@@ -1169,19 +1174,19 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
   return point;
 }
 
-  void LibBgfxBackend::bind_baked_light(const ScxGroup* group,
-                        const std::vector<bgfx::TextureHandle>* tex, bgfx::TextureHandle mix,
-                        bool receive_static_shadow, const SceneSun* sun, const float* sky)
+void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix,
+                                      bool receive_static_shadow, const SceneSun* sun,
+                                      const float* sky, bgfx::TextureHandle emission_mask,
+                                      const float* flare_eye)
 {
-    // UI draws must not inherit atlas transforms from the last world mesh.
-    if (!group) {
-      const float identity_uv[4]={1.f,1.f,0.f,0.f};
-      set_uniform(u_mesh_base_uv_,identity_uv);
-      set_uniform(u_mesh_mix_uv_,identity_uv);
-    }
+    // Every mesh draw needs the authored UVs, including garage shells and
+    // aperture masks. UI and ungrouped meshes use the identity transform.
+    constexpr ScxTextureMap identity{};
+    set_uniform(u_mesh_base_uv_, mesh_uv_transform(group ? group->base_map : identity).data());
+    set_uniform(u_mesh_mix_uv_, mesh_uv_transform(group ? group->mix_map : identity).data());
     // u_localLight is set once, by bind_point_light below (#725).
     const float no_sky[4]{};
-    set_uniform(u_cloud_sky_, sky ? sky : no_sky);
+    set_uniform(u_cloud_sky_, flare_eye ? flare_eye : (sky ? sky : no_sky));
     if (sky) {
       // xy: cloud field offset (noon is the reference field of the early
       // procedural sky); zw: cloud cover and haze from the weather (#612).
@@ -1194,7 +1199,14 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
       set_uniform(u_cloud_params_, params);
     }
     float direction[4]{};
-    if (sun && sun->set && sun->has_direction) {
+    if (bind_point_light(receive_static_shadow && !sky)) {
+      // The point-light pass replaces the sun direction and ambient term.
+      // Choose them before submitting either uniform (#728).
+      direction[3] = -1.f;
+      const auto& ambient = point_light_->ambient;
+      const float amb[4] = {ambient[0], ambient[1], ambient[2], 0.f};
+      set_uniform(u_sun_amb_, amb);
+    } else if (sun && sun->set && sun->has_direction) {
       direction[0] = -sun->direction[0];
       direction[1] = -sun->direction[1];
       direction[2] = sun->direction[2];
@@ -1206,32 +1218,29 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
     }
     set_uniform(u_sun_dir_, direction);
     float u[4] = {0.f, 0.f, 1.f, 0.f};
-    float xf[4] = {1.f, 1.f, 0.f, 0.f};
+    auto xf = mesh_uv_transform(identity);
+    // The stock lightmap contains baked sunlight. Keep it off for scene
+    // shadows. Night overlays reuse its sampler and UVs for their mask.
     bgfx::TextureHandle lm = white_tex_;
-    (void)tex;
     if (group) u[1] = static_cast<float>(group->base_map.channel);
-    if (group && bgfx::isValid(mix))
+    if (group && bgfx::isValid(emission_mask)) {
+      u[2] = static_cast<float>(group->emission_map.channel);
+      xf = mesh_uv_transform(group->emission_map);
+      lm = emission_mask;
+    } else if (group && bgfx::isValid(mix)) {
       u[3] = 1.f + static_cast<float>(group->mix_map.channel);
-    // The stock lightmap already contains the sun and its shadows. Leaving
-    // it on skips the shadow map in the mesh shader.
+    }
     set_uniform(u_lightmap_, u);
-    set_uniform(u_lightmap_uv_, xf);
+    set_uniform(u_lightmap_uv_, xf.data());
     set_texture(1, s_lightmap_, lm);
     set_texture(2, s_mesh_mix_, bgfx::isValid(mix) ? mix : white_tex_, receive_static_shadow ? world_sampler() : BGFX_SAMPLER_NONE);
-    bind_scene_shadow(receive_static_shadow, 3);
+    bind_scene_shadow(receive_static_shadow, 3, flare_eye != nullptr);
     const bool receive_car = receive_static_shadow && car_depth_active_;
     const float car_params[4] = {receive_car ? 1.f : 0.f, 1.f / car_depth_size_, .0006f, 0.f};
     set_uniform(u_car_depth_params_, car_params);
     if (receive_car) set_uniform(u_car_depth_mtx_, car_depth_matrix_.data(), 16);
     set_texture(4, s_car_depth_, receive_car ? car_depth_tex_ : depth_white_,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
-    if (bind_point_light(receive_static_shadow && !sky)) {
-      const float mode[4] = {0, 0, 0, -1};
-      const auto &ambient = point_light_->ambient;
-      const float amb[4] = {ambient[0], ambient[1], ambient[2], 0};
-      set_uniform(u_sun_dir_, mode);
-      set_uniform(u_sun_amb_, amb);
-    }
     const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
                                 fog_enabled_ && fog_view(bind().binding_view) && frame_debug().fog &&
                                 frame_graphics().fog ? 1.f : 0.f};
@@ -1484,6 +1493,12 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
           (!preview && surface.blend) ||
           (part.geo.info.version == 3 && surface.blend));
       if (pass != int(blend)) return;
+      // Skip a missing mask before writing any state to the encoder.
+      bgfx::TextureHandle mask = BGFX_INVALID_HANDLE;
+      if (instance.emissive_overlay && group && group->emission_index != 0xffff) {
+        mask = texture(group->emission_index);
+        if (mask.idx == white_tex_.idx) return;
+      }
       const auto tex = texture(texture_index);
       std::string extension = blend && texture_index < part.geo.textures.size()
           ? std::filesystem::path(part.geo.textures[texture_index]).extension().string() : "";
@@ -1530,13 +1545,6 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
         scx_modulate_blend(part.geo.info.version, *group, tint, premultiplied);
       if (instance.emissive_overlay && group && group->emission_index == 0xffff)
         for (int c = 0; c < 3; ++c) tint[c] *= group->emission_color[c];
-      const ScxTextureMap identity;
-      const ScxTextureMap& base_uv = group ? group->base_map : identity;
-      const ScxTextureMap& mix_uv = group ? group->mix_map : identity;
-      const float base_xf[4] = {base_uv.scale_u, base_uv.scale_v, base_uv.offset_u, base_uv.offset_v};
-      const float mix_xf[4] = {mix_uv.scale_u, mix_uv.scale_v, mix_uv.offset_u, mix_uv.offset_v};
-      set_uniform(u_mesh_base_uv_, base_xf);
-      set_uniform(u_mesh_mix_uv_, mix_xf);
       enc()->setUniform(u_alpha_test_,settings);enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
       {
         const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain(view_id) : 1.f;
@@ -1565,21 +1573,9 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
           (world_mesh && graphics.dynamic_lighting &&
            (outdoor_lighting_ || (garage_ && instance.lighting.set &&
                                   instance.lighting.has_direction)));
-      bind_baked_light(group, &part.tex, mix, world_mesh,
-                      scene_light ? &instance.lighting : nullptr, procedural_sky ? sky : nullptr);
+      bind_baked_light(group, mix, world_mesh, scene_light ? &instance.lighting : nullptr,
+                       procedural_sky ? sky : nullptr, mask);
       bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
-      if (instance.emissive_overlay && group && group->emission_index != 0xffff) {
-        const auto& uv = group->emission_map;
-        const float channels[4] = {0.f, static_cast<float>(group->base_map.channel),
-                                   static_cast<float>(uv.channel), 0.f};
-        const float transform[4] = {uv.scale_u, uv.scale_v, uv.offset_u, uv.offset_v};
-        set_uniform(u_lightmap_, channels);
-        set_uniform(u_lightmap_uv_, transform);
-        // Missing masks are black, never a full-bright wall fallback.
-        const auto mask = texture(group->emission_index);
-        if (mask.idx == white_tex_.idx) return;
-        set_texture(1, s_lightmap_, mask);
-      }
 
       uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA;
       if (foliage_coverage) state |= BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
@@ -1690,11 +1686,6 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
     float first_tint[4];
     tint_of(placements[0].color, first_tint);
     const float color_uniform[4] = {1.f, 1.f, 1.f, first_tint[3]};
-    const ScxTextureMap identity_map;
-    const ScxTextureMap& base_uv = group ? group->base_map : identity_map;
-    const ScxTextureMap& mix_uv = group ? group->mix_map : identity_map;
-    const float base_xf[4] = {base_uv.scale_u, base_uv.scale_v, base_uv.offset_u, base_uv.offset_v};
-    const float mix_xf[4] = {mix_uv.scale_u, mix_uv.scale_v, mix_uv.offset_u, mix_uv.offset_v};
     bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
     if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff) {
       const auto candidate = texture(group->mix_index);
@@ -1742,8 +1733,6 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
         dst[i].color[2] = tint[2];
         dst[i].color[3] = emissive ? 2.f : 1.f;  // vs_mesh_inst: 2 = overlay offset
       }
-      set_uniform(u_mesh_base_uv_, base_xf);
-      set_uniform(u_mesh_mix_uv_, mix_xf);
       enc()->setUniform(u_alpha_test_, settings);
       {
         const float gain = emissive || fixture_emitter ? emissive_gain(view_id) : 1.f;
@@ -1755,18 +1744,8 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.ibh, first, index_count);
       set_texture(0, s_tex_, tex, world_sampler());
-      bind_baked_light(group, &part.tex, mix, world_mesh, scene_light ? &lighting : nullptr,
-                       nullptr);
+      bind_baked_light(group, mix, world_mesh, scene_light ? &lighting : nullptr, nullptr, mask);
       bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
-      if (bgfx::isValid(mask)) {
-        const auto& uv = group->emission_map;
-        const float channels[4] = {0.f, static_cast<float>(group->base_map.channel),
-                                   static_cast<float>(uv.channel), 0.f};
-        const float transform[4] = {uv.scale_u, uv.scale_v, uv.offset_u, uv.offset_v};
-        set_uniform(u_lightmap_, channels);
-        set_uniform(u_lightmap_uv_, transform);
-        set_texture(1, s_lightmap_, mask);
-      }
       enc()->setState(state);
       enc()->setInstanceDataBuffer(&idb);
       submit_bound(view_id, inst_program_, index_count);
@@ -1921,7 +1900,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
               : v4 ? group->alpha_reference / 255.f : .5f;
           const float params[4] = {0.f, threshold,
                                    group ? static_cast<float>(group->base_map.channel) : 0.f, 0.f};
-          set_uniform(u_static_shadow_params_, params);
+          set_shadow_caster_params(params);
           set_texture(0, s_tex_, tex);
           enc()->setTransform(identity);
           enc()->setVertexBuffer(0, part.vbh);
@@ -1947,13 +1926,6 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
               part.tex[group->mix_index].idx != white_tex_.idx)
             mix = part.tex[group->mix_index];
           const float white[4] = {1.f, 1.f, 1.f, 1.f};
-          const ScxTextureMap identity_uv;
-          const auto& base_uv = group ? group->base_map : identity_uv;
-          const auto& mix_uv = group ? group->mix_map : identity_uv;
-          const float base_xf[4] = {base_uv.scale_u, base_uv.scale_v, base_uv.offset_u, base_uv.offset_v};
-          const float mix_xf[4] = {mix_uv.scale_u, mix_uv.scale_v, mix_uv.offset_u, mix_uv.offset_v};
-          set_uniform(u_mesh_base_uv_, base_xf);
-          set_uniform(u_mesh_mix_uv_, mix_xf);
           enc()->setUniform(u_alpha_test_, settings);
           // The placement colour comes per instance; ColorMixTex multiplies
           // it by the section diffuse in fs_mesh, like draw_instance's tint.
@@ -1965,7 +1937,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
           enc()->setVertexBuffer(0, part.vbh);
           enc()->setIndexBuffer(part.ibh, first, index_count);
           set_texture(0, s_tex_, tex, world_sampler());
-          bind_baked_light(group, &part.tex, mix, true,
+          bind_baked_light(group, mix, true,
                            outdoor_lighting_ && graphics.dynamic_lighting ? &batch.lighting : nullptr,
                            nullptr);
           // Batched props occlude in the AO prepass, so they must also
