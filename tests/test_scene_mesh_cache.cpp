@@ -72,6 +72,7 @@ static void shadow_material_ranges() {
   SceneMeshData implicit;implicit.index_count=3;
   const auto implicit_ranges=shadow_draw_groups(implicit);
   SLRR_REQUIRE(implicit_ranges.size()==1 && implicit_ranges[0].index_count==3);
+  SLRR_REQUIRE(!shadow_has_cutout(implicit, implicit_ranges));
   ScxGeometry g;g.info.version=4;
   for(unsigned i=0;i<8;++i) {
     ScxGroup group;group.index_start=i*3;group.index_count=3;group.texture_index=uint16_t(i);
@@ -82,6 +83,11 @@ static void shadow_material_ranges() {
   }
   const auto ranges=shadow_draw_groups(SceneMeshData(g));
   SLRR_REQUIRE(ranges.size()==5);
+  SLRR_REQUIRE(shadow_has_cutout(SceneMeshData(g), ranges));
+  auto opaque = g;
+  opaque.groups.resize(4);  // includes a blended section with no shadow
+  const SceneMeshData solid(opaque);
+  SLRR_REQUIRE(!shadow_has_cutout(solid, shadow_draw_groups(solid)));
   SLRR_REQUIRE(ranges[0].index_start==0 && ranges[0].index_count==6);
   SLRR_REQUIRE(ranges[1].index_start==9 && ranges[1].index_count==3);
   SLRR_REQUIRE(ranges[2].index_start==12 && ranges[2].index_count==6 && ranges[2].alpha_reference==128);

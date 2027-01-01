@@ -41,8 +41,9 @@ The delivered increments of the overhaul (#201) follow as history.
 ### Lights
 
 - Headlights are round cones: the `attH`/`attV` beam patterns are not
-  sampled and the low-beam cutoff is an analytic fit. No reverse or
-  indicator lights; native traffic cars without part records have no lights.
+  sampled and the low-beam cutoff is an analytic fit. Streamed traffic
+  has [headlamp and tail glows](lighting.md#traffic-headlamps-and-taillights-713)
+  without projected beams. Reverse and indicator lights remain open.
 - Lamp glass does not follow body dents (a side effect of the #284 lens
   snap).
 - Scenery lights: no `lf_*` flares or glow, scenery spots are drawn as omni

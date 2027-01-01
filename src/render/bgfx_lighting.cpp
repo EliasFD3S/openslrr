@@ -2094,12 +2094,8 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     if (const auto* mesh = array_mesh(batch); mesh && !mesh->any_legacy) return nullptr;
     // The depth cells drew this mesh's opaque sections: nothing left unless
     // it has alpha cutouts.
-    if (skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get())) {
-      bool cutout = false;
-      for (const auto& group : part.shadow_groups)
-        cutout = cutout || scx_surface(part.geo.info.version, group).cutout;
-      if (!cutout) return nullptr;
-    }
+    if (skip_cell_opaque && !part.shadow_cutout && depth_cell_meshes_.contains(batch.geometry.get()))
+      return nullptr;
     return &part;
   };
   // One transient allocation for the whole list (#270): bgfx takes its

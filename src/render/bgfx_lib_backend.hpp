@@ -192,6 +192,7 @@ class LibBgfxBackend final : public IRenderBackend {
     std::unique_ptr<GroundDraws> ground;
     SceneMeshData geo;
     std::vector<ScxGroup> shadow_groups;
+    bool shadow_cutout = false;
     bool merge_groups = false;
     std::shared_ptr<const ScxGeometry> source;
     bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;

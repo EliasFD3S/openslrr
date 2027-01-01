@@ -3,6 +3,22 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Sun shadow placement filtering (#713)
+
+The static depth cells can cover all opaque groups of a prop. Previously
+each cascade still culled and copied the placements, only for the draw
+path to reject the batch. Mesh upload records whether the selected depth
+ranges contain a cutout. Once the cells are resident, a covered solid
+batch can stop before the placement loop. A mixed or cutout mesh keeps
+the old culling, texture selection and alpha test. The fallback while
+a cell is pending also keeps that work.
+
+On the same 1080p daytime city route, drive seconds 16 through 60, summed
+worker submission averaged 5.65 ms before early rejection and 3.15 ms
+with it. The submitting thread waited 1.54 and 0.58 ms respectively.
+These are concurrent times. Frame throughput changed from 123.8 to
+125.1 FPS with the GPU still taking about 7.9 ms.
+
 ## Cloud density bounds (#713)
 
 The sky can skip a noise octave when the remaining weights cannot lift

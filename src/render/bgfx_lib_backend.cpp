@@ -3828,6 +3828,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
       if (bgfx::isValid(part.depth_ibh)) part.shadow_groups = std::move(prepared.depth_groups);
       else if (part.ground) part.ground->depth = {};  // original colour order
     }
+    part.shadow_cutout = shadow_has_cutout(part.geo, part.shadow_groups);
   }
   // upload_part's vertices: scaled, Z reflected (#619 builds the shared prop
   // buffer from the same ones).

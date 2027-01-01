@@ -47,6 +47,14 @@ struct SceneMeshData {
   }
   SceneMeshData() = default;
 };
+// Depth cells cover the solid sections. A mixed mesh also needs the
+// independent alpha-tested draws of its selected LOD.
+inline bool shadow_has_cutout(const SceneMeshData& mesh, const std::vector<ScxGroup>& groups) {
+  return std::any_of(groups.begin(), groups.end(), [&](const ScxGroup& group) {
+    return scx_surface(mesh.info.version, group).cutout;
+  });
+}
+
 // Shadow depth ignores opaque colour/texture changes. Merge only adjacent
 // index ranges; retain alpha-cutout texture/channel/reference boundaries.
 inline std::vector<ScxGroup> shadow_draw_groups(const SceneMeshData& mesh) {

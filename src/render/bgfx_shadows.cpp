@@ -1921,16 +1921,22 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
         else draw(group.index_start, group.index_count);
       }
     }
+    const bool cells = depth_cells_ready();
     std::vector<SceneBatch> shadow_batches;
     for(const auto& batch:outer_batches) {
+      // draw_prop_batches skips opaque sections already in the depth cells.
+      // Check the selected LOD's shadow groups before testing and copying
+      // every placement. A mixed mesh still needs its cutout sections.
+      if (cells && depth_cell_meshes_.contains(batch.geometry.get())) {
+        const auto found = instance_meshes_.find(batch.geometry.get());
+        if (found == instance_meshes_.end() || !found->second.shadow_cutout) continue;
+      }
       SceneBatch filtered;filtered.geometry=batch.geometry;filtered.lighting=batch.lighting;
       for(const auto& instance:batch.instances)
         if(shadow_bounds_visible(*batch.geometry,instance.transform,frustum) &&
            !covered(*batch.geometry,instance.transform)) filtered.instances.push_back(instance);
       if(!filtered.instances.empty()) shadow_batches.push_back(std::move(filtered));
     }
-    // Static depth cells (#613) hold the props' opaque sections.
-    const bool cells = depth_cells_ready();
     if (cells)
       draw_depth_cells(view_id, frustum, origin.data(),
                        BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
