@@ -40,7 +40,9 @@ which the fixed-step benchmark, `--physics-batch` and the tests still use.
   with frames waiting over 10 % of the time, it halves (1000, 500, 250 Hz),
   and after three seconds with room for twice the load it doubles back to the
   requested rate. The Lab gives the same handling from 250 to 1000 Hz. The
-  overlay shows the wait and any dropped time.
+  overlay shows the wait and any dropped time. See
+  [free-running physics waits](notes.md#free-running-physics-waits-713)
+  for resumes and dropped time during a sync.
 - **No join for an unchanged scene.** `scene_instances_select` and
   `scene_instances_enable_static_floor` run every frame and called
   `part_physics_join()` every time, which paused the thread until the next

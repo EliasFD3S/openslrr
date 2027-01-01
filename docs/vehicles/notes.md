@@ -5,6 +5,38 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Free-running physics waits (#713)
+
+The host can pause and resume the same batch storage before the solver
+reacquires its mutex. Checking only the paused flag could leave the worker
+asleep at zero time scale or waiting on an old deadline. `PhysicsClock`
+now counts resumes under the mutex. Both waits reconsider the new schedule
+when that count changes.
+
+After a stall the solver can drop time beyond its 100 ms backlog while
+the host is already waiting. `catch_up` now evaluates the original sync
+instant against the corrected game clock on each wake. The one-step
+tolerance, 50 ms wait limit and adaptive rate thresholds stay the same.
+
+To check both cases, hold the worker outside the mutex through a pause and
+resume from zero or slow motion to normal speed. Either wait must wake
+without another pause. Separately, let the host start waiting with 250 ms
+owed at 1000 Hz before the worker runs. After discarding the excess, the
+host should only wait for the steps still due at its original sync
+instant, with the usual one-step tolerance.
+
+A local harness compiled the clock with a gated worker wait and a
+counter in place of simulation. Four repeats per case on Windows and
+Linux reproduced all three stale waits before the change. All twelve
+passed on each platform afterwards. In the backlog case the worker ran
+100 steps before the host paused it again.
+
+Real-time full-throttle runs with `--bench-realtime` and seed 42
+completed in Valo City (35 s) and on the Test Track (17 s). The final
+debug samples reported 1000 Hz and no dropped time in either scene.
+These runs check the live solver. Fixed-step replay uses a different
+worker and cannot reproduce these waits.
+
 ## Vehicle footprints for ground shading (#713)
 
 A lane car can move on the road with zero solver ticks. Parking clears the

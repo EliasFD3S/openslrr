@@ -11633,7 +11633,7 @@ public:
     anchor_wall_ = now;
     scale_ = std::clamp(scale, 0.0, 8.0);
     batch_ = &batch;
-    batch_base_ = total_steps_ - batch.steps_done;
+    ++resume_generation_;
     paused_ = false;
     work_.notify_all();
   }
@@ -11660,11 +11660,16 @@ public:
     std::unique_lock lock(mutex_);
     if (!batch_ || paused_ || scale_ <= 0) return 0;
     const auto start = Clock::now();
-    const uint64_t due = static_cast<uint64_t>(game_time(start) / physics::VehicleDynamics::timestep);
-    if (total_steps_ + 1 >= due) return 0;
+    // The worker can drop time while we wait. Apply its corrected anchor
+    // to the original sync instant so we never chase later steps.
+    const auto caught_up = [&] {
+      const double seconds = std::max(0.0, game_time(start));
+      return total_steps_ + 1 >= static_cast<uint64_t>(seconds / physics::VehicleDynamics::timestep);
+    };
+    if (caught_up()) return 0;
     idle_.wait_until(lock, start + std::chrono::duration_cast<Clock::duration>(
                                        std::chrono::duration<double>(max_seconds)),
-                     [&] { return paused_ || error_ || total_steps_ + 1 >= due; });
+                     [&] { return paused_ || error_ || caught_up(); });
     return std::chrono::duration<double>(Clock::now() - start).count();
   }
   // Game seconds dropped since the last take because the thread fell behind.
@@ -11717,14 +11722,19 @@ private:
         idle_.notify_all();
         continue;
       }
+      // A pause and resume can both finish before we regain the mutex.
+      // Recheck the new batch's scale and deadline even in that case.
+      const auto rescheduled = [this, generation = resume_generation_] {
+        return paused_ || resume_generation_ != generation;
+      };
       if (scale_ <= 0) {
-        stop.wait(lock, [&] { return paused_ || batch_ == nullptr; });
+        stop.wait(lock, rescheduled);
         continue;
       }
       // The wall time at which game time reaches the next step.
       const double wait = ((total_steps_ + 1) * step - game_time(now)) / scale_;
       stop.wait_until(lock, now + std::chrono::duration_cast<Clock::duration>(
-          std::chrono::duration<double>(std::max(0.0, wait))), [&] { return paused_; });
+          std::chrono::duration<double>(std::max(0.0, wait))), rescheduled);
     }
   }
   std::mutex mutex_;
@@ -11739,7 +11749,7 @@ private:
   double scale_ = 0;
   Clock::time_point anchor_wall_{};
   double anchor_game_ = 0;
-  uint64_t total_steps_ = 0, batch_base_ = 0;
+  uint64_t total_steps_ = 0, resume_generation_ = 0;
   std::exception_ptr error_;
   std::atomic<int64_t> busy_ticks_{0};
   std::atomic<double> dropped_{0};
