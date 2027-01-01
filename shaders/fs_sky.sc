@@ -69,9 +69,17 @@ vec3 addCirrus(vec3 sky, vec3 ray, vec3 sun, vec3 sunColour, vec3 ambient, float
 	vec2 at = u_cloudSky.xz + ray.xz * t - u_cloudWind.xy * 2.5;
 	vec2 along = normalize(u_cloudWind.xy + vec2(1e-3, 0.0));
 	vec2 uv = vec2(dot(at, along), dot(at, vec2(-along.y, along.x))) * vec2(0.0001, 0.0004);
-	float n = cloudNoise(vec3(uv, 1.7)) * 0.5 + cloudNoise(vec3(uv * 2.1, 3.1)) * 0.25 +
-	          cloudNoise(vec3(uv * 4.3, 5.3)) * 0.15 + cloudNoise(vec3(uv * 9.7, 7.9)) * 0.1;
-	float sheet = smoothstep(mix(0.68, 0.38, amount), 0.85, n) * min(amount * 1.8, 1.0);
+	// If all remaining octaves at maximum would still leave clear sky,
+	// the thin sheet cannot contribute to this ray.
+	float threshold = mix(0.68, 0.38, amount);
+	float n = cloudNoise(vec3(uv, 1.7)) * 0.5;
+	if (n + 0.5 <= threshold) return sky;
+	n += cloudNoise(vec3(uv * 2.1, 3.1)) * 0.25;
+	if (n + 0.25 <= threshold) return sky;
+	n += cloudNoise(vec3(uv * 4.3, 5.3)) * 0.15;
+	if (n + 0.1 <= threshold) return sky;
+	n += cloudNoise(vec3(uv * 9.7, 7.9)) * 0.1;
+	float sheet = smoothstep(threshold, 0.85, n) * min(amount * 1.8, 1.0);
 	sheet *= smoothstep(0.02, 0.2, ray.y);
 	float mu = dot(ray, sun);
 	vec3 lit = ambient * 1.1 + sunColour * (0.35 + 0.25 * cloudPhase(mu, 0.75)) * day;

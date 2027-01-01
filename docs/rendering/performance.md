@@ -3,6 +3,25 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Cloud density bounds (#713)
+
+The sky can skip a noise octave when the remaining weights cannot lift
+a cirrus sample above the sheet threshold or save a wisp from erosion.
+For detail in [0, 1], the erosion term interpolates between one minus
+the detail and the detail. The minimum lies at the larger remaining
+endpoint below halfway up that interpolation and the smaller endpoint
+above it. Fully covered samples survive any erosion. Ground and vehicle
+shading stop sampling when optical depth exceeds the 33% transmission
+floor. All paths keep the original noise, sample counts for unresolved
+rays and weather settings.
+
+On a 1080p Valo City replay in overcast weather, the final 1,200 frames
+of the first minute averaged 107.2, 113.9, 113.5 and 107.2 FPS in
+before, after, after, before order on an RTX 4060 Laptop GPU. The world
+pass averaged 5.52, 5.06, 5.04 and 5.53 ms. Clearer views spend less
+time in these branches. The same comparison in scattered weather was
+within run-to-run variation.
+
 ## Reflection work per frame (#713)
 
 A capture stops at the sixth face. The old budget of four submitted

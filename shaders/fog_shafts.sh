@@ -37,7 +37,7 @@ float fogSunLit(vec3 view, float len, float density, vec2 pixel)
 		sum += fogShadowTap(u_fogEye.xyz + view * s, s);
 	}
 	vec3 middle = u_fogEye.xyz + view * (reach * 0.5);
-	float nearLit = sum / 12.0 * cloudShadow(middle, u_fogSunDir.xyz);
+	float nearLit = sum > 0.0 ? sum / 12.0 * cloudShadow(middle, u_fogSunDir.xyz) : 0.0;
 	// The near segment's share of all the light the fog sends along the ray.
 	float nearShare = (1.0 - exp(-density * reach)) / max(1.0 - exp(-density * len), 1e-4);
 	return mix(1.0, nearLit, saturate(nearShare));

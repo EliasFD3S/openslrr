@@ -55,8 +55,11 @@ float cloudDensityAt(vec3 p, vec2 wind, float cover)
 	float base = cloudFieldNoise(samplePos, u_cloudGrid.xy) * 0.72;
 	// No value of the finer octave can raise this sample above the threshold.
 	if (base + 0.28 <= low) return 0.0;
+	float profile = sin(3.14159 * saturate((p.y - 650.0) / 480.0));
+	// A saturated base also fixes the result, especially in overcast skies.
+	if (base >= low + 0.2) return profile;
 	float shape = base + cloudFieldNoise(samplePos * 2.7, u_cloudGrid.zw) * 0.28;
-	return smoothstep(low, low + 0.2, shape) * sin(3.14159 * saturate((p.y - 650.0) / 480.0));
+	return smoothstep(low, low + 0.2, shape) * profile;
 }
 
 // The sky's detailed clouds (#612, Pure-like step): the same base field (so
@@ -73,14 +76,27 @@ float cloudDetailDensity(vec3 p, vec2 wind, float cover)
 	float low = 0.86 - 0.75 * cover;
 	float base = cloudFieldNoise(samplePos, u_cloudGrid.xy) * 0.72;
 	if (base + 0.28 <= low) return 0.0;
-	float shape = base + cloudFieldNoise(samplePos * 2.7, u_cloudGrid.zw) * 0.28;
-	float coverage = saturate((shape - low) / 0.15) * profile;
-	if (coverage <= 0.001) return 0.0;
+	float coverage = profile;
+	if (base < low + 0.15) {
+		float shape = base + cloudFieldNoise(samplePos * 2.7, u_cloudGrid.zw) * 0.28;
+		coverage *= saturate((shape - low) / 0.15);
+	}
+	// Erosion is in [0, 0.7]. At full coverage the numerator equals
+	// the denominator. At partial coverage, stop when even the smallest
+	// possible erosion will eat through the remaining cloud.
+	if (coverage >= 1.0) return 1.0;
+	float t = saturate(h * 2.0);
+	if (coverage <= max(0.001, 0.7 * min(t, 1.0 - t))) return 0.0;
 	vec3 detailPos = (p - vec3(wind.x * 1.3, -wind.x * 0.05, wind.y * 1.3)) * 0.012;
-	float detail = cloudNoise(detailPos) * 0.5 + cloudNoise(detailPos * 2.3) * 0.3 +
-	               cloudNoise(detailPos * 5.1) * 0.2;
+	float detail = cloudNoise(detailPos) * 0.5;
+	float lower = t < 0.5 ? detail + 0.5 : detail;
+	if (coverage <= 0.7 * mix(1.0 - lower, lower, t)) return 0.0;
+	detail += cloudNoise(detailPos * 2.3) * 0.3;
+	lower = t < 0.5 ? detail + 0.2 : detail;
+	if (coverage <= 0.7 * mix(1.0 - lower, lower, t)) return 0.0;
+	detail += cloudNoise(detailPos * 5.1) * 0.2;
 	// Wisps below, billows above.
-	detail = mix(1.0 - detail, detail, saturate(h * 2.0));
+	detail = mix(1.0 - detail, detail, t);
 	float erosion = 0.7 * detail;
 	return saturate((coverage - erosion) / max(1.0 - erosion, 0.05));
 }
@@ -98,6 +114,8 @@ float cloudShadow(vec3 world, vec3 sun)
 	for (int i = 0; i < 3; ++i) {
 		vec3 p = world + sun * (start + (float(i) + 0.5) * stepLength);
 		depth += cloudDensityAt(p, u_cloudShadow.xy, u_cloudShadow.z);
+		// -log(0.33), rounded up. No further sample can brighten it.
+		if (depth * stepLength * 0.006 >= 1.109) break;
 	}
 	// Clouds scatter some light down: a full shadow keeps a third of the sun.
 	float transmit = max(exp(-depth * stepLength * 0.006), 0.33);
