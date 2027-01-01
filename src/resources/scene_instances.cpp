@@ -569,30 +569,9 @@ void multiply(float *out, const float *a, const float *b) {
   std::copy(result, result + 16, out);
 }
 void local_matrix(const GameRefState &n, float *m) {
-  float yaw[16], pitch[16], roll[16];
-  identity(yaw);
-  identity(pitch);
-  identity(roll);
-  const float cy = std::cos(n.ypr[0]), sy = std::sin(n.ypr[0]);
-  const float cp = std::cos(n.ypr[1]), sp = std::sin(n.ypr[1]);
-  const float cr = std::cos(n.ypr[2]), sr = std::sin(n.ypr[2]);
-  yaw[0] = cy;
-  yaw[2] = -sy;
-  yaw[8] = sy;
-  yaw[10] = cy;
-  pitch[5] = cp;
-  pitch[6] = sp;
-  pitch[9] = -sp;
-  pitch[10] = cp;
-  roll[0] = cr;
-  roll[1] = sr;
-  roll[4] = -sr;
-  roll[5] = cr;
-  multiply(m, yaw, pitch);
-  multiply(m, m, roll);
-  m[12] = n.pos[0];
-  m[13] = n.pos[1];
-  m[14] = n.pos[2];
+  const auto pose = part_pose_matrix({{n.pos[0], n.pos[1], n.pos[2]},
+                                     {n.ypr[0], n.ypr[1], n.ypr[2]}});
+  std::copy(pose.begin(), pose.end(), m);
 }
 
 std::shared_ptr<const ScxGeometry> load_geometry(const RpkIndex& resources, uint32_t id) {

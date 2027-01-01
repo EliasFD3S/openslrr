@@ -188,6 +188,19 @@ test empties a four-car stream and requests one car at a time. It failed
 on Linux before the change and passed on both x64 hosts afterward. The
 initial fingerprints for seeds 30 and 100 now match across those hosts.
 
+## Local rotations during scene collection (#713)
+
+Scene nodes, local character bones and part configurations built the
+same yaw, pitch and roll transform with two full matrix multiplications.
+They now share `part_pose_matrix`. Translation-only nodes skip trigonometry
+and yaw-only nodes fill the two rotated axes directly. For combined
+rotations, expand `(Y * X) * Z` in that order and keep the intermediate
+products rounded to float. Preserve the zero signs from the final sum.
+Non-finite script angles still go through the full matrix products.
+
+The part configuration check compares all 16 floats byte for byte with
+the full products for translations, single axes and combined rotations.
+
 ## Scene rounding across processors (#55, #772)
 
 The same five-second Valo City drive with a Baiern, seed 42 and start
