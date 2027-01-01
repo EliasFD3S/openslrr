@@ -43,7 +43,7 @@ characters for compilation, setup, launch and save reload.
 ## Branch helper
 
 `scripts/build-run-branch.ps1 -Branch <name> -GameRoot <path>` builds and
-launches a branch of `antomys/openslrr` on Windows. It builds in `build`
+launches a branch of `EliasFD3S/openslrr` on Windows. It builds in `build`
 on x64 or `build-arm64` on ARM64. The helper modifies
 its game folder in place. For a separate copy with sorted game classes use
 the setup procedure above.
@@ -53,7 +53,7 @@ be permitted by your organization. The helper prints the fetched branch commit
 before building and the exact executable path/commit before launch; check those
 messages to confirm which revision is running. Replace `main` with the desired branch and
 the path with your SLRR 2.2.1 MWM installation. The helper fetches the latest branch tip on every run and checks it out in a separate checkout under
-`%LOCALAPPDATA%\OpenSLRR-branch-builds\antomys`, builds Release, applies the payload
+`%LOCALAPPDATA%\OpenSLRR-branch-builds`, builds Release, applies the payload
 folders and top-level RPK files from `patch/` to `GameRoot`, verifies copied file hashes,
 and launches the game. This installs the branch's compiled game scripts, UI
 and assets. Top-level documentation stays in the checkout. The helper backs up

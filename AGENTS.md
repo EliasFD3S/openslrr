@@ -55,9 +55,9 @@ establishes complete compatibility.
   `None` when nothing remains. Do not omit known gaps.
 - For UI changes, include labelled **Before** and **After** screenshots in the
   PR description.
-- Keep pull requests inside `antomys/openslrr`. Use a branch of this fork
-  as the head and its own `main` as the base. Do not open pull requests or
-  request reviews in the parent repository or notify its maintainer.
+- Always request review from someone other than the PR author. PRs created by
+  `antomys` must request `EliasFD3S`; PRs created by `EliasFD3S` must request
+  `antomys`.
 
 ## Game data repository
 

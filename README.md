@@ -6,16 +6,16 @@
 
 A C++20 reimplementation of the *Street Legal Racing: Redline* engine that runs the original game's scripts, cars and resources.
 
-[![Stars](https://img.shields.io/github/stars/antomys/openslrr?style=flat-square&color=yellow)](https://github.com/antomys/openslrr/stargazers)
-[![Forks](https://img.shields.io/github/forks/antomys/openslrr?style=flat-square&color=blue)](https://github.com/antomys/openslrr/network/members)
-[![License](https://img.shields.io/github/license/antomys/openslrr?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/EliasFD3S/openslrr?style=flat-square&color=yellow)](https://github.com/EliasFD3S/openslrr/stargazers)
+[![Forks](https://img.shields.io/github/forks/EliasFD3S/openslrr?style=flat-square&color=blue)](https://github.com/EliasFD3S/openslrr/network/members)
+[![License](https://img.shields.io/github/license/EliasFD3S/openslrr?style=flat-square)](LICENSE)
 <br>
 ![Status](https://img.shields.io/badge/status-in_development-8b5cf6?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=flat-square)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599c?style=flat-square)
 ![Reference](https://img.shields.io/badge/reference-SLRR_2.2.1_MWM-c0c0c0?style=flat-square)
 
-[**Documentation**](docs/README.md) · [Features](#features) · [Progress](#progress) · [Quick start](#quick-start) · [Build](#build) · [Run](#run) · [Credits](#sources-and-credits)
+[**Documentation**](docs/README.md) · [Graphics comparison](https://eliasfd3s.github.io/openslrr/graphics/) · [Features](#features) · [Progress](#progress) · [Quick start](#quick-start) · [Build](#build) · [Run](#run) · [Credits](#sources-and-credits)
 
 </div>
 
@@ -172,11 +172,9 @@ On Windows, install the Microsoft Visual C++ Redistributable for your engine arc
 Use a 64-bit C++20 toolchain, CMake 3.21+, Git and an internet connection for the first configure. CMake downloads pinned versions of the graphics, audio and input dependencies. The first build also builds the shader compiler. Use the same checkout for the engine and `patch/`.
 
 ```sh
-git clone https://github.com/antomys/openslrr.git
+git clone https://github.com/EliasFD3S/openslrr.git
 cd openslrr
 ```
-
-While [the desktop port PR](https://github.com/antomys/openslrr/pull/2) is open, run `git switch feature/55-cross-platform-support` in the new clone before building. After the PR merges, build from `main`.
 
 **Linux** — install your GPU's Vulkan driver and the build dependencies. On Ubuntu 22.04 or 24.04, run
 
@@ -290,7 +288,7 @@ Physics research is being integrated gradually: listing a reference does not mea
 
 ## Contributing
 
-Open pull requests from a branch of `antomys/openslrr` into `main` in the same fork. When reporting a problem, include your game version, launch command, expected behavior and actual result, plus console output and a screenshot if useful. If you use a mod, name it and check whether the issue also occurs with the reference game data.
+Issues and pull requests are welcome. When reporting a problem, include your game version, launch command, expected behavior and actual result, plus console output and a screenshot if useful. If you use a mod, name it and check whether the issue also occurs with the reference game data.
 
 ---
 
