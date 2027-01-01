@@ -561,6 +561,19 @@ void gameref_activate_camera(GameRefState& camera, GameRefState& viewport, int p
   camera.chase_fov = 0.f;  // re-entered views restart from the current speed
 }
 
+void gameref_follow_vehicle(GameRefState& cam, int32_t car_id, uint64_t brain) {
+  cam.follow_vehicle = car_id;
+  cam.follow_brain = brain;
+  cam.follow_variant = 0;
+  if (!car_id) return;
+  cam.aim_look = cam.aim_move = cam.camera_attached = cam.camera_free = false;
+  cam.camera_autozoom = false;
+  cam.cam_pose_init = false;
+  // A rebind is a fresh chase pose. Native "control" keeps the angle.
+  cam.angle_gain = cam.angle_rate = 0.f;
+  cam.follow_hold = false;
+}
+
 bool gameref_scene_command(void* key, const std::string& line) {
   GameRefState* st = gameref_get(key);
   if (!st || (st->type_id & 0xFFFF) != 0x33) return false;
@@ -568,6 +581,10 @@ bool gameref_scene_command(void* key, const std::string& line) {
   while (*text == ' ' || *text == '\t') ++text;
   char word[32] = {};
   std::sscanf(text, "%31s", word);
+  // TrackScene reuses the follow camera for staged shots between the
+  // two racers. A remaining follow target would override the new aim.
+  if (st->follow_brain && (!std::strcmp(word, "move") || !std::strcmp(word, "look")))
+    gameref_follow_vehicle(*st, 0);
   if (std::strcmp(word, "render") == 0) {
     int vp_id = 0, b = 0, c = 0, pri = 0;
     std::sscanf(text, "%*s %d %d %d %d", &vp_id, &b, &c, &pri);

@@ -45,6 +45,7 @@ struct Brain {
   uint64_t incarnation = 0;
   Object *car = nullptr;
   uint64_t car_incarnation = 0;
+  int32_t camera = 0;
   // The driver's figure (`renderinstance`), seated in the car (#748).
   Object *driver = nullptr;
   const RpkIndex *resources = nullptr;
@@ -646,13 +647,23 @@ RoadRoute pursuit_route(const RpkIndex &rpk, Object *car,
   }
   return *route;
 }
+void release_camera(const Brain &brain) {
+  auto *cam = gameref_find_live(brain.camera);
+  if (cam && cam->follow_brain == brain.incarnation)
+    gameref_follow_vehicle(*cam, 0);
+}
 } // namespace
 void race_brain_forget(void *key) {
-  brains.erase(key);
-  std::erase_if(brains,
-                [&](const auto &entry) { return entry.second.car == key; });
+  std::erase_if(brains, [&](const auto &entry) {
+    if (entry.first != key && entry.second.car != key)
+      return false;
+    release_camera(entry.second);
+    return true;
+  });
 }
 void race_brains_reset() {
+  for (const auto &entry : brains)
+    release_camera(entry.second);
   brains.clear();
   peers.clear();
 }
@@ -679,6 +690,15 @@ Object *race_brain_car(void *brain) {
   if (found == brains.end() || found->second.incarnation != n->incarnation) return nullptr;
   auto *car = gameref_get(found->second.car);
   return car && car->incarnation == found->second.car_incarnation ? found->second.car : nullptr;
+}
+
+void *race_car_brain(Object *car) {
+  auto *node = gameref_get(car);
+  if (!node) return nullptr;
+  for (const auto &[key, brain] : brains)
+    if (key != node->key && brain.car == node->key && race_brain_car(key) == node->key)
+      return key;
+  return nullptr;
 }
 
 std::vector<std::pair<Object *, Object *>> race_brain_drivers() {
@@ -719,13 +739,34 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   auto *n = gameref_get(key);
   if (!n)
     return false;
-  // Stock 0x0047AC13 binds the brain's camera to its car. Only City sends it,
-  // when GameLogic.klampiPatch >= 2, which stock never sets: accepted and
-  // ignored for a known brain, the host camera follows the controlled car
-  // (#748). Any other GameRef falls through and is logged.
-  if (verb == "camera") {
+  // TrackScene sends camera through a GameRef for the car's owner. A
+  // generic reference must not become a brain just by receiving it.
+  if (verb == "camera" || verb == "leave") {
     const auto found = brains.find(n->key);
-    return found != brains.end() && found->second.incarnation == n->incarnation;
+    if (found == brains.end() || found->second.incarnation != n->incarnation)
+      return false;
+    auto &b = found->second;
+    int32_t id = 0;
+    input >> std::ws;
+    const bool bare_leave = verb == "leave" && input.eof();
+    if (!bare_leave && (!(input >> id) || !(input >> std::ws).eof())) return false;
+    auto *car = race_brain_car(n->key);
+    if (verb == "leave") {
+      // A live ID can name an opaque native object. Compare the existing
+      // binding without interpreting the caller's argument as a script car.
+      if (bare_leave || (car && gameref_find_live(id) == gameref_get(car))) {
+        release_camera(b);
+        brains.erase(found);
+      }
+      return true;
+    }
+    auto *cam = gameref_find_live(id);
+    if (id && (!cam || cam->kind != GameRefKind::Camera || !car))
+      return false;
+    release_camera(b);
+    b.camera = id;
+    if (cam) gameref_follow_vehicle(*cam, gameref_make_live(car), b.incarnation);
+    return true;
   }
   auto &b = brains[n->key];
   if (b.incarnation != n->incarnation) {
@@ -737,14 +778,22 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   if (verb == "controllable") {
     int32_t id = 0;
     if (input >> id) {
-      b.car = live_car(id);
+      auto *target = live_car(id);
+      if (target != b.car) {
+        release_camera(b);
+        b.camera = 0;
+      }
+      b.car = target;
       auto *car = gameref_get(b.car);
       b.car_incarnation = car ? car->incarnation : 0;
       // A Bot that adopts a streamed traffic car (a woken police scout)
       // replaces the host's traffic driver of that car.
       if (b.car)
         std::erase_if(brains, [&](const auto &entry) {
-          return entry.first != n->key && entry.second.car == b.car;
+          if (entry.first == n->key || entry.second.car != b.car)
+            return false;
+          release_camera(entry.second);
+          return true;
         });
     }
     return true;

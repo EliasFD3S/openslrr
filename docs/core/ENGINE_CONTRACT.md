@@ -1065,6 +1065,10 @@ and 35 are CAMERA FOV and DYNAMIC FOV; the speed widening is at most
 `dynamic_max` (8 degrees). Its chase view is the stock follow camera below
 (the same ext_camera mapping, no slide, lag or lean effects); its shake
 fires only on bumps and knocks.
+For a car, `GII_OWNER` (24) selects the player controller first, then the
+bound script brain, then the scene parent. A brain's `camera <id>` uses
+the stock follow path without changing the controlled vehicle. Scripted
+`move` and `look` release that binding so staged shots keep their own aim.
 Without the director (no driven car, or a staged camera), the stock follow
 path applies. Its chase and interior views widen with the smoothed chassis
 speed (smoothstep from 30 to 250 km/h, up to 62 degrees), and its chase eye

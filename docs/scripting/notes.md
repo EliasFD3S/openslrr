@@ -689,10 +689,16 @@ Controller's (around 0x0042E000) handle them; these are now ported.
   `move`, `height`, `nearplane`, `farplane` and part of `zoom`: false once
   meant "also forward to `garage_camera_command`", which no longer exists.
   They now return true, so the log no longer names them.
-- `camera <id>` on a brain (0x0047AC13) binds its camera to its car. City
-  sends it only when `GameLogic.klampiPatch` is at least 2, which stock never
-  sets, so `race_brain_command` accepts it for a known brain and ignores it
-  (Elias's choice); it does not create a brain for another GameRef.
+- `camera <id>` on a brain (0x0047AC13) binds its camera to its car. The
+  original audit covered the guarded call in City and missed the unconditional
+  call in `TrackScene.changeCamFollow`. In the stock demo the car has an AI
+  driver and no player controller. `GII_OWNER` returned the map, so the
+  command went to a ground reference. The owner query now returns the bound
+  script brain even before it starts driving. The camera command follows the
+  car and never creates a brain for an unrelated GameRef (#55).
+  The synthetic `race_brain` test exercises owner aliases, staged shots,
+  a player takeover, both forms of `leave`, reassignment and destruction.
+  A 25-second Valo City demo no longer logged an unhandled `camera` command.
 - The first unhandled use of each verb is now logged once
   (`natives_gameref.cpp`).
 

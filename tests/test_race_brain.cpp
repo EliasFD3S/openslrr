@@ -258,18 +258,21 @@ void road_speed_zones() {
   std::printf("PASS road speed zones: %d rural and %d urban lanes; off-road -1\n",
               groups[0], groups[1]);
 }
-void observers_focus_population() {
-  RaceFixture f(/*load_city=*/false);
-  f.ground.class_name = "java.util.resource.GroundRef";
-  f.controller.class_name = "java.io.Controller";
-  gameref_upsert(&f.controller);
-  auto command = [&](Object &to, const std::string &line) {
+auto game_commands(RaceFixture &f) {
+  return [&f](Object &to, const std::string &line) {
     f.registry.invoke("java.util.resource.GameRef", "queueEvent",
                       "(Ljava.util.resource.ResourceRef;ILjava.lang.String;)V",
                       &to,
                       {Value::make_obj(nullptr), Value::make_int(0x10),
                        Value::make_obj(f.vm.new_string(line))});
   };
+}
+void observers_focus_population() {
+  RaceFixture f(/*load_city=*/false);
+  f.ground.class_name = "java.util.resource.GroundRef";
+  f.controller.class_name = "java.io.Controller";
+  gameref_upsert(&f.controller);
+  auto command = game_commands(f);
   auto id = [](Object *car) { return std::to_string(gameref_make_live(car)); };
   SLRR_REQUIRE(race_population_focus() == nullptr);
   auto *first = f.car(), *second = f.car();
@@ -348,15 +351,109 @@ void observers_focus_population() {
   std::puts("PASS map observers focus the population of their active world; the "
             "driven car comes first");
 }
+void brain_follow_camera() {
+  RaceFixture f(/*load_city=*/false);
+  auto command = game_commands(f);
+  Object brain, other, ref, camera, player;
+  gameref_upsert(&brain);
+  gameref_upsert(&other);
+  auto *cam = gameref_upsert(&camera, GameRefKind::Camera);
+  cam->type_id = 0x33;
+  gameref_set_parent(&camera, &f.ground);
+  auto *car = f.car(), *rival = f.car();
+  auto owner = [&](Object *vehicle) {
+    return f.registry.invoke("java.util.resource.GameRef", "getInfo", "(II)I",
+                             vehicle, {Value::make_int(24), Value::make_int(0)}).v.i;
+  };
+  const int32_t ground_id = gameref_make_live(&f.ground);
+  const int32_t car_id = gameref_make_live(car), rival_id = gameref_make_live(rival);
+  const auto bind = "camera " + std::to_string(gameref_make_live(&camera));
+  SLRR_REQUIRE(owner(car) == ground_id);
+  // TrackScene asks for the owner before the race starts and sends the
+  // camera command through a new GameRef pointing to that owner.
+  command(brain, "controllable " + std::to_string(car_id));
+  const auto *driver = gameref_find_live(owner(car));
+  SLRR_REQUIRE(driver && driver->key == &brain);
+  command(brain, "AI_stop");
+  SLRR_REQUIRE(owner(car) == driver->live_id);
+  SLRR_REQUIRE(gameref_bind_alias(&ref, driver->key));
+  cam->angle_gain = cam->angle_rate = 1;
+  command(ref, bind);
+  SLRR_REQUIRE(cam->follow_vehicle == car_id && !part_controlled_chassis());
+  SLRR_REQUIRE(!cam->angle_gain && !cam->angle_rate);
+  command(ref, "camera bad");
+  command(ref, "camera 0x");
+  command(ref, "camera " + std::to_string(rival_id));
+  SLRR_REQUIRE(cam->follow_vehicle == car_id);
+  // A scripted chase shot uses this same camera. It must not be treated
+  // as a follow variant when mainloop reads cameraMode.
+  cam->follow_variant = 3;
+  command(camera, "move " + std::to_string(rival_id) + " 0,1,0 0.01 0,0,-8");
+  command(camera, "look " + std::to_string(car_id) + " 0,0,-1");
+  SLRR_REQUIRE(!cam->follow_vehicle && !cam->follow_variant &&
+               cam->camera_attached && cam->move_id == rival_id && cam->look_id == car_id);
+  command(ref, bind);
+  SLRR_REQUIRE(cam->follow_vehicle == car_id && !cam->camera_attached && !cam->aim_look);
+  command(other, "controllable " + std::to_string(rival_id));
+  command(other, bind);
+  command(ref, "camera 0");
+  SLRR_REQUIRE(cam->follow_vehicle == rival_id);
+  command(other, "camera 0");
+  SLRR_REQUIRE(!cam->follow_vehicle);
+
+  // A player takeover has priority even if the AI still knows its car.
+  f.controller.class_name = "java.io.Controller";
+  gameref_upsert(&f.controller);
+  player.fields["controller"] = Value::make_obj(&f.controller);
+  f.vm.set_static("java.game.GameLogic", "player", Value::make_obj(&player));
+  command(ref, bind);
+  command(f.controller, "controllable " + std::to_string(car_id));
+  command(f.controller, bind);
+  command(ref, "camera 0");
+  SLRR_REQUIRE(owner(car) == gameref_make_live(&f.controller) && cam->follow_vehicle == car_id);
+  command(f.controller, "leave " + std::to_string(car_id));
+  command(ref, bind);
+  gameref_remove(&ref);
+  SLRR_REQUIRE(cam->follow_vehicle == car_id);
+  gameref_remove(&brain);
+  SLRR_REQUIRE(!cam->follow_vehicle && owner(car) == ground_id);
+  race_set_traffic_mode(f.packs, car);
+  SLRR_REQUIRE(owner(car) == ground_id);
+  command(other, bind);
+  command(other, "leave " + std::to_string(car_id));
+  int native_key = 0;
+  command(other, "leave " + std::to_string(gameref_make_live(&native_key)));
+  gameref_remove(&native_key);
+  SLRR_REQUIRE(cam->follow_vehicle == rival_id && race_brain_car(&other) == rival);
+  SLRR_REQUIRE(race_brain_command(f.packs, &other, "leave"));
+  SLRR_REQUIRE(!cam->follow_vehicle && owner(rival) == ground_id);
+  command(other, "controllable " + std::to_string(rival_id));
+  command(other, bind);
+  command(other, "leave " + std::to_string(rival_id));
+  SLRR_REQUIRE(!cam->follow_vehicle && owner(rival) == ground_id);
+  command(other, "controllable " + std::to_string(car_id));
+  command(other, bind);
+  command(other, "controllable " + std::to_string(rival_id));
+  SLRR_REQUIRE(!cam->follow_vehicle && owner(car) == ground_id);
+  command(other, bind);
+  race_brains_reset();
+  SLRR_REQUIRE(!cam->follow_vehicle && owner(rival) == ground_id);
+  command(other, "controllable " + std::to_string(rival_id));
+  command(other, bind);
+  part_destroy(rival);
+  SLRR_REQUIRE(!cam->follow_vehicle);
+  part_destroy(car);
+  std::puts("PASS script camera follows the AI owner until a staged shot or handoff");
+}
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
     const standalone::Test tests[] = {preview_bend_brakes,
-                                      observers_focus_population};
+                                      observers_focus_population, brain_follow_camera};
     return standalone::run("race_brain", tests);
   }
   const standalone::Test tests[] = {road_speed_zones,
       traffic_blocked_recovery, spline_wait_and_arbitration,
       city_route_drives_and_halts, preview_bend_brakes, night_finish_runout,
-      traffic_follows_peer_and_bot_takes_over, observers_focus_population};
+      traffic_follows_peer_and_bot_takes_over, observers_focus_population, brain_follow_camera};
   return standalone::run("race_brain", tests);
 }

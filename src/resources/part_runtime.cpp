@@ -2857,14 +2857,8 @@ bool part_command(Object *part, const std::string &command) {
     int id;
     if (!(input >> id)) return false;
     if (auto* cam = gameref_find_live(id); cam && cam->kind == GameRefKind::Camera &&
-        controlled_vehicle) {
-      cam->follow_vehicle = controlled_vehicle;
-      cam->aim_look = cam->aim_move = cam->camera_attached = cam->camera_free = false;
-      cam->camera_autozoom = false;
-      cam->cam_pose_init = false;
-      // A rebind is a fresh chase pose; native "control" keeps the angle.
-      cam->follow_hold = false;
-    }
+        controlled_vehicle)
+      gameref_follow_vehicle(*cam, controlled_vehicle);
     return true;
   }
   if (verb == "render" || verb == "hide") {
@@ -12830,11 +12824,16 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       const auto* chassis = record(as_part(self));
       return Value::make_int(chassis ? static_cast<int>(chassis->config->cameras.size()) : 0);
     }
-    if (query == 24 && as_part(self) && runtime) {
-      auto* target = gameref_find_live(controlled_vehicle);
-      auto* controller = host_input_player_controller(*runtime);
-      if (controller && target && as_part(static_cast<Object*>(target->key)) == as_part(self))
-        return Value::make_int(gameref_make_live(controller));
+    // GII_OWNER is the driver, even before an AI starts moving. Objects
+    // without a driver still use the scene parent below.
+    if (query == 24 && runtime) {
+      if (auto* chassis = as_part(self)) {
+        if (auto* controller = host_input_player_controller(*runtime);
+            controller && part_controlled_chassis() == chassis)
+          return Value::make_int(gameref_make_live(controller));
+        if (auto* brain = race_car_brain(chassis))
+          return Value::make_int(gameref_make_live(brain));
+      }
     }
     // GII_CATEGORY: installed and loose parts, the chassis included, are
     // GIR_CAT_PART (9). Painter, CarMarket and the garage drop test it on
