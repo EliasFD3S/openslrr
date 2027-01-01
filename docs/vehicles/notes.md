@@ -5,6 +5,117 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Free-running physics waits (#713)
+
+The host can pause and resume the same batch storage before the solver
+reacquires its mutex. Checking only the paused flag could leave the worker
+asleep at zero time scale or waiting on an old deadline. `PhysicsClock`
+now counts resumes under the mutex. Both waits reconsider the new schedule
+when that count changes.
+
+After a stall the solver can drop time beyond its 100 ms backlog while
+the host is already waiting. `catch_up` now evaluates the original sync
+instant against the corrected game clock on each wake. The one-step
+tolerance, 50 ms wait limit and adaptive rate thresholds stay the same.
+
+To check both cases, hold the worker outside the mutex through a pause and
+resume from zero or slow motion to normal speed. Either wait must wake
+without another pause. Separately, let the host start waiting with 250 ms
+owed at 1000 Hz before the worker runs. After discarding the excess, the
+host should only wait for the steps still due at its original sync
+instant, with the usual one-step tolerance.
+
+A local harness compiled the clock with a gated worker wait and a
+counter in place of simulation. Four repeats per case on Windows and
+Linux reproduced all three stale waits before the change. All twelve
+passed on each platform afterwards. In the backlog case the worker ran
+100 steps before the host paused it again.
+
+Real-time full-throttle runs with `--bench-realtime` and seed 42
+completed in Valo City (35 s) and on the Test Track (17 s). The final
+debug samples reported 1000 Hz and no dropped time in either scene.
+These runs check the live solver. Fixed-step replay uses a different
+worker and cannot reproduce these waits.
+
+## Vehicle footprints for ground shading (#713)
+
+A lane car can move on the road with zero solver ticks. Parking clears the
+tyre contact flags, and the chassis drawn between ticks can differ from the
+last physics pose. Using those flags or the simulated centre of mass would
+drop a parked car's shading or shift it away from the wheels.
+
+`part_vehicle_footprints` collects the drawn chassis frame and inherited fade
+on the host, using the cached list of cars. The primary render key identifies
+the corresponding instance for this frame only. The frame uses script
+coordinates. The measured chassis box and four tyre bottoms use chassis-local
+metres. The box includes the primary render's placement and excludes attached
+panels. It stays zero until the chassis has a measured box. Collection never
+loads a model, queries the floor or joins a physics batch.
+
+Fitted wheels follow the published steered hubs. Lane animation poses inline
+wheel meshes directly, so collection removes each mesh's local offset to
+recover its hub. Tyres without a specified width use the tyre effects'
+10 cm half-width. A missing corner has zero width. The renderer determines
+the height over a receiving surface.
+
+`traffic_runtime` checks the moving lane Taxi and settled Wagon and Teg.
+`vehicle_contacts_runtime` checks parked inline and mechanical wheels before
+and after configuration, plus the drawn pose, inherited fade, hidden parents,
+other worlds and an elevated car during a physics batch.
+
+## Physics batch allocation and part scans
+
+Each physics batch grew its list of cars by moving earlier entries. Each
+entry has space for the full vehicle dynamics state, even for a traffic
+car that only needs a contact body. `prepare_batch` now reserves
+room for the chassis count before collecting cars and AI peers.
+For lane cars the host validates the contact body before constructing
+the solver record in its reserved slot. This removes the remaining
+move of a full dynamics record per visible lane car. The live ID order
+and ownership of the published body stay the same. A fixed 10-second
+collision drive matched all 11 reference samples in the worker and
+inline modes.
+
+Two other host loops visited every installed part on each update.
+`part_physical_cars` now reads the chassis in the original registry scan
+order. The same cache rebuild keeps the creation order used by the
+solver and AI. Visibility, external motion and physics readiness are
+still checked on each call.
+
+A hit or a saved dent flags panel cages for inspection. `commit_batch`
+checks the panels in registry order until a scan finds none active.
+Chassis cages still follow their own solver steps. Repair or removal can
+cause one extra scan. Solver rates, contact order and damage publication
+are unchanged.
+
+The synthetic `physics_recovery` case covers chassis insertion, hiding,
+external motion and deletion. The `vehicle_contacts_runtime` crash case
+checks that a hit after idle frames publishes a displaced panel mesh,
+excluding the glass that is reshaped when a lamp is assembled.
+
+## Car pair traversal in dense traffic
+
+In a Valo City night replay the final profiler window showed 0.483 ms
+per frame for car pairs. Its last solver step listed 61 bodies, 59 of
+them kinematic. Of 1,830 possible pairs, the solver always rejected the
+1,711 pairs made up of two kinematic cars.
+
+`simulate_step` reuses the live ID order inside a batch when all cars
+were listed with distinct IDs. It still validates each passive body and
+removes any that fail. A partial list or duplicate IDs cause the next
+step to sort again. All cars remain available to loose and free bodies.
+
+After the step team joins, its index buffer holds the positions of
+non-kinematic cars in the ordered list. Each kinematic car visits only
+later positions from that buffer. All other cars still visit every later
+body. Kinematic ownership is fixed for a batch. A hit can wake a parked
+car or suspend a faulty body, so the loop checks those states at each
+pair and refreshes the bounds after a hit.
+
+The `physics_recovery` mixed-traffic test checks both live ID orders of
+physical and kinematic collisions, plus two kinematic cars on a collision
+course. The reduction in candidate pairs depends on the mix of traffic.
+
 ## Contact order after a panel breaks away (#55)
 
 The solver applies one impulse at a time. In the seed 42 Valo City drive

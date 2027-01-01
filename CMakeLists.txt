@@ -618,7 +618,7 @@ target_include_directories(slrr_runtime PRIVATE
 
 bgfx_compile_shaders(
   TYPE VERTEX
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_sky.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr_base.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_prop_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -627,11 +627,11 @@ bgfx_compile_shaders(
   OUT_FILES_VAR SLRR_VS_SHADER_HEADERS
 )
 
-# SwiftShader rasterizes on a 1/16-pixel grid. Only its three mesh variants
+# SwiftShader rasterizes on a 1/16-pixel grid. Only its mesh variants
 # need inverse projection and viewport uniforms. Keep hardware shaders intact.
 if(SLRR_SHADER_PROFILE STREQUAL "spirv")
   set(_grid_sources)
-  foreach(mesh IN ITEMS vs_mesh vs_mesh_inst vs_mesh_arr)
+  foreach(mesh IN ITEMS vs_mesh vs_mesh_inst vs_mesh_arr vs_mesh_arr_base)
     set(_grid_source "${SLRR_SHADER_OUT}/${mesh}_grid16.sc")
     configure_file("shaders/${mesh}.sc" "${_grid_source}" COPYONLY)
     list(APPEND _grid_sources "${_grid_source}")
@@ -652,10 +652,15 @@ if(SLRR_SHADER_PROFILE STREQUAL "spirv")
   endforeach()
   list(APPEND SLRR_VS_SHADER_HEADERS ${_grid_headers})
 endif()
+foreach(header IN LISTS SLRR_VS_SHADER_HEADERS)
+  if(header MATCHES "/vs_mesh_arr(_base)?(_grid16)?[.]sc[.]bin[.]h$")
+    add_custom_command(OUTPUT "${header}" APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr_body.sh")
+  endif()
+endforeach()
 
 bgfx_compile_shaders(
   TYPE FRAGMENT
-  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao_geometry.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
+  SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_pane.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_arr_base.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_sky.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_cloud_grid.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_static_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_prop_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_ao_geometry.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_particle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_present.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_bloom.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_exposure.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -678,10 +683,24 @@ bgfx_compile_shaders(
 
 # bgfx's helper tracks the input and varying definition, not local includes.
 # Append them to each receiver's compile rule.
-foreach(_shadow_receiver IN ITEMS mesh mesh_arr vehicle)
+add_custom_command(
+  OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_cloud_grid.sc.bin.h"
+  APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_hash.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh"
+)
+foreach(_caster IN ITEMS static_shadow prop_shadow)
+  add_custom_command(
+    OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_caster}.sc.bin.h"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/shadow_cutout.sh"
+  )
+endforeach()
+add_custom_command(
+  OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_pane.sc.bin.h"
+  APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/coat.sh"
+)
+foreach(_shadow_receiver IN ITEMS mesh mesh_arr mesh_arr_base vehicle sky)
   add_custom_command(
     OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_shadow_receiver}.sc.bin.h"
-    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_shafts.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_body.sh"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/clouds.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_hash.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog_shafts.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/coat.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_shadow_cascade.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ambient_occlusion.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fs_mesh_body.sh"
   )
 endforeach()
 add_custom_command(
@@ -762,7 +781,7 @@ if(BUILD_TESTING)
                          vm_lookup sdl_input job_system
                          rpk_validation resource_cache asset_bounds
                          tree_numbers tufa_validation video_safety osd_text_batch
-                         catalog_resources frame_profiler gameref_alias live_lookup map_views
+                         catalog_resources frame_profiler pipeline_cache gameref_alias live_lookup map_views
                          pad_fallback paint_texture part_config physics_position physics_recovery
                          physicsref scx_skin sun_cycle time_format trigger_volume weather_natives
                          car_select_view menu_debounce driver_mask script_lights script_safety
@@ -776,6 +795,7 @@ if(BUILD_TESTING)
       add_test(NAME ${suite} COMMAND ${suite}_test)
     endif()
   endforeach()
+  target_include_directories(pipeline_cache_test PRIVATE "$<TARGET_PROPERTY:slrr_runtime,INCLUDE_DIRECTORIES>")
   set_tests_properties(video_safety PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
   # Build additional integration programs on any desktop on request. They
   # access a private installation, so CTest must never launch them implicitly.

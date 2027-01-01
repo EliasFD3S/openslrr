@@ -330,6 +330,89 @@ void LibBgfxBackend::draw_sun_flare(const float* view, const float* projection, 
   submit_counted(view_id, program_);
 }
 
+// The stock traffic front and rear lenses share one flare atlas. Batch
+// them with per-vertex colour, depth testing and fog transmission, using
+// the same additive mesh path as a self-lit window.
+void LibBgfxBackend::draw_traffic_flares(const float* view, const float* projection,
+                                         uint16_t view_id) {
+  const auto& lenses = scene_.traffic_flares;
+  if (lenses.empty() || !(projection[5] > 0.f)) return;
+  float camera[16], combined[16], inverse[16], identity[16];
+  bx::mtxInverse(camera, view);
+  bx::mtxMul(combined, view, projection);
+  bx::mtxInverse(inverse, combined);
+  bx::mtxIdentity(identity);
+  const float aspect = projection[0] / projection[5];
+  BindingScope binding(*this, view_id);
+  for (size_t first = 0, last; first < lenses.size(); first = last) {
+    const auto id = lenses[first].texture;
+    last = first + 1;
+    while (last < lenses.size() && lenses[last].texture == id && last - first < 16384) ++last;
+    const auto texture = tex_for_osd_icon(frame_texture_path(id));
+    if (texture.idx == white_tex_.idx) continue;
+    const auto count = static_cast<uint32_t>(last - first);
+    if (bgfx::getAvailTransientVertexBuffer(4 * count, layout_) < 4 * count ||
+        bgfx::getAvailTransientIndexBuffer(6 * count) < 6 * count) break;
+    bgfx::TransientVertexBuffer vb;
+    bgfx::TransientIndexBuffer ib;
+    bgfx::allocTransientVertexBuffer(&vb, 4 * count, layout_);
+    bgfx::allocTransientIndexBuffer(&ib, 6 * count);
+    auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
+    auto* indices = reinterpret_cast<uint16_t*>(ib.data);
+    unsigned drawn = 0;
+    for (size_t i = first; i < last; ++i) {
+      const auto& lens = lenses[i];
+      const auto& p = lens.position;
+      const bx::Vec3 delta{camera[12] - p[0], camera[13] - p[1], camera[14] - p[2]};
+      const float distance = bx::length(delta);
+      if (!(distance > .05f && distance < lens.range)) continue;
+      const auto& d = lens.direction;
+      const float facing = bx::dot(delta, {d[0], d[1], d[2]}) / distance;
+      if (!(facing > lens.outer)) continue;
+      const float fade = std::min(1.f, (1.f - distance / lens.range) * 4.f);
+      const float visibility = std::min(1.f, (facing - lens.outer) / std::max(.01f, 1.f - lens.outer));
+      const float alpha = fade * visibility * lens.power * float(lens.color & 255) / 255.f;
+      if (!(alpha > 0.f)) continue;
+      // Pull just the lens off its housing. Nearer vehicles and scenery
+      // still occlude the sprite through the main reversed-Z buffer.
+      const float offset = std::min(lens.offset / distance, .5f);
+      const bx::Vec3 position{p[0] + delta.x * offset, p[1] + delta.y * offset,
+                              p[2] + delta.z * offset};
+      const float depth = position.x * view[2] + position.y * view[6] +
+                          position.z * view[10] + view[14];
+      if (!(depth > .05f)) continue;
+      const auto screen = bx::mulH(position, combined);
+      const float size = lens.radius * projection[5] / depth;
+      if (!(std::abs(screen.x) < 1.f + aspect * size && std::abs(screen.y) < 1.f + size)) continue;
+      flare_sprite(vertices, indices, drawn, inverse, aspect, screen.z, screen.x, screen.y,
+                   size, size * .55f, 0.f, 0.f, 0.f, lens.tile, lens.tile);
+      const auto channel = [&](int shift) {
+        return uint32_t(alpha * float((lens.color >> shift) & 255) + .5f);
+      };
+      const uint32_t rgba = channel(24) | channel(16) << 8 | channel(8) << 16 | 0xff000000u;
+      for (unsigned j = 0; j < 4; ++j) vertices[4 * drawn + j].rgba = rgba;
+      ++drawn;
+    }
+    if (!drawn) continue;
+    const float tint[] = {1.f, 1.f, 1.f, 1.f};
+    const float settings[] = {0.f, 2.f, 0.f, -3.f};
+    // The lens texture already contains a halo. Keep its core narrow
+    // enough for the original lamp housing to show through HDR bloom.
+    const float gain[] = {std::sqrt(emissive_gain(view_id)), 0.f, 0.f, 0.f};
+    bind_baked_light(nullptr);
+    enc()->setUniform(u_color_, tint);
+    enc()->setUniform(u_alpha_test_, settings);
+    enc()->setUniform(u_emissive_, gain);
+    enc()->setTransform(identity);
+    enc()->setVertexBuffer(0, &vb, 0, drawn * 4);
+    enc()->setIndexBuffer(&ib, 0, drawn * 6);
+    set_texture(0, s_tex_, texture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_GREATER |
+                    BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE));
+    submit_bound(view_id, program_, drawn * 6);
+  }
+}
+
 // Stock flag-256 FakeSpot: central authored halo only, never a road light.
 // Like the sun, this uses the existing atlas primitive, .02 size and .32 tint
 // convention. Local size additionally follows camera perspective. Native
@@ -340,6 +423,7 @@ void LibBgfxBackend::draw_nitro_flares(const float* view, const float* projectio
                                       uint16_t view_id) {
   if (!frame_debug().car_lights || !frame_graphics().car_lights || !(projection[5] > 0.f)) return;
   const auto& lights = frame_car_lights();
+  if (lights.empty()) return;
   float camera[16], combined[16], inverse[16], identity[16];
   bx::mtxInverse(camera, view);
   bx::mtxMul(combined, view, projection);
@@ -548,9 +632,15 @@ void LibBgfxBackend::bind_particle_uniforms(const float* view, uint16_t view_id)
   set_uniform(u_particle_depth_, depth);
   set_texture(1, s_particle_depth_, soft ? ao_depth_tex_ : white_tex_,
               BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
-  const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                              fog_enabled_ && fog_view(view_id) && frame_debug().fog &&
-                              frame_graphics().fog ? 1.f : 0.f};
+  bind_fog(view_id);
+}
+
+// A vehicle can be the first draw of a view, including a worker's opaque
+// split. Bind the same camera and weather as scenery on this encoder.
+void LibBgfxBackend::bind_fog(uint16_t view_id) {
+  const bool enabled = fog_enabled_ && fog_view(view_id) && frame_debug().fog && frame_graphics().fog;
+  const float air = outdoor_lighting_ && frame_graphics().dynamic_lighting ? env_.air_depth : 0.f;
+  const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2], enabled ? 1.f + air : 0.f};
   const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
   const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
   set_uniform(u_fog_color_, fog_color);
@@ -959,6 +1049,129 @@ void LibBgfxBackend::draw_particles(const float* view, const float* projection,
   submit_bound(view_id, particle_program_, n * 6);
 }
 
+// The fourth light-data row covers 128 intervals on each horizontal axis.
+// Each texel holds the same 64 lamp indices in four exact 16-bit pieces.
+// Intersecting X and Z candidates only removes lamps outside their range.
+// The shader still tests the exact 3D distance, direction and visibility.
+static std::array<float, 3> pack_lamp_grid(const LampLight* lamps, size_t count, float* row) {
+  constexpr int cells = 128;
+  if (count < 8) return {};  // small lists are cheaper without grid reads
+  float low[2]{lamps[0].position[0], lamps[0].position[2]};
+  float high[2]{low[0], low[1]};
+  for (size_t i = 0; i < count; ++i) {
+    const auto& lamp = lamps[i];
+    for (int axis = 0; axis < 2; ++axis) {
+      const float c = lamp.position[2 * axis];
+      // Invalid or unreasonably large coordinates use the full list.
+      if (!(std::abs(c) < 1e6f && lamp.range > 0.f && lamp.range < 1e6f)) return {};
+      low[axis] = std::min(low[axis], c - lamp.range);
+      high[axis] = std::max(high[axis], c + lamp.range);
+    }
+  }
+  // Fit the actual lights, including distant or fading ones. Leave room
+  // for rounding at both edges, and for float differences at cell seams.
+  const float width = std::max(high[0] - low[0], high[1] - low[1]);
+  const float step = std::max(1.f, std::ceil(width / (cells - 4)));
+  const float scale = 1.f / step;
+  for (float& x : low) x = std::floor(x) - step;
+  for (size_t i = 0; i < count; ++i) {
+    const auto& lamp = lamps[i];
+    const float bit = float(1u << (i % 16));
+    for (int axis = 0; axis < 2; ++axis) {
+      const float c = lamp.position[2 * axis] - low[axis];
+      const float range = lamp.range + .25f;
+      const int first = std::max(0, int(std::floor((c - range) * scale)));
+      const int last = std::min(cells - 1, int(std::floor((c + range) * scale)));
+      for (int cell = first; cell <= last; ++cell)
+        row[4 * (axis * cells + cell) + i / 16] += bit;
+    }
+  }
+  return {low[0], low[1], scale};
+}
+
+// Use the same held sun as update_car_depth. Below the horizon, or
+// without the near map, the existing contact remains the only footprint.
+float LibBgfxBackend::vehicle_sun_strength() const {
+  const auto& sun = env_.light;
+  if (!car_depth_active_ || !shadow_sun_valid_ || !sun.has_direction ||
+      !(sun.diffuse[0] > 0.f || sun.diffuse[1] > 0.f || sun.diffuse[2] > 0.f)) return 0.f;
+  const float t = std::clamp((-shadow_sun_direction_[1] - .08f) / .20f, 0.f, 1.f);
+  return .9f * t * t * (3.f - 2.f * t);
+}
+
+// Rows 4 and 5 use four texels per car. Axes are local to the chassis,
+// with only the final world Z reflected. The contact plane is at the tyre
+// bottoms, including the current suspension travel. No floor ray is needed.
+static void pack_vehicle_contact(const VehicleFootprint& car, size_t index, const float* travel,
+                                 float* body, float* tyres, float* masks) {
+  const auto& m = car.frame;
+  const auto& lo = car.box_min;
+  const auto& hi = car.box_max;
+  const float cx = (hi[0] + lo[0]) * .5f, cz = (hi[2] + lo[2]) * .5f;
+  float cy = 0.f;
+  int wheels = 0;
+  for (const auto& w : car.wheels)
+    if (w[3] > 0.f) {
+      cy += w[1];
+      ++wheels;
+    }
+  cy = wheels ? cy / wheels : lo[1];
+  for (int j = 0; j < 3; ++j) {
+    const float sign = j == 2 ? -1.f : 1.f;
+    body[j] = sign * (m[12+j] + cx*m[j] + cy*m[4+j] + cz*m[8+j]);
+    body[4+j] = sign * m[j];
+    body[8+j] = sign * m[8+j];
+    if (!(std::abs(body[j]) < 1e6f)) return;
+  }
+  body[3] = std::clamp(car.fade, 0.f, 1.f);
+  body[7] = (hi[0] - lo[0]) * .5f;
+  body[11] = (hi[2] - lo[2]) * .5f;
+  float x_bound = body[7] + .6f, z_bound = body[11] + .6f;
+  for (size_t i = 0; i < car.wheels.size(); ++i) {
+    const auto& w = car.wheels[i];
+    if (!(w[3] > 0.f)) continue;
+    float* t = tyres + 4*i;
+    t[0] = w[0] - cx;
+    t[1] = w[1] - cy;
+    t[2] = w[2] - cz;
+    t[3] = std::clamp(w[3], .05f, .45f);
+    x_bound = std::max(x_bound, std::abs(t[0]) + t[3] + .35f);
+    z_bound = std::max(z_bound, std::abs(t[2]) + .6f);
+  }
+  // Intersect the ray with the banked tyre plane. Both the held sun
+  // and the chassis axes here are still in script space. The silhouette
+  // rises to 90% of the measured roof height and travels at most 4 m.
+  if (travel) {
+    const auto along = [&](int axis) {
+      return m[axis]*travel[0] + m[axis+1]*travel[1] + m[axis+2]*travel[2];
+    };
+    const float down = -along(4), roof = hi[1] - cy;
+    if (down > .16f && roof > 0.f && std::isfinite(roof)) {
+      body[12] = along(0) / down;
+      body[13] = along(8) / down;
+      body[14] = std::min(.45f * roof, 2.f * down);
+    }
+  }
+  // Include outboard wheels when rejecting contacts in the shader.
+  body[15] = std::max(x_bound - body[7], z_bound - body[11]);
+  // A repeating 256 m grid bounds the candidate list. An alias can only
+  // add a candidate, never a shadow. Its exact coordinates are checked
+  // by the shader. Include vertical falloff projected by chassis tilt.
+  for (int axis : {0, 2}) {
+    const float r = std::abs(body[4+axis]) * x_bound + std::abs(body[8+axis]) * z_bound
+                  + std::abs(m[4+axis]) * 1.5f + .1f;
+    // Extend only the down-sun end plus the shader's 35 cm allowance
+    // for receiver height relative to the tyre plane.
+    const float slope = body[4+axis] * body[12] + body[8+axis] * body[13];
+    const float shift = 2.f * body[14] * slope, pad = .35f * std::abs(slope);
+    if (!(r < 128.f && pad < 128.f && std::abs(shift) < 128.f)) return;
+    const int first = int(std::floor((body[axis] - r - pad + std::min(0.f, shift)) * .5f));
+    const int last = int(std::floor((body[axis] + r + pad + std::max(0.f, shift)) * .5f));
+    for (int j = first; j <= std::min(last, first + 127); ++j)
+      masks[4 * (axis * 64 + (j & 127)) + index / 16] += float(1u << (index % 16));
+  }
+}
+
 // Fills the per-frame light data texture (#254, layout in scene_shadow.sh).
 // Called where the per-view arrays used to be uploaded (#246): on the first
 // lit draw of a Sequential view and frame, or every draw elsewhere. The
@@ -967,7 +1180,26 @@ void LibBgfxBackend::draw_particles(const float* view, const float* projection,
 // in the update_* functions, before any draw.
 void LibBgfxBackend::upload_light_data() {
   if (!bgfx::isValid(light_data_tex_)) return;
-  std::vector<float> data(size_t(kLightDataWidth) * kLightDataRows * 4, 0.f);
+  // Resolve the selected patterns by identity after lamp budgeting.
+  // Even if every mod uses different optics, each admitted car lamp
+  // has room for a row. Combined stock pairs take a single row.
+  // Only upload rows in use. A stale extra row is never referenced.
+  static_assert(HeadlightProfile::cells * HeadlightProfile::cells == kLightDataWidth);
+  const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
+  std::array<const HeadlightProfile*, kCarLights> patterns{};
+  std::array<uint16_t, kSceneryLamps> beam_row{};
+  uint16_t count = 0;
+  for (size_t i = 0; i < lamps; ++i) {
+    const auto* pattern = scenery_lamps_[i].profile.get();
+    if (!pattern) continue;
+    uint16_t row = 0;
+    while (row < count && patterns[row] != pattern) ++row;
+    if (row == kCarLights) continue;
+    if (row == count) patterns[count++] = pattern;
+    beam_row[i] = kLightDataRows + row;
+  }
+  const uint16_t rows = kLightDataRows + count;
+  std::vector<float> data(size_t(kLightDataWidth) * rows * 4, 0.f);
   const auto texel = [&](int x, int y) { return data.data() + (size_t(y) * kLightDataWidth + x) * 4; };
   const auto put = [&](int x, int y, float a, float b, float c, float d) {
     float* t = texel(x, y);
@@ -977,7 +1209,16 @@ void LibBgfxBackend::upload_light_data() {
     for (int column = 0; column < 4; ++column)
       std::copy(m + column * 4, m + column * 4 + 4, texel(x + column, y));
   };
-  const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
+  static_assert(kVehicleFootprints * 4 == kLightDataWidth);
+  const float* travel = vehicle_sun_strength() > 0.f ? shadow_sun_direction_.data() : nullptr;
+  for (size_t i = 0; i < std::min(scene_.footprints.size(), kVehicleFootprints); ++i)
+    pack_vehicle_contact(scene_.footprints[i], i, travel, texel(int(i)*4, 4), texel(int(i)*4, 5), texel(0, 6));
+  for (int i = 0; i < count; ++i) {
+    const auto& values = patterns[i]->corners;
+    std::copy(values.begin(), values.end(), texel(0, kLightDataRows + i));
+  }
+  static_assert(kSceneryLamps == 64 && kLightDataWidth == 256);
+  lamp_grid_ = pack_lamp_grid(scenery_lamps_.data(), lamps, texel(0, 3));
   for (size_t i = 0; i < lamps; ++i) {
     const auto& lamp = scenery_lamps_[i];
     const int x = int(i);
@@ -989,7 +1230,9 @@ void LibBgfxBackend::upload_light_data() {
     put(128 + x, 0, lamp.attenuation[0], lamp.attenuation[1], lamp.attenuation[2], lamp.cos_inner);
     put(192 + x, 0, lamp.direction[0], lamp.direction[1], lamp.direction[2], lamp.cos_outer);
     // Row 2 from 128 (after the headlight shadow rects): beam shaping.
-    put(128 + x, 2, lamp.above_axis_cut, 0.f, 0.f, 0.f);
+    put(128 + x, 2, lamp.above_axis_cut, float(beam_row[i]), lamp.traffic_spot ? 1.f : 0.f, 0.f);
+    if (beam_row[i])
+      put(192 + x, 2, lamp.right[0], lamp.right[1], lamp.right[2], 0.f);
   }
   const size_t shadowed = lamp_shadow_atlas_bound_
       ? std::min({lamp_shadow_count_, scenery_lamps_.size(), kLampSpecial}) : size_t(0);
@@ -1019,7 +1262,7 @@ void LibBgfxBackend::upload_light_data() {
   }
   if (data == light_data_) return;
   light_data_ = std::move(data);
-  bgfx::updateTexture2D(light_data_tex_, 0, 0, 0, 0, kLightDataWidth, kLightDataRows,
+  bgfx::updateTexture2D(light_data_tex_, 0, 0, 0, 0, kLightDataWidth, rows,
                         bgfx::copy(light_data_.data(), uint32_t(light_data_.size() * sizeof(float))));
   ++light_data_updates_;
 }
@@ -1058,7 +1301,7 @@ void LibBgfxBackend::bind_fixture_lights(bool enabled, bool upload_arrays) {
   // Scenery lamps (#237) follow the same enable as the fixtures: previews and
   // emissive lamp glass receive none.
   const auto lamps=enabled?all_lamps:size_t(0);
-  const float lamp_params[4]={float(lamps),0.f,0.f,0.f};
+  const float lamp_params[4] = {float(lamps), lamp_grid_[0], lamp_grid_[1], lamp_grid_[2]};
   set_uniform(u_lamp_params_,lamp_params);
 }
 
@@ -1071,10 +1314,102 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
   set_uniform(u_interior_sun_dir_, direction);
   set_uniform(u_interior_sun_color_, color);
   set_uniform(u_interior_sun_mtx_, interior_sun_matrix_.data(), 16);
-  set_texture(8,s_sun_aperture_,active?interior_aperture_tex_:white_tex_,
-      BGFX_SAMPLER_U_CLAMP|BGFX_SAMPLER_V_CLAMP);
+  // Stage 8 belongs to the aperture indoors and to the near cloud
+  // shadows outdoors. An impossible slope selects the analytic fallback.
+  const bool field = enabled && !active && cloud_field_ready_;
+  constexpr float off[4] = {0.f, 0.f, 100.f, 100.f};
+  set_uniform(u_cloud_field_, field ? cloud_field_.data() : off);
+  set_texture(8, s_sun_aperture_, active ? interior_aperture_tex_ : field ? cloud_field_tex_ : white_tex_,
+              BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
   set_texture(stage, s_interior_sun_, active ? interior_sun_tex_ : depth_white_,
       BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
+}
+
+// Overcast already dims the direct sun through the weather model.
+std::array<float, 4> LibBgfxBackend::cloud_shadow_params(bool enabled) const {
+  const float cover = env_.weather.cloud_cover;
+  const bool clouds = enabled && outdoor_lighting_ && frame_graphics().volumetric_clouds &&
+                      frame_debug().clouds && cover >= .02f;
+  const float closing = std::clamp((cover - .55f) / .45f, 0.f, 1.f);
+  return {env_.cloud_offset[0], env_.cloud_offset[1], cover,
+          clouds ? 1.f - closing * closing * (3.f - 2.f * closing) : 0.f};
+}
+
+void LibBgfxBackend::update_cloud_grid() {
+  cloud_field_ready_ = false;
+  if (!outdoor_lighting_ || !frame_graphics().volumetric_clouds || !frame_debug().clouds ||
+      env_.weather.cloud_cover < .02f || !bgfx::isValid(cloud_grid_program_)) return;
+  const auto* caps = bgfx::getCaps();
+  if (!(caps->formats[bgfx::TextureFormat::RGBA32F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER))
+    return;
+  const float x = (cull_eye_[0] - env_.cloud_offset[0]) * .0019f;
+  const float z = (-cull_eye_[2] - env_.cloud_offset[1]) * .0019f;
+  if (!std::isfinite(x) || !std::isfinite(z)) return;
+  // The nine integer-noise slices recentre after about 4.7 km.
+  const bool refresh = !cloud_grid_ready_ || std::abs(x * 2.7f - cloud_grid_[2] - 64.f) >= 24.f ||
+                       std::abs(z * 2.7f - cloud_grid_[3] - 64.f) >= 24.f;
+  const auto shadow = cloud_shadow_params(true);
+  const auto& light = env_.light;
+  const auto& d = light.direction;
+  const float length = std::hypot(d[0], d[1], d[2]);
+  const bool field = cloud_field_enabled_ && !garage_ && !interior_sun_active_ && shadow[3] > 0.f &&
+      light.set && light.has_direction && std::isfinite(length) && length > 1e-5f &&
+      -d[1] > .15f * length && std::isfinite(cull_eye_[1]) && cull_eye_[1] < 650.f &&
+      (caps->formats[bgfx::TextureFormat::R16F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER);
+  if (!refresh && !field) return;
+
+  // Both passes use the same triangle and orientation. A missing target
+  // or short allocation leaves receivers on the ordinary three samples.
+  if (bgfx::getAvailTransientVertexBuffer(3, layout_) < 3) return;
+  bgfx::TransientVertexBuffer vb;
+  bgfx::allocTransientVertexBuffer(&vb, 3, layout_);
+  if (vb.size < 3u * layout_.getStride()) return;
+  auto* vertices = reinterpret_cast<MeshVertex*>(vb.data);
+  const float v0 = caps->originBottomLeft ? 0.f : 1.f, v1 = caps->originBottomLeft ? 2.f : -1.f;
+  vertices[0] = {-1, -1, 0, 0, 0, 1, 0, v0};
+  vertices[1] = {3, -1, 0, 0, 0, 1, 2, v0};
+  vertices[2] = {-1, 3, 0, 0, 0, 1, 0, v1};
+  const auto draw = [&](uint16_t view, bgfx::FrameBufferHandle fb, uint16_t width, uint16_t height) {
+    bgfx::setViewFrameBuffer(view, fb);
+    bgfx::setViewRect(view, 0, 0, width, height);
+    enc()->setVertexBuffer(0, &vb);
+    enc()->setUniform(u_cloud_grid_, cloud_grid_.data());
+    enc()->setUniform(u_cloud_field_, cloud_field_.data());
+    constexpr float none[4]{};
+    const bool lattice = view == kCloudGridView;
+    enc()->setUniform(u_cloud_shadow_, lattice ? none : shadow.data());
+    enc()->setTexture(6, s_cloud_grid_, lattice ? white_tex_ : cloud_grid_tex_, BGFX_SAMPLER_POINT);
+    enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+    submit_counted(view, cloud_grid_program_);
+  };
+  constexpr uint64_t flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+  if (refresh) {
+    constexpr uint16_t side = 128, height = 9 * side;
+    if (!bgfx::isValid(cloud_grid_fb_))
+      cloud_grid_fb_ = bgfx::createFrameBuffer(side, height, bgfx::TextureFormat::RGBA32F,
+                                               flags | BGFX_SAMPLER_POINT);
+    if (!bgfx::isValid(cloud_grid_fb_)) return;
+    cloud_grid_ = {std::floor(x) - 64.f, std::floor(z) - 64.f,
+                   std::floor(x * 2.7f) - 64.f, std::floor(z * 2.7f) - 64.f};
+    cloud_grid_tex_ = bgfx::getTexture(cloud_grid_fb_);
+    draw(kCloudGridView, cloud_grid_fb_, side, height);
+    cloud_grid_ready_ = true;
+  }
+  if (!field) return;
+  // The ray's intersection with y=0 is invariant below the cloud base.
+  // Snap only the footprint. Wind and the actual sun advance every frame.
+  const float sx = d[0] / d[1], sz = -d[2] / d[1];
+  const float cx = std::floor(cull_eye_[0] - cull_eye_[1] * sx);
+  const float cz = std::floor(-cull_eye_[2] - cull_eye_[1] * sz);
+  if (!(std::abs(cx) < 1.e6f && std::abs(cz) < 1.e6f)) return;
+  constexpr uint16_t size = 256;
+  if (!bgfx::isValid(cloud_field_fb_))
+    cloud_field_fb_ = bgfx::createFrameBuffer(size, size, bgfx::TextureFormat::R16F, flags);
+  if (!bgfx::isValid(cloud_field_fb_)) return;
+  cloud_field_ = {cx, cz, sx, sz};
+  cloud_field_tex_ = bgfx::getTexture(cloud_field_fb_);
+  draw(kCloudFieldView, cloud_field_fb_, size, size);
+  cloud_field_ready_ = true;
 }
 
   void LibBgfxBackend::bind_scene_shadow(bool enabled, uint8_t stage, bool interior_flare)
@@ -1110,7 +1445,8 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
     const bool cascaded = receive && shadow_cascades_active_;
     const float origin[4]={shadow_origin_[0],shadow_origin_[1],shadow_origin_[2],0.f};
     set_uniform(u_shadow_origin_,origin);
-    const float ranges[4] = {cascaded ? cascade_radii()[0] : 0.f, cascade_radii()[1],cascade_radii()[2],cascade_radii()[3]};
+    const auto radii = cascade_radii(frame_debug());
+    const float ranges[4] = {cascaded ? radii[0] : 0.f, radii[1], radii[2], radii[3]};
     set_uniform(u_shadow_ranges_,ranges);
 
     if (receive) {
@@ -1128,7 +1464,8 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
     // The previous sun step's atlas during a crossfade (#371), stage 13 in
     // fs_mesh and fs_vehicle.
     const bool fading = cascaded && shadow_blend_ > 0.f && bgfx::isValid(static_shadow_prev_tex_);
-    const float blend[4] = {fading ? shadow_blend_ : 0.f, 0.f, 0.f, 0.f};
+    const float blend[4] = {fading ? shadow_blend_ : 0.f, shadow_prev_eye_[0],
+                            shadow_prev_eye_[1], shadow_prev_eye_[2]};
     set_uniform(u_shadow_blend_, blend);
     set_texture(13, s_static_shadow_prev_,
                 fading ? static_shadow_prev_tex_ : bgfx::isValid(depth_white_) ? depth_white_ : white_tex_,
@@ -1142,17 +1479,12 @@ void LibBgfxBackend::bind_interior_sun(bool enabled, uint8_t stage) {
     if (smoke) set_uniform(u_smoke_shadow_mtx_, smoke_shadow_matrix_.data(), 16);
     set_texture(14, s_smoke_shadow_, smoke ? smoke_shadow_tex_ : white_tex_,
                 BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-    // Cloud shadows (#612, clouds.sh): the sky's field, outdoors with the
-    // volumetric clouds on. They fade out as the sky closes, where the
-    // weather dims the sun evenly instead.
-    const auto& weather = env_.weather;
-    const bool clouds = enabled && outdoor_lighting_ && frame_graphics().volumetric_clouds &&
-                        frame_debug().clouds && weather.cloud_cover >= .02f;
-    const float* offset = env_.cloud_offset;
-    const float closing = std::clamp((weather.cloud_cover - .55f) / .45f, 0.f, 1.f);
-    const float cloud_shadow[4] = {offset[0], offset[1], weather.cloud_cover,
-                                   clouds ? 1.f - closing * closing * (3.f - 2.f * closing) : 0.f};
-    set_uniform(u_cloud_shadow_, cloud_shadow);
+    set_uniform(u_cloud_shadow_, cloud_shadow_params(enabled).data());
+    const float off_grid[4] = {-1.e20f, -1.e20f, -1.e20f, -1.e20f};
+    set_uniform(u_cloud_grid_, cloud_grid_ready_ ? cloud_grid_.data() : off_grid);
+    set_texture(stage == 5 ? 3 : 6, s_cloud_grid_,
+                cloud_grid_ready_ ? cloud_grid_tex_ : white_tex_,
+                BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 }
 
 bool LibBgfxBackend::bind_point_light(bool enabled) {
@@ -1175,10 +1507,34 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
   return point;
 }
 
+// Blended SCX4 map panes can request an environment layer without a
+// static image. Use a complete outdoor capture, only in the world pass.
+// Leave authored maps, luminous surfaces and all other blends alone.
+bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group) {
+  if (view != kWorldView || !group || part.geo.info.version != 4 ||
+      !scx_surface(4, *group).blend || group->self_illuminated || group->mix_vertex_color ||
+      group->texture_index != 0xffff || group->mix_index != 0xffff ||
+      group->reflection_index == 0xffff || group->emission_index != 0xffff ||
+      !(group->diffuse[3] > 0.f && group->diffuse[3] < 1.f) ||
+      !std::isfinite(group->reflection_strength) || group->reflection_strength <= 0.f ||
+      !outdoor_lighting_ || garage_ || point_light_ || !reflection_scene_ || !reflection_ready_ ||
+      !frame_graphics().dynamic_lighting || !frame_graphics().dynamic_reflections ||
+      !frame_debug().reflections || !bgfx::isValid(reflection_cubes_[reflection_write_ ^ 1]) ||
+      !bgfx::isValid(pane_program_) || !bgfx::isValid(pane_inst_program_)) return false;
+  const auto slot = group->reflection_index;
+  if (slot < part.tex.size() && bgfx::isValid(part.tex[slot]) && part.tex[slot].idx != white_tex_.idx)
+    return false;
+  const float settings[4] = {std::min(group->reflection_strength, 1.f), 1.f, 1.f, 0.f};
+  enc()->setUniform(u_alpha_test_, settings);
+  set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);
+  bind_fog(view);
+  return true;
+}
+
 void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix,
                                       bool receive_static_shadow, const SceneSun* sun,
                                       const float* sky, bgfx::TextureHandle emission_mask,
-                                      const float* flare_eye)
+                                      const float* flare_eye, bool ground, float pavement)
 {
     // Every mesh draw needs the authored UVs, including garage shells and
     // aperture masks. UI and ungrouped meshes use the identity transform.
@@ -1212,9 +1568,20 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       direction[1] = -sun->direction[1];
       direction[2] = sun->direction[2];
       direction[3] = 1.f;
-      const float ambient[4] = {sun->ambient[0], sun->ambient[1], sun->ambient[2], 0.f};
-      const float diffuse[4] = {sun->diffuse[0], sun->diffuse[1], sun->diffuse[2], 0.f};
+      const bool exterior = receive_static_shadow && outdoor_lighting_ && !garage_ &&
+                            frame_graphics().dynamic_lighting;
+      const float ambient[4] = {sun->ambient[0], sun->ambient[1], sun->ambient[2],
+                                exterior ? env_.sky_fill : 0.f};
+      const float diffuse[4] = {sun->diffuse[0], sun->diffuse[1], sun->diffuse[2],
+                                exterior ? pavement : 0.f};
       set_uniform(u_sun_amb_, ambient);
+      set_uniform(u_sun_diff_, diffuse);
+    } else if (sky) {
+      // The sky uses a fallback direction without a directional resource.
+      // Give its disc and clouds a colour independent of the last mesh.
+      const SceneSun fallback;
+      const auto& rgb = sun ? sun->diffuse : fallback.diffuse;
+      const float diffuse[4] = {rgb[0], rgb[1], rgb[2], 0.f};
       set_uniform(u_sun_diff_, diffuse);
     }
     set_uniform(u_sun_dir_, direction);
@@ -1237,24 +1604,17 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     set_texture(2, s_mesh_mix_, bgfx::isValid(mix) ? mix : white_tex_, receive_static_shadow ? world_sampler() : BGFX_SAMPLER_NONE);
     bind_scene_shadow(receive_static_shadow, 3, flare_eye != nullptr);
     const bool receive_car = receive_static_shadow && car_depth_active_;
-    const float car_params[4] = {receive_car ? 1.f : 0.f, 1.f / car_depth_size_, .0006f, 0.f};
+    const bool contact = ground && receive_static_shadow && !scene_.footprints.empty();
+    const float car_params[4] = {receive_car ? 1.f : 0.f, 1.f / car_depth_size_, .0006f,
+                                 contact ? 1.f + vehicle_sun_strength() : 0.f};
     set_uniform(u_car_depth_params_, car_params);
     if (receive_car) set_uniform(u_car_depth_mtx_, car_depth_matrix_.data(), 16);
     set_texture(4, s_car_depth_, receive_car ? car_depth_tex_ : depth_white_,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL);
-    const float fog_color[4] = {fog_color_[0], fog_color_[1], fog_color_[2],
-                                fog_enabled_ && fog_view(bind().binding_view) && frame_debug().fog &&
-                                frame_graphics().fog ? 1.f : 0.f};
-    const float fog_range[4] = {fog_near_, fog_far_, fog_density_, fog_falloff_};
-    const float fog_eye[4] = {fog_eye_[0], fog_eye_[1], fog_eye_[2], fog_base_};
-    if (bgfx::isValid(u_fog_color_)) set_uniform(u_fog_color_, fog_color);
-    if (bgfx::isValid(u_fog_range_)) set_uniform(u_fog_range_, fog_range);
-    if (bgfx::isValid(u_fog_eye_)) set_uniform(u_fog_eye_, fog_eye);
-    if (bgfx::isValid(u_fog_sun_)) set_uniform(u_fog_sun_, fog_sun_);
-    if (bgfx::isValid(u_fog_sun_dir_)) set_uniform(u_fog_sun_dir_, fog_sun_dir_);
+    bind_fog(bind().binding_view);
   }
   void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
-                                     const CarBatch* batch)
+                                     const CarBatch* batch, const SceneFrustum* reflection)
 {
     set_draw_kind(&instance);
     // The view of this draw: per-view light arrays (#246), uniform values
@@ -1274,23 +1634,16 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       // A batch (car draw reduction) draws every member of it here, one
       // instanced submit per section; `instance` is its leader and gives the
       // shared material state. Matrix, paint colour and fade come per member.
+      const bool point = point_light_ && point_light_->valid() && !preview && !instance.light_flags;
+      const bool exterior = !preview && !instance.light_flags && !point && outdoor_lighting_ &&
+                            !garage_ && frame_graphics().dynamic_lighting;
+      const bool dynamic_env = !preview && reflection_scene_ && frame_graphics().dynamic_reflections;
+      // Script ceiling fittings leave an ambient-only point record. A
+      // lit room therefore does not require a nonzero point intensity.
+      const bool room = garage_ && !outdoor_lighting_ && point && frame_graphics().local_lights &&
+                        !fixture_lights_.empty() && !instance.glass_opaque;
       bgfx::InstanceDataBuffer batch_data{};
-      if (batch) {
-        if (!bgfx::isValid(vehicle_inst_program_)) return;
-        thread_local std::vector<const SceneInstance*> members;
-        members.clear();
-        for (const uint32_t member : batch->visible) members.push_back(&instances_[member]);
-        if (!car_instance_data(batch_data, members.data(), members.size(), nullptr, true)) return;
-      }
       for (const auto& group : part.geo.groups) {
-        auto base = texture(group.texture_index);
-        const bool painted = instance.paint_slot >= 0 && group.texture_index == instance.paint_slot;
-        if (painted && !instance.paint_texture.empty()) base = resolve_texture(instance.paint_texture);
-        auto mix = texture(group.mix_index);
-        bool mixed = group.mix_index != 0xffff && group.mix_index != group.texture_index && mix.idx != white_tex_.idx;
-        auto env = texture(group.reflection_index);
-        bool generated = group.reflection_map.channel == 0xfffffffeu;
-        const float strength = std::isfinite(group.reflection_strength) ? std::clamp(group.reflection_strength,0.f,1.f) : .5f;
         // 0x40000000 only sends the section through the transparent group.
         // Glass is ColorSpecularSpheremap (0x33) in that group. A grille is
         // ColorMixTex (0x03): texture alpha, not the glass tint.
@@ -1311,19 +1664,47 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         const bool color_mix_env = kind_id == 0x0bu || kind_id == 0x13u || kind_id == 0x23u ||
                                    kind_id == 0x0fu || kind_id == 0x17u || kind_id == 0x27u;
         const bool color_mix = scx_color_mix_function(kind_id);
+        // A broken lens discards every fragment. Keep its housing and
+        // darkened opaque shards on the normal material path.
+        if ((glass || color_mix) && (transparent || instance.glass_opaque) &&
+            instance.glass_crack[3] > 1.5f && bgfx::isValid(u_glass_crack_)) continue;
+        // Only material sections in this pass need instances or textures.
+        if (batch && !batch_data.data) {
+          if (!bgfx::isValid(vehicle_inst_program_)) return;
+          thread_local std::vector<const SceneInstance*> members;
+          members.clear();
+          for (const uint32_t member : batch->visible) members.push_back(&instances_[member]);
+          if (!car_instance_data(batch_data, members.data(), members.size(), nullptr, true)) return;
+        }
+        auto base = texture(group.texture_index);
+        const bool painted = instance.paint_slot >= 0 && group.texture_index == instance.paint_slot;
+        if (painted && !instance.paint_texture.empty()) base = resolve_texture(instance.paint_texture);
+        auto mix = texture(group.mix_index);
+        bool mixed = group.mix_index != 0xffff && group.mix_index != group.texture_index && mix.idx != white_tex_.idx;
+        auto env = texture(group.reflection_index);
+        const bool generated = group.reflection_map.channel == 0xfffffffeu;
+        const float strength = std::isfinite(group.reflection_strength) ? std::clamp(group.reflection_strength,0.f,1.f) : .5f;
         const bool tex_missing = group.texture_index != 0xffff &&
             (group.texture_index >= part.tex.size() || !bgfx::isValid(part.tex[group.texture_index]));
         const bool chrome = !glass && kind_id == 0x33u && group.texture_index == 0xffff;
         const bool bare_cap = !glass && !chrome && tex_missing && group.material_type == 0x0cu &&
                               group.reflection_index != 0xffff;
-        // A headlight lens names a reflection slot the render leaves empty.
-        // Cabin glass already asks for a generated spheremap. Only the lens
-        // keeps the stock alpha, so the housing texture shows through.
-        const bool lens = glass && env.idx == white_tex_.idx && !generated;
+        // A clear lamp cover names an empty reflection slot. Some SCX4
+        // cabins also lack the generated mapping flag. Recover their pane
+        // only for a dark tint sharing its slot with a reflective body.
+        const bool empty_glass = glass && env.idx == white_tex_.idx && !generated;
+        const bool body_glass = empty_glass && dynamic_env && exterior && part.geo.info.version == 4 &&
+            group.reflection_index != 0xffff && strength > 0.f &&
+            std::max({group.diffuse[0], group.diffuse[1], group.diffuse[2]}) < .5f &&
+            std::any_of(part.geo.groups.begin(), part.geo.groups.end(), [&](const ScxGroup& body) {
+              return body.reflection_index == group.reflection_index && body.reflection_strength > 0.f &&
+                     body.texture_index < part.geo.textures.size() && !(body.material_flags & 0x40000000u) &&
+                     (body.material_type == 0x0cu || scx_color_mix_function(body.material_type));
+            });
+        const bool lens = empty_glass && !body_glass;
         // Paint, chrome and glass take the live cubemap, or the sun gradient
         // until that cubemap is ready. The fixed chassis spheremap stays off.
-        const bool enhanced_env = !preview && reflection_scene_ &&
-            frame_graphics().dynamic_reflections && !lens &&
+        const bool enhanced_env = dynamic_env && !lens &&
             (generated || painted || chrome || bare_cap || glass || color_mix_env ||
              group.reflection_index != 0xffff);
         const bool live_env = enhanced_env && reflection_ready_;
@@ -1332,7 +1713,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         const bool has_reflection = enhanced_env || env.idx != white_tex_.idx;
         const float reflection_strength = live_env && painted ? std::max(strength, .35f) : strength;
         const float layers[4] = {mixed?1.f:0.f, has_reflection?reflection_strength:0.f, group.material_type==0x15&&mixed?1.f:0.f, kind};
-        const float channels[4] = {static_cast<float>(group.base_map.channel),static_cast<float>(group.mix_map.channel),static_cast<float>(group.reflection_map.channel),lens?2.f:generated?1.f:0.f};
+        const float channels[4] = {static_cast<float>(group.base_map.channel),static_cast<float>(group.mix_map.channel),static_cast<float>(group.reflection_map.channel),lens?2.f:(generated || body_glass)?1.f:0.f};
         auto map = [&](bgfx::UniformHandle uniform, const ScxTextureMap& uv) {
           const float value[4]={uv.scale_u,uv.scale_v,uv.offset_u,uv.offset_v}; enc()->setUniform(uniform,value);
         };
@@ -1373,9 +1754,13 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
           std::copy(group.diffuse,group.diffuse+3,diffuse);
         // A batch applies each member's paint in fs_vehicle: 1 multiplies
         // the diffuse, 2 replaces it (the two branches below).
-        const float paint_mode = painted ? 0.f : has_tex ? 1.f : 2.f;
+        // The body's colour index must not replace the cabin tint.
+        const bool room_coat = room && live_env && strength > 0.f &&
+            ((kind == 1.f && !transparent) || (glass && generated));
+        const bool keep_tint = body_glass || (glass && generated && (room_coat || (enhanced_env && exterior)));
+        const float paint_mode = (painted || keep_tint) ? 0.f : has_tex ? 1.f : 2.f;
         // The create string's colour index. White is "no paint".
-        if (!batch && instance.color != 0xffffffu) {
+        if (!batch && !keep_tint && instance.color != 0xffffffu) {
           const float paint[3] = {((instance.color >> 16) & 255) / 255.f,
                                   ((instance.color >> 8) & 255) / 255.f,
                                   (instance.color & 255) / 255.f};
@@ -1386,15 +1771,14 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         }
         // A spheremap ColorMixTex outputs texture.a times the env factor.
         if (color_mix_env) diffuse[3] = strength;
-        const bool point = point_light_ && point_light_->valid() && !preview &&
-                           !instance.light_flags;
         SceneSun sun = instance.lighting;
         if (point)
           std::copy(point_light_->ambient.begin(), point_light_->ambient.end(),
                     sun.ambient);
         const float sun_d[4] = {sun.diffuse[0], sun.diffuse[1], sun.diffuse[2],
                                 sun.set ? 1.f : 0.f};
-        const float sun_a[4] = {sun.ambient[0], sun.ambient[1], sun.ambient[2], 0.f};
+        const float sun_a[4] = {sun.ambient[0], sun.ambient[1], sun.ambient[2],
+                                exterior && sun.has_direction ? env_.sky_fill : 0.f};
         const float sun_s[4] = {sun.specular[0], sun.specular[1], sun.specular[2],
                                 sun.set ? 1.f : 0.f};
         // Game direction is where the light travels. Toward it, with Z
@@ -1408,6 +1792,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         set_uniform(u_sun_amb_, sun_a);
         set_uniform(u_sun_spec_, sun_s);
         set_uniform(u_sun_dir_, sun_r);
+        bind_fog(view_id);
         bind_point_light(!preview && !instance.light_flags);
         bind_ambient_occlusion(!preview && !transparent && !instance.light_flags && ao_receiver_view(view_id));
         enc()->setUniform(u_diffuse_,diffuse);
@@ -1419,28 +1804,35 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
                                group.shininess > 0.f ? group.shininess : 1.f};
         enc()->setUniform(u_spec_, spec);
         map(u_base_uv_,group.base_map);map(u_mix_uv_,group.mix_map);map(u_env_uv_,group.reflection_map);
-        bgfx::TextureHandle bake = white_tex_;
-        float bake_u[4] = {0.f, static_cast<float>(group.base_map.channel), 1.f, 0.f};
-        float bake_xf[4] = {1.f, 1.f, 0.f, 0.f};
-        if (transparent && color_mix) bake_u[3] = 1.f;
+        float lamp_material[4] = {0.f, static_cast<float>(group.base_map.channel), 1.f, 0.f};
+        if (transparent && color_mix) lamp_material[3] = 1.f;
         // A switched-on lamp is the glow texture, not a surface in shade. In
         // the HDR scene target (#599) it is brighter than any lit surface,
         // so bloom picks out the lamps and not the bright scenery.
-        if (instance.light_flags) bake_u[0] = emissive_gain(view_id);
-        set_uniform(u_lightmap_, bake_u);
-        set_uniform(u_lightmap_uv_, bake_xf);
+        if (instance.light_flags) lamp_material[0] = emissive_gain(view_id);
+        set_uniform(u_lightmap_, lamp_material);
         set_texture(0,s_tex_,base,world_sampler());set_texture(1,s_mix_,mix,world_sampler());
         // Global environment textures share the image cache with OSD, but
         // material UV transforms need the scene's wrapping sampler here.
         set_texture(2, s_env_, env, BGFX_SAMPLER_NONE);
-        set_texture(3,s_bake_,bake);
         // Map shadows affect direct vehicle light, not a car depth map that
         // contains this same car. Emissive lamps and previews stay unshadowed.
         bind_scene_shadow(!preview && !instance.light_flags, 5);
         const bool two_sided = part.geo.info.version != 4 ||
             (group.material_flags & 0x02000000u) != 0;
+        // The room finish needs a complete probe. The exterior can
+        // start with its daylight gradient while the probe is filling.
+        // SCX4 traffic bodies bake the colour into Tex or ColorMixTex
+        // sections with a reflection slot. Keep their texture and colour
+        // mixing, including any per-car tint in the instance stream.
+        const bool textured_coat = part.geo.info.version == 4 && !painted && has_tex &&
+            !tex_missing && !transparent && group.diffuse[3] >= .99f && !instance.glass_opaque &&
+            (kind_id == 0x0cu || color_mix_env) && group.reflection_index != 0xffff && strength > 0.f;
+        const bool coated = room_coat || (enhanced_env && exterior &&
+            (painted || chrome || bare_cap || glass || color_mix_env || textured_coat));
         const float reflection[4] = {live_env ? 1.f : enhanced_env ? 2.f : 0.f,
-                                     two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f, 0.f};
+                                     two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f,
+                                     coated ? (textured_coat ? 2.f : 1.f) : 0.f};
         enc()->setUniform(u_dynamic_reflection_, reflection);
         if (live_env) {
           set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);
@@ -1552,12 +1944,16 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         const float emissive[4] = {gain, 0.f, 0.f, 0.f};
         enc()->setUniform(u_emissive_, emissive);
       }
-      const bool skinned = instance.gpu_skin && bgfx::isValid(part.skin_vbh) &&
+      const bool skinned = instance.gpu_skin && !instance.sky && bgfx::isValid(part.skin_vbh) &&
           bgfx::isValid(skin_program_) && instance.skin.size() >= 48u * 16u;
       if (skinned) enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
       enc()->setVertexBuffer(0, skinned ? part.skin_vbh : part.vbh);
       enc()->setIndexBuffer(part.ibh,first,count);
-      set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
+      const bool pane = blend && !preview && instance.ground_prop && !instance.emissive_overlay &&
+          !instance.vehicle_material && !instance.light_flags && instance.texture_replacements.empty() &&
+          instance.fade >= .999f && instance.opacity == 1.f && !skinned && !instance.sky &&
+          bind_pane(view_id, part, group);
+      if (!pane) set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
       bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
       if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff) {
         const auto candidate = texture(group->mix_index);
@@ -1574,9 +1970,20 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
           (world_mesh && graphics.dynamic_lighting &&
            (outdoor_lighting_ || (garage_ && instance.lighting.set &&
                                   instance.lighting.has_direction)));
-      bind_baked_light(group, mix, world_mesh, scene_light ? &instance.lighting : nullptr,
-                       procedural_sky ? sky : nullptr, mask);
-      bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      // A diffuse replacement may have a different finish. Paving is
+      // visible in reflection captures as well as in the world pass.
+      const float finish = world_mesh && group && !cut && !material_mix && !vertex_mix &&
+                           tex.idx != white_tex_.idx && instance.texture_replacements.empty() &&
+                           texture_index < part.geo.pavement.size()
+                             ? part.geo.pavement[texture_index] : 0.f;
+      const bool ground = part.geo.ground_polygons &&
+          (view_id == kWorldView ||
+           (view_id >= kWorldOpaqueView && view_id < kWorldOpaqueView + kWorldOpaqueViews));
+      if (!pane) {
+        bind_baked_light(group, mix, world_mesh, scene_light ? &instance.lighting : nullptr,
+                         procedural_sky ? sky : nullptr, mask, nullptr, ground, finish);
+        bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      }
 
       uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA;
       if (foliage_coverage) state |= BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
@@ -1595,8 +2002,27 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         state |= BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER;
       }
       enc()->setState(state);
-      submit_bound(view_id, skinned ? skin_program_ : program_, count);
+      const auto program = pane ? pane_program_ : procedural_sky ? sky_program_ :
+                           skinned ? skin_program_ : program_;
+      submit_bound(view_id, program, count);
     };
+    const auto* frustum = reflection ? reflection :
+        (!preview && ground_camera_ ? &*ground_camera_ : nullptr);
+    if (part.ground && frustum && !instance.gpu_skin && ground_culling_) {
+      auto planes = *frustum;
+      // On homogeneous depth targets a subpixel depth correction in
+      // vs_mesh may move a point into the near/far interval.
+      if (bgfx::getCaps()->homogeneousDepth) planes[4] = planes[5] = {};
+      const auto local = ground_local_frustum(planes, matrix, .15f);
+      const auto section = [&](uint32_t first, uint32_t count, const ScxGroup* g) {
+        part.ground->colour.visible(first, count, local, 1024, [&](uint32_t start, uint32_t length) {
+          draw(start, length, g ? g->texture_index : 0, g ? g->material_flags : 0, g);
+        });
+      };
+      if (part.geo.groups.empty()) section(0, uint32_t(part.geo.index_count), nullptr);
+      for (const auto& g : part.geo.groups) section(g.index_start, g.index_count, &g);
+      return;
+    }
     if(part.geo.groups.empty())draw(0,static_cast<uint32_t>(part.geo.index_count),0,0,nullptr);
     else for(const auto&g:part.geo.groups)draw(g.index_start,g.index_count,g.texture_index,g.material_flags,&g);
   }
@@ -1744,12 +2170,15 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       enc()->setTransform(identity);
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.ibh, first, index_count);
-      set_texture(0, s_tex_, tex, world_sampler());
-      bind_baked_light(group, mix, world_mesh, scene_light ? &lighting : nullptr, nullptr, mask);
-      bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      const bool pane = blend && !emissive && bind_pane(view_id, part, group);
+      if (!pane) {
+        set_texture(0, s_tex_, tex, world_sampler());
+        bind_baked_light(group, mix, world_mesh, scene_light ? &lighting : nullptr, nullptr, mask);
+        bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
+      }
       enc()->setState(state);
       enc()->setInstanceDataBuffer(&idb);
-      submit_bound(view_id, inst_program_, index_count);
+      submit_bound(view_id, pane ? pane_inst_program_ : inst_program_, index_count);
       base += chunk;
     }
   };
@@ -1775,37 +2204,63 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
                                        bool shadow, bool conservative, bool reversed_depth,
                                        int shadow_local, bool skip_cell_opaque) {
   const bool local = shadow_local < 0 ? static_shadow_local_ : shadow_local != 0;
-  const auto program = shadow ? inst_shadow_program_ : inst_program_;
+  const auto caster = bgfx::isValid(prop_shadow_program_) ? prop_shadow_program_ : inst_shadow_program_;
+  const auto program = shadow ? caster : inst_program_;
   if (!bgfx::isValid(program) || zone_batches.empty()) return;
-  // The collection splits a mesh's placements across world list zones
-  // (#264, #266): 852 batches for 230 meshes on the Valo City drive, and every
-  // batch costs one draw per section in every pass. Draw each mesh's visible
-  // placements as one batch (#613). Same light only: batches of one mesh
-  // under different lights stay apart. Per thread: workers draw lists at once.
-  thread_local std::vector<SceneBatch> merged;
-  thread_local std::unordered_map<const ScxGeometry*, size_t> slot_of;
-  merged.clear();
-  slot_of.clear();
-  for (const auto& batch : zone_batches) {
-    if (batch.instances.empty() || !batch.geometry) continue;
-    const auto found = slot_of.find(batch.geometry.get());
-    if (found != slot_of.end() && same_batch_light(merged[found->second].lighting, batch.lighting)) {
-      auto& into = merged[found->second].instances;
-      into.insert(into.end(), batch.instances.begin(), batch.instances.end());
-      continue;
-    }
-    slot_of[batch.geometry.get()] = merged.size();
-    merged.push_back(batch);
-  }
-  const std::vector<SceneBatch>& batches = merged;
-  if (batches.empty()) return;
-  // The world's prop batches go through the texture arrays first (#619);
-  // this path then draws only the sections they could not take.
+  // Submit the array runs even when they leave no ordinary draws (#619).
   const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();
   if (arrays) draw_prop_arrays(view_id);
-  const auto array_mesh = [&](const SceneBatch& batch) -> const PropArrayMesh* {
-    return arrays ? prop_array_mesh(batch.geometry.get(), batch.lighting) : nullptr;
+
+  // A placement belongs to one list zone (#264), but each mesh and light
+  // needs one contiguous range in the instance buffer (#613). Count the
+  // ranges first. Keep only references to the zones we will actually copy.
+  struct Range {
+    const SceneBatch* leader;
+    const ScenePart* part;
+    const PropArrayMesh* array;
+    bool cell_opaque;
+    size_t count = 0;
+    size_t first = 0;
+    size_t next = 0;
   };
+  struct Zone {
+    const SceneBatch* batch;
+    size_t range;
+  };
+  thread_local std::vector<Range> ranges;
+  thread_local std::vector<Zone> zones;
+  thread_local std::unordered_map<const ScxGeometry*, size_t> slot_of;
+  ranges.clear();
+  zones.clear();
+  slot_of.clear();
+  size_t total = 0;
+  for (const auto& batch : zone_batches) {
+    if (batch.instances.empty() || !batch.geometry) continue;
+    const auto* mesh = batch.geometry.get();
+    const auto [slot, added] = slot_of.try_emplace(mesh, ranges.size());
+    if (added || !same_batch_light(ranges[slot->second].leader->lighting, batch.lighting)) {
+      // Keep a light change as a boundary even when the array or a depth
+      // cell covers this entire range. Later zones may use a different light.
+      slot->second = ranges.size();
+      const auto* array = arrays ? prop_array_mesh(mesh, batch.lighting) : nullptr;
+      auto& range = ranges.emplace_back(Range{&batch, nullptr, array, false});
+      if (array && !array->any_legacy) continue;
+      const auto found = instance_meshes_.find(mesh);
+      if (found == instance_meshes_.end()) continue;
+      const auto& part = found->second;
+      if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh) || (shadow && part.shadow_groups.empty()))
+        continue;
+      range.cell_opaque = skip_cell_opaque && depth_cell_meshes_.contains(mesh);
+      if (range.cell_opaque && !part.shadow_cutout) continue;
+      range.part = &part;
+    }
+    auto& range = ranges[slot->second];
+    if (!range.part) continue;
+    range.count += batch.instances.size();
+    total += batch.instances.size();
+    zones.push_back({&batch, slot->second});
+  }
+  if (!total) return;
   set_draw_kind(DrawKind::Batched);
   BindingScope binding(*this, view_id);
   float identity[16];
@@ -1816,69 +2271,54 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     float color[4];
   };
   static_assert(sizeof(PropInstance) == 80);
-  const auto drawable = [&](const SceneBatch& batch) -> const ScenePart* {
-    if (batch.instances.empty() || !batch.geometry) return nullptr;
-    const auto found = instance_meshes_.find(batch.geometry.get());
-    if (found == instance_meshes_.end()) return nullptr;
-    const auto& part = found->second;
-    if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh)) return nullptr;
-    if (shadow && part.shadow_groups.empty()) return nullptr;
-    if (const auto* mesh = array_mesh(batch); mesh && !mesh->any_legacy) return nullptr;
-    // The depth cells drew this mesh's opaque sections: nothing left unless
-    // it has alpha cutouts.
-    if (skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get())) {
-      bool cutout = false;
-      for (const auto& group : part.shadow_groups)
-        cutout = cutout || scx_surface(part.geo.info.version, group).cutout;
-      if (!cutout) return nullptr;
-    }
-    return &part;
-  };
   // One transient allocation for the whole list (#270): bgfx takes its
   // resource lock per allocation, and the worker encoders allocate too.
   const auto stride = static_cast<uint16_t>(sizeof(PropInstance));
-  size_t total = 0;
-  for (const auto& batch : batches)
-    if (drawable(batch)) total += batch.instances.size();
-  if (!total) return;
-  bgfx::InstanceDataBuffer idb;
+  bgfx::InstanceDataBuffer idb{};
   {
     const uint32_t want = bgfx::getAvailInstanceDataBuffer(uint32_t(std::min<size_t>(total, UINT32_MAX)), stride);
-    if (!want) return;
-    // Another encoder may allocate in between: use what was granted.
-    bgfx::allocInstanceDataBuffer(&idb, want, stride);
+    // Another encoder may allocate in between. Use the granted data,
+    // but a partial sun pass must be redrawn in the next frame.
+    if (want) bgfx::allocInstanceDataBuffer(&idb, want, stride);
+    if (idb.num < total && shadow && !local && sun_depth_view(view_id))
+      sun_submission_incomplete_.store(true, std::memory_order_relaxed);
     if (!idb.num) return;
   }
-  uint32_t cursor = 0;
-  for (const auto& batch : batches) {
-    const ScenePart* found_part = drawable(batch);
-    if (!found_part) continue;
-    const auto& part = *found_part;
+  size_t cursor = 0;
+  for (auto& range : ranges) {
+    range.first = range.next = cursor;
+    range.count = std::min(range.count, idb.num - cursor);
+    cursor += range.count;
+  }
+  // Copy each zone straight to its final offset. A short allocation keeps
+  // exactly the same prefix in mesh, zone and placement order.
+  auto* dst = reinterpret_cast<PropInstance*>(idb.data);
+  for (const auto& zone : zones) {
+    auto& range = ranges[zone.range];
+    const size_t count = std::min(zone.batch->instances.size(), range.first + range.count - range.next);
+    for (size_t i = 0; i < count; ++i) {
+      const auto& src = zone.batch->instances[i];
+      auto& out = dst[range.next++];
+      std::memcpy(out.matrix, src.transform.data(), sizeof(out.matrix));
+      if (shadow && !local)
+        for (int axis = 0; axis < 3; ++axis) out.matrix[12 + axis] -= shadow_origin_[axis];
+      out.color[0] = ((src.color >> 16) & 255) / 255.f;
+      out.color[1] = ((src.color >> 8) & 255) / 255.f;
+      out.color[2] = (src.color & 255) / 255.f;
+      out.color[3] = 1.f;
+    }
+  }
+  for (const auto& range : ranges) {
+    if (!range.count) continue;
+    const auto& batch = *range.leader;
+    const auto& part = *range.part;
     const auto& groups = shadow ? part.shadow_groups : part.geo.groups;
     const uint32_t group_count = groups.empty() ? 1u : static_cast<uint32_t>(groups.size());
-    for (size_t base = 0; base < batch.instances.size();) {
-      // One submit per group for up to kPropInstanceChunk placements (#262).
-      // Instance data comes from the per-frame transient vertex buffer (6 MB
-      // by default, 80 bytes per placement), whatever the chunk size: a
-      // larger chunk only means fewer submits and fewer stride paddings.
-      const auto want = static_cast<uint32_t>(std::min<size_t>(kPropInstanceChunk, batch.instances.size() - base));
-      const uint32_t count = std::min(want, idb.num - cursor);
-      if (!count) break;
-      auto* dst = reinterpret_cast<PropInstance*>(idb.data) + cursor;
-      const uint32_t first_instance = cursor;
-      cursor += count;
-      for (uint32_t i = 0; i < count; ++i) {
-        const auto& src = batch.instances[base + i];
-        std::memcpy(dst[i].matrix, src.transform.data(), sizeof(dst[i].matrix));
-        if(shadow && !local)
-          for(int axis=0;axis<3;++axis) dst[i].matrix[12+axis]-=shadow_origin_[axis];
-        dst[i].color[0] = ((src.color >> 16) & 255) / 255.f;
-        dst[i].color[1] = ((src.color >> 8) & 255) / 255.f;
-        dst[i].color[2] = (src.color & 255) / 255.f;
-        dst[i].color[3] = 1.f;
-      }
-      const bool cell_opaque = skip_cell_opaque && depth_cell_meshes_.count(batch.geometry.get());
-      const PropArrayMesh* in_arrays = array_mesh(batch);
+    const bool cell_opaque = range.cell_opaque;
+    const PropArrayMesh* in_arrays = range.array;
+    for (size_t base = 0; base < range.count;) {
+      const auto first_instance = static_cast<uint32_t>(range.first + base);
+      const auto count = static_cast<uint32_t>(std::min<size_t>(kPropInstanceChunk, range.count - base));
       for (uint32_t group_index = 0; group_index < group_count; ++group_index) {
         const ScxGroup* group = groups.empty() ? nullptr : &groups[group_index];
         if (cell_opaque && (!group || !scx_surface(part.geo.info.version, *group).cutout)) continue;

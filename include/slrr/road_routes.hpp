@@ -39,6 +39,9 @@ public:
   explicit RoadRoutes(const RoadNetwork &network,
                       const std::vector<RoadPoint> &signals = {});
   const std::vector<Signal> &signals() const { return signals_; }
+  // Return the first nearest fixture strictly inside distance, tightening
+  // distance on a hit so a later graph cannot replace an equal match.
+  const Signal *nearest_signal(const RoadPoint &position, float &distance) const;
   // -2: missing lamp on a regulated approach (timed STOP); -1: unregulated.
   int signal(uint32_t crossing, uint32_t branch, double seconds) const;
   int edge_signal(size_t edge, double seconds) const;
@@ -66,6 +69,7 @@ private:
   };
   std::vector<Edge> edges_, traffic_edges_;
   std::vector<Signal> signals_;
+  std::vector<size_t> signals_by_x_;
   std::unordered_map<uint32_t, std::vector<uint32_t>> cycles_;
   std::vector<std::pair<uint32_t, RoadPoint>> nodes_;
   std::unordered_map<uint32_t, float> radii_;

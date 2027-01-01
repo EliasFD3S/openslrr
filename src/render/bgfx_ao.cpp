@@ -134,6 +134,8 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                       bgfx::isValid(part.skin_vbh);
     if (object && object->gpu_skin && !skin)
       return;
+    const bool ground = !skin && part.ground && ground_culling_;
+    const auto local = ground ? ground_local_frustum(ao_frustum, matrix, .15f) : SceneFrustum{};
     for (const auto &group : part.shadow_groups) {
       const auto surface = scx_surface(part.geo.info.version, group);
       const float threshold = !surface.cutout ? -1.f
@@ -141,20 +143,24 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                                   ? group.alpha_reference / 255.f
                                   : .5f;
       const float params[4] = {0, threshold, float(group.base_map.channel), 0};
-      set_shadow_caster_params(params);
-      enc()->setTransform(matrix);
-      if (skin)
-        enc()->setUniform(u_skin_bones_, object->skin.data(), 48);
-      enc()->setVertexBuffer(0, skin ? part.skin_vbh : part.vbh);
-      enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
-      const auto slot = group.texture_index;
-      enc()->setTexture(0, s_tex_,
-                       slot < part.tex.size() && bgfx::isValid(part.tex[slot])
-                           ? part.tex[slot]
-                           : white_tex_);
-      enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
-      set_draw_kind(object);
-      submit_counted(140, skin ? ao_skin_depth_program_ : static_shadow_program_);
+      const auto submit_range = [&](uint32_t first, uint32_t count) {
+        set_shadow_caster_params(params);
+        enc()->setTransform(matrix);
+        if (skin)
+          enc()->setUniform(u_skin_bones_, object->skin.data(), 48);
+        enc()->setVertexBuffer(0, skin ? part.skin_vbh : part.vbh);
+        enc()->setIndexBuffer(part.shadow_ibh(), first, count);
+        const auto slot = group.texture_index;
+        enc()->setTexture(0, s_tex_,
+                         slot < part.tex.size() && bgfx::isValid(part.tex[slot])
+                             ? part.tex[slot]
+                             : white_tex_);
+        enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
+        set_draw_kind(object);
+        submit_counted(140, skin ? ao_skin_depth_program_ : static_shadow_program_);
+      };
+      if (ground) part.ground->depth.visible(group.index_start, group.index_count, local, 2048, submit_range);
+      else submit_range(group.index_start, group.index_count);
     }
   };
   // Identical car parts (car draw reduction): one instanced submit per

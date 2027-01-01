@@ -8,6 +8,14 @@ which keeps the backend overview. Issue notes are grouped in
 [performance.md](performance.md), [materials.md](materials.md) and
 [backend.md](backend.md); the overhaul plan in [roadmap.md](roadmap.md).
 
+## Ground material response
+
+In the directional mesh path `u_sunDiff.w` holds the strength of the
+[rough pavement finish](materials.md#dry-pavement-713). Only outdoor
+dynamic lighting sets it. Unrecognised textures, replacements, cutouts,
+mixed materials, props and missing maps get zero. Both the world and
+the reflection capture use their own view for grazing highlights.
+
 ## Reflections
 
 The branch has double-buffered dynamic cubemaps, a capture framebuffer, and
@@ -37,6 +45,28 @@ SCX geometry outside the instance list and is drawn explicitly.
 A checked "dynamic reflections" option does not prove that the car material
 reads that cubemap. Follow the binding into the shader. Check fallbacks to
 the old envmaps and the `vehicle_material` flags.
+
+The exterior clear coat uses the existing dynamic lighting and
+reflection options. The vehicle shader receives the material flag in
+`u_dynamicReflection.w`. Lamp selection always uses the world position.
+Only the highlights depend on eye direction. Keep the scene's shadow
+visibility on direct light, including the coat, and the authored
+reflection and detail masks on paint. Previews and emissive lenses
+bypass the coating. For enhanced cabin glass, apply reflection and
+absorption to the whole pane before splitting it between the faces.
+
+Inside a garage the same coat can light opaque paint and generated
+cabin glass once the room probe is complete. Require a positive material
+reflection strength, the script's ambient point record and active local
+fixtures. The point intensity may be zero. Count each ceiling light, point
+and window sun once, with its own visibility. Keep the legacy response
+on uncoated materials and while the probe fills.
+
+The fourth component of `u_sunAmb` holds the outdoor sky fill weight.
+Apply it to the ambient term once, with a world-space normal. The
+fourth component of `u_fogColor` is zero outside fogged views and
+one plus the clear-air depth inside them. Keep this extra depth in
+the shared surface transmission function, outside the sky pass.
 
 Map shadow visibility is shared by scenery and vehicle shaders through
 `shaders/scene_shadow.sh`. Bind it at mesh stage 3 or vehicle stage 5; stage 4
@@ -175,8 +205,12 @@ change default completion for ordinary/reflection views. Depth draws may merge
 adjacent opaque material sections, but must preserve alpha-cutout and blended
 index boundaries, rebuilding their metadata with every geometry revision.
 Outdoor shadow comparisons align to depth texel centres and evaluate each
-reference depth on the receiver plane. Derivatives are evaluated for every
-cascade before distance selection. Sharp uses four continuous comparisons,
+reference depth on the receiver plane. Both mesh and vehicle shaders take
+world-position derivatives before coverage or fade discards. Only the
+selected orthographic tile and its transition neighbour project these
+vectors, with homogeneous W of zero. Translation and the grazing-angle
+normal offset affect the sample position only. The previous sun atlas
+projects the same derivatives through its own matrices. Sharp uses four continuous comparisons,
 Soft a 4x4 cubic/tent filter, and Very Soft a broader 4x4 fractional tent. A constant
 reference across a wide footprint produces moire/acne on sloped receivers;
 inflating a single slope bias is not an adequate replacement. Only sample an
@@ -187,11 +221,16 @@ caster model translations and receiver positions together; depth vertices must
 apply model and view-projection separately, avoiding a precombined large-world
 MVP cancellation. A long-drive origin shift must preserve every cascade's grid
 phase. Frustum culling remains in absolute render space.
-An unchanged atlas may be reused only with identical matrices, origin and
-caster identity/revision/buffer/transform records. Never skip a changed sun or
-caster through a time/angular threshold. The nearby car-depth receiver uses a
-comparison sampler so depth is compared before bilinear filtering, matching
-PCF rather than interpolating depth and thresholding afterwards.
+Reusing scenery depth requires identical matrices, origin, caster settings
+and caster identity/revision/buffer/transform records. Each tile can
+retain its projection while the live eye selects the splits. Reserve
+each tile's travel allowance in both its coverage and finer-cascade
+exclusion. See [sun depth while driving](performance.md#reusing-sun-depth-while-driving-713).
+A change of the held sun direction requires fresh depth. During a fade
+the previous atlas retains the last displayed eye for its radial splits.
+The current atlas and final distance fade continue to use the live eye.
+The nearby car-depth receiver uses a comparison sampler so depth is
+compared before bilinear filtering, matching PCF.
 
 This is not yet a complete real-light implementation. See rendering/roadmap.md
 for #201 progress, performance cost and unvalidated scene cases.
@@ -206,11 +245,31 @@ upload scratch and may be freed once bgfx has copied them. Animated revisions
 must read the current source, rebuild metadata/index counts and recreate skin
 buffers as needed; deformed replacements preserve compatible texture bindings.
 
+The [cloud noise grid](performance.md#cloud-noise-shared-by-the-sky-and-surfaces-713)
+is a renderer-owned, read-only input during submission. The API thread
+prepares it before reflection capture. It stores lattice values only and
+never owns weather, sun or wind time.
+
+The [near cloud shadows](performance.md#near-cloud-shadows-713) use that
+grid to evaluate direct sunlight for the current frame. Meshes and
+vehicles share texture stage 8 outdoors. The active window aperture
+retains that stage indoors. Keep the original ray evaluation available
+for other light directions, higher surfaces and distant receivers.
+
 ## Shadows
 
 Map shadows and car shadows have passes and resources that must be inspected
 separately. Enhanced aims at dynamic shadows, not at stacking the old SLRR
 projected shadow on top of a new shadow map.
+
+With dynamic lighting and shadows enabled outdoors, ground polygons in
+the main view also receive [vehicle contact shading](shadows-ao.md#vehicle-contact-on-the-road-713).
+The host supplies interpolated vehicle and wheel positions. The renderer
+compares them to the surface in chassis space without querying physics,
+touching the VM or requiring screen-space AO. Outside the moving vehicle
+depth map the same footprints approximate directional shadows. The near
+map and the approximation share complementary weights. Only the direct
+sun term uses this extra visibility.
 
 Resolution alone does not explain the pixels: coverage in metres, projection,
 depth, bias, filtering, leaf alpha, and the choice of casters also count.
@@ -294,10 +353,12 @@ Skinned characters (pedestrians, seated drivers) cast into the outdoor sun
 cascades only. They come from the main-view records, whose bone palettes are
 already complete; the outer shadow collection keeps skipping palette
 completion, so a character outside the camera frustum or beyond 100 m casts
-nothing. Rest-pose bounds do not describe animated limbs: cull them by the
-cascade radius, not by mesh bounds. Their caster stamp hashes the bone palette,
-so a pose change redraws the atlas. Point-light and interior-daylight fields
-still exclude skinned casters.
+nothing. Rest-pose bounds miss animated limbs. Each cascade checks how
+close the shadow ray passes to the live eye, allowing a three-metre body
+margin around the root. The caster stamp includes
+the first participating cascade and all 48 bone matrices. Changes update
+live depth even when clean scenery depth is reused. Point-light and
+interior-daylight fields still exclude skinned casters.
 
 The renderer factory always selects libbgfx for Bgfx in the supported build.
 NullBackend is retained for headless probes and tests; there is no separate
@@ -355,6 +416,22 @@ window and the brake light the brake pedal, like the part's lamp glass
 (`part_lamp_lit`). The renderer draws them as spot lamps ahead of the street
 lamps in the lamp array; since #283 up to six headlight beams (the followed
 car's first) cast shadows from their own atlas.
+
+[Headlight patterns](lighting.md#projected-headlight-patterns-713) follow
+the mounted light's horizontal axis. The host caches immutable response
+tables by the two resolved texture IDs. The render frame retains the
+tables with the lamps, so drawing never reads resources from the game.
+The analytic beam remains available for cars without usable maps.
+
+For [native traffic lamps](lighting.md#traffic-headlamps-and-taillights-713)
+the host captures visible traffic registrations, interpolated lamp poses
+and resource values during main-view collection. The renderer depth
+tests the additive sprites against the world. They remain independent
+of engine RPM, physics mode, local lighting and the headlight atlas.
+Forward CITY spots can also use spare local light slots after installed
+and scenery lights. Collection checks the prepared collision index for
+walls before handing the bounded spots to the renderer. No traffic spot
+takes a shadow tile. Fake spots remain optical only.
 
 | Native (owner) | Descriptor | Effect |
 | --- | --- | --- |

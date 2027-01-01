@@ -42,7 +42,7 @@ struct SceneInstance {
   bool occupant = false;
   // Part of a vehicle: a part's render, or a node at or under a vehicle
   // node (scene_instances_vehicle_subtree). Set only in the frozen world
-  // (scene_instances_freeze_world), which the reflection faces read (#676).
+  // which the reflection faces read (#676).
   bool vehicle_subtree = false;
   bool ground_prop = false;  // a map placement (debug toggle, #243)
   uint32_t light_flags = 0;
@@ -182,6 +182,11 @@ struct SceneWorldSnapshot;
 // With `vehicle_focus` (render coordinates), instances whose origin lies
 // within `vehicle_reach` of it on every axis get SceneInstance::vehicle_subtree.
 std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(
+    const float* vehicle_focus = nullptr, float vehicle_reach = 0.f);
+// For the renderer's static shadow and reflection passes only. Both reject
+// vehicle materials, so omit those copies while keeping the sky marker and
+// all ground shells. Main and preview draws use their own full collections.
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes(
     const float* vehicle_focus = nullptr, float vehicle_reach = 0.f);
 // The world queries of the calling thread read `world` (null: the live
 // world). The submission binds its frame's snapshot (#676, step 2b).
@@ -338,6 +343,9 @@ bool scene_instances_floor(float x, float z, float below, void *ignore,
                            float *height);
 // Refresh once per frame; unchanged terrain keeps its spatial index.
 void scene_instances_prepare_physics();
+// Host-side visual queries may read the current index, but must not trigger
+// a physics sync or service pending collision requests to build one.
+bool scene_instances_floor_prepared();
 struct SceneSphereHit {
   float fraction = 1.f;
   float normal[3] = {};

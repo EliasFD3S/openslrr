@@ -23,7 +23,7 @@
   The renderer is Vulkan since #714; builds before it ran Direct3D 11, so the
   same command compares the two. -Shots also saves a window capture every
   10 s of each run under <Out>\shots-<run>, to compare builds' images.
-  The first and second CSV rows (warm-up) are left out of the averages.
+  Only complete 60-frame drive windows enter the averages.
   -Weather picks the starting weather of builds since #612.
   -Traffic sets the city traffic density (0 none, 1 the options' maximum).
 
@@ -125,7 +125,48 @@ function Invoke-BenchmarkHost([string] $exe, [string[]] $parameters, [IntPtr] $m
   }
 }
 
+function Read-DriveSamples([string] $csv, [int] $expectedSeconds = 0) {
+  $samples = @(Import-Csv -LiteralPath $csv)
+  if (!$samples.Count) { throw "No performance samples in $csv" }
+  $labelled = $samples[0].PSObject.Properties.Name -contains 'phase'
+  if ($labelled) {
+    $samples = @($samples | Where-Object { $_.phase -eq 'drive' })
+    if ($expectedSeconds -gt 0 -and $samples.Count -ne $expectedSeconds) {
+      throw "Expected $expectedSeconds drive windows in $csv, found $($samples.Count)"
+    }
+  } else {
+    # Older hosts reset the second counter at the drive but lack phase labels.
+    # They can omit the last window, so only report the samples they wrote.
+    Write-Warning "Legacy profile in $csv. Using the last sequence of complete drive windows."
+    $first = $samples.Count - 1
+    while ($first -gt 0 -and $samples[$first].second -ne '1') { --$first }
+    $samples = @($samples[$first..($samples.Count - 1)])
+  }
+  if (!$samples.Count) { throw "No complete drive windows in $csv" }
+  for ($i = 0; $i -lt $samples.Count; ++$i) {
+    if ([int]$samples[$i].second -ne ($i + 1) -or [int]$samples[$i].frames -ne 60) {
+      throw "Invalid fixed-step drive window in $csv at second $($i + 1)"
+    }
+  }
+  return $samples
+}
+
+function Get-DriveFps([object[]] $samples) {
+  # Equal frame counts can take very different amounts of wall time.
+  $frames = 0
+  $elapsedMs = 0.0
+  foreach ($sample in $samples) {
+    $count = [int]$sample.frames
+    $ms = [double]::Parse($sample.frame_avg_ms, [Globalization.CultureInfo]::InvariantCulture)
+    if (!($ms -gt 0) -or [double]::IsInfinity($ms)) { throw "Invalid frame time at second $($sample.second)" }
+    $frames += $count
+    $elapsedMs += $count * $ms
+  }
+  return [math]::Round(1000.0 * $frames / $elapsedMs, 2)
+}
+
 $drive = if ($ReplayPath) { @("--replay-path", (Resolve-Path -LiteralPath $ReplayPath).Path) } else { @("--bench-drive", "$DriveSeconds") }
+$expectedSeconds = if ($ReplayPath) { 0 } else { $DriveSeconds }
 if ($Weather) { $drive += @("--weather", $Weather) }
 if ($Traffic -ge 0) { $drive += @("--bench-traffic", $Traffic.ToString([Globalization.CultureInfo]::InvariantCulture)) }
 $rows = @()
@@ -152,11 +193,11 @@ foreach ($preset in $Presets) {
         "--bench-time", "$($hours[$scene])", "--seed", "$Seed",
         "--perf-log", $csv) + $extra + $drive
       Invoke-BenchmarkHost $exe $parameters $masks[$cpu] $name $stdout $stderr
-      $data = @(Import-Csv -LiteralPath $csv | Select-Object -Skip 2)
+      $data = @(Read-DriveSamples $csv $expectedSeconds)
       $speed = (Select-String -LiteralPath $stdout -Pattern "\[bench\] t=\S+ speed=(\S+)" |
         Select-Object -Last 1).Matches.Groups[1].Value
-      $avg = [ordered]@{ run = $name; end_kmh = $speed }
-      foreach ($c in @("fps", "frame_avg_ms", "frame_p95_ms", "frame_max_ms", "scripts_ms", "physics_ms",
+      $avg = [ordered]@{ run = $name; end_kmh = $speed; fps = Get-DriveFps $data }
+      foreach ($c in @("frame_avg_ms", "frame_p95_ms", "frame_max_ms", "scripts_ms", "physics_ms",
                      "flush_ms", "collect_ms", "collect_batches_ms", "collect_instances_ms", "shadows_ms",
                      "refl_ms", "world_ms", "worker_submit_ms", "present_ms", "render_thread_ms",
                      "gpu_ms", "draws") + @($data[0].PSObject.Properties.Name | Where-Object { $_ -like "gpu_*_ms" })) {

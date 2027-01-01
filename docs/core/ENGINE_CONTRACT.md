@@ -323,7 +323,8 @@ serially. Calls from different threads (the host and the submission thread)
 run at the same time and share the workers, oldest batch first. Its users are pack indexing at startup, the immutable traffic-lane spatial
 index (per-edge fragments merged on the host after the join), mesh loading for a map's
 props and for the render objects new in a frame, a map's object types (CFG
-and collision meshes), the placement collision bakes, their merge and prop
+and collision meshes) alongside its large ground pick grid, the placement
+collision bakes, their merge and prop
 batching, static collision that appeared or moved
 (`scene_instances_prepare_physics`), the floor index of meshes of 32k
 triangles or more and the merge of its runs (`index_floor`), decoding the texture

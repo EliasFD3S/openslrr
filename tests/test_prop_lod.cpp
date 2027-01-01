@@ -5,6 +5,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/part_config.hpp"
 #include "slrr/scene_instances.hpp"
+#include "slrr/scene_reflection.hpp"
 #include "standalone_test.hpp"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <span>
 #include <string_view>
 
 namespace slrr {
@@ -37,6 +39,58 @@ SLRR_TEST(level_selection_and_hysteresis) {
   SLRR_REQUIRE(scene_prop_lod_level(0, .03f, t) == 2);
   SLRR_REQUIRE(scene_prop_lod_level(0, .03f, {}) == 0);
   SLRR_REQUIRE(scene_prop_lod_level(1, NAN, t) == 2);
+}
+
+// Compare every ordered placement, including those crossing cube edges.
+// Reuse the same lists across different face budgets and directions.
+static std::array<size_t, 6> compare_probe_faces(const std::array<float, 3>& origin) {
+  std::array<SceneReflectionFace, 6> faces;
+  std::array<size_t, 6> totals{};
+  for (int i = 0; i < 6; ++i) {
+    auto& planes = faces[i].frustum;
+    const int axis = i / 2;
+    const float sign = i % 2 ? -1.f : 1.f;
+    planes[0][axis] = sign;
+    planes[0][3] = -.15f;
+    planes[1][axis] = -sign;
+    planes[1][3] = 150.f;
+    for (int k = 0; k < 4; ++k) {
+      planes[k + 2][axis] = sign * .70710678f;
+      planes[k + 2][(axis + 1 + k / 2) % 3] = k % 2 ? -.70710678f : .70710678f;
+    }
+    for (auto& plane : planes)
+      for (int k = 0; k < 3; ++k) plane[3] -= plane[k] * origin[k];
+  }
+  for (size_t budget : {6u, 3u, 1u, 6u}) {
+    std::swap(faces[0].frustum, faces[1].frustum);
+    auto active = std::span(faces).first(budget);
+    scene_instances_collect_reflection_batches(active, origin);
+    for (size_t i = 0; i < budget; ++i) {
+      const auto& face = faces[i];
+      std::vector<SceneBatch> plain;
+      scene_instances_collect_batches(&face.frustum, plain, origin.data());
+      SLRR_REQUIRE(plain.size() == face.batches.size());
+      totals[i] = 0;
+      for (size_t j = 0; j < plain.size(); ++j) {
+        const auto& a = plain[j];
+        const auto& b = face.batches[j];
+        SLRR_REQUIRE(a.geometry == b.geometry && a.instances.size() == b.instances.size());
+        SLRR_REQUIRE(a.lighting.set == b.lighting.set && a.lighting.has_direction == b.lighting.has_direction);
+        for (int axis = 0; axis < 3; ++axis) {
+          SLRR_REQUIRE(a.lighting.diffuse[axis] == b.lighting.diffuse[axis]);
+          SLRR_REQUIRE(a.lighting.ambient[axis] == b.lighting.ambient[axis]);
+          SLRR_REQUIRE(a.lighting.specular[axis] == b.lighting.specular[axis]);
+          SLRR_REQUIRE(a.lighting.direction[axis] == b.lighting.direction[axis]);
+        }
+        for (size_t k = 0; k < a.instances.size(); ++k) {
+          SLRR_REQUIRE(a.instances[k].transform == b.instances[k].transform);
+          SLRR_REQUIRE(a.instances[k].color == b.instances[k].color);
+        }
+        totals[i] += a.instances.size();
+      }
+    }
+  }
+  return totals;
 }
 
 SLRR_TEST(batch_workers_use_the_callers_view) {
@@ -97,6 +151,10 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   }, &limit);
   std::vector<SceneBatch> frozen, live;
   scene_instances_collect_batches(nullptr, frozen);
+  // Of x=8 and x=24, only the latter passes the size filter. Seen from
+  // x=16, z=-8 it lies exactly on the +X and +Z seam.
+  const auto views = compare_probe_faces({16.f, 1.f, -8.f});
+  SLRR_REQUIRE(views[0] == 1 && views[1] == 0 && views[4] == 1);
   scene_instances_set_size_filter(nullptr, nullptr);
   scene_instances_bind_world(nullptr);
   scene_instances_collect_batches(nullptr, live);
@@ -115,6 +173,50 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   SLRR_REQUIRE(frozen.size() == 2 && live.size() == 2);
   SLRR_REQUIRE(count(frozen, high) == cells && count(frozen, low) == 0);
   SLRR_REQUIRE(count(live, low) == 2 * cells && count(live, high) == 0);
+}
+
+SLRR_TEST(reflection_uses_geometry_centre) {
+  Fixture f;
+  write_pack(f.root / "offset.rpk", {}, {
+    {0, 1, "native object offset.cfg\n"}, {0, 2, "", 14}, {0, 3, "", 14}
+  });
+  std::ofstream(f.root / "offset.cfg") << "render 0x2\n";
+  const auto pack = f.packs.open_lib("offset.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  scene_instances_set_resources(&f.packs);
+  auto mesh = std::make_shared<ScxGeometry>();
+  mesh->info.ok = true;
+  mesh->info.version = 4;
+  mesh->position_scale = .01f;
+  mesh->info.bbox_max[1] = 200.f;
+  mesh->info.bbox_min[2] = mesh->info.bbox_max[2] = 12000.f;
+  mesh->groups.emplace_back();
+  scene_instances_override_mesh(id(2), mesh);
+  scene_instances_override_mesh(id(3), std::make_shared<ScxGeometry>(*mesh));
+  Object root, shell;
+  gameref_upsert(&root);
+  auto *node = gameref_upsert(&shell, GameRefKind::RenderRef);
+  node->type_id = static_cast<int32_t>(id(3));
+  node->empty = false;
+  gameref_set_parent(&shell, &root);
+  scene_instances_select(&root, nullptr, false);
+
+  // Both models sit 120 m from their pivots. The probe is at script
+  // Z=40, exactly on the first mesh and on the second mesh's pivot.
+  GroundMapData map;
+  map.render_id = id(3);
+  for (float z : {-80.f, 40.f}) map.placements.push_back({id(1), 0, {0.f, 0.f, z}});
+  scene_instances_add_ground_props(map);
+  std::vector<SceneBatch> batches;
+  scene_instances_collect_batches(nullptr, batches);
+  SLRR_REQUIRE(batches.size() == 1 && batches[0].instances.size() == 2);
+  const float origin[] = {0.f, 1.f, -40.f};
+  scene_instances_collect_batches(nullptr, batches, origin);
+  SLRR_REQUIRE(batches[0].instances.size() == 1);
+  SLRR_REQUIRE(std::abs(batches[0].instances[0].transform[14] - 80.f) < .01f);
+  gameref_remove(&shell);
+  gameref_remove(&root);
+  scene_instances_set_resources(nullptr);
 }
 
 struct Game {
@@ -294,6 +396,8 @@ SLRR_TEST(valo_city_lod_statistics) {
     return std::pair{triangles, placements};
   };
   const auto highest = totals(true), lod = totals(false);
+  const auto views = compare_probe_faces({frame[12], frame[13] + 2.f, -frame[14]});
+  SLRR_REQUIRE(*std::max_element(views.begin(), views.end()) > 0);
   std::printf("Valo City: %zu placements with a LOD chain; whole-city prop triangles %llu -> %llu "
               "(drawn records %llu -> %llu)\n",
               scene_instances_lod_placements(), (unsigned long long)highest.first,
@@ -385,10 +489,12 @@ SLRR_TEST(valo_city_lod_statistics) {
 
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
-    const standalone::Test tests[] = {level_selection_and_hysteresis, batch_workers_use_the_callers_view};
+    const standalone::Test tests[] = {level_selection_and_hysteresis, reflection_uses_geometry_centre,
+                                      batch_workers_use_the_callers_view};
     return standalone::run("prop_lod", tests);
   }
-  const standalone::Test tests[] = {level_selection_and_hysteresis, batch_workers_use_the_callers_view,
+  const standalone::Test tests[] = {level_selection_and_hysteresis, reflection_uses_geometry_centre,
+                                    batch_workers_use_the_callers_view,
                                     stock_lod_parsing,
                                     placement_lod_in_collection, valo_city_lod_statistics};
   return standalone::run("prop_lod", tests);

@@ -4,6 +4,98 @@ Verified notes on map placement, garage shells, pedestrians and shared
 races, moved from the knowledge base. The traffic and race audit is in
 [traffic-races.md](traffic-races.md).
 
+## Traffic signal phase changes (#713)
+
+When lights changed to yellow or switched approaches, the host searched
+every map prop for signal heads and then every road fixture for each head.
+Across six 60-second Valo City drives, the 42 phase changes after frame
+900 took a median 3.50 ms of scene collection time outside the world list
+and instance queries. Other frames took 0.33 ms in those same scopes.
+This measurement includes other collection work.
+
+Each map now keeps its signal heads in the original cell and prop order.
+`src/resources/road_routes.cpp:nearest_signal` narrows the search by X
+before comparing the same 3D distances. The first fixture strictly within
+64 m wins equal distances, including across graphs. Each phase still uses
+the current world's registered graphs and the same clock as the drivers.
+The host writes the lenses directly into a new mesh grouped by colour.
+An earlier frame can keep drawing its own mesh.
+
+The synthetic road test covers ties and the 64 m boundary. The stock
+traffic test compares the index with an ordered scan at and near every
+city fixture and checks the lens groups at the 10 and 13 second changes.
+
+Timing just the lens mesh rebuilds in four interleaved 1080p Valo City
+drives gave 3.10 and 4.25 ms on the control and 1.01 and 1.03 ms with
+the index. These are the medians of the last seven phase changes per
+run, including all 1,146 lenses. All 61 replay checkpoints matched.
+
+## Traffic visibility on a new ground (#713)
+
+The first visibility ray that reached the second Valo City ground built
+its entire spatial index during a drive. At 34.08 s this took 11.3 ms for
+252,505 triangles. A similar 198,579-triangle build took 7.0 ms near
+the start. The existing ray tests and their order are unchanged.
+
+For grounds with placements and at least 65,536 triangles that meet the
+traffic occluder size threshold, build the same grid alongside the map's
+object types. The worker reads an immutable mesh and owns its temporary
+storage. The host publishes the grid after the existing join. A new POLY
+with cached props can build on the host during loading. Expired references
+are retired at the next large ground load. Small tracks and unpopulated
+garages retain lazy picks. Replacing the mesh also invalidates the
+static traffic pick list. Otherwise the first ray after a reload can
+still hit the previous ground. The scenery test replaces a populated
+shell at different heights and checks the first prop and each hit.
+
+If bounds are invalid or the triangle lists would grow beyond the
+budget, picks test the faces directly. This decision is cached with
+the same weak mesh reference. The test covers both an unused infinite
+vertex and hundreds of overlapping map-wide faces.
+
+In instrumented 60-second Valo drives, the visibility queries at frame
+2,045 fell from 11.45 to 0.08 ms by day and from 13.80 to 0.09 ms at
+night. The grid construction cost moves into map loading. The 1,580
+rays kept the same per-frame counts and all 61 replay checkpoints
+matched in each comparison.
+
+## Repeated floor triangles during traffic spawns (#713)
+
+When a car faded in far ahead on the Valo City replay, even a pooled
+car spent over 4 ms building its floor patch.
+The coarse collision grid lists a face in each cell its bounds touch.
+The patch expanded every copy into the same 0.5 m cells, sometimes
+writing over a million entries for one car.
+
+Each face now enters the patch from the first overlapping mesh cell.
+Large faces outside the coarse grid still enter separately. The
+traffic runtime test checks repeated authored faces, height and normals
+across cells, including a tie where the patch visits the flat face
+before a smaller ramp. On one repeated spawn at frame 2,484, the
+patch went from 883 to 165 faces and from 1,275,902 to 81,977 fine
+cell entries. Time to build it fell from 5.61 to 0.31 ms.
+
+## Shadow and reflection snapshots and traffic rays
+
+The renderer copied vehicle materials into the frozen world and then
+copied them again for the reflection faces. Both static shadows and
+reflections discard those entries. `scene_instances_freeze_passes` skips
+the copies, keeps the sky marker and builds prop shells from the full
+world. A child of a vehicle can still cast a static shadow. The main view,
+previews and `scene_instances_freeze_world` keep the full collection.
+
+Rebuilding the traffic occluder list also prepared lighting, draw poses
+and materials for the entire world. The ray collector now visits render
+nodes in tree order and filters cars, seated characters and sky after
+traversal, so eligible children remain. The six-metre mesh cutoff, skin
+and pose selection, cache invalidation and per-ray script transforms are
+unchanged.
+
+The synthetic `scenery_lights` and `prop_lod` CTest suites passed. They
+cover pass ordering, deferred skinning, shell placements, worker LOD,
+the occluder size boundary and moving parents. These checks do not
+measure frame times or establish visual parity in a populated city.
+
 ## Desktop game checks (#55)
 
 The demo shortcut sent command 59 to `MainMenu`. Its dialog owns the
@@ -95,6 +187,19 @@ cars of the required model on the same map. The private `traffic_runtime`
 test empties a four-car stream and requests one car at a time. It failed
 on Linux before the change and passed on both x64 hosts afterward. The
 initial fingerprints for seeds 30 and 100 now match across those hosts.
+
+## Local rotations during scene collection (#713)
+
+Scene nodes, local character bones and part configurations built the
+same yaw, pitch and roll transform with two full matrix multiplications.
+They now share `part_pose_matrix`. Translation-only nodes skip trigonometry
+and yaw-only nodes fill the two rotated axes directly. For combined
+rotations, expand `(Y * X) * Z` in that order and keep the intermediate
+products rounded to float. Preserve the zero signs from the final sum.
+Non-finite script angles still go through the full matrix products.
+
+The part configuration check compares all 16 floats byte for byte with
+the full products for translations, single axes and combined rotations.
 
 ## Scene rounding across processors (#55, #772)
 

@@ -11,10 +11,13 @@
 #include <bgfx/bgfx.h>
 #include "bgfx_embedded_shaders.hpp"
 #include "vs_mesh_arr.sc.bin.h"
+#include "vs_mesh_arr_base.sc.bin.h"
 #if BGFX_PLATFORM_SUPPORTS_SPIRV
 #include "vs_mesh_arr_grid16.sc.bin.h"
+#include "vs_mesh_arr_base_grid16.sc.bin.h"
 #endif
 #include "fs_mesh_arr.sc.bin.h"
+#include "fs_mesh_arr_base.sc.bin.h"
 #include "cs_prop_indirect.sc.bin.h"
 
 #include "bgfx_lib_backend.hpp"
@@ -28,6 +31,8 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <tuple>
@@ -38,15 +43,23 @@ namespace slrr {
 namespace {
 const bgfx::EmbeddedShader k_prop_arrays[] = {
     BGFX_EMBEDDED_SHADER(vs_mesh_arr), BGFX_EMBEDDED_SHADER(fs_mesh_arr),
+    BGFX_EMBEDDED_SHADER(vs_mesh_arr_base), BGFX_EMBEDDED_SHADER(fs_mesh_arr_base),
 #if BGFX_PLATFORM_SUPPORTS_SPIRV
     BGFX_EMBEDDED_SHADER(vs_mesh_arr_grid16),
+    BGFX_EMBEDDED_SHADER(vs_mesh_arr_base_grid16),
 #endif
     BGFX_EMBEDDED_SHADER(cs_prop_indirect), BGFX_EMBEDDED_SHADER_END()};
 
 // Rows of a material in s_propMaterials, as fs_mesh_body.sh reads them:
-// 0 the u_alphaTest values, 1 the uv sets (u_lightmap), 2 base uv transform,
-// 3 mix uv transform, 4 tint (u_color), 5 base and mix layers.
-constexpr uint16_t kPropMaterialRows = 6;
+// 0 cutout, shading or simple layer, coverage, mixing. 1 layers and
+// UV sets. 2 base transform. 3 mix transform. 4 ColorMixTex tint.
+constexpr uint16_t kPropMaterialRows = 5;
+
+constexpr bool prop_table_fits(size_t materials, uint32_t limit) {
+  return materials && materials <= UINT16_MAX && materials <= limit && kPropMaterialRows <= limit;
+}
+static_assert(prop_table_fits(4096, 4096) && !prop_table_fits(4097, 4096) &&
+              !prop_table_fits(0, 4096) && !prop_table_fits(65536, 65536));
 
 struct PropArrayVertex {
   MeshVertex vertex;
@@ -128,6 +141,11 @@ void LibBgfxBackend::create_prop_array_programs(bgfx::RendererType::Enum rendere
     prop_array_program_ = prop_indirect_program_ = BGFX_INVALID_HANDLE;
     return;
   }
+  const char* base = use_grid16_depth(*caps) ? "vs_mesh_arr_base_grid16" : "vs_mesh_arr_base";
+  prop_base_program_ = create_owned_program(bgfx::createEmbeddedShader(k_prop_arrays, renderer, base),
+                                            bgfx::createEmbeddedShader(k_prop_arrays, renderer, "fs_mesh_arr_base"));
+  if (!bgfx::isValid(prop_base_program_))
+    std::fprintf(stderr, "[bgfx] base texture program unavailable, using full prop arrays\n");
   s_prop_materials_ = bgfx::createUniform("s_propMaterials", bgfx::UniformType::Sampler);
   u_prop_command_count_ = bgfx::createUniform("u_propCommandCount", bgfx::UniformType::Vec4);
   // layout_ plus the material row in TexCoord3.
@@ -193,13 +211,20 @@ void LibBgfxBackend::upload_prop_materials() {
     // The world views draw cutout foliage with alpha to coverage under MSAA
     // (foliage_coverage_view, as draw_prop_batches), and discard it otherwise.
     const float coverage = source.foliage && prop_material_msaa_ ? 2.f : 0.f;
+    // A single untransformed map on UV0 can address its layer from row 0.
+    // vertex_mix is 0 or 1. Values from 2 up encode the simple case.
+    const auto& uv = source.base_uv;
+    const bool identity = uv[0] == uv[1] && (uv[0] == 1.f || uv[0] == 0.f) &&
+                          uv[2] == 0.f && uv[3] == 0.f;
+    const bool simple = identity && source.base_channel == 0.f && source.mix_channel == 0.f &&
+                        source.vertex_mix == 0.f;
+    const float mode = simple ? 2.f + source.base_layer : source.vertex_mix;
     const float values[kPropMaterialRows][4] = {
-        {source.alpha_test, source.vertex_mix, source.two_sided + coverage, source.material_mix},
-        {0.f, source.base_channel, 1.f, source.mix_channel},
+        {source.alpha_test, mode, source.two_sided + coverage, source.material_mix},
+        {source.base_layer, source.base_channel, source.mix_layer, source.mix_channel},
         {source.base_uv[0], source.base_uv[1], source.base_uv[2], source.base_uv[3]},
         {source.mix_uv[0], source.mix_uv[1], source.mix_uv[2], source.mix_uv[3]},
-        {source.tint[0], source.tint[1], source.tint[2], 1.f},
-        {source.base_layer, source.mix_layer, 0.f, 0.f}};
+        {source.tint[0], source.tint[1], source.tint[2], 1.f}};
     std::memcpy(row, values, sizeof(values));
   }
   bgfx::updateTexture2D(prop_material_tex_, 0, 0, 0, 0, kPropMaterialRows, uint16_t(prop_materials_.size()),
@@ -209,16 +234,21 @@ void LibBgfxBackend::upload_prop_materials() {
 void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
   // Keyed by the maps, not the world (#744): a city built under the loading
   // screen gets its arrays there, before its world is selected.
-  if (maps == prop_arrays_maps_ && (maps.empty() || bgfx::isValid(prop_array_vbh_))) return;
+  if (maps == prop_arrays_maps_) return;
   destroy_prop_arrays();
-  prop_arrays_maps_ = maps;
   if (maps.empty() || !bgfx::isValid(prop_array_program_)) return;
   std::vector<std::shared_ptr<const ScxGeometry>> meshes;
   scene_instances_map_batch_meshes(maps, meshes);
-  if (meshes.empty()) {
-    prop_arrays_maps_.clear();  // the maps' props may not be loaded yet
-    return;
-  }
+  if (meshes.empty()) return;  // the maps' props may not be loaded yet
+  prop_arrays_maps_ = maps;
+  const auto fallback = [&](const char* reason) {
+    // Release even partially built texture arrays. Keep the map IDs so
+    // ordinary draws do not repeatedly pay for the same failed upload.
+    std::printf("[render] prop texture arrays: %s\n", reason);
+    auto keep = std::move(prop_arrays_maps_);
+    destroy_prop_arrays();
+    prop_arrays_maps_ = std::move(keep);
+  };
   const auto started = std::chrono::steady_clock::now();
   // Every texture a mesh section uses, read once on the job pool.
   std::vector<std::vector<std::string>> mesh_paths(meshes.size());
@@ -357,7 +387,15 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
       }
       // draw_prop_batches' per-section values.
       Layer mix;
-      if (geo.position_scale == 1.f && group.mix_index != 0xffff) mix = layer_for(group.mix_index);
+      if (geo.position_scale == 1.f && group.mix_index != 0xffff) {
+        mix = layer_for(group.mix_index);
+        // The ordinary loader can still bind a map that exceeded an
+        // array bucket's limits. Preserve the whole section in that path.
+        if (mix.bucket < 0) {
+          ++out.legacy_sections;
+          continue;
+        }
+      }
       const uint32_t flags = group.material_flags;
       const bool cut = surface.cutout || (geo.info.version != 3 && !v4);
       PropMaterialSource material;
@@ -398,7 +436,44 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
       mesh.legacy[g] = 0;
     }
     for (const auto flag : mesh.legacy) mesh.any_legacy = mesh.any_legacy || flag;
-    if (!out.sections.empty()) out.base_vertices = build_mesh_vertices(source);
+    if (out.sections.empty()) return;
+    out.base_vertices = build_mesh_vertices(source);
+    // Bound exactly the positions sent to the GPU, including SCX scale
+    // and the renderer's Z reflection. Bad data disables occlusion.
+    const auto point = [](const MeshVertex& v) -> prop_visibility::Point { return {v.x, v.y, v.z}; };
+    auto lo = point(out.base_vertices.front()), hi = lo;
+    for (const auto& vertex : out.base_vertices) {
+      const auto p = point(vertex);
+      for (int k = 0; k < 3; ++k) {
+        if (!std::isfinite(p[k])) return;
+        lo[k] = std::min(lo[k], p[k]);
+        hi[k] = std::max(hi[k], p[k]);
+      }
+    }
+    for (int k = 0; k < 3; ++k) {
+      mesh.bounds.center[k] = (hi[k] + lo[k]) * .5f;
+      mesh.bounds.half[k] = (hi[k] - lo[k]) * .5f;
+    }
+    mesh.bounds.valid = true;
+    // A dropped index can shift triangle boundaries in subsequent
+    // sections of the same run. Do not take blockers from such a mesh.
+    for (const auto& section : out.sections) {
+      if (section.indices.size() != geo.groups[section.group].index_count || section.indices.size() % 3) return;
+      mesh.triangles += section.indices.size() / 3;
+    }
+    for (const auto& section : out.sections) {
+      if (section.material.alpha_test != 0.f) continue;
+      const auto at = [&](size_t i) { return point(out.base_vertices[section.vertices[section.indices[i]]]); };
+      for (size_t i = 0; i < section.indices.size(); i += 3) {
+        const prop_visibility::Face face{at(i), at(i+1), at(i+2), bool(section.key.state & kPropTwoSided)};
+        if (face.area_squared() >= 32.f * 32.f) mesh.faces.push_back(face);
+      }
+    }
+    if (mesh.faces.size() > 16) {
+      std::nth_element(mesh.faces.begin(), mesh.faces.begin() + 16, mesh.faces.end(),
+                       [](const auto& a, const auto& b) { return a.area_squared() > b.area_squared(); });
+      mesh.faces.resize(16);
+    }
   });
   size_t vertex_total = 0, index_total = 0;
   for (const auto& out : work)
@@ -430,6 +505,11 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
       if (mesh.runs.empty() || mesh.runs.back().key != section.key)
         mesh.runs.push_back({section.key, uint32_t(indices.size()), 0});
       const auto& part = out.sections[section.work];
+      // Every section in a run shares a vertex program. UV0 can still
+      // have a scale and offset, and the base texture can be a cutout.
+      const auto& m = part.material;
+      mesh.runs.back().base_only &= m.base_channel == 0.f && m.mix_channel == 0.f &&
+                                    m.vertex_mix == 0.f && m.material_mix == 0.f && part.key.mix == 0xffff;
       const uint32_t base = uint32_t(vertices.size());
       for (const uint32_t v : part.vertices)
         vertices.push_back({out.base_vertices[v], float(section.material), 0.f});
@@ -439,10 +519,9 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
     prop_indirect_capacity_ += uint32_t(mesh.runs.size());
     prop_array_meshes_.emplace(meshes[i].get(), std::move(mesh));
   }
-  if (vertices.empty() || indices.empty() || prop_materials_.empty()) {
-    std::printf("[render] prop texture arrays: nothing to draw\n");
-    return;
-  }
+  if (vertices.empty() || indices.empty() || prop_materials_.empty()) return fallback("nothing to draw");
+  if (!prop_table_fits(prop_materials_.size(), caps->limits.maxTextureSize))
+    return fallback("material table exceeds texture limits");
   const size_t buffer_bytes = vertices.size() * sizeof(PropArrayVertex) + indices.size() * sizeof(uint32_t);
   prop_array_vbh_ = bgfx::createVertexBuffer(owned_bgfx_memory(std::move(vertices)), prop_array_layout_);
   prop_array_ibh_ = bgfx::createIndexBuffer(owned_bgfx_memory(std::move(indices)), BGFX_BUFFER_INDEX32);
@@ -456,11 +535,7 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
   prop_indirect_ = bgfx::createIndirectBuffer(std::max<uint32_t>(1, prop_indirect_capacity_));
   if (!bgfx::isValid(prop_array_vbh_) || !bgfx::isValid(prop_array_ibh_) || !bgfx::isValid(prop_material_tex_) ||
       !bgfx::isValid(prop_instance_dvb_) || !bgfx::isValid(prop_command_dib_) || !bgfx::isValid(prop_indirect_)) {
-    std::printf("[render] prop texture arrays: buffer creation failed\n");
-    auto keep = std::move(prop_arrays_maps_);
-    destroy_prop_arrays();
-    prop_arrays_maps_ = std::move(keep);  // do not retry every frame
-    return;
+    return fallback("buffer creation failed");
   }
   prop_material_msaa_ = (reset_flags_ & BGFX_RESET_MSAA_MASK) != 0;
   upload_prop_materials();
@@ -473,7 +548,8 @@ void LibBgfxBackend::ensure_prop_arrays(const std::vector<uint32_t>& maps) {
               prop_materials_.size(), prop_array_bytes_ / 1048576., ms);
 }
 
-void LibBgfxBackend::prepare_prop_arrays() {
+void LibBgfxBackend::prepare_prop_arrays(const float* view, const float* proj,
+                                          unsigned width, unsigned height) {
   perf::Scope perf_scope(perf::Zone::World);
   prop_array_frame_ = -1;
   prop_array_draws_.clear();
@@ -492,7 +568,7 @@ void LibBgfxBackend::prepare_prop_arrays() {
   thread_local std::vector<std::pair<const PropArrayMesh*, std::vector<const SceneBatchInstance*>>> visible;
   slot_of.clear();
   for (auto& entry : visible) entry.second.clear();
-  size_t used = 0;
+  size_t used = 0, placements = 0;
   bool light_set = false;
   for (const auto& batch : prop_batches_) {
     if (batch.instances.empty() || !batch.geometry) continue;
@@ -512,15 +588,89 @@ void LibBgfxBackend::prepare_prop_arrays() {
       ++used;
     }
     auto& list = visible[slot->second].second;
+    placements += batch.instances.size();
     for (const auto& instance : batch.instances) list.push_back(&instance);
   }
   if (!used) return;
+  // Only the main indirect colour pass consumes this temporary list.
+  // Keep all placements for shadows, AO, reflections and ordinary draws.
+  // In dense views a few walls can cover thousands of repeated props.
+  const bool perspective = view && prop_visibility::Occluders::supported(proj, width, height);
+  if (perspective && placements >= 4096) {
+    float clip[16];
+    bx::mtxMul(clip, view, proj);
+    prop_visibility::Occluders walls(clip, width, height);
+    const auto repeated = [](const auto& entry) {
+      return entry.second.size() >= 32 && entry.first->triangles >= 120;
+    };
+    for (size_t v = 0; v < used; ++v) {
+      const auto& [mesh, list] = visible[v];
+      if (list.size() >= 32 || mesh->faces.empty()) continue;
+      for (const auto* placement : list)
+        for (const auto& face : mesh->faces) walls.consider(face, placement->transform);
+    }
+    for (size_t v = 0; v < used; ++v) {
+      if (!repeated(visible[v])) continue;
+      auto& [mesh, list] = visible[v];
+      std::erase_if(list, [&](const auto* placement) {
+        return walls.hidden(mesh->bounds, placement->transform);
+      });
+    }
+  }
+  if (perspective) {
+    for (size_t v = 0; v < used; ++v) {
+      auto& [mesh, list] = visible[v];
+      if (list.size() < 2 || mesh->triangles < 120) continue;
+      if (std::any_of(mesh->runs.begin(), mesh->runs.end(), [&](const auto& run) {
+            return (prop_array_keys_[run.key].state & kPropFoliage) != 0;
+          }))
+        prop_visibility::nearer_first(mesh->bounds, view, list);
+    }
+  }
   // Instances per mesh, then the commands key by key.
-  std::vector<PropInstance> instances;
-  std::vector<std::vector<uint32_t>> per_key(prop_array_keys_.size());
+  // Size both uploads before filling them. Each key gets a contiguous
+  // range even when several meshes with different materials share it.
+  struct Range {
+    uint32_t count = 0, next = 0;
+    bool base_only = true;
+  };
+  thread_local std::vector<Range> per_key;
+  per_key.assign(prop_array_keys_.size(), Range{});
+  size_t instance_count = 0, command_count = 0;
   for (size_t v = 0; v < used; ++v) {
     const auto& [mesh, list] = visible[v];
-    const uint32_t first_instance = uint32_t(instances.size());
+    if (list.empty()) continue;
+    instance_count += list.size();
+    command_count += mesh->runs.size();
+    for (const auto& run : mesh->runs) {
+      auto& key = per_key[run.key];
+      ++key.count;
+      key.base_only &= run.base_only;
+    }
+  }
+  using Command = uint32_t[8];
+  if (!command_count || command_count > prop_indirect_capacity_ ||
+      command_count > UINT32_MAX / sizeof(Command) || instance_count > UINT32_MAX / sizeof(PropInstance))
+    return;
+  // Only a fitted shadow field reads v_staticShadow. Point and cascaded
+  // shadows project the world position in the fragment shader.
+  const bool fitted = static_shadow_active_ && !point_shadow_active_ && !shadow_cascades_active_;
+  const bool allow_base = !fitted && bgfx::isValid(prop_base_program_);
+  uint32_t count = 0;
+  for (size_t k = 0; k < per_key.size(); ++k) {
+    auto& key = per_key[k];
+    if (!key.count) continue;
+    key.next = count;
+    prop_array_draws_.push_back({uint16_t(k), count, key.count, allow_base && key.base_only});
+    count += key.count;
+  }
+  const auto* instances = bgfx::alloc(uint32_t(instance_count * sizeof(PropInstance)));
+  const auto* commands = bgfx::alloc(uint32_t(command_count * sizeof(Command)));
+  uint32_t cursor = 0;
+  for (size_t v = 0; v < used; ++v) {
+    const auto& [mesh, list] = visible[v];
+    if (list.empty()) continue;
+    const uint32_t first_instance = cursor;
     for (const auto* instance : list) {
       PropInstance out;
       std::memcpy(out.matrix, instance->transform.data(), sizeof(out.matrix));
@@ -528,37 +678,23 @@ void LibBgfxBackend::prepare_prop_arrays() {
       out.color[1] = ((instance->color >> 8) & 255) / 255.f;
       out.color[2] = (instance->color & 255) / 255.f;
       out.color[3] = 1.f;
-      instances.push_back(out);
+      std::memcpy(instances->data + cursor++ * sizeof(out), &out, sizeof(out));
     }
     for (const auto& run : mesh->runs) {
-      auto& commands = per_key[run.key];
-      // drawIndexedIndirect's layout: count, instances, first index, base
-      // vertex; first instance.
-      const uint32_t command[8] = {run.index_count, uint32_t(list.size()), run.first_index, 0u,
-                                   first_instance, 0u, 0u, 0u};
-      commands.insert(commands.end(), std::begin(command), std::end(command));
+      // Padded drawIndexedIndirect with base vertex zero.
+      const Command command = {run.index_count, uint32_t(list.size()), run.first_index, 0u,
+                               first_instance, 0u, 0u, 0u};
+      std::memcpy(commands->data + per_key[run.key].next++ * sizeof(Command), command, sizeof(command));
     }
   }
-  std::vector<uint32_t> commands;
-  for (size_t k = 0; k < per_key.size(); ++k) {
-    if (per_key[k].empty()) continue;
-    const uint32_t first = uint32_t(commands.size() / 8);
-    commands.insert(commands.end(), per_key[k].begin(), per_key[k].end());
-    prop_array_draws_.push_back({uint16_t(k), first, uint32_t(commands.size() / 8) - first});
-  }
-  const uint32_t count = uint32_t(commands.size() / 8);
-  if (!count || count > prop_indirect_capacity_) {
-    prop_array_draws_.clear();
-    return;
-  }
-  bgfx::update(prop_instance_dvb_, 0, bgfx::copy(instances.data(), uint32_t(instances.size() * sizeof(PropInstance))));
-  bgfx::update(prop_command_dib_, 0, bgfx::copy(commands.data(), uint32_t(commands.size() * sizeof(uint32_t))));
+  bgfx::update(prop_instance_dvb_, 0, instances);
+  bgfx::update(prop_command_dib_, 0, commands);
   const float count_value[4] = {float(count), 0.f, 0.f, 0.f};
   bgfx::setUniform(u_prop_command_count_, count_value);
   bgfx::setBuffer(0, prop_command_dib_, bgfx::Access::Read);
   bgfx::setBuffer(1, prop_indirect_, bgfx::Access::Write);
   bgfx::dispatch(kPropComputeView, prop_indirect_program_, (count + 63) / 64, 1, 1);
-  prop_array_instances_ = uint32_t(instances.size());
+  prop_array_instances_ = cursor;
   prop_array_commands_ = count;
   prop_array_frame_ = frames_;
 }
@@ -595,7 +731,8 @@ void LibBgfxBackend::draw_prop_arrays(uint16_t view_id) {
       state |= BGFX_STATE_BLEND_ALPHA_TO_COVERAGE;
     if (!(key.state & kPropTwoSided)) state |= BGFX_STATE_CULL_CW;
     enc()->setState(state);
-    submit_bound_indirect(view_id, prop_array_program_, prop_indirect_, draw.first, draw.count);
+    const auto program = draw.base_only ? prop_base_program_ : prop_array_program_;
+    submit_bound_indirect(view_id, program, prop_indirect_, draw.first, draw.count);
   }
 }
 

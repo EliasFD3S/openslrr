@@ -1,5 +1,6 @@
 #include "race_fixture.hpp"
 #include "slrr/host_game_options.hpp"
+#include "slrr/scx_mesh.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -311,6 +312,26 @@ void shared_signal_render_cache() {
   };
   auto before = collect();
   SLRR_REQUIRE(!before.empty() && before.size() < 5);
+  // Compare the index with the original ordered scan for both actual
+  // head positions and offset queries between nearby fixtures.
+  const auto graph = race_ground_roads(f.packs, &f.ground);
+  SLRR_REQUIRE(graph && !graph->signals().empty());
+  for (const auto &head : graph->signals())
+    for (float offset : {0.f, 23.f}) {
+      auto point = head.position;
+      point[0] += offset;
+      const RoadRoutes::Signal *expected = nullptr;
+      float best = 64.f;
+      for (const auto &candidate : graph->signals()) {
+        const float d = road_distance(point, candidate.position);
+        if (d < best) {
+          best = d;
+          expected = &candidate;
+        }
+      }
+      float distance = 64.f;
+      SLRR_REQUIRE(graph->nearest_signal(point, distance) == expected && distance == best);
+    }
   size_t triangles = 0;
   for (auto &mesh : before)
     triangles += mesh->indices.size() / 3;
@@ -319,9 +340,30 @@ void shared_signal_render_cache() {
   SLRR_REQUIRE(unchanged == before);
   traffic_step(f.vm, 0);
   SLRR_REQUIRE(collect() == before);
-  traffic_step(f.vm, 13.1f);
+  // At 10 s green becomes yellow. The same heads stay in the same order,
+  // and a frame still holding the old mesh must retain its green lenses.
+  race_traffic_tick(f.vm, 0, 10.);
+  const auto yellow = collect();
+  SLRR_REQUIRE(yellow.size() == before.size() && yellow != before);
+  bool changed = false;
+  for (size_t i = 0; i < before.size(); ++i) {
+    const auto &a = *before[i], &b = *yellow[i];
+    SLRR_REQUIRE(a.indices == b.indices && a.normals == b.normals && a.uvs == b.uvs);
+    SLRR_REQUIRE(a.groups.size() == b.groups.size());
+    size_t start = 0;
+    for (size_t j = 0; j < a.groups.size(); ++j) {
+      const auto &old = a.groups[j], &now = b.groups[j];
+      SLRR_REQUIRE(old.index_start == start && now.index_start == start &&
+                   old.index_count == now.index_count);
+      start += now.index_count;
+      if (old.emission_color[1] > now.emission_color[1]) changed = true;
+    }
+    SLRR_REQUIRE(start == b.indices.size());
+  }
+  SLRR_REQUIRE(changed);
+  traffic_step(f.vm, 3.1f);
   auto after = collect();
-  SLRR_REQUIRE(after.size() == before.size() && after != before);
+  SLRR_REQUIRE(after.size() == before.size() && after != yellow && after != before);
   std::puts("PASS real City signal lenses share cached emission meshes; phases "
             "refresh groups without per-head draws");
 }
@@ -563,8 +605,22 @@ void pooled_car_order() {
   SLRR_REQUIRE(first.size() == 1 && first.front() == initial[0]);
   auto second = visible(.02f);
   SLRR_REQUIRE(second.size() == 2 && second[0] == initial[0] && second[1] == initial[1]);
-  f.vm.set_static("java.util.Config", "trafficDensity", Value::make_float(.2f));
-  host_game_options_load(f.vm);
+  // A refill must test clearance against cars just reused in this tick.
+  // The fixture has no wheels or floor shift, so the origin is the lane point.
+  // The density cap is an upper bound. The spawn ring can run out of room.
+  SLRR_REQUIRE(visible(0).empty());
+  const auto refill = visible(.2f);
+  std::vector<RoadPoint> occupied;
+  for (const auto &car : part_vehicle_positions()) {
+    if (car.chassis == f.player || uint32_t(gameref_get(car.chassis)->type_id) != f.car_type)
+      continue;
+    const RoadPoint point{car.position[0], car.position[1], car.position[2]};
+    for (const auto &other : occupied)
+      SLRR_REQUIRE(road_distance(point, other) >= 12.f);
+    occupied.push_back(point);
+  }
+  SLRR_REQUIRE(occupied.size() == refill.size() && refill.size() >= initial.size());
+  SLRR_REQUIRE(std::includes(refill.begin(), refill.end(), initial.begin(), initial.end()));
   f.call("delTraffic", "()V");
   part_destroy(f.player);
   std::puts("PASS traffic reuses matching pooled cars in registration order");
@@ -607,6 +663,10 @@ void inline_wheel_contact_and_population() {
       part_physics_advance(1. / 60);
     PartPhysicsState state;
     SLRR_REQUIRE(part_physics_state(car, state) && state.ticks > 0);
+    std::vector<VehicleFootprint> footprints;
+    part_vehicle_footprints(footprints);
+    SLRR_REQUIRE(footprints.size() == 1 && gameref_get(footprints[0].render) &&
+                 gameref_get(footprints[0].render)->parent == car);
     for (size_t corner = 0; corner < 4; ++corner) {
       auto expected = cfg.wheels[corner].position;
       expected[1] += .25f - float(state.length[corner]);
@@ -630,6 +690,10 @@ void inline_wheel_contact_and_population() {
       }
       SLRR_REQUIRE(visual && best < .01f &&
                    std::fabs(visual->local_matrix[13] - expected[1]) < .001f);
+      const auto& tyre = footprints[0].wheels[corner];
+      SLRR_REQUIRE(tyre[3] > 0 && std::fabs(tyre[0] - expected[0]) < .01f &&
+                   std::fabs(tyre[1] - (expected[1] - cfg.wheel_springs[corner].radius)) < .001f &&
+                   std::fabs(tyre[2] - expected[2]) < .01f);
       PartMatrix frame;
       SLRR_REQUIRE(scene_instances_script_matrix(visual->key, frame.data()));
       SceneFloorHit floor;
@@ -792,6 +856,67 @@ void rails_contact_body() {
   const RoadPoint before{n->pos[0], n->pos[1], n->pos[2]};
   traffic_step(f.vm, 1);
   SLRR_REQUIRE(stepped() == 0 && road_distance(before, {n->pos[0], n->pos[1], n->pos[2]}) > .5f);
+  // Lane animation writes the wheel renders directly while the suspension
+  // remains parked and the solver has produced no contact samples.
+  std::vector<VehicleFootprint> footprints;
+  part_vehicle_footprints(footprints);
+  const auto taxi = std::find_if(footprints.begin(), footprints.end(), [&](const auto& entry) {
+    const auto* render = gameref_get(entry.render);
+    return render && render->parent == car;
+  });
+  PartMatrix drawn;
+  SLRR_REQUIRE(taxi != footprints.end() && scene_instances_render_matrix(car, drawn.data()) &&
+               taxi->frame == drawn && taxi->box_max[2] > taxi->box_min[2]);
+  // The Taxi owns two white front spots and two red CITY | BRAKE
+  // rear glows. The kinematic car has no installed-part headlights.
+  std::vector<TrafficFlare> lenses;
+  const auto lamps_at = [&](float hour) {
+    f.vm.set_static("java.game.GameLogic", "time", Value::make_float(hour * 3600.f));
+    part_traffic_flares(lenses);
+    return lenses.size();
+  };
+  SLRR_REQUIRE(lamps_at(6) == 0 && lamps_at(16.99f) == 0 && lamps_at(17) == 4);
+  SLRR_REQUIRE(part_car_lights().empty());
+  int fronts = 0, rears = 0;
+  for (const auto& lens : lenses) {
+    SLRR_REQUIRE(lens.render == taxi->render && lens.texture && lens.radius > 0 &&
+                 lens.power > 0 && lens.tile == .5f);
+    float z = 0, facing = 0;
+    for (int i = 0; i < 3; ++i) {
+      const float flip = i == 2 ? -1.f : 1.f;
+      z += (lens.position[i] * flip - drawn[12 + i]) * drawn[8 + i];
+      facing += lens.direction[i] * flip * drawn[8 + i];
+    }
+    if (z < -2 && facing < -.9f && (lens.color >> 8) == 0xffffffu) {
+      SLRR_REQUIRE(lens.diffuse[0] > 0 && lens.diffuse[1] > 0 && lens.diffuse[2] > 0 &&
+                   lens.range > 0 && lens.attenuation[1] > 0);
+      ++fronts;
+    }
+    if (z > 2 && facing > .9f && (lens.color >> 8) == 0xff0000u) {
+      SLRR_REQUIRE(lens.diffuse[0] == 0 && lens.diffuse[1] == 0 && lens.diffuse[2] == 0);
+      ++rears;
+    }
+  }
+  SLRR_REQUIRE(fronts == 2 && rears == 2);
+  const float fade = n->fade;
+  n->fade = .5f;
+  SLRR_REQUIRE(lamps_at(5) == 4 && std::abs(lenses.front().power - .5f) < .001f);
+  n->fade = 0.f;
+  SLRR_REQUIRE(lamps_at(22) == 0);
+  n->fade = fade;
+  n->streamed_hidden = true;
+  SLRR_REQUIRE(lamps_at(22) == 0);
+  n->streamed_hidden = false;
+  SLRR_REQUIRE(lamps_at(22) == 4);
+  const auto cfg = load_part_config(f.packs, uint32_t(n->type_id));
+  SLRR_REQUIRE(cfg.wheels.size() >= 4 && cfg.wheel_springs.size() >= 4);
+  for (size_t i = 0; i < 4; ++i) {
+    const auto& p = cfg.wheels[i].position;
+    const auto& tyre = taxi->wheels[i];
+    SLRR_REQUIRE(tyre[3] > 0 && std::fabs(tyre[0] - p[0]) < .001f &&
+                 std::fabs(tyre[1] - (p[1] - cfg.wheel_springs[i].radius)) < .001f &&
+                 std::fabs(tyre[2] - p[2]) < .001f);
+  }
   // Alongside the player's car it stays on its lane: nothing switches.
   park_player(n->pos[0] + 3.5f, n->pos[2] + 3.5f);
   traffic_step(f.vm, 1);
@@ -825,8 +950,12 @@ void rails_contact_body() {
   // The thrown car no longer drives into it, the lane car never entered the
   // solver and stopped where it was hit.
   SLRR_REQUIRE(toward < 4 && stepped() == 0 && lane_speed < .1f && !n->streamed_hidden);
+  // Only the stopped car is registered. An identical thrown car
+  // beside it must not acquire lamps.
+  SLRR_REQUIRE(lamps_at(22) == 4);
   part_destroy(missile);
   f.call("delTraffic", "()V");
+  SLRR_REQUIRE(lamps_at(22) == 0);
   part_destroy(f.player);
   std::puts("PASS traffic on rails: no switch beside the player; a hit lane car is a kinematic contact body");
 }void missing_lamp_stop_releases() {
@@ -999,6 +1128,41 @@ void native_stock_car_uses_native_drive() {
   part_destroy(car);
   part_destroy(f.player);
 }
+void lane_floor_patch_keeps_each_source_face_once() {
+  RaceFixture f(false);
+  ScxGeometry mesh;
+  mesh.info.ok = true;
+  mesh.position_scale = 1;
+  // Two broad faces meet on a crease. Keep a repeated authored face,
+  // a smaller one on a cell boundary and a large unindexed triangle.
+  mesh.positions = {-12, 1, -12, 12, 1, -12, -12, 1, 12, 12, 3, 12,
+                    0, 5, -2, 2, 5, -2, 0, 5, 0,
+                    -200, -2, -200, 200, -2, -200, 0, -2, 200,
+                    -6, 1, -6, -4, 3, -6, -6, 1, -4};
+  mesh.indices = {10, 11, 12, 0, 1, 2, 1, 3, 2, 0, 1, 2, 4, 5, 6, 7, 8, 9};
+  scene_instances_add_static_mesh(mesh);
+  SceneFloorPatch patch;
+  scene_instances_floor_patch(-11, -11, 11, 11, nullptr, patch);
+  SLRR_REQUIRE(patch.triangles.size() == 6);
+  for (float x : {-11.f, -2.f, 0.f, 1.f, 11.f})
+    for (float z : {-11.f, -1.f, 0.f, 2.f, 11.f})
+      for (float below : {0.f, 4.f, 6.f}) {
+        SceneFloorHit direct, cached;
+        SLRR_REQUIRE(scene_instances_sample_floor(x, z, below, nullptr, direct));
+        SLRR_REQUIRE(scene_instances_sample_floor(patch, x, z, below, cached));
+        SLRR_REQUIRE(cached.height == direct.height);
+        for (int axis = 0; axis < 3; ++axis)
+          SLRR_REQUIRE(cached.normal[axis] == direct.normal[axis]);
+      }
+  // At the ramp's foot the first authored face wins a single-cell query.
+  // The patch reached the flat face in an earlier mesh cell, so its normal
+  // must still win this equal-height hit even after duplicates are removed.
+  SceneFloorHit direct, cached;
+  SLRR_REQUIRE(scene_instances_sample_floor(-6, -6, 4, nullptr, direct));
+  SLRR_REQUIRE(scene_instances_sample_floor(patch, -6, -6, 4, cached));
+  SLRR_REQUIRE(direct.height == 1 && cached.height == 1);
+  SLRR_REQUIRE(direct.normal[1] < .8f && cached.normal[1] == 1);
+}
 int main() {
   natives_fix_random_seed(42);
   const standalone::Test tests[] = {
@@ -1006,6 +1170,6 @@ int main() {
       missing_lamp_stop_releases, rails_contact_body, inline_wheel_contact_and_population,
       native_day_racer_staging,   actual_city_turns_and_wheels,
       lifecycle_and_stream,       red_light_stop_and_release,
-      shared_signal_render_cache, pooled_car_order};
+      shared_signal_render_cache, pooled_car_order, lane_floor_patch_keeps_each_source_face_once};
   return standalone::run("traffic_runtime", tests);
 }

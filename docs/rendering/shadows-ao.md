@@ -3,6 +3,136 @@
 Shadow cascades and receivers, pedestrian and lamp shadows, and AO.
 Contract: [contract.md](contract.md#shadows).
 
+## Shadow projection on visible surfaces (#713)
+
+Formerly every participating fragment projected an unshifted and
+normal-offset position for all four cascades. Crossfades repeated
+that work for the previous sun. Differentiating a projection chosen
+per pixel would pick up the change of tile across a pixel quad.
+Instead, the shader differentiates the absolute surface once, ahead
+of fade and alpha tests. Each selected orthographic matrix maps
+those vectors without its translation. The camera radius selects a
+single level plus the next only over the outer 15% of a transition.
+
+The projection keeps the receiver's 20:1 slope limit, 2 cm bias,
+grazing offset, comparison taps and final distance fade. Floating point
+rounding can change a shadow edge. A GPU test covers opposite receiver
+slopes on neighbouring tiles at all three filter widths. It also checks
+a half-blend between two sun directions and the case where the previous
+atlas fails to cover the primary receiver.
+
+After resolving a two-sided card's sun-facing normal, a mesh with zero
+direct cosine skips the outdoor comparison taps, car-depth field and
+smoke shadow. Ambient and local contributions still apply. Vehicle paint
+keeps visibility even at grazing angles for its separate specular path.
+In alternating Valo City replays the world pass went from 3.80 ms to
+3.29–3.30 ms with selected projection and 3.20–3.21 ms with the
+zero-cosine skip. These are 1080p daytime averages over seconds 16–60
+on an RTX 4060 Laptop GPU.
+
+## Vehicle contact on the road (#713)
+
+Traffic beyond the moving sun tile, or in an unlit street at night,
+could look detached from the road. With outdoor dynamic lighting and
+shadows enabled, the main ground mesh now receives soft underbody and
+tyre contact shading. This works with screen-space AO off. It uses the
+existing SCX bounds, fitted tyres and suspension poses. It does not
+replace the directional, street-lamp or headlight shadow maps.
+
+The host matches [drawn car poses](../vehicles/notes.md#vehicle-footprints-for-ground-shading-713)
+to visible primary meshes. It fades out overturned and distant cars.
+The nearest 64 fit into two 32-bit masks, fading to zero at the first
+omitted car or 115 m. The per-frame light texture carries each oriented
+box and four tyre bottoms plus X and Z masks over repeating 2 m intervals.
+The shader checks the exact chassis-relative coordinates, so cells
+repeated 256 m away cannot shade each other.
+
+Only the primary view samples these rows. A steep face is excluded,
+and the underside fades out over a drop of 1.35 m. This is approximate
+contact on ground polygons. A drivable mesh stored as a standalone prop
+does not receive it. Previews, vehicle materials and reflection captures
+are unchanged.
+
+The GPU fixture checks separate road levels, fading, the last bit in the
+mask, wraparound, and a rotated off-centre chassis with an outboard tyre
+on a banked road with no local lights. The camera looks down onto the
+bank so multiple samples fall on the tyre even on SwiftShader. At the
+street-level angle a pixel could span the entire contact patch.
+Real city captures by day and night show the effect under the approaching
+taxi and more distant traffic.
+
+The moving vehicle depth map spans 28 m. Outside it, cars kept tyre
+contact but lost their directional shadows. During daylight the renderer
+projects the chassis box along the same held sun direction onto the plane
+through the tyre bottoms. A spare texel per car holds the ray slope in
+chassis space, half the projected box height and the contact margin.
+The X and Z masks include the displacement and the receiver height
+allowance. No new pass, sampler or physics query is needed.
+
+The ground shader tests the swept rectangle along the two chassis axes
+and perpendicular to the ray. It weights the result by the vehicle fade
+and the uncovered fraction of the depth map, including the near and far
+clip planes. A footprint can fill gaps at those planes. Existing depth
+occlusion always survives, even if the only vehicle with a footprint is
+elsewhere. The strongest overlapping silhouette affects only direct
+sunlight. The original contact multiplier still applies after lighting.
+
+This approximation uses 90% of the roof height and limits the displacement
+to 4 m. It fades at low sun angles and on receivers more than 12 cm from
+the tyre plane, reaching zero at 35 cm to avoid other road levels. Sharp
+changes of gradient can shorten the shadow. Individual mirrors, panels
+and wheel shapes remain the responsibility of the near depth map.
+The banked-road GPU fixture checks the map handoff, reversed sun, fading,
+separate road levels, grid wraparound and unchanged ambient contact.
+It also fills the near tile with depth to check the clip planes. An
+unrelated car left this tile unchanged on the RTX 4060 Laptop GPU and
+SwiftShader. Both measured 112, 71 and 30 at the same lit, half-covered
+and projected samples on the bank.
+
+Four 1920 × 1080 daylight drives recorded the same 61
+simulation samples in Valo City. After 900 of 3600 frames, the world
+pass took 2.70–2.76 ms before projection and 2.73–2.75 ms with it.
+Throughput stayed within 149–151 frames/s.
+
+## Opaque sun casters and depth cells (#713)
+
+The opaque scenery groups in a sun cascade used to run the same program
+as cutouts. They now use the depth-only cell program with the original
+position stream, floating origin, index ranges and coverage state. The
+separate cutout path still samples the authored alpha channel. The
+skinned and interior aperture passes keep their existing shaders.
+
+The static cell builder remaps only vertices used by opaque groups.
+The depth pass reads positions alone. Where SCX splits a position at
+a texture, normal or material seam, `weld_depth_positions` keeps the
+first occurrence with those exact three float bit patterns. The
+per-mesh remap runs before placement transforms and preserves triangle
+order, winding and repeated faces. The textured mesh is untouched.
+
+A cell with up to 65,535 unique placed vertices stores 16-bit indices and leaves
+the restart value unused. Larger cells keep 32-bit indices. Draw counts
+remain 32-bit on both paths. The upload budget counts the actual bytes
+and permits a single oversized cell to progress by itself.
+
+On the Valo City drive the same 497 meshes kept 13,845,504 indices
+across 390 cells. Narrow indices alone reduced the buffers from
+110.5 to 86.9 MiB. Joining seams reduced the placed position count
+from 5,037,025 to 2,739,842 and let 389 cells use narrow indices.
+Together the buffers now use 58.5 MiB. The mesh test checks the bits
+of every referenced position, invalid indices and the 65,535 boundary.
+The real city readback with sun, AO and six cube
+faces matched the full-range reference and worker submission matched
+serial submission.
+
+## Sun shadow filter cost (#713)
+
+The 4 by 4 soft filter used to evaluate both axes of a cubic basis for
+every tap. `shadowAxisWeights` now computes four weights once per axis
+from the sub-texel phase. The shader also clamps four coordinates per
+axis to the atlas tile. Each of the 16 samples still has its own
+receiver-plane depth adjustment. The wide tent, cubic blend, previous
+atlas and cascade transition use the same kernels as before.
+
 ## Shared shadow receivers (#201, first increment)
 
 - `src/render/bgfx_lighting.cpp:LibBgfxBackend::bind_scene_shadow` binds the
@@ -24,7 +154,7 @@ Contract: [contract.md](contract.md#shadows).
 - `src/render/shadow_cascades.hpp:shadow_projection` builds camera-centred
   radial projections with fixed light-space basis and texel-snapped X/Y.
 - `src/render/bgfx_shadows.cpp:LibBgfxBackend::update_static_shadow` renders
-  four outdoor atlas tiles each frame, keeping garage local shadows separate.
+  four outdoor atlas tiles, keeping garage local shadows separate.
   Radial splits are 64/160/400/1,000 m since #371 (32/100/320/1,000 before);
   off-camera scenery participates.
 - `shaders/scene_shadow.sh` selects adjacent levels and crossfades their
@@ -32,15 +162,16 @@ Contract: [contract.md](contract.md#shadows).
   the separate short-range vehicle-caster path and scene-detection limits.
 - `tests/test_scene_shadow_gpu.cpp` checks distinct atlas clears/selection,
   blends and the 1 km fade through actual shaders, plus projection stability.
-- Far cascades alternate while the camera moves (#361, renderer debug option
-  "Far cascades on alternate frames while moving",
-  `render_debug().cascade_alternation`). When the projections changed this
-  frame, cascade 2 (320 m) redraws on even frames and cascade 3 (1,000 m) on
-  odd ones. The skipped tile keeps its depth and its
+- [Bounded camera motion](performance.md#reusing-sun-depth-while-driving-713)
+  allows independent tile updates while tracking animated casters.
+  On the direct path, far cascades can alternate while the camera moves
+  (#361, renderer debug option "Far cascades on alternate frames while moving",
+  `render_debug().cascade_alternation`). Cascade 2 (400 m) redraws on even
+  frames and cascade 3 (1,000 m) on odd ones. The skipped tile keeps its depth and its
   `shadow_cascade_matrices_` entry, so receivers sample it with the matrix
-  it was drawn with; the 10 % extent margin in `cascadeVisibility` covers
-  one frame of camera motion. A still camera draws all four (the caster
-  cache needs it), and `cascade_tile_valid_` drops every tile after an
+  it was drawn with. Both far tiles reserve at least 4 m of movement
+  at the outer edge and the inner caster exclusion. Larger jumps draw
+  all four. `cascade_tile_valid_` drops every tile after an
   atlas re-creation, an origin rebase or a frame that did not reach the sun
   cascades (no sun, point light in the same atlas, shadows off). Consequence
   for later work: a far tile may hold casters one frame old.
@@ -63,8 +194,13 @@ Contract: [contract.md](contract.md#shadows).
   `render_debug().shadow_crossfade` seconds (3 s by default since #644, 0.75 before): the cascade
   sampling functions live in `shaders/scene_shadow_cascade.sh`, included
   twice by `scene_shadow.sh`, the second time on `s_staticShadowPrev`
-  (stage 13 in `fs_mesh` and `fs_vehicle`) with `u_shadowCascadesPrev`. Where
-  the previous atlas does not cover a receiver (the camera moved), the new
+  (stage 13 in `fs_mesh` and `fs_vehicle`) with `u_shadowCascadesPrev`.
+  The previous atlas selects its split and overlap from the last displayed
+  eye in `u_shadowBlend.yzw`. Its time weight remains in `u_shadowBlend.x`.
+  A GPU fixture places the receiver 50 m from that eye and 66 m from the
+  live eye, with two differently sloped depth planes. It checks the
+  previous fine shadow, the overlap and the adjacent lit level during a
+  half-fade. Where the previous atlas does not cover a receiver, the new
   atlas alone is used. A crossfade starts only from a complete atlas of the
   previous frame and stops if the shadow origin rebases. It costs a second
   atlas of the same size (64 MB at High) and a second cascade lookup only
@@ -125,11 +261,16 @@ therefore cast nothing; only AO darkened the ground under them.
 
 `src/render/bgfx_shadows.cpp:update_static_shadow` now takes skinned casters
 from the main-view `instances_`, which are already palette-complete, within
-`kSkinnedShadowRange` (100 m). It draws them in each cascade whose radius
-covers them, with the skinned depth program the AO prepass already uses
-(`vs_skin` + `fs_static_shadow`), and XORs a palette hash into their caster
-stamp so animation invalidates the cached atlas
-(`src/render/bgfx_shadows.cpp:skin_palette_hash`).
+`kSkinnedShadowRange` (100 m). At a low sun angle the root can be
+outside a split while its shadow reaches well inside. For each caster,
+find the point on the forward sun ray closest to the eye. Draw into
+each cascade within three metres of that point using the AO prepass
+depth program (`vs_skin` + `fs_static_shadow`). The GPU fixture reads
+back the 64 m tile for a root at 68 m, then removes it, restores it
+and reverses the sun. The sun cache checks the palette and
+first participating cascade, then restores old silhouettes and redraws
+current poses where [clean depth](performance.md#stationary-sun-depth-and-moving-characters-713)
+is available.
 
 Pitfalls: rest-pose bounds of skinned meshes do not cover animated limbs, so
 cull by distance, not `shadow_bounds_visible`. `u_skinBones` reads 48 matrices;
@@ -140,8 +281,8 @@ still ignore skinned casters.
 Validated in game by the user together with the AO tile fix: pedestrians cast
 sun shadows in ValoCity and no AO streaks appear around them or the car. A
 build without the AO fix showed the streaks again, which is a quick way to tell
-the two problems apart. No skinned-caster GPU regression or `--perf-log`
-measurement exists yet.
+the two problems apart. The synthetic `sun_skin_overlay` case checks the
+depth of moving characters against uncached draws.
 
 ## AO silhouette streaks around cars and pedestrians (#201)
 
@@ -306,9 +447,18 @@ shadows off removed all three.
   texels off the surface along the face normal (`SHADOW_NORMAL_OFFSET`,
   defined in `shaders/scene_shadow.sh`), scaled by the sine of the sun angle,
   so a receiver facing the sun is not moved. `sceneShadowVisibility` builds
-  the face normal from `cross(dFdx(world), dFdy(world))`, oriented towards
-  the eye; the receiver gradients still come from the unmoved position. The
-  offset reaches about 7 cm in the first cascade and 1 m in the last at 2K.
+  the face normal from `cross(dFdx(world), dFdy(world))`. The receiver
+  gradients still come from the unmoved position. The offset reaches
+  about 7 cm in the first cascade and 1 m in the last at 2K.
+- Receiver orientation (#713). A reflection can see the opposite side
+  of a wall from the camera. Biasing toward the camera pushed those
+  samples into the wall. Solid receivers now orient the offset toward
+  the current view, while cascade selection still uses the main eye.
+  Authored two-sided cards receive sun on either side, so their offset
+  follows the light direction of each atlas independently during a
+  crossfade. The `scene_shadow_gpu` tilted-depth test lights both a
+  reflected receiver and a backlit card, then moves a blocker in front
+  of the card and checks that it stays in shadow.
 - The driver: car bodies are not sun-cascade casters (the car depth map
   draws their ground shadow), but the seated driver was an ordinary caster.
   Nothing blocked its shadow, which landed on the car's roof, pillars and

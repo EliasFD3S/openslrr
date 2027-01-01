@@ -24,6 +24,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 namespace slrr {
 namespace {
 // begin/end: addTraffic's lenBegin/lenEnd, the model's length behind and
@@ -584,23 +585,33 @@ void publish(Registration &r, const RoadRoutes &graph, float at) {
   lane_floor_patch(r, graph, at);
   apply_lane_pose(r, lane_pose(r, graph, at));
 }
+struct SpawnPeers {
+  struct Peer {
+    RoadPoint point;
+    float reach;
+  };
+  std::vector<Peer> cars;
+  std::optional<int32_t> excluding;
+};
 // far (#620): a spot 250-350 m away inside the view cone, for a car that
 // then fades in. Open roads have nothing to hide a spawn behind, so no car
 // ever appeared ahead there.
 constexpr float kFarSpawnMin = 250, kFarSpawnMax = 350;
 bool place(Registration &r, const RoadRoutes &graph, const Population &p,
-           const RoadPoint &focus, bool initial, bool unseen = false, bool far = false) {
+           const RoadPoint &focus, SpawnPeers &peers, bool initial, bool unseen = false,
+           bool far = false) {
   const float nearest = far ? kFarSpawnMin : 45, farthest = far ? kFarSpawnMax : 160;
-  // The visible cars' positions once per search, not once per try: 96 tries
-  // times 100 cars' matrices cost 3 to 6 ms a frame while traffic filled (#620).
-  // Each with its clearance from a new car of r's model: 12 m, or both
-  // models' longer ends and a metre when that is more (a coach, #748).
+  // Consecutive misses in the same spawn loop leave the visible cars in
+  // place. Keep their matrices' translations and model reaches across the
+  // retries, even when the next candidate is a different model.
   const float own = reach(extent(p, r.type));
-  std::vector<std::pair<RoadPoint, float>> taken;
-  for (const auto &entry : registrations)
-    if (entry.first != r.id && entry.second.visible)
-      taken.push_back({position(entry.second.car),
-                       std::max(12.f, own + reach(extent(p, entry.second.type)) + 1)});
+  if (peers.excluding != r.id) {
+    peers.cars.clear();
+    for (const auto &[id, peer] : registrations)
+      if (id != r.id && peer.visible)
+        peers.cars.push_back({position(peer.car), reach(extent(p, peer.type))});
+    peers.excluding = r.id;
+  }
   for (int attempt = 0; attempt < 96; ++attempt) {
     size_t edge =
         std::min<size_t>(size_t(random() * graph.traffic_edges().size()),
@@ -651,9 +662,13 @@ bool place(Registration &r, const RoadRoutes &graph, const Population &p,
           continue;
       }
     }
-    if (std::any_of(taken.begin(), taken.end(),
-                    [&](const auto &at) { return road_distance(candidate, at.first) < at.second; }))
+    // Keep the clearance candidate-specific for long vehicles (#748).
+    if (std::any_of(peers.cars.begin(), peers.cars.end(), [&](const auto &peer) {
+          return road_distance(candidate, peer.point) < std::max(12.f, own + peer.reach + 1);
+        }))
       continue;
+    // A success can move a car here or create/reuse one in the caller.
+    peers.excluding.reset();
     r.edge = edge;
     r.along = at;
     r.prev_edge = r.next_edge = SIZE_MAX;
@@ -1114,6 +1129,21 @@ void race_traffic_request_enter(Object *car, void *ground) {
     return;
   enter_requests.push_back({static_cast<Object *>(n->key), n->incarnation, ground});
 }
+std::vector<Object *> race_visible_traffic() {
+  std::vector<Object *> cars;
+  cars.reserve(registrations.size());
+  for (const auto &[id, r] : registrations) {
+    if (!r.owned || !r.visible || r.pooled)
+      continue;
+    const auto *car = gameref_get(r.car), *ground = gameref_get(r.ground);
+    if (car && ground && car->incarnation == r.car_incarnation &&
+        ground->incarnation == r.ground_incarnation && car->parent == ground->key &&
+        !car->empty && !car->streamed_hidden)
+      cars.push_back(r.car);
+  }
+  return cars;
+}
+
 int32_t race_traffic_pointer(Object *car) {
   auto *n = gameref_get(car);
   if (!n)
@@ -1425,13 +1455,8 @@ int race_signal_at(const RoadPoint &position) {
     auto graph = race_ground_roads(*resources, entry.first);
     if (!graph)
       continue;
-    for (const auto &fixture : graph->signals()) {
-      float d = road_distance(position, fixture.position);
-      if (d < best) {
-        best = d;
-        result = graph->signal(fixture.crossing, fixture.branch, clock_seconds);
-      }
-    }
+    if (const auto *fixture = graph->nearest_signal(position, best))
+      result = graph->signal(fixture->crossing, fixture->branch, clock_seconds);
   }
   return result;
 }
@@ -1478,7 +1503,9 @@ struct TrafficStats {
   dbg::Stat &poses = dbg::stat("Traffic/Tick/Lane cars/Poses", K::Time, {},
                                "Lane poses on the worker pool, then set on the cars with their wheels");
   dbg::Stat &spawns = dbg::stat("Traffic/Tick/Spawns", K::Time, {},
-                                "Seeds, streamed cars placed, far spawns");
+                                "Seeds and streamed cars placed out of sight");
+  dbg::Stat &far_time = dbg::stat("Traffic/Tick/Far spawns", K::Time, {},
+                                  "Fading in street cars ahead of the player");
   dbg::Stat &police_time = dbg::stat("Traffic/Tick/Police", K::Time, {}, "Patrol spawns");
 };
 TrafficStats &tstats() {
@@ -1935,6 +1962,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     // Unseen road can run short; retry next frame rather than search on.
     // So can the ring before `unseen` holds (#660): 300 failed searches a
     // tick cost 3 to 4 ms for the first 3 seconds.
+    SpawnPeers peers;
     for (int attempt = 0, misses = 0; visible - rivals - police < traffic_cap && !p->models.empty() &&
                                       attempt < traffic_cap * 3 && misses < 8;
          ++attempt) {
@@ -1946,7 +1974,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       // creates the traffic vehicle. Keep the same search/safety budget.
       Registration candidate;
       candidate.type = selected->type;
-      if (!place(candidate, *graph, *p, focus, true, unseen)) {
+      if (!place(candidate, *graph, *p, focus, peers, true, unseen)) {
         ++misses;
         continue;
       }
@@ -2088,6 +2116,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       ++police;
       ++made;
     }
+    lap(stats.police_time);
     // One car every half second far ahead in view, fading in over a second
     // (#620), while the population is short: the unseen search above finds
     // nothing on open roads.
@@ -2097,7 +2126,9 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
       const Model *selected = pick_street_model(*p, police_cap > 0);
       if (selected)
         candidate.type = selected->type;
-      if (selected && place(candidate, *graph, *p, focus, true, false, true)) {
+      // Patrols may have appeared or moved since the street search.
+      SpawnPeers far_peers;
+      if (selected && place(candidate, *graph, *p, focus, far_peers, true, false, true)) {
         auto id = take_pooled(key, selected->type);
         Object *car = id ? registrations.at(id).car
                          : part_create(vm, *resources, static_cast<Object *>(key), selected->type, "streamed traffic");
@@ -2128,7 +2159,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         }
       }
     }
-    lap(stats.police_time);
+    lap(stats.far_time);
     stats.streamed.set(visible - rivals - police);
     stats.streamed_cap.set(traffic_cap);
     stats.racers.set(rivals);

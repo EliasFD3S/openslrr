@@ -40,9 +40,11 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Lights
 
-- Headlights are round cones: the `attH`/`attV` beam patterns are not
-  sampled and the low-beam cutoff is an analytic fit. No reverse or
-  indicator lights; native traffic cars without part records have no lights.
+- [Installed headlights](lighting.md#projected-headlight-patterns-713)
+  use the `attH`/`attV` patterns with an estimated projection. The
+  original angular mapping is still unknown. Streamed traffic
+  has [headlamp and tail glows](lighting.md#traffic-headlamps-and-taillights-713)
+  without projected beams. Reverse and indicator lights remain open.
 - Lamp glass does not follow body dents (a side effect of the #284 lens
   snap).
 - Scenery lights: no `lf_*` flares or glow, scenery spots are drawn as omni
@@ -221,8 +223,7 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
    spike, the night chassis lookup, HUD and OSD sync, GC finalizers.
 2. Weather, second step: rain, snow and thunder, weather in the career save,
    a script that uses `Weather`.
-3. Headlight beam patterns from `attH`/`attV`, then reverse and indicator
-   lights.
+3. Reverse and indicator lights.
 4. LOD crossfade (dither, as traffic fade-in already does).
 5. Pedestrians in the lamp, fixture and reflection passes.
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory

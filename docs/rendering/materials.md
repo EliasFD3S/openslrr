@@ -2,6 +2,146 @@
 
 Alpha, colour mixing, culling, emissive overlays and lamp glass.
 
+## Dry pavement (#713)
+
+The city stores buildings, grass, roads and kerbs together in its POLY
+shell. Many unrelated polygons inherit the same default physics surface.
+`SceneMeshData` classifies the stock asphalt and concrete texture stems
+once per mesh. The shader fades the response on steep faces and on the
+green verges painted into some road textures. This is a heuristic. A mod
+that reuses a stock name can inherit that finish.
+
+Outdoors with dynamic lighting, rough GGX highlights follow the sun,
+headlights and street lamps. A shallow viewing angle catches more sky.
+The original painted markings and texture colours remain the diffuse
+base. The pass reuses the existing ambient, light and shadow samples.
+Contact darkening and fog apply to the combined result. The same finish
+appears in the car's reflection probe.
+
+The mesh cache tests check the texture classification. `scene_shadow_gpu`
+compares the lamp and skylight response to an unclassified surface,
+checks that an unlit road stays dark and that green atlas strips keep
+their original pixels.
+
+## Exterior paint and glass (#713)
+
+Lit exterior paint now reflects the sky and city through a dielectric
+clear coat. The original paint, diffuse and detail maps supply the base
+colour. The SCX reflection strength and complemented detail alpha control
+the coverage. View-dependent Fresnel increases reflection at grazing
+angles. The dynamic probe has no mip chain, so painted panels filter a
+small footprint in direction space across cube edges. Average the five
+samples in approximate linear light to keep narrow highlights bright.
+In a garage, intersect the reflected ray with the room bounds. Ignore
+parallel axes and retain the original direction if the hit coincides
+with the probe. The readback checks alternating black and white stripes
+and a ray that starts on a wall and runs along it.
+
+Enhanced cabin glass uses the same Fresnel angle on the front and back.
+Light both sides of a two-sided pane with the normal facing the viewer.
+Reversing the authored normal could previously suppress the highlight
+from a lamp or the sun. The damage texture still follows the authored
+normal. A regression checks both light sources on a reversed pane.
+A clear sheet reflects at two interfaces. Its combined reflectance
+approaches `2F / (1 + F)` for a single-interface reflectance `F`.
+The secondary return is weighted by the square of the authored
+transmission for its round trip through the tint. Probe and direct
+highlights combine in approximate linear light. Reflections and
+absorption along the refracted path reduce the transmitted light.
+Two-sided glass splits the resulting transmission across both faces.
+GPU readback checks both orientations, a grazing angle, an unlit black
+background and the separate lamp lens path. A white cube over black
+isolates the reflection and checks it against the two-interface value.
+
+Some SCX4 cabin panes share an empty spheremap slot with a reflective
+body section. Treating every empty slot as a lamp cover produced a
+bright additive highlight on their tinted glass. With exterior lighting
+and dynamic reflections enabled, a transparent `0x33` section with
+positive reflection strength, all tint channels below 0.5 and that
+shared slot uses the cabin response. The original tint survives body
+paint in both instanced and single draws. Tests compare the pane with
+a generated spheremap, a clear cover sharing a slot, a standalone tinted
+cover and the original fallback with reflections off. A smoked lamp
+sharing a slot with a reflective housing may be indistinguishable from
+a cabin in a custom mesh.
+
+On `0x15` paint, a fully opaque detail texel suppresses the broad sheen
+as well as the narrow highlight and the scene reflection. The GPU test
+switches the same detail texel from transparent to opaque under a bright
+sun and a white probe.
+
+Direct light uses a GGX highlight over the painted body. SCX shininess
+sets its width, with more filtering where normals change quickly. The
+sun contributes its actual colour and visibility. Street and vehicle
+lamps use their existing attenuation, cones and shadow samples for
+both diffuse and specular response. Their highlights can move across
+a panel independently of the reflection probe. The scene uses authored
+gamma-space values, so the coating squares the base and probe colours
+before mixing, then converts the result back with a square root.
+
+The GPU readback test places a panel and a lamp 137 m from the origin.
+It compares a centred glint, an angled lamp, zero material specular
+and a dark scene. Separate 1080p ValoCity captures checked moving light
+on the Baiern at noon and at night. Preview materials and switched-on
+lamp glass retain their existing lighting.
+
+In a garage the ceiling lamps used to add broad white highlights over
+the reflected room, including on fully masked paint. A ready room probe
+and script fixtures now enable the coat on reflective opaque paint and
+generated cabin panes. Preserve the pane tint when repainting the body.
+The ambient-only point left by the script counts as a room light source
+even with its direct intensity at zero.
+
+The highlight uses the same GGX response as outside. Approximate a
+ceiling fitting by a 32 cm diffuser, adding its squared angular radius
+to the panel's roughness term. A narrower base lobe on room paint
+retains the reflected wall and window detail. The existing room lights
+were tuned for encoded colour. Square each incident value before
+summing, with shadow visibility applied once. The point light and
+sun through an aperture follow the same material mask.
+
+The GPU fixture compares the two sides of a pane, repainting, an empty
+lens slot and a light moved off axis. Black pigment and a dark probe
+isolate the fixture glint. A fully opaque detail mask, zero specular
+or a shadowed receiver must remove it. Separate 1080p captures exercise
+the original Baiern and all nine lights in the first garage.
+
+SCX4 traffic bodies can store the finish directly in a reflective
+`Tex` or `ColorMixTex` section without a player paint slot. Adding
+the full probe to the lit texture washed out light bodywork. Opaque
+sections with a valid base texture and a positive reflection strength
+now share the paint response. They sample the probe once and retain
+the original texture alpha and instance tint. Transparent sections and
+breakable opaque covers keep their existing paths.
+
+The GPU test compares a bright texel across paint, texture and colour
+mix surfaces under the same white probe. A second texel with zero
+alpha exposes the underlying colour on an opaque panel and disappears
+on the cutout. At 54 seconds in the seed 3 daytime ValoCity replay,
+the van's bonnet seams and the wagon's wood grain remain visible.
+
+## Emission and material passes (#713)
+
+The reflection capture used only the opaque pass for every instance.
+A night window or signal mask is additive, so the pass filter rejected it.
+Each reflection face now holds its own list of visible masks from the
+frozen scene and draws them over the finished opaque scene. Frame workers
+never share this list. Masks still require their authored material and
+resident texture and receive the atmospheric transmission once.
+
+An additive mask replaces the surface lighting calculation with its
+emission. The mesh shader exits after that operation. Only sunlit
+surfaces evaluate procedural cloud shadows. Stock baked sunlight stays
+disabled and the mesh lightmap sampler still supplies the emission mask.
+The redundant white vehicle bake and its UV transform have been removed.
+Live reflections also skip the stock spheremap lookup.
+
+Vehicle sections check the pass and shattered lens state before allocating
+instance data or resolving textures. Opaque housings and damaged solid
+sections retain their material. The GPU test covers missing masks, lit
+pixels, alpha, fog, previews and scene shadows. The installed car and
+night prop tests check light ownership and the source emission data.
+
 ## Issue #129: foliage alpha-to-coverage erosion
 
 Valo tree ICFGs use detailed `fa_tibi` renders at LOD 2; the prop selector
@@ -177,15 +317,33 @@ slot is deliberately absent. Textured families retain sampled RGB, so their
 black diffuse colour does not black out the window. Absent diffuse maps use
 straight-alpha blending; decoded premultiplied images also scale RGB by material
 opacity. Opaque surfaces, legacy
-SCX3, emissive overlays and the vehicle material path are unchanged. This adds
-no new reflection implementation; it corrects the existing mesh pass modulation.
+SCX3, emissive overlays and the vehicle material path are unchanged by that fix.
 
 map_alpha now passes four tests, including five actual storefront glass meshes:
 two without diffuse textures and three textured variants. The test checks tint,
 material opacity and opaque/legacy controls. The original bridge/worksite/dealer
-tests remain passing. Storefront visual verification is pending; the screenshot
-provided by the maintainer is stored as storefront-before.png under the same
-validation directory and is explicitly a before image.
+tests remain passing. The original storefront screenshot is stored as
+storefront-before.png under the same validation directory.
+
+### Reflections in untextured storefront panes (#713)
+
+Some blended SCX4 panes specify an environment slot but ship no image
+for it. In the outdoor world pass, individual and instanced scenery
+can sample the same complete cubemap used by the car. The slot strength
+scales the angle-dependent reflection. The rear interface contributes
+less as the tint gets denser. Preserve the original straight-alpha tint
+under the reflection and fog the combined surface once. Multiplying the
+tint by the night ambient a second time obscured the shop display.
+
+The probe follows the car. Fade the reflection between 20 and 60 m
+from the camera to limit misplaced reflections on distant buildings.
+The ordinary material path handles textures, overlays, other passes,
+unavailable captures and disabled dynamic lighting or reflections.
+This adds no capture views or geometry.
+
+A Windows Release drive past a Valo City shop at 22:00 showed the
+display through the glass from the front and at an angle. The eight-second
+replay matched the original nine simulation checkpoints.
 
 ## Emissive overlays sit flush (#281)
 
