@@ -391,7 +391,13 @@ void main()
             // transmitted part loses the reflected share and a small amount
             // to absorption along the refracted path (glass IOR about 1.5).
             float cosine = saturate(abs(dot(n, viewDir)));
-            float r = coatWeight * coatFresnel(cosine);
+            float f = coatFresnel(cosine);
+            // A clear pane reflects at both interfaces. The second
+            // reflection traverses the tinted sheet twice. Fade its
+            // contribution with the original whole-pane transmission.
+            if (u_vehicleChannels.w > 0.5 && u_vehicleChannels.w < 1.5)
+                f = mix(f, 2.0 * f / (1.0 + f), transmission * transmission);
+            float r = coatWeight * f;
             float path = inversesqrt(0.56 + 0.44 * cosine * cosine);
             transmission *= sqrt(1.0 - r) * (1.0 - 0.10 * coatWeight * path);
             reflection = sqrt(r);
@@ -400,7 +406,9 @@ void main()
         // darkens the cabin behind this pane without whitening its tint.
         float alpha = coated ? (faceWeight < 1.0 ? 1.0 - sqrt(transmission) : 1.0 - transmission)
                               : tintAlpha;
-        vec3 shine = (environment * reflection + directSpecular + localSpecular) * faceWeight;
+        vec3 reflected = environment * reflection;
+        vec3 surfaceLight = coated ? sqrt(reflected * reflected + coatLight) : reflected + directSpecular;
+        vec3 shine = (surfaceLight + localSpecular) * faceWeight;
         // Shattered glass is gone; cracked glass shows its cracks (#577).
         if (u_glassCrack.w > 1.5) discard;
         vec3 glassColour = lit * tintAlpha + shine;

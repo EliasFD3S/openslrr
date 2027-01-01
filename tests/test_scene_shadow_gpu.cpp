@@ -4925,6 +4925,17 @@ struct SceneShadowRegression {
       b.frame_graphics_.fog = false;
       std::fill_n(instance.lighting.ambient, 3, 0.f);
       std::fill_n(instance.lighting.diffuse, 3, 0.f);
+      // A uniform white cube over an unlit interior isolates the return
+      // from the two interfaces without relying on a particular ray.
+      auto& probe = b.reflection_cubes_[b.reflection_write_ ^ 1];
+      const auto saved_probe = probe;
+      const bool saved_box = b.reflection_box_valid_;
+      b.reflection_box_valid_ = false;
+      std::array<uint32_t, 6 * 4 * 4> white;
+      white.fill(0xffffffffu);
+      probe = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
+                                       bgfx::copy(white.data(), sizeof(white)));
+      SLRR_REQUIRE(bgfx::isValid(probe));
       const auto pane = [&](float nx, float nz, bool cabin) {
         auto sheet = std::make_shared<ScxGeometry>(*geo);
         sheet->normals = {nx,0,nz, nx,0,nz, nx,0,nz};
@@ -4940,6 +4951,16 @@ struct SceneShadowRegression {
         const int through = pixel(true, false, .9f, b.kWorldView, false, false, 1);
         clear_colour = 0x000000ff;
         SLRR_REQUIRE(pixel(true, false, .9f, b.kWorldView, false, false, 1) == 0);
+        if (cabin && nx == 0.f) {
+          b.reflection_ready_ = true;
+          const int reflected = pixel(true, false, .9f, b.kWorldView, false, false, 1);
+          b.reflection_ready_ = false;
+          constexpr float f = .04f;
+          const float energy = f + .65f * .65f * (2.f * f / (1.f + f) - f);
+          const float expected = 3 * 255 * .5f * std::sqrt(energy);
+          std::printf("CABIN GLASS probe %d expected %.1f\n", reflected, expected);
+          SLRR_REQUIRE(std::abs(reflected - expected) <= 3.f);
+        }
         b.destroy_part(b.instance_meshes_.at(sheet.get()));
         b.instance_meshes_.erase(sheet.get());
         return through;
@@ -4949,6 +4970,9 @@ struct SceneShadowRegression {
       std::printf("CABIN GLASS front %d back %d grazing %d lens %d\n", face, back, grazing, lens);
       SLRR_REQUIRE(face > 300 && std::abs(face - back) <= 3 && face > grazing + 45);
       SLRR_REQUIRE(std::abs(lens - 3 * 152 * std::sqrt(.65f)) <= 3 && face < lens);
+      bgfx::destroy(probe);
+      probe = saved_probe;
+      b.reflection_box_valid_ = saved_box;
       b.reflection_scene_ = scene;
       b.reflection_ready_ = ready;
       b.capture_frame_options();

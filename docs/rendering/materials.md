@@ -33,11 +33,16 @@ angles. The dynamic probe has no mip chain, so painted panels filter a
 small footprint in direction space across cube edges.
 
 Enhanced cabin glass uses the same Fresnel angle on the front and back.
-Reflected light and absorption along the refracted path reduce the light
-transmitted through the pane. The authored opacity controls the tint.
+A clear sheet reflects at two interfaces. Its combined reflectance
+approaches `2F / (1 + F)` for a single-interface reflectance `F`.
+The secondary return is weighted by the square of the authored
+transmission for its round trip through the tint. Probe and direct
+highlights combine in approximate linear light. Reflections and
+absorption along the refracted path reduce the transmitted light.
 Two-sided glass splits the resulting transmission across both faces.
-A GPU readback over a grey background checks both faces, a grazing
-angle, an unlit black background and the separate lamp lens path.
+GPU readback checks both orientations, a grazing angle, an unlit black
+background and the separate lamp lens path. A white cube over black
+isolates the reflection and checks it against the two-interface value.
 
 Direct light uses a GGX highlight over the painted body. SCX shininess
 sets its width, with more filtering where normals change quickly. The
