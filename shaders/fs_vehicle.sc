@@ -201,6 +201,23 @@ void main()
 {
     // Differentiate the surface before fade or cutout can discard a lane.
     vec3 worldDx = dFdx(v_worldPos), worldDy = dFdy(v_worldPos);
+    vec3 n = normalize(v_normal);
+    vec3 viewDir = normalize(-v_viewPos);
+    bool coated = u_dynamicReflection.w > 0.5;
+    float coatAlpha = 0.0;
+    if (coated) {
+        // Convert authored shininess to microfacet width. Broaden the
+        // highlight where the normal varies rapidly inside a pixel.
+        vec3 dx = dFdx(n), dy = dFdy(n);
+        float variance = min(0.06, 0.2 * (dot(dx, dx) + dot(dy, dy)));
+        coatAlpha = sqrt(clamp(0.43 / (u_vehicleSpec.a + 2.0), 0.005, 0.05) + variance);
+    }
+    // The near interface of a two-sided cabin pane lights the same
+    // way from either side. Retain the authored normal for crack UVs.
+    vec3 authoredNormal = n;
+    if (coated && u_dynamicReflection.y > 0.5 &&
+        u_vehicleLayers.w > 2.5 && u_vehicleLayers.w < 3.5 && dot(n, viewDir) < 0.0)
+        n = -n;
     // Instanced car parts carry their fade and paint in v_tint; vs_vehicle
     // writes w 0 and a negative tint, so a single part keeps the uniforms.
     float hidden = max(u_vehicleFade.x, v_tint.w);
@@ -213,7 +230,6 @@ void main()
         if (u_dynamicReflection.z > 1.5) vehicleDiffuse.rgb = v_tint.rgb;
         else if (u_dynamicReflection.z > 0.5) vehicleDiffuse.rgb *= v_tint.rgb;
     }
-    vec3 n = normalize(v_normal);
     vec2 baseUv = channelUv(u_vehicleChannels.x, v_texcoord0, v_texcoord1, v_texcoord2)*u_vehicleBaseUv.xy+u_vehicleBaseUv.zw;
     vec4 base = texture2D(s_texColor, baseUv);
     vec4 detail = texture2D(s_vehicleMix, channelUv(u_vehicleChannels.y, v_texcoord0, v_texcoord1, v_texcoord2)*u_vehicleMixUv.xy+u_vehicleMixUv.zw);
@@ -267,18 +283,8 @@ void main()
     illum+=fixtureDiffuse;
     float weight = u_vehicleLayers.y;
     if (u_vehicleLayers.z > 0.5) weight *= 1.0 - detail.a;
-    vec3 viewDir = normalize(-v_viewPos);
     float nv = saturate(dot(n, viewDir));
     float fres = (1.0 - nv) * (1.0 - nv) * (1.0 - nv);
-    bool coated = u_dynamicReflection.w > 0.5;
-    float coatAlpha = 0.0;
-    if (coated) {
-        // Convert authored shininess to microfacet width. Broaden the
-        // highlight where the normal varies rapidly inside a pixel.
-        vec3 dx = dFdx(n), dy = dFdy(n);
-        float variance = min(0.06, 0.2 * (dot(dx, dx) + dot(dy, dy)));
-        coatAlpha = sqrt(clamp(0.43 / (u_vehicleSpec.a + 2.0), 0.005, 0.05) + variance);
-    }
     vec3 lampHighlight;
     illum += lampLighting(fixtureNormal, v_worldPos, worldDx, worldDy, fixtureView,
                           coatAlpha, false, lampHighlight);
@@ -321,12 +327,20 @@ void main()
             vec3 position = mul(u_invView, vec4(v_viewPos, 1.0)).xyz;
             if (all(greaterThanEqual(position, u_reflectionBoxMin.xyz)) &&
                 all(lessThanEqual(position, u_reflectionBoxMax.xyz))) {
-                vec3 direction = sign(worldRay) * max(abs(worldRay), vec3(0.0001, 0.0001, 0.0001));
+                // A parallel component must not leave a zero divisor
+                // when the point lies on a wall of the projection box.
+                vec3 signRay = step(vec3(0.0, 0.0, 0.0), worldRay) * 2.0 - 1.0;
+                vec3 epsilon = vec3(1e-7, 1e-7, 1e-7);
+                vec3 direction = signRay * max(abs(worldRay), epsilon);
                 vec3 nearHit = (u_reflectionBoxMin.xyz - position) / direction;
                 vec3 farHit = (u_reflectionBoxMax.xyz - position) / direction;
-                vec3 exitHit = max(nearHit, farHit);
+                // Add the sentinel only to parallel axes. Interpolating
+                // from a large distance can round a nearby hit to zero.
+                vec3 exitHit = max(nearHit, farHit) + 1e8 * step(abs(worldRay), epsilon);
                 float distance = min(exitHit.x, min(exitHit.y, exitHit.z));
-                worldRay = position + worldRay * distance - u_reflectionProbe.xyz;
+                vec3 corrected = position + worldRay * distance - u_reflectionProbe.xyz;
+                float length2 = dot(corrected, corrected);
+                if (length2 > 1e-8) worldRay = corrected * inversesqrt(length2);
             }
         }
         vec3 capture = u_sunAmb.rgb + (u_sunDir.w < -0.5 ? vec3(0.0,0.0,0.0)
@@ -340,11 +354,14 @@ void main()
                 vec3 t = normalize(cross(worldRay, axis));
                 vec3 b = cross(worldRay, t);
                 float radius = 0.075 * coatAlpha;
-                vec3 sides = textureCube(s_sceneReflection, worldRay + t * radius).rgb
-                           + textureCube(s_sceneReflection, worldRay - t * radius).rgb
-                           + textureCube(s_sceneReflection, worldRay + b * radius).rgb
-                           + textureCube(s_sceneReflection, worldRay - b * radius).rgb;
-                capture = (capture * 2.0 + sides) / 6.0;
+                // Average the same five encoded samples in approximate
+                // linear light, like the coat and diffuse combination.
+                vec3 left = textureCube(s_sceneReflection, worldRay - t * radius).rgb;
+                vec3 right = textureCube(s_sceneReflection, worldRay + t * radius).rgb;
+                vec3 up = textureCube(s_sceneReflection, worldRay + b * radius).rgb;
+                vec3 down = textureCube(s_sceneReflection, worldRay - b * radius).rgb;
+                vec3 sides = left * left + right * right + up * up + down * down;
+                capture = sqrt((2.0 * capture * capture + sides) / 6.0);
             }
         }
         // Keep dark parts of the scene visible in the reflection without
@@ -372,13 +389,13 @@ void main()
         vec3 pane = mixed*illum;
         if (u_dynamicReflection.w > 1.5) {
             pane = coatedPanel(pane, environment, coatWeight * coatFresnel(nv), coatLight,
-                               0.15 * ndl * sheen * sunHighlight) + localSpecular;
+                               0.15 * ndl * sheen * sunHighlight * coatWeight) + localSpecular;
         } else {
             pane += directSpecular + localSpecular;
             if (u_vehicleLayers.w > 4.5) pane += environment*weight;
         }
         if (u_glassCrack.w > 0.0) {
-            vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
+            vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(authoredNormal, 0.0)).xyz));
             vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunHighlight + 0.2;
             pane = mix(pane, shard, max(crack.x, crack.y * 0.6));
             alpha = max(alpha, max(crack.x * 0.9, crack.y * 0.6));
@@ -427,7 +444,7 @@ void main()
         if (u_glassCrack.w > 1.5) discard;
         vec3 glassColour = lit * tintAlpha + shine;
         if (u_glassCrack.w > 0.0) {
-            vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
+            vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(authoredNormal, 0.0)).xyz));
             float white = max(crack.x, crack.y * 0.6);
             vec3 shard = max(illum, vec3(0.45, 0.45, 0.45)) + u_vehicleSpec.rgb * spec * sunHighlight + 0.3;
             alpha = max(alpha, white * 0.9);
@@ -449,7 +466,7 @@ void main()
     } else if (u_vehicleLayers.w > 0.5 || coated) {
         if (coated) {
             color = coatedPanel(color, environment, coatWeight * coatFresnel(nv), coatLight,
-                                0.15 * ndl * sheen * sunHighlight) + localSpecular;
+                                0.15 * ndl * sheen * sunHighlight * coatWeight) + localSpecular;
         } else if (u_dynamicReflection.x > 0.5) {
             float reflectance = clamp(weight * (0.55 + 0.55 * fres), 0.0, 0.72);
             color = mix(color, environment, reflectance);
@@ -464,7 +481,7 @@ void main()
     // A light's opaque lens (#577): cracked, or dark and broken once it
     // has shattered.
     if (u_glassCrack.w > 0.0) {
-        vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
+        vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(authoredNormal, 0.0)).xyz));
         if (u_glassCrack.w > 1.5) color *= 0.22;
         vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunHighlight + 0.2;
         color = mix(color, shard, max(crack.x * 0.55, crack.y * 0.5));

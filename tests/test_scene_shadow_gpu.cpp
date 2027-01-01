@@ -5328,6 +5328,7 @@ struct SceneShadowRegression {
       probe = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
                                        bgfx::copy(white.data(), sizeof(white)));
       SLRR_REQUIRE(bgfx::isValid(probe));
+      int lamp_glint[2]{}, sun_glint[2]{};
       const auto pane = [&](float nx, float nz, bool cabin, bool body = false, bool tinted = false) {
         auto sheet = std::make_shared<ScxGeometry>(*geo);
         sheet->normals = {nx,0,nz, nx,0,nz, nx,0,nz};
@@ -5365,6 +5366,25 @@ struct SceneShadowRegression {
           std::printf("CABIN GLASS probe %d expected %.1f\n", reflected, expected);
           SLRR_REQUIRE(std::abs(reflected - expected) <= 3.f);
         }
+        if (cabin && nx == 0.f) {
+          // Reverse the authored normal without moving the pane or light.
+          const int side = nz < 0.f;
+          const auto lamps = b.scenery_lamps_;
+          const auto sky = instance.lighting;
+          auto& material = mesh.geo.groups.front();
+          std::fill_n(material.specular, 3, .6f);
+          material.shininess = 21.f;
+          LampLight ahead;
+          ahead.position = {0.f, 0.f, -2.f};
+          ahead.intensity = .12f;
+          b.scenery_lamps_ = {ahead};
+          lamp_glint[side] = pixel(true, false, .9f, b.kWorldView, false, false, 1);
+          b.scenery_lamps_ = lamps;
+          instance.lighting.direction[2] = -1.f;  // toward the eye in render space
+          std::fill_n(instance.lighting.specular, 3, .4f);
+          sun_glint[side] = pixel(true, false, .9f, b.kWorldView, false, false, 1);
+          instance.lighting = sky;
+        }
         if (body && tinted) {
           clear_colour = 0x989898ff;
           b.frame_graphics_.dynamic_reflections = false;
@@ -5385,6 +5405,10 @@ struct SceneShadowRegression {
         return through;
       };
       const int face = pane(0,1,true), back = pane(0,-1,true);
+      std::printf("CABIN GLASS glints lamp %d/%d sun %d/%d\n", lamp_glint[0], lamp_glint[1],
+                  sun_glint[0], sun_glint[1]);
+      SLRR_REQUIRE(lamp_glint[0] > 24 && std::abs(lamp_glint[0] - lamp_glint[1]) <= 3);
+      SLRR_REQUIRE(sun_glint[0] > 24 && std::abs(sun_glint[0] - sun_glint[1]) <= 3);
       const int grazing = pane(1,.05f,true), lens = pane(0,1,false);
       std::printf("CABIN GLASS front %d back %d grazing %d lens %d\n", face, back, grazing, lens);
       SLRR_REQUIRE(face > 300 && std::abs(face - back) <= 3 && face > grazing + 45);
@@ -5424,6 +5448,77 @@ struct SceneShadowRegression {
       std::printf("BODY COAT painted %d tex %d mix %d\n", painted, textured, mixed);
       SLRR_REQUIRE(painted > 410 && painted < 600);
       SLRR_REQUIRE(std::abs(textured - painted) <= 3 && std::abs(mixed - painted) <= 3);
+      {
+        // The centre and two vertical taps fall on black. The other
+        // two land on white stripes. Linear averaging returns sqrt(2/6).
+        constexpr uint16_t side = 256;
+        std::vector<uint32_t> bars(6 * side * side);
+        for (size_t i = 0; i < bars.size(); ++i)
+          bars[i] = i % 4 == 1 || i % 4 == 2 ? 0xffffffffu : 0xff000000u;
+        const auto white_probe = probe;
+        probe = bgfx::createTextureCube(side, false, 1, bgfx::TextureFormat::RGBA8, 0,
+            bgfx::copy(bars.data(), uint32_t(bars.size() * sizeof(uint32_t))));
+        SLRR_REQUIRE(bgfx::isValid(probe));
+        const auto old_sky = instance.lighting;
+        const auto old_panel = surface;
+        instance.paint_slot = 0;
+        surface.material_type = 0x0cu;
+        surface.shininess = 1.f;
+        std::fill_n(instance.lighting.ambient, 3, 0.f);
+        const int reflection = pixel(true, false, .9f, b.kWorldView);
+        bgfx::destroy(probe);
+        probe = white_probe;
+        std::printf("BODY COAT striped probe %d\n", reflection);
+        SLRR_REQUIRE(std::abs(reflection - 3 * 255 * std::sqrt(.04f / 3.f)) <= 4.f);
+        // Project a ray parallel to the right wall, starting on it.
+        // The room probe is near the back wall so the same point that
+        // reads a black face without parallax now reads the bright +X.
+        const auto low = b.reflection_box_min_, high = b.reflection_box_max_;
+        const auto center = b.reflection_sample_origin_;
+        b.reflection_box_min_ = {-2.f, -2.f, -1.f};
+        b.reflection_box_max_ = {0.f, 2.f, 2.f};
+        b.reflection_sample_origin_ = {-1.f, 0.f, -.9f};
+        white.fill(0xff000000u);
+        std::fill_n(white.begin(), 4 * 4, 0xffffffffu);
+        probe = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
+                                        bgfx::copy(white.data(), sizeof(white)));
+        SLRR_REQUIRE(bgfx::isValid(probe));
+        identity[12] = 1.f / size;
+        const int unboxed = pixel(true, false, .9f, b.kWorldView);
+        b.reflection_box_valid_ = true;
+        const int projected = pixel(true, false, .9f, b.kWorldView);
+        identity[12] = 0.f;
+        b.reflection_box_valid_ = false;
+        b.reflection_box_min_ = low;
+        b.reflection_box_max_ = high;
+        b.reflection_sample_origin_ = center;
+        bgfx::destroy(probe);
+        probe = white_probe;
+        std::printf("BODY COAT probe free %d wall %d\n", unboxed, projected);
+        SLRR_REQUIRE(unboxed == 0 && std::abs(projected - 3 * 255 * .2f) <= 3.f);
+        // A fully opaque 0x15 detail layer masks the broad sun sheen,
+        // the sharp glint and the probe together.
+        surface.material_type = 0x15u;
+        surface.mix_index = 1;
+        surface.reflection_index = 2;
+        part.geo.textures.emplace_back("mask");
+        part.tex.push_back(bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8));
+        SLRR_REQUIRE(bgfx::isValid(part.tex.back()));
+        std::fill_n(surface.specular, 3, .8f);
+        instance.lighting.direction[2] = -1.f;
+        std::fill_n(instance.lighting.specular, 3, .6f);
+        const auto glint = [&](uint8_t alpha) {
+          const uint8_t detail[] = {0,0,0,alpha};
+          bgfx::updateTexture2D(part.tex.back(), 0, 0, 0, 0, 1, 1, bgfx::copy(detail, sizeof(detail)));
+          return pixel(true, false, .9f, b.kWorldView);
+        };
+        const int exposed = glint(0), masked = glint(255);
+        std::printf("BODY COAT detail exposed %d masked %d\n", exposed, masked);
+        SLRR_REQUIRE(exposed > 125 && masked == 0);
+        instance.lighting = old_sky;
+        instance.paint_slot = -1;
+        surface = old_panel;
+      }
       // Transparent ColorMixTex keeps its cutout. Zero texture alpha in
       // an opaque section instead reveals the original car colour.
       const uint8_t clear[] = {232, 195, 139, 0};

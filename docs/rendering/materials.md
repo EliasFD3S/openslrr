@@ -30,9 +30,18 @@ clear coat. The original paint, diffuse and detail maps supply the base
 colour. The SCX reflection strength and complemented detail alpha control
 the coverage. View-dependent Fresnel increases reflection at grazing
 angles. The dynamic probe has no mip chain, so painted panels filter a
-small footprint in direction space across cube edges.
+small footprint in direction space across cube edges. Average the five
+samples in approximate linear light to keep narrow highlights bright.
+In a garage, intersect the reflected ray with the room bounds. Ignore
+parallel axes and retain the original direction if the hit coincides
+with the probe. The readback checks alternating black and white stripes
+and a ray that starts on a wall and runs along it.
 
 Enhanced cabin glass uses the same Fresnel angle on the front and back.
+Light both sides of a two-sided pane with the normal facing the viewer.
+Reversing the authored normal could previously suppress the highlight
+from a lamp or the sun. The damage texture still follows the authored
+normal. A regression checks both light sources on a reversed pane.
 A clear sheet reflects at two interfaces. Its combined reflectance
 approaches `2F / (1 + F)` for a single-interface reflectance `F`.
 The secondary return is weighted by the square of the authored
@@ -55,6 +64,11 @@ a generated spheremap, a clear cover sharing a slot, a standalone tinted
 cover and the original fallback with reflections off. A smoked lamp
 sharing a slot with a reflective housing may be indistinguishable from
 a cabin in a custom mesh.
+
+On `0x15` paint, a fully opaque detail texel suppresses the broad sheen
+as well as the narrow highlight and the scene reflection. The GPU test
+switches the same detail texel from transparent to opaque under a bright
+sun and a white probe.
 
 Direct light uses a GGX highlight over the painted body. SCX shininess
 sets its width, with more filtering where normals change quickly. The
