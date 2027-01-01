@@ -426,6 +426,23 @@ re-implemented here rather than merged; that fork has no bloom.
   noon bench capture with and without the target differs only at those edge
   pixels. Next steps: bloom on this target, then linear lighting and ACES.
 
+## Diagonal coverage at 2x MSAA (#713)
+
+Both samples can fall on the same side of a diagonal. The present
+pass uses the resolved outdoor scene to find these steps before
+adding bloom and tonemapping. Two neighbours across a corner must
+have similar contrast and direction, the other two must be close to
+the centre, and the far corner must agree. The correction blends up
+to 13% of the mean across that corner. It fades out at high brightness
+to retain small light sources.
+
+This runs only with actual 2x MSAA on the outdoor scene target. Higher
+sample counts, single sampling, garage views and movies bypass it.
+The window UI and previews draw later. The GPU test supplies synthetic
+resolved pixels and checks a diagonal, a one-pixel checker, a dim edge,
+a bright lens, a UI panel and the bypass paths. On the 1080p city drive
+the present view went from about 0.25 to 0.265 ms on the laptop 4060.
+
 ## Bloom (#599)
 
 On the HDR scene target (#598); none in the LootDelivery/OpenSLR fork, so

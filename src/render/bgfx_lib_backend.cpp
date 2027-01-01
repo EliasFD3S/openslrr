@@ -325,6 +325,7 @@ uint16_t requested_gpu_vendor() {
     present_program_=create_owned_program(bgfx::createEmbeddedShader(k_present,rt,"vs_ao"),bgfx::createEmbeddedShader(k_present,rt,"fs_present"));
     s_scene_color_=bgfx::createUniform("s_sceneColor",bgfx::UniformType::Sampler);
     u_present_params_=bgfx::createUniform("u_presentParams",bgfx::UniformType::Vec4);
+    u_present_edge_=bgfx::createUniform("u_presentEdge",bgfx::UniformType::Vec4);
     u_grade_params_=bgfx::createUniform("u_gradeParams",bgfx::UniformType::Vec4);
     u_gt7_params_=bgfx::createUniform("u_gt7Params",bgfx::UniformType::Vec4);
     exposure_program_=create_owned_program(bgfx::createEmbeddedShader(k_exposure,rt,"vs_ao"),bgfx::createEmbeddedShader(k_exposure,rt,"fs_exposure"));
@@ -710,7 +711,7 @@ uint16_t requested_gpu_vendor() {
     for(auto* program:{&ao_program_,&ao_geometry_program_,&ao_skin_depth_program_,&present_program_,&bloom_program_,&exposure_program_}) {
       if(bgfx::isValid(*program)) bgfx::destroy(*program);*program=BGFX_INVALID_HANDLE;
     }
-    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&u_grade_params_,&u_gt7_params_,&s_exposure_input_,&s_exposure_prev_,&s_exposure_,&u_exposure_pass_,&u_exposure_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
+    for(auto* uniform:{&s_ao_depth_,&s_ao_input_,&s_ao_linear_,&s_ao_normal_,&s_ao_field_,&u_ao_screen_,&u_ao_projection_,&u_ao_config_,&u_ao_params_,&u_ao_sampling_,&u_ao_field_size_,&s_scene_color_,&u_present_params_,&u_present_edge_,&u_grade_params_,&u_gt7_params_,&s_exposure_input_,&s_exposure_prev_,&s_exposure_,&u_exposure_pass_,&u_exposure_params_,&s_bloom_,&s_bloom_input_,&u_bloom_params_,&u_bloom_texel_}) {
       if(bgfx::isValid(*uniform)) bgfx::destroy(*uniform);*uniform=BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(static_shadow_program_)) bgfx::destroy(static_shadow_program_);
@@ -2483,6 +2484,11 @@ void LibBgfxBackend::present_scene() {
                            float(std::clamp(image.tonemap, 0, 3)), intensity,
                            std::clamp(overrides.tonemap_knee, .5f, .99f)};
   enc()->setUniform(u_present_params_, params);
+  // Only the resolved 2x outdoor view. Unsupported MSAA falls back to zero.
+  const bool diagonal = scene_msaa_ == BGFX_TEXTURE_RT_MSAA_X2 && outdoor_lighting_ &&
+                        !garage_ && !draws_.movie.playing;
+  const float edge[4] = {1.f / ww, 1.f / hh, diagonal ? .13f : 0.f, 0.f};
+  enc()->setUniform(u_present_edge_, edge);
   const float grade[4] = {std::clamp(overrides.grade_gamma, .1f, 4.f),
                           std::clamp(overrides.grade_saturation, 0.f, 4.f),
                           std::clamp(overrides.grade_contrast, .1f, 4.f),

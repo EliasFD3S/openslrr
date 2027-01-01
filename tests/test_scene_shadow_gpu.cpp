@@ -75,6 +75,100 @@ struct SceneShadowRegression {
     b.update_local_light();
   }
 
+  static void present_diagonals(LibBgfxBackend& b) {
+    // Supply the resolved colours directly so the synthetic input is
+    // independent of the driver's sample positions and supported RT formats.
+    constexpr uint16_t side = 64;
+    std::vector<uint8_t> pixels(side * side * 4, 255);
+    for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+      // A hard diagonal, 1px checker, low contrast diagonal and bright lens.
+      const bool high = x >= 32 && y < 32 ? (x + y) % 2 != 0 : x % 32 >= y % 32;
+      const int value = !high ? 26 : y < 32 ? 204 : x < 32 ? 40 : 255;
+      for (int k = 0; k < 3; ++k) pixels[4 * (y * side + x) + k] = uint8_t(value);
+    }
+    constexpr auto format = bgfx::TextureFormat::RGBA8;
+    const auto input = bgfx::createTexture2D(side, side, false, 1, format, 0,
+        bgfx::copy(pixels.data(), uint32_t(pixels.size())));
+    const auto color = bgfx::createTexture2D(side, side, false, 1, format, BGFX_TEXTURE_RT);
+    const auto target = bgfx::createFrameBuffer(1, &color, true);
+    const auto readback = bgfx::createTexture2D(side, side, false, 1, format,
+        BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    const auto width = b.width_, height = b.height_;
+    const auto graphics = b.frame_graphics_;
+    const auto scene = b.scene_color_;
+    const auto samples = b.scene_msaa_;
+    const auto osd = b.osd_view_;
+    const bool enabled = b.scene_rt_frame_, outdoor = b.outdoor_lighting_;
+    const bool garage = b.garage_, movie = b.draws_.movie.playing;
+    b.width_ = b.height_ = side;
+    b.frame_graphics_ = EnhancedGraphics{};
+    b.frame_graphics_.tonemap = 0;
+    b.frame_graphics_.bloom = false;
+    b.scene_rt_frame_ = true;
+    b.scene_color_ = input;
+    b.garage_ = false;
+    b.osd_view_ = b.kOsdUnder;
+    const auto capture = [&](uint64_t msaa, bool outside = true, bool fmv = false) {
+      b.scene_msaa_ = msaa;
+      b.outdoor_lighting_ = outside;
+      b.draws_.movie.playing = fmv;
+      b.apply_base_view_order();
+      b.present_scene();
+      // bgfx latches the view targets at frame(). Redirect the window
+      // views together, retaining the production present/OSD ordering.
+      bgfx::setViewFrameBuffer(b.kPresentView, target);
+      bgfx::setViewClear(b.kPresentView, BGFX_CLEAR_NONE);
+      bgfx::setViewFrameBuffer(b.kOsdUnder, target);
+      bgfx::setViewRect(b.kOsdUnder, 0, 0, side, side);
+      bgfx::setViewTransform(b.kOsdUnder, nullptr, nullptr);
+      OsdWidget plate;
+      plate.half_w = plate.half_h = .125f;
+      b.draw_osd_quad(plate, .2f, .8f, .2f, 1.f);
+      bgfx::TextureRegion dst, src;
+      dst.init(readback);
+      src.init(color);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::vector<uint8_t> bytes(pixels.size());
+      const auto ready = bgfx::read(dst, bytes.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return bytes;
+      throw std::runtime_error("present readback timeout");
+    };
+    const auto plain = capture(0);
+    const auto filtered = capture(BGFX_TEXTURE_RT_MSAA_X2);
+    SLRR_REQUIRE(capture(BGFX_TEXTURE_RT_MSAA_X4) == plain);
+    SLRR_REQUIRE(capture(BGFX_TEXTURE_RT_MSAA_X8) == plain);
+    SLRR_REQUIRE(capture(BGFX_TEXTURE_RT_MSAA_X2, false) == plain);
+    SLRR_REQUIRE(capture(BGFX_TEXTURE_RT_MSAA_X2, true, true) == plain);
+    for (int y = 1; y < side - 1; ++y) for (int x = 1; x < side - 1; ++x) {
+      const int i = 4 * (y * side + x);
+      if (x >= 28 && x < 36 && y >= 28 && y < 36) {
+        SLRR_REQUIRE(plain[i + 1] > 190 && plain[i] < 64 && plain[i + 2] < 64);
+        SLRR_REQUIRE(std::memcmp(&filtered[i], &plain[i], 4) == 0);
+        continue;
+      }
+      if (x == 31 || x == 32 || y == 31 || y == 32) continue;
+      const int delta = x < 31 && y < 31 ? (x == y ? -23 : x + 1 == y ? 23 : 0) : 0;
+      for (int k = 0; k < 3; ++k) {
+        SLRR_REQUIRE(std::abs(int(plain[i+k]) - pixels[i+k]) <= 1);
+        SLRR_REQUIRE(std::abs(int(filtered[i+k]) - pixels[i+k] - delta) <= 1);
+      }
+      SLRR_REQUIRE(filtered[i+3] == 255);
+    }
+    bgfx::resetView(b.kPresentView);
+    bgfx::resetView(b.kOsdUnder);
+    bgfx::setViewOrder();
+    b.width_ = width; b.height_ = height;
+    b.frame_graphics_ = graphics;
+    b.scene_color_ = scene; b.scene_msaa_ = samples; b.scene_rt_frame_ = enabled;
+    b.outdoor_lighting_ = outdoor; b.garage_ = garage; b.draws_.movie.playing = movie;
+    b.osd_view_ = osd;
+    bgfx::destroy(readback);
+    bgfx::destroy(target);
+    bgfx::destroy(input);
+    std::puts("PASS 2x outdoor diagonal coverage, detail, AA opt-outs and OSD isolation");
+  }
+
   static void ambient_occlusion(LibBgfxBackend& b, bool timing) {
     Fixture f;Object root;
     gameref_upsert(&root)->flags=kWorldTreeRoot;
@@ -5068,6 +5162,7 @@ int main(int argc, char** argv) {
       }
     };
 #define SLRR_CASE(call) run_case(#call, [&] { SceneShadowRegression::call; })
+    SLRR_CASE(present_diagonals(backend));
     SLRR_CASE(run(backend));
     if (!synthetic) {
       SLRR_CASE(real_world_cache(backend));
