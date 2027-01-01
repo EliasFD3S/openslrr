@@ -4921,15 +4921,17 @@ struct SceneShadowRegression {
     debug.shadow_sun_step = 0.f;
     b.point_light_.reset();
     b.outdoor_lighting_ = true;
+    b.shadow_origin_world_ = nullptr; // place the texel grid at the fixture's first eye
     b.env_.light = SceneSun{};  // Straight down, fixed across both runs.
     b.env_.light.set = b.env_.light.has_direction = true;
     VideoOptions video;
     video.shadows = 2;
-    const float eye[3] = {0, 5, 0};
-    struct Pose { float root_x, bone_x, floor_x; bool visible; };
+    float eye[3] = {0, 5, 0};
+    struct Pose { float root_x, bone_x, floor_x; bool visible; float floor_z = 0.f; };
     enum class Layer { Live, Backdrop, Previous };
     const auto capture = [&](Pose pose, Layer layer = Layer::Live) {
       floor->local_matrix[12] = pose.floor_x;
+      floor->local_matrix[14] = pose.floor_z;
       skin.transform[12] = pose.root_x;
       skin.skin[12] = pose.bone_x;
       b.instances_.assign(pose.visible ? 1 : 0, skin);
@@ -4940,7 +4942,8 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(b.shadow_cascades_active_ && b.static_shadow_size_ == 2 * tile);
       if (layer == Layer::Backdrop) SLRR_REQUIRE(b.sun_backdrop_valid_);
       if (layer == Layer::Previous) SLRR_REQUIRE(b.shadow_blending_);
-      // All geometry fits the central 256 texels even at the finest split.
+      // Read the central 256 texels of each tile. The diagonal band
+      // cases below check that their chosen texel lies in this window.
       const auto atlas = layer == Layer::Backdrop ? b.sun_backdrop_tex_
                          : layer == Layer::Previous ? b.static_shadow_prev_tex_
                                                    : b.static_shadow_tex_;
@@ -4983,18 +4986,42 @@ struct SceneShadowRegression {
           SLRR_REQUIRE(b.view_draws_[v] == before[v]);
       }
       if (i == 2) {
-        SLRR_REQUIRE(b.sun_skin_radius_ >= 15.f && b.sun_skin_radius_ < 60.f);
+        const auto& first = b.sun_skin_rect_.front();
+        // A 12 m bone translation extends well past the rest cube.
+        const int travel = int(12.f * tile / (2.2f * shadow_radii.front()));
+        SLRR_REQUIRE(first.x0 < tile / 2 - travel && first.x1 > tile / 2 + travel);
+        SLRR_REQUIRE(first.x1 - first.x0 < tile / 2);
         SLRR_REQUIRE(capture(poses[i], Layer::Backdrop) == reference[3]);
       }
     }
     // A partial instance allocation must invalidate both layers.
     SLRR_REQUIRE(capture(poses[0]) == reference[0]);
     SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.sun_backdrop_valid_);
+    // Project the root on both axes. Neither the centre nor the
+    // opposite quadrant should be inside this restore rectangle.
+    skin.transform[14] = 11.f;
+    const auto offset = capture({-10.f, 0.f, 0.f, true});
+    const auto rect = b.sun_skin_rect_.front();
+    SLRR_REQUIRE(rect.x0 < rect.x1 && rect.y0 < rect.y1 &&
+                 (rect.x1 < tile / 2 || rect.x0 > tile / 2) &&
+                 (rect.y1 < tile / 2 || rect.y0 > tile / 2));
+    SLRR_REQUIRE(!std::equal(offset.begin(), offset.begin() + side * side, reference[3].begin()));
+    skin.transform[14] = -11.f;
+    const auto opposite = capture({10.f, 0.f, 0.f, true});
+    const auto moved_rect = b.sun_skin_rect_.front();
+    SLRR_REQUIRE((rect.x1 < moved_rect.x0 || rect.x0 > moved_rect.x1) &&
+                 (rect.y1 < moved_rect.y0 || rect.y0 > moved_rect.y1));
+    SLRR_REQUIRE(!std::equal(opposite.begin(), opposite.begin() + side * side, offset.begin()));
+    // Returning to the central pose leaves neither off-centre shadow.
+    skin.transform[14] = 0.f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
     // An unbounded pose must restore the entire tile on disappearance.
     auto& extent = b.instance_meshes_.at(actor.get()).skin_extent;
     const float saved_extent = extent;
     extent = -1.f;
-    SLRR_REQUIRE(capture(poses[2]) == reference[2] && std::isinf(b.sun_skin_radius_));
+    SLRR_REQUIRE(capture(poses[2]) == reference[2]);
+    for (const auto& r : b.sun_skin_rect_)
+      SLRR_REQUIRE(r.x0 == 0 && r.y0 == 0 && r.x1 == tile && r.y1 == tile);
     SLRR_REQUIRE(capture(poses[3]) == reference[3]);
     extent = saved_extent;
     SLRR_REQUIRE(capture(poses[1]) == reference[1]);
@@ -5010,7 +5037,11 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(capture(poses[1], Layer::Previous) == reference[0]);
     SLRR_REQUIRE(b.sun_backdrop_valid_);
     const auto seeded = b.view_draws_;
+    const auto stepped = b.shadow_cascade_matrices_;
+    eye[0] = .75f;
     capture(poses[2]);
+    SLRR_REQUIRE(b.shadow_cascade_matrices_ == stepped && b.static_shadow_eye_[0] == eye[0]);
+    eye[0] = 0.f;
     const auto blended = capture(poses[1]);
     for (size_t v = kSunBackdropView; v < kSunBackdropView + kSunBackdropViews; ++v)
       SLRR_REQUIRE(b.view_draws_[v] == seeded[v]);
@@ -5018,6 +5049,190 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(capture(poses[0], Layer::Previous) == reference[0]);
     debug.shadow_caching = false;
     SLRR_REQUIRE(capture(poses[1]) == blended);
+
+    // Return to the vertical sun without a fade. Compare each retained
+    // tile with an uncached draw at that exact projection, even as the
+    // live eye moves, the pose changes or the actor leaves the scene.
+    debug.shadow_crossfade = 0.f;
+    debug.shadow_caching = true;
+    b.env_.light.direction[0] = 0.f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1] && !b.shadow_blending_);
+    const auto held = b.shadow_cascade_matrices_;
+    const auto still = b.shadow_atlas_revision_;
+    eye[0] = .5f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.shadow_atlas_revision_ == still);
+    SLRR_REQUIRE(b.static_shadow_eye_[0] == eye[0] && b.shadow_cascade_matrices_ == held);
+    eye[0] = 1.f;
+    SLRR_REQUIRE(capture(poses[2]) == reference[2]);
+    eye[0] = 1.5f;
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    eye[0] = 2.f;
+    SLRR_REQUIRE(capture(poses[5]) == reference[5]); // the floor moved too
+    SLRR_REQUIRE(b.shadow_cascade_matrices_ == held);
+
+    // Root near the 64+3 m cutoff, bone over the floor. Only the live
+    // eye moves. The first tile must gain and lose the same silhouette.
+    const Pose boundary{68.f, -68.f, 0.f, true};
+    eye[0] = .5f;
+    const auto distant = capture(boundary);
+    SLRR_REQUIRE(std::equal(distant.begin(), distant.begin() + side * side, reference[3].begin()));
+    SLRR_REQUIRE(std::equal(distant.begin() + side * side, distant.end(), reference[1].begin() + side * side));
+    eye[0] = 2.f;
+    SLRR_REQUIRE(capture(boundary) == reference[1]);
+    eye[0] = .5f;
+    SLRR_REQUIRE(capture(boundary) == distant && b.shadow_cascade_matrices_ == held);
+
+    // Each tile has its own travel budget. Recentring the nearest one
+    // must leave the other three on their original texel grids.
+    const float limit = shadow_focus_travel(shadow_radii.front(), tile);
+    eye[0] = limit;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1] && b.shadow_cascade_matrices_ == held);
+    eye[0] += .25f;
+    const auto submitted = b.view_draws_;
+    const auto fresh = capture(poses[1]);
+    SLRR_REQUIRE(b.shadow_cascade_matrices_[0] != held[0] && b.sun_backdrop_valid_);
+    SLRR_REQUIRE(b.shadow_centres_[0] == b.static_shadow_eye_);
+    SLRR_REQUIRE(b.view_draws_[kSunBackdropView] > submitted[kSunBackdropView]);
+    for (size_t i = 1; i < shadow_radii.size(); ++i) {
+      SLRR_REQUIRE(b.view_draws_[kSunBackdropView + i] == submitted[kSunBackdropView + i]);
+      SLRR_REQUIRE(b.shadow_cascade_matrices_[i] == held[i] && b.shadow_centres_[i][0] == 0.f);
+    }
+    SLRR_REQUIRE(std::equal(fresh.begin() + side * side, fresh.end(), reference[1].begin() + side * side));
+    const auto recentered = b.shadow_atlas_revision_;
+    eye[0] += .25f;
+    SLRR_REQUIRE(capture(poses[1]) == fresh && b.shadow_atlas_revision_ == recentered);
+    eye[0] -= .25f;
+    debug.shadow_caching = false;
+    const auto uncached = capture(poses[1]);
+    SLRR_REQUIRE(std::equal(fresh.begin(), fresh.begin() + side * side, uncached.begin()));
+    // Walk past the other three limits. At every refresh the raw
+    // depth of each retained tile must still describe its own centre.
+    debug.shadow_caching = true;
+    debug.cascade_alternation = false;
+    eye[0] = 0.f;
+    capture(poses[1]);
+    capture(poses[1]);
+    std::array<int, 4> updates{};
+    for (int x = 2; x <= 42; x += 2) {
+      const auto before = b.shadow_centres_;
+      eye[0] = float(x);
+      const auto pixels = capture(poses[1]);
+      for (size_t i = 0; i < updates.size(); ++i) {
+        const float reach = shadow_focus_travel(shadow_radii[i], tile);
+        const bool shift = eye[0] - before[i][0] > reach;
+        SLRR_REQUIRE(b.shadow_centres_[i] == (shift ? b.static_shadow_eye_ : before[i]));
+        if (shift) ++updates[i];
+        if (b.shadow_centres_[i][0] == 0.f)
+          SLRR_REQUIRE(std::equal(pixels.begin() + i * side * side, pixels.begin() + (i + 1) * side * side,
+                                  reference[1].begin() + i * side * side));
+      }
+    }
+    SLRR_REQUIRE(updates[0] > updates[1] && updates[1] > updates[2] && updates[2] > updates[3] &&
+                 updates[3] == 1);
+    debug.shadow_caching = false;
+
+    // Locate a point just inside the far corner of the 20 m square.
+    // The script Z coordinate is reflected in the render-space matrix.
+    const auto corner_depth = [&](const auto& depth, size_t level, float corner) {
+      const auto& origin = b.shadow_origin_;
+      const float relative[4] = {corner - origin[0], -origin[1], -corner - origin[2], 1.f};
+      float uv[4];
+      bx::vec4MulMtx(uv, relative, b.shadow_cascade_matrices_[level].data());
+      const int x = int(uv[0] * tile) - pad, y = int(uv[1] * tile) - pad;
+      SLRR_REQUIRE(x >= 0 && x < side && y >= 0 && y < side);
+      return depth[(level * side + y) * side + x];
+    };
+    const auto last_texel = [&](const Pose& pose, size_t level) {
+      const float width = 2.2f * shadow_radii[level] / tile;
+      return (std::floor((pose.floor_x + 10.f) / width - .5f) + .5f) * width;
+    };
+    const auto distance_to = [&](float p) { return std::hypot(p - eye[0], eye[1], p - eye[2]); };
+    constexpr uint32_t clear_depth = 0x3f800000u; // D32F clear to 1
+    // The corner starts at 53.41 m. A two-metre move takes even an
+    // interior texel into the 54.4 m blend band, inside the 88 m window.
+    debug.cascade_caster_skip = true;
+    debug.cascade_alternation = false;
+    eye[0] = 0.f;
+    const Pose band{0.f, 0.f, 27.6f, false, 27.6f};
+    const float near_texel = last_texel(band, 1);
+    SLRR_REQUIRE(distance_to(band.floor_x + 10.f) < .85f * shadow_radii[0]);
+    const auto skipped = capture(band);
+    SLRR_REQUIRE(corner_depth(skipped, 1, near_texel) == clear_depth);
+    debug.shadow_caching = true;
+    const auto covered = capture(band);
+    SLRR_REQUIRE(corner_depth(covered, 1, near_texel) != clear_depth);
+    const auto baked = b.shadow_atlas_revision_;
+    const auto centre = b.shadow_centres_[0];
+    eye[0] = eye[2] = -std::sqrt(2.f);
+    SLRR_REQUIRE(distance_to(near_texel) > .85f * shadow_radii[0]);
+    SLRR_REQUIRE(capture(band) == covered && b.shadow_atlas_revision_ == baked);
+    // Freeze this retained atlas on a sun step. The last displayed
+    // eye differs from the projection centre and from the new eye.
+    const auto last_eye = b.static_shadow_eye_;
+    SLRR_REQUIRE(last_eye != centre);
+    eye[0] -= 16.f;
+    debug.shadow_crossfade = 5.f;
+    b.env_.light.direction[0] = .1f;
+    SLRR_REQUIRE(capture(band, Layer::Previous) == covered);
+    SLRR_REQUIRE(b.shadow_prev_eye_ == last_eye && b.static_shadow_eye_ != last_eye);
+    const auto before_resize = b.shadow_atlas_revision_;
+    const auto old_batches = b.sun_batch_cache_;
+    debug.cascade_scale = 2.f;
+    capture(band);
+    SLRR_REQUIRE(b.shadow_atlas_revision_ == before_resize + 1 && b.sun_batch_cache_ != old_batches);
+    SLRR_REQUIRE(!b.shadow_blending_);
+    SLRR_REQUIRE(b.shadow_centres_[0] == b.static_shadow_eye_);
+    eye[0] -= .25f;
+    ++b.frames_; // no sun on the intervening frame
+    capture(band);
+    SLRR_REQUIRE(b.shadow_atlas_revision_ == before_resize + 2);
+    SLRR_REQUIRE(b.shadow_centres_[0] == b.static_shadow_eye_);
+    // A disabled cascade must be cleared even after a small move.
+    debug.sun_cascades[1] = false;
+    eye[0] += .5f;
+    const auto disabled = capture(poses[1]);
+    SLRR_REQUIRE(!b.sun_backdrop_valid_ && !b.cascade_tile_valid_[1]);
+    SLRR_REQUIRE(std::all_of(disabled.begin() + side * side, disabled.begin() + 2 * side * side,
+                             [](uint32_t d) { return d == clear_depth; }));
+    debug.sun_cascades[1] = true;
+    const auto enabled = capture(poses[1]);
+    SLRR_REQUIRE(!std::equal(enabled.begin() + side * side, enabled.begin() + 2 * side * side,
+                             disabled.begin() + side * side));
+    // On an odd frame the 400 m tile may keep its previous matrix.
+    // A 3 m step takes this texel from 133.17 m to 136.17 m, beyond
+    // the 160 m cascade's blend threshold. Test both direct paths.
+    b.env_.light.direction[0] = 0.f;
+    debug.shadow_crossfade = 0.f;
+    debug.cascade_scale = 1.f;
+    const Pose far_band{0.f, 0.f, 84.2f, false, 84.2f};
+    const float far_texel = last_texel(far_band, 2);
+    for (bool cache : {false, true}) {
+      eye[0] = eye[2] = 0.f;
+      debug.shadow_caching = cache;
+      debug.cascade_alternation = false;
+      SLRR_REQUIRE(distance_to(far_band.floor_x + 10.f) < .85f * shadow_radii[1]);
+      // The direct path omits this caster without alternation. The
+      // moving cache already reserves 16 m at this radius, so even
+      // before alternation it must retain the same corner.
+      const auto initial = capture(far_band);
+      SLRR_REQUIRE((corner_depth(initial, 2, far_texel) != clear_depth) == cache);
+      if ((b.frames_ & 1) == 0) capture(far_band); // draw on even, skip on odd
+      debug.cascade_alternation = true;
+      const auto prepared = capture(far_band);
+      const auto matrices = b.shadow_cascade_matrices_;
+      SLRR_REQUIRE(corner_depth(prepared, 2, far_texel) != clear_depth);
+      eye[0] = eye[2] = -3.f / std::sqrt(2.f);
+      SLRR_REQUIRE(distance_to(far_texel) > .85f * shadow_radii[1]);
+      const auto moved = capture(far_band);
+      SLRR_REQUIRE(b.shadow_cascade_matrices_[2] == matrices[2] && b.shadow_cascade_matrices_[3] != matrices[3]);
+      SLRR_REQUIRE(corner_depth(moved, 2, far_texel) == corner_depth(prepared, 2, far_texel));
+      const auto before_jump = b.shadow_cascade_matrices_;
+      eye[0] -= 5.f;
+      capture(far_band);
+      SLRR_REQUIRE(b.shadow_cascade_matrices_[2] != before_jump[2] &&
+                   b.shadow_cascade_matrices_[3] != before_jump[3]);
+    }
+    std::puts("PASS moving sun atlas retains coverage and live skin cutoffs, recentres, and rejects stale layouts");
     b.instances_.clear();
     b.update_static_shadow(nullptr, video);
     bgfx::destroy(readback);
@@ -6354,6 +6569,7 @@ struct SceneShadowRegression {
     b.static_shadow_prev_fb_ = b.static_shadow_fb_;
     b.static_shadow_prev_tex_ = b.static_shadow_tex_;
     b.shadow_cascade_prev_matrices_ = b.shadow_cascade_matrices_;
+    b.shadow_prev_eye_ = b.static_shadow_eye_;
     create_atlas();
     b.shadow_cascade_matrices_.fill(flat_matrix);
     for (auto& m : b.shadow_cascade_matrices_) m[14] = .45f;
@@ -6368,6 +6584,22 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(std::abs(current - meshShadow) <= 3);
     SLRR_REQUIRE(std::abs(2 * halfway - (meshLit + current)) <= 6);
     SLRR_REQUIRE(std::abs(uncovered - current) <= 3);
+    // The previous finer plane shadows a receiver at 50 m. Its coarse
+    // neighbour is lit. A live eye now 66 m away must still take the old
+    // fine shadow during the fade, with the old blend band in between.
+    b.shadow_cascade_matrices_.fill(flat_matrix);
+    b.shadow_cascade_prev_matrices_[0] = sloped_matrix;
+    b.shadow_cascade_prev_matrices_[0][14] = .54f;
+    b.static_shadow_eye_ = {-66.f, 0.f, 0.f};
+    b.shadow_prev_eye_ = {-50.f, 0.f, 0.f};
+    const int prior_near = cascade_pixel();
+    b.shadow_prev_eye_[0] = -.925f * shadow_radii[0];
+    const int prior_band = cascade_pixel();
+    b.shadow_prev_eye_ = b.static_shadow_eye_;
+    const int prior_next = cascade_pixel();
+    SLRR_REQUIRE(std::abs(prior_near - halfway) <= 3);
+    SLRR_REQUIRE(std::abs(prior_next - meshLit) <= 3);
+    SLRR_REQUIRE(std::abs(2 * prior_band - prior_near - prior_next) <= 10);
     b.destroy_extra_sun_atlases();
     b.shadow_cascade_prev_matrices_ = {};
     b.shadow_cascade_matrices_.fill(flat_matrix);
@@ -6448,6 +6680,22 @@ struct SceneShadowRegression {
     pose[0] = 2;
     pose[5] = .5f;
     SLRR_REQUIRE(shadow_bounds_visible(bounds, pose, positiveZ));
+    for (float scale : {.25f, 1.f, 4.f}) {
+      for (uint16_t size : {512, 1024, 2048}) {
+        float inner = 0.f;
+        for (float radius : shadow_radii) {
+          radius *= scale;
+          const float travel = shadow_focus_travel(radius, size);
+          const float texel = 2.2f * radius / size;
+          SLRR_REQUIRE(travel > 0.f && travel <= .04f * radius);
+          SLRR_REQUIRE(travel + 6.f * texel <= .1f * radius);
+          // Even at opposite offsets the outer collection includes
+          // each finer projection, allowing half a texel for snapping.
+          SLRR_REQUIRE(inner + travel + .5f * texel < 1.1f * radius);
+          inner = 1.1f * radius + travel + .5f * texel;
+        }
+      }
+    }
     const float origin[3] = {0, 0, 0}, tinyMove[3] = {.0001f, 0, 0};
     const float direction[3] = {.3f, -.8f, .5f},
                 laterSun[3] = {.30001f, -.8f, .5f};

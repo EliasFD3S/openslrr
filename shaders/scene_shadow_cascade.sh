@@ -67,9 +67,13 @@ float SHADOW_SAMPLE_LEVEL(int level, vec3 world, vec3 offset, vec3 dx, vec3 dy, 
     return SHADOW_TAP_FIELD(p, tile, 0.5, 0.01 * invDepth, gradient);
 }
 
-float SHADOW_CASCADE_VISIBILITY(vec3 world, vec3 normal, vec3 dx, vec3 dy, int level, float blend,
+float SHADOW_CASCADE_VISIBILITY(vec3 world, vec3 normal, vec3 dx, vec3 dy, float distanceToEye,
                                 bool twoSided)
 {
+    int level = distanceToEye < u_shadowRanges.x ? 0 : distanceToEye < u_shadowRanges.y ? 1 :
+                distanceToEye < u_shadowRanges.z ? 2 : 3;
+    float radius = u_shadowRanges[level];
+    float blend = level < 3 ? smoothstep(radius * 0.85, radius, distanceToEye) : 0.0;
     vec3 depthAxis = vec3(mul(SHADOW_CASCADES[0], vec4(1.0,0.0,0.0,0.0)).z,
                           mul(SHADOW_CASCADES[0], vec4(0.0,1.0,0.0,0.0)).z,
                           mul(SHADOW_CASCADES[0], vec4(0.0,0.0,1.0,0.0)).z);

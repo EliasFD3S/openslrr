@@ -1445,7 +1445,8 @@ void LibBgfxBackend::update_cloud_grid() {
     const bool cascaded = receive && shadow_cascades_active_;
     const float origin[4]={shadow_origin_[0],shadow_origin_[1],shadow_origin_[2],0.f};
     set_uniform(u_shadow_origin_,origin);
-    const float ranges[4] = {cascaded ? cascade_radii()[0] : 0.f, cascade_radii()[1],cascade_radii()[2],cascade_radii()[3]};
+    const auto radii = cascade_radii(frame_debug());
+    const float ranges[4] = {cascaded ? radii[0] : 0.f, radii[1], radii[2], radii[3]};
     set_uniform(u_shadow_ranges_,ranges);
 
     if (receive) {
@@ -1463,7 +1464,8 @@ void LibBgfxBackend::update_cloud_grid() {
     // The previous sun step's atlas during a crossfade (#371), stage 13 in
     // fs_mesh and fs_vehicle.
     const bool fading = cascaded && shadow_blend_ > 0.f && bgfx::isValid(static_shadow_prev_tex_);
-    const float blend[4] = {fading ? shadow_blend_ : 0.f, 0.f, 0.f, 0.f};
+    const float blend[4] = {fading ? shadow_blend_ : 0.f, shadow_prev_eye_[0],
+                            shadow_prev_eye_[1], shadow_prev_eye_[2]};
     set_uniform(u_shadow_blend_, blend);
     set_texture(13, s_static_shadow_prev_,
                 fading ? static_shadow_prev_tex_ : bgfx::isValid(depth_white_) ? depth_white_ : white_tex_,

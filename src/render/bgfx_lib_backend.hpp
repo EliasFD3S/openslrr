@@ -960,14 +960,18 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle u_shadow_cascades_prev_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_shadow_blend_ = BGFX_INVALID_HANDLE;
   std::array<std::array<float,16>,4> shadow_cascade_prev_matrices_{};
+  std::array<float,3> shadow_prev_eye_{}; // last eye used to sample the frozen atlas
   float shadow_blend_ = 0.f;          // weight of the previous atlas this frame
   bool shadow_blending_ = false;
   // A three-second crossfade can occupy the previous atlas continuously.
-  // Allocate clean scenery depth only after a stop with animated casters.
+  // Allocate clean scenery depth only for reusable tiles with animated casters.
   bgfx::FrameBufferHandle sun_backdrop_fb_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle sun_backdrop_tex_ = BGFX_INVALID_HANDLE;
   bool sun_backdrop_valid_ = false;
-  float sun_skin_radius_ = 0.f; // covers the preceding frame's silhouettes
+  struct SunSkinRect {
+    int x0 = UINT16_MAX, y0 = UINT16_MAX, x1 = 0, y1 = 0;
+  };
+  std::array<SunSkinRect, 4> sun_skin_rect_{}; // preceding silhouettes, in tile texels
   std::atomic<bool> sun_submission_incomplete_{false};
   double shadow_blend_start_ = 0.;    // seconds, steady clock
   std::array<float,3> atlas_sun_direction_{};
@@ -1531,20 +1535,24 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<SunBatchMeshStamp> shadow_cached_batch_meshes_;
   struct SunSkinCaster {
     const SceneInstance* instance;
-    float distance;
+    uint8_t first_cascade;
   };
   struct SunSkinStamp {
     ShadowCasterStamp mesh;
+    uint8_t first_cascade = 0;
     std::array<float, 48 * 16> bones;
   };
   std::vector<SunSkinStamp> shadow_cached_skins_;
   struct SunCasterSettings {
-    std::array<float, 3> focus;
+    float outer_radius;
+    std::array<float, 4> travel; // conservative exclusion margins
     std::array<bool, 4> cascades;
     bool cells, skip, far_lod, ground_culling;
     bool operator==(const SunCasterSettings&) const = default;
   } shadow_cached_settings_{};
-  void draw_sun_skins(uint16_t view, const std::vector<SunSkinCaster>& skins, float radius,
+  // Each tile keeps the exact centre used by the draw that owns it.
+  std::array<std::array<float, 3>, 4> shadow_centres_{};
+  void draw_sun_skins(uint16_t view, const std::vector<SunSkinCaster>& skins, size_t cascade,
                       const std::array<float, 3>& origin, bool conservative);
   std::array<float,3> shadow_cached_origin_{};
   // Light direction of the sun shadow maps (#371), held until the sun has
@@ -1552,7 +1560,8 @@ class LibBgfxBackend final : public IRenderBackend {
   std::array<float,3> shadow_sun_direction_{};
   bool shadow_sun_valid_ = false;
   std::array<float,3> shadow_sun_direction(const SceneSun& sun);
-  void update_shadow_crossfade(const std::array<float,3>& sun_direction, uint16_t size);
+  void update_shadow_crossfade(const std::array<float,3>& sun_direction,
+                               const std::array<float,3>& previous_eye, uint16_t size);
   // Sun outer-frustum map props reused across frames (#359).
   std::shared_ptr<const std::vector<SceneBatch>> sun_batch_cache_;
   // The same batches for the two coarse cascades, near meshes swapped for

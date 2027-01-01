@@ -1167,10 +1167,10 @@ bool sun_depth_copy(uint16_t size) {
 // the union's bounding box, including unweighted rest positions. Bound
 // each bone's image of the rest cube. Account for the instance transform
 // after skinning and fall back to a full restore on unbounded input.
-float skin_shadow_radius(const SceneInstance& skin, float extent, float distance) {
+float skin_shadow_radius(const SceneInstance& skin, float extent) {
   constexpr float full = std::numeric_limits<float>::infinity();
   const auto& m = skin.transform;
-  if (!(extent >= 0.f) || !std::isfinite(distance) ||
+  if (!(extent >= 0.f) ||
       m[3] != 0.f || m[7] != 0.f || m[11] != 0.f || m[15] != 1.f) return full;
   const auto row_norm = [](const float* p) {
     return std::abs(p[0]) + std::abs(p[4]) + std::abs(p[8]);
@@ -1189,7 +1189,7 @@ float skin_shadow_radius(const SceneInstance& skin, float extent, float distance
     const float d = local * row_norm(m.data() + axis);
     length2 += d * d;
   }
-  return std::isfinite(length2) ? distance + std::sqrt(length2) : full;
+  return std::isfinite(length2) ? std::sqrt(length2) : full;
 }
 
 bool ensure_sun_atlas(uint16_t size, bgfx::FrameBufferHandle& fb, bgfx::TextureHandle& tex) {
@@ -1214,7 +1214,8 @@ bool ensure_sun_atlas(uint16_t size, bgfx::FrameBufferHandle& fb, bgfx::TextureH
 // drawn in full. A crossfade starts only from a complete atlas of the
 // previous frame, and stops if the shadow origin rebases (the previous
 // matrices are relative to the old origin).
-void LibBgfxBackend::update_shadow_crossfade(const std::array<float, 3>& sun_direction, uint16_t size) {
+void LibBgfxBackend::update_shadow_crossfade(const std::array<float, 3>& sun_direction,
+                                             const std::array<float, 3>& previous_eye, uint16_t size) {
   const float duration = std::clamp(frame_debug().shadow_crossfade, 0.f, 5.f);
   const double now =
       std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1228,6 +1229,9 @@ void LibBgfxBackend::update_shadow_crossfade(const std::array<float, 3>& sun_dir
       std::swap(static_shadow_fb_, static_shadow_prev_fb_);
       std::swap(static_shadow_tex_, static_shadow_prev_tex_);
       shadow_cascade_prev_matrices_ = shadow_cascade_matrices_;
+      // The last displayed eye is covered by every tile. Preserve its
+      // exact splits, including any travel since the last redraw.
+      shadow_prev_eye_ = previous_eye;
       shadow_blend_start_ = now;
       shadow_blending_ = true;
       cascade_tile_valid_.fill(false);
@@ -1264,13 +1268,15 @@ std::shared_ptr<const std::vector<SceneBatch>> LibBgfxBackend::sun_prop_batches(
   const std::array<float, 3> light{direction[0], direction[1], direction[2]};
   const float moved = std::hypot(focus[0] - sun_batch_focus_[0], focus[1] - sun_batch_focus_[1],
                                  focus[2] - sun_batch_focus_[2]);
+  const float outer_radius = cascade_radii(frame_debug()).back();
   if (sun_batch_cache_ && frame_debug().sun_batch_cache && moved <= kSunBatchMargin * .5f &&
+      shadow_cached_settings_.outer_radius == outer_radius &&
       light == sun_batch_direction_ && sun_batch_world_ == scene_instances_world() &&
       sun_batch_origin_ == shadow_origin_ && frames_ - sun_batch_frame_ >= 0 &&
       frames_ - sun_batch_frame_ < kSunBatchFrames)
     return sun_batch_cache_;
   const auto* caps = bgfx::getCaps();
-  const auto wide = shadow_projection(relative_focus, direction, cascade_radii().back() + kSunBatchMargin,
+  const auto wide = shadow_projection(relative_focus, direction, outer_radius + kSunBatchMargin,
                                       resolution, caps->homogeneousDepth, caps->originBottomLeft);
   auto world_view = wide.view;
   for (int row = 0; row < 3; ++row)
@@ -1574,11 +1580,9 @@ void LibBgfxBackend::draw_depth_cells(uint16_t view_id, const SceneFrustum& frus
 }
 
 void LibBgfxBackend::draw_sun_skins(uint16_t view, const std::vector<SunSkinCaster>& skins,
-                                    float radius, const std::array<float, 3>& origin, bool conservative) {
+                                    size_t cascade, const std::array<float, 3>& origin, bool conservative) {
   for (const auto& caster : skins) {
-    // Rest-pose bounds miss animated limbs. Use the camera-centred
-    // cascade radius plus a body margin.
-    if (caster.distance > radius + 3.f) continue;
+    if (cascade < caster.first_cascade) continue;
     const auto& instance = *caster.instance;
     const auto& part = instance_meshes_.at(instance.geometry.get());
     auto relative = instance.transform;
@@ -1780,26 +1784,62 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   const float focus[3] = {eye[0], eye[1], -eye[2]};
   const float direction[3] = {sun_direction[0], sun_direction[1],
                               -sun_direction[2]};
+  const auto& debug = frame_debug();
+  const auto radii = cascade_radii(debug);
+  const auto previous_eye = static_shadow_eye_;
   static_shadow_eye_ = {focus[0], focus[1], focus[2]};
-  // The held sun direction (shadow_sun_direction) moves in small steps;
-  // texel-snapped projections remove camera swimming without an
-  // eight-metre cache jump.
-  if(shadow_origin_world_!=scene_instances_world()) {
-    shadow_cache_valid_=false;
-    shadow_origin_world_=scene_instances_world();
-    shadow_origin_={focus[0],focus[1],focus[2]};
+  const bool new_world = shadow_origin_world_ != scene_instances_world();
+  if (new_world) {
+    shadow_origin_world_ = scene_instances_world();
+    shadow_origin_ = static_shadow_eye_;
   }
-  shadow_rebase_origin(shadow_origin_,focus,direction,resolution);
-  // When a held sun angle steps over stationary scenery, seed the
-  // backdrop as part of that mandatory redraw. Otherwise the next two
-  // frames would redraw once for the snapshot and once for the backdrop.
-  const bool refresh_backdrop = sun_backdrop_valid_ && shadow_cache_valid_ &&
-      shadow_cached_settings_.focus == static_shadow_eye_ && shadow_cached_origin_ == shadow_origin_ &&
-      sun_cascade_frame_ == frames_ - 1 && frame_debug().shadow_caching &&
-      frame_debug().shadow_sun_step > 0.f && sun_direction != atlas_sun_direction_;
-  update_shadow_crossfade(sun_direction, size);
-  const float relative_focus[3]={focus[0]-shadow_origin_[0],focus[1]-shadow_origin_[1],focus[2]-shadow_origin_[2]};
-  const auto outer = shadow_projection(relative_focus,direction,cascade_radii().back(),resolution,
+  shadow_rebase_origin(shadow_origin_, focus, direction, resolution);
+  const bool continuous = sun_cascade_frame_ == frames_ - 1 && shadow_cached_origin_ == shadow_origin_;
+  const bool new_layout = new_world || shadow_cached_origin_ != shadow_origin_ ||
+                          shadow_cached_settings_.outer_radius != radii.back() ||
+                          shadow_cached_settings_.cascades != debug.sun_cascades;
+  // A gap or layout change also makes the previous angle unsuitable for
+  // blending. A second evaluation in the same frame is not a gap.
+  if (new_layout || (!continuous && sun_cascade_frame_ != frames_)) {
+    cascade_tile_valid_.fill(false);
+    shadow_cache_valid_ = sun_backdrop_valid_ = shadow_blending_ = false;
+  }
+  const bool same_sun = atlas_sun_valid_ && sun_direction == atlas_sun_direction_;
+  update_shadow_crossfade(sun_direction, previous_eye, size);
+
+  // Keep the exact texel lattice and depth origin of a complete atlas.
+  // Only the light projections follow this centre. Receiver splits,
+  // character selection and the floating origin still follow the live eye.
+  const bool can_layer = std::all_of(debug.sun_cascades.begin(), debug.sun_cascades.end(),
+                                    [](bool on) { return on; }) && sun_depth_copy(size);
+  const bool moving_cache = debug.shadow_caching && debug.shadow_sun_step > 0.f && can_layer;
+  const float alternate_step = std::min(4.f, shadow_focus_travel(radii[2], resolution));
+  const auto moved = [&](const std::array<float, 3>& from) {
+    return std::hypot(focus[0] - from[0], focus[1] - from[1], focus[2] - from[2]);
+  };
+  const float step = moved(previous_eye);
+  const bool tracking = continuous && moving_cache && step <= shadow_focus_travel(radii[0], resolution);
+  // A far tile can keep its centre much longer than the near tile.
+  // Hold each inside its own guard band instead of refreshing all four
+  // whenever the nearest tile needs new scenery.
+  auto centres = shadow_centres_;
+  std::array<float, 4> travel{};
+  for (size_t i = 0; i < radii.size(); ++i) {
+    travel[i] = moving_cache ? shadow_focus_travel(radii[i], resolution) : 0.f;
+    if (i >= 2 && debug.cascade_alternation) travel[i] = std::max(travel[i], alternate_step);
+    if (!tracking || !same_sun || !shadow_cache_valid_ ||
+        shadow_cached_settings_.travel[i] != travel[i] || !(moved(centres[i]) <= travel[i]))
+      centres[i] = static_shadow_eye_;
+  }
+  // All four light volumes are nested even at opposite travel limits.
+  // Collect the scene once around the actual outer projection.
+  const auto relative_to_origin = [&](const std::array<float,3>& centre) {
+    return std::array<float,3>{centre[0] - shadow_origin_[0], centre[1] - shadow_origin_[1],
+                               centre[2] - shadow_origin_[2]};
+  };
+  const auto outer_focus = relative_to_origin(centres.back());
+  const float* relative_focus = outer_focus.data();
+  const auto outer = shadow_projection(relative_focus,direction,radii.back(),resolution,
       caps->homogeneousDepth,caps->originBottomLeft);
   auto outer_world_view=outer.view;
   for(int row=0;row<3;++row) for(int axis=0;axis<3;++axis)
@@ -1866,19 +1906,29 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       const auto found = instance_meshes_.find(instance.geometry.get());
       if (found == instance_meshes_.end() || !bgfx::isValid(found->second.skin_vbh) ||
           !bgfx::isValid(found->second.ibh)) continue;
-      skinned_casters.push_back({&instance, distance});
+      // Rest-pose bounds miss animated limbs. The live eye alone can
+      // move an unchanged pose across a radius plus its body margin.
+      uint8_t first = 0;
+      while (first < radii.size() && distance > radii[first] + 3.f) ++first;
+      skinned_casters.push_back({&instance, first});
     }
   }
   std::array<ShadowProjection,4> projections;
-  bool same_projection=shadow_cached_origin_==shadow_origin_;
-  for(size_t i=0;i<4;++i) {
-    projections[i]=shadow_projection(relative_focus,direction,cascade_radii()[i],resolution,
-        caps->homogeneousDepth,caps->originBottomLeft);
-    same_projection=same_projection && projections[i].sample==shadow_cascade_matrices_[i];
+  std::array<bool,4> unchanged{};
+  bool same_projection = shadow_cached_origin_ == shadow_origin_;
+  for (size_t i = 0; i < radii.size(); ++i) {
+    const auto at = relative_to_origin(centres[i]);
+    projections[i] = i == radii.size() - 1 ? outer :
+        shadow_projection(at.data(), direction, radii[i], resolution,
+                          caps->homogeneousDepth, caps->originBottomLeft);
+    // Even a move that happens to snap to the same matrix can change
+    // which casters are wholly inside the next finer split.
+    unchanged[i] = centres[i] == shadow_centres_[i] && projections[i].sample == shadow_cascade_matrices_[i];
+    same_projection = same_projection && unchanged[i];
   }
-  // Moving cameras do not need an expensive snapshot. On a held sun
-  // step the camera stays fixed, but all four projections are new.
-  const bool record_casters = same_projection || refresh_backdrop;
+  // Record a fresh snapshot on the recenter or sun step itself. Fast
+  // jumps retain the direct path without paying for an unused snapshot.
+  const bool record_casters = same_projection || tracking;
   std::vector<ShadowCasterStamp> stamps;
   std::vector<SunBatchMeshStamp> batch_stamps;
   const bool use_far_batches = sun_casters->far_batches != sun_casters->batches;
@@ -1903,16 +1953,15 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     stamp_batches(outer_batches);
     if (use_far_batches) stamp_batches(*sun_casters->far_batches);
   }
-  // The finer-cascade and character distance tests use the unsnapped
-  // eye. A matching projection alone does not guarantee the same set.
-  const auto& debug = frame_debug();
-  const SunCasterSettings settings{static_shadow_eye_, debug.sun_cascades, depth_cells_ready(),
-                                   debug.cascade_caster_skip, use_far_batches, ground_culling_};
-  const bool same_scenery = shadow_cache_valid_ && same_projection && debug.shadow_caching &&
+  const SunCasterSettings settings{radii.back(), travel, debug.sun_cascades,
+                                   depth_cells_ready(), debug.cascade_caster_skip, use_far_batches, ground_culling_};
+  const bool same_scene = record_casters && shadow_cache_valid_ && same_sun && debug.shadow_caching &&
       settings == shadow_cached_settings_ && stamps == shadow_cached_casters_ &&
       batch_stamps == shadow_cached_batch_meshes_ &&
       same_sun_placements(previous_batches, sun_casters->batches) &&
       (!use_far_batches || same_sun_placements(previous_far_batches, sun_casters->far_batches));
+  const bool same_scenery = same_scene && same_projection;
+  const bool no_skins = skinned_casters.empty() && shadow_cached_skins_.empty();
   bool same_skins = shadow_cached_skins_.size() == skinned_casters.size();
   if (record_casters) {
     shadow_cached_skins_.resize(skinned_casters.size());
@@ -1923,67 +1972,82 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
                                    part.skin_vbh.idx, part.shadow_ibh().idx, skin.transform};
       auto& stamp = shadow_cached_skins_[i];
       const size_t bytes = stamp.bones.size() * sizeof(float);
-      if (stamp.mesh != mesh || std::memcmp(stamp.bones.data(), skin.skin.data(), bytes) != 0) {
+      if (stamp.mesh != mesh || stamp.first_cascade != skinned_casters[i].first_cascade ||
+          std::memcmp(stamp.bones.data(), skin.skin.data(), bytes) != 0) {
         same_skins = false;
         stamp.mesh = mesh;
+        stamp.first_cascade = skinned_casters[i].first_cascade;
         std::memcpy(stamp.bones.data(), skin.skin.data(), bytes);
       }
     }
-  }
-  // A frame that did not reach the sun cascades or an origin change
-  // disqualifies the clean backdrop and any partial far-tile refresh.
-  const bool continuous = sun_cascade_frame_ == frames_ - 1 && shadow_cached_origin_ == shadow_origin_;
-  if (!continuous) {
-    cascade_tile_valid_.fill(false);
-    sun_backdrop_valid_ = false;
   }
   sun_cascade_frame_ = frames_;
   if (same_scenery && same_skins) {
     static_shadow_active_ = shadow_cascades_active_ = true;
     return;
   }
-  // Only separate animated characters once scenery is stable. Render
-  // the clean depth before view 0, then restore it before drawing the
-  // current poses, even when the last character has just disappeared.
-  const bool layered = (same_scenery || refresh_backdrop) && continuous &&
-      (!skinned_casters.empty() || sun_backdrop_valid_) &&
-      std::all_of(debug.sun_cascades.begin(), debug.sun_cascades.end(), [](bool on) { return on; }) &&
-      sun_depth_copy(size) && ensure_sun_atlas(size, sun_backdrop_fb_, sun_backdrop_tex_);
-  const bool restore_only = layered && same_scenery && sun_backdrop_valid_;
+  // Seed clean depth on a mandatory recenter or sun step. Restore the
+  // old silhouettes even when the last character has just disappeared.
+  const bool layered = (same_scenery || (tracking && !same_projection)) && continuous &&
+      (!skinned_casters.empty() || (same_scene && sun_backdrop_valid_ && !no_skins)) && can_layer &&
+      ensure_sun_atlas(size, sun_backdrop_fb_, sun_backdrop_tex_);
+  const bool reuse_tiles = same_scene && (layered ? sun_backdrop_valid_ : no_skins);
   sun_backdrop_valid_ = layered;
   if (layered) {
-    // Only the previous poses can have changed clean pixels. Each tile
-    // is centred on the eye within half a texel. Pad for snapping,
-    // conservative rasterization and floating-point projection.
-    const auto radii = cascade_radii();
+    // Live depth outside the preceding silhouettes is already clean.
+    // A new projection or changed scenery still copies the entire tile.
+    const SunSkinRect full{0, 0, resolution, resolution};
     for (uint16_t i = 0; i < radii.size(); ++i) {
-      const int half = resolution / 2;
-      const float pixels = sun_skin_radius_ * half / (1.1f * radii[i]);
-      const int pad = restore_only ? half - int(std::min(float(half), std::ceil(pixels) + 4.f)) : 0;
-      const auto x = uint16_t(i % 2 * resolution + pad);
-      const auto y = uint16_t(i / 2 * resolution + pad);
-      const auto side = uint16_t(resolution - 2 * pad);
+      const auto& rect = reuse_tiles && unchanged[i] ? sun_skin_rect_[i] : full;
+      if (rect.x0 >= rect.x1 || rect.y0 >= rect.y1) continue;
+      const auto x = uint16_t(i % 2 * resolution + rect.x0);
+      const auto y = uint16_t(i / 2 * resolution + rect.y0);
+      const auto w = uint16_t(rect.x1 - rect.x0), h = uint16_t(rect.y1 - rect.y0);
       bgfx::TextureRegion src, dst;
-      src.init(sun_backdrop_tex_, x, y, side, side);
-      dst.init(static_shadow_tex_, x, y, side, side);
+      src.init(sun_backdrop_tex_, x, y, w, h);
+      dst.init(static_shadow_tex_, x, y, w, h);
       bgfx::blit(shadow_views.front(), dst, src);
     }
-    sun_skin_radius_ = 0.f;
+    // Bound each actor once, then project its sphere through the exact
+    // snapped matrices of the tiles it writes. Four extra texels cover
+    // floating-point error, rounding and conservative rasterization.
+    sun_skin_rect_.fill({});
     for (const auto& caster : skinned_casters) {
       const auto& skin = *caster.instance;
       const auto& part = instance_meshes_.at(skin.geometry.get());
-      sun_skin_radius_ = std::max(sun_skin_radius_, skin_shadow_radius(skin, part.skin_extent, caster.distance));
+      const float bound = skin_shadow_radius(skin, part.skin_extent);
+      const float root[4] = {skin.transform[12] - shadow_origin_[0], skin.transform[13] - shadow_origin_[1],
+                             skin.transform[14] - shadow_origin_[2], 1.f};
+      for (size_t i = caster.first_cascade; i < radii.size(); ++i) {
+        auto& rect = sun_skin_rect_[i];
+        float tex[4];
+        bx::vec4MulMtx(tex, root, projections[i].sample.data());
+        const float x = tex[0] * resolution, y = tex[1] * resolution;
+        const float pad = bound * resolution / (2.2f * radii[i]) + 4.f;
+        if (!std::isfinite(pad) || !std::isfinite(x) || !std::isfinite(y)) {
+          rect = full;
+          continue;
+        }
+        const auto coord = [resolution](float v) { return int(std::clamp(v, 0.f, float(resolution))); };
+        rect.x0 = std::min(rect.x0, coord(x - pad));
+        rect.y0 = std::min(rect.y0, coord(y - pad));
+        rect.x1 = std::max(rect.x1, coord(std::ceil(x + pad)));
+        rect.y1 = std::max(rect.y1, coord(std::ceil(y + pad)));
+      }
     }
   }
-  // #361: while the camera moves, the two far cascades (320 m and 1000 m by
-  // default) redraw on alternate frames. The skipped one keeps its tile and
-  // the matrix it was drawn with; receivers sample it with that matrix, and
-  // its 10 % extent margin covers the camera's motion in one frame. A
-  // snapshot always represents a complete set of cascades.
-  const bool alternate = debug.cascade_alternation && !record_casters;
-  for (size_t cascade = 0; cascade < size_t(4); ++cascade) {
-    if(alternate && cascade>=2 && cascade_tile_valid_[cascade] && ((size_t(frames_)+cascade)&1u))
-      continue;
+  // #361: the direct path can alternate the far tiles for ordinary
+  // motion. A teleport, new sun or departure from a held centre needs
+  // the complete set with its current matrices.
+  const bool alternate = debug.cascade_alternation && !record_casters && same_sun &&
+                         step <= alternate_step && settings == shadow_cached_settings_;
+  for (size_t cascade = 0; cascade < radii.size(); ++cascade) {
+    if (alternate && cascade >= 2 && cascade_tile_valid_[cascade] &&
+        shadow_centres_[cascade] == previous_eye && ((size_t(frames_) + cascade) & 1u)) continue;
+    const bool keep = reuse_tiles && unchanged[cascade];
+    if (keep && !layered) continue;
+    const auto centre = centres[cascade];
+    shadow_centres_[cascade] = centre;
     const auto& projection=projections[cascade];
     shadow_cascade_matrices_[cascade] = projection.sample;
     auto world_view=projection.view;
@@ -1998,16 +2062,16 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       bgfx::setViewTransform(view, projection.view.data(), projection.projection.data());
     };
     const auto origin = shadow_origin_;
-    const float cascade_radius = cascade_radii()[cascade];
+    const float cascade_radius = radii[cascade];
     const uint16_t live = shadow_views[cascade];
     if (layered) {
       setup(live, static_shadow_fb_, BGFX_CLEAR_NONE);
-      queue_or_run([this, sun_casters, live, origin, cascade_radius, conservative] {
+      queue_or_run([this, sun_casters, live, origin, cascade, conservative] {
         enc()->touch(live);
-        draw_sun_skins(live, sun_casters->skinned, cascade_radius, origin, conservative);
+        draw_sun_skins(live, sun_casters->skinned, cascade, origin, conservative);
       });
       cascade_tile_valid_[cascade] = true;
-      if (restore_only) continue;
+      if (keep) continue;
     }
     const uint16_t view_id = layered ? uint16_t(kSunBackdropView + cascade) : live;
     setup(view_id, layered ? sun_backdrop_fb_ : static_shadow_fb_, BGFX_CLEAR_DEPTH);
@@ -2024,12 +2088,13 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     // mesh cache (filled above, before any job runs) and its own copies.
     // Receivers nearer than 85 % of the finer cascade's radius never read
     // this one (#613): casters whose shadow stays there are skipped.
-    const float finer_radius=cascade>0 && frame_debug().cascade_caster_skip ? cascade_radii()[cascade-1] : 0.f;
-    const std::array<float,3> eye_at{focus[0],focus[1],focus[2]},sun_at{direction[0],direction[1],direction[2]};
-    queue_or_run([this,sun_casters,frustum,view_id,origin,cascade_radius,conservative,finer_radius,eye_at,sun_at,cascade,layered] {
+    const float finer_radius = cascade > 0 && debug.cascade_caster_skip ? radii[cascade - 1] : 0.f;
+    const float allowance = travel[cascade];
+    const std::array<float,3> sun_at{direction[0],direction[1],direction[2]};
+    queue_or_run([this,sun_casters,frustum,view_id,origin,cascade_radius,conservative,finer_radius,centre,allowance,sun_at,cascade,layered] {
     const auto covered=[&](const ScxGeometry& geometry,const std::array<float,16>& transform) {
       return finer_radius>0.f &&
-             shadow_inside_finer_cascade(geometry,transform,eye_at.data(),sun_at.data(),finer_radius);
+             shadow_inside_finer_cascade(geometry,transform,centre.data(),sun_at.data(),finer_radius,allowance);
     };
     const auto& casters=sun_casters->casters;
     const auto& outer_batches=cascade>=2 ? *sun_casters->far_batches : *sun_casters->batches;
@@ -2119,7 +2184,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     // static_shadow_local_ from a worker (#270 rule).
     draw_prop_batches(view_id, shadow_batches, true, conservative, false, 0, cells);
     if (!layered)
-      draw_sun_skins(view_id, sun_casters->skinned, cascade_radius, origin, conservative);
+      draw_sun_skins(view_id, sun_casters->skinned, cascade, origin, conservative);
     });
   }
   ++shadow_atlas_revision_;
@@ -2128,7 +2193,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   shadow_cached_settings_ = settings;
   shadow_cached_origin_ = shadow_origin_;
   shadow_cache_valid_ = record_casters;
-  static_shadow_distance_ = cascade_radii().back();
+  static_shadow_distance_ = radii.back();
   static_shadow_matrix_ = shadow_cascade_matrices_[0];
   static_shadow_active_ = true;
   shadow_cascades_active_ = true;

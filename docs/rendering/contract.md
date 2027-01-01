@@ -221,11 +221,16 @@ caster model translations and receiver positions together; depth vertices must
 apply model and view-projection separately, avoiding a precombined large-world
 MVP cancellation. A long-drive origin shift must preserve every cascade's grid
 phase. Frustum culling remains in absolute render space.
-An unchanged atlas may be reused only with identical matrices, origin and
-caster identity/revision/buffer/transform records. Never skip a changed sun or
-caster through a time/angular threshold. The nearby car-depth receiver uses a
-comparison sampler so depth is compared before bilinear filtering, matching
-PCF rather than interpolating depth and thresholding afterwards.
+Reusing scenery depth requires identical matrices, origin, caster settings
+and caster identity/revision/buffer/transform records. Each tile can
+retain its projection while the live eye selects the splits. Reserve
+each tile's travel allowance in both its coverage and finer-cascade
+exclusion. See [sun depth while driving](performance.md#reusing-sun-depth-while-driving-713).
+A change of the held sun direction requires fresh depth. During a fade
+the previous atlas retains the last displayed eye for its radial splits.
+The current atlas and final distance fade continue to use the live eye.
+The nearby car-depth receiver uses a comparison sampler so depth is
+compared before bilinear filtering, matching PCF.
 
 This is not yet a complete real-light implementation. See rendering/roadmap.md
 for #201 progress, performance cost and unvalidated scene cases.
@@ -348,10 +353,11 @@ Skinned characters (pedestrians, seated drivers) cast into the outdoor sun
 cascades only. They come from the main-view records, whose bone palettes are
 already complete; the outer shadow collection keeps skipping palette
 completion, so a character outside the camera frustum or beyond 100 m casts
-nothing. Rest-pose bounds do not describe animated limbs: cull them by the
-cascade radius, not by mesh bounds. Their caster stamp hashes the bone palette,
-so a pose change redraws the atlas. Point-light and interior-daylight fields
-still exclude skinned casters.
+nothing. Rest-pose bounds miss animated limbs. Cull by distance to the live
+eye with a three-metre body margin on each cascade. The caster stamp includes
+the first participating cascade and all 48 bone matrices. Changes update
+live depth even when clean scenery depth is reused. Point-light and
+interior-daylight fields still exclude skinned casters.
 
 The renderer factory always selects libbgfx for Bgfx in the supported build.
 NullBackend is retained for headless probes and tests; there is no separate

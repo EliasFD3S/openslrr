@@ -642,8 +642,8 @@ vec4 shadowAxisWeights(float t, bool wide)
 }
 SAMPLER2DSHADOW(s_staticShadowPrev, 13);
 uniform mat4 u_shadowCascadesPrev[4];
-// x: weight of the previous sun direction's atlas while the shadows
-// crossfade after a sun step (#371); 0 outside a crossfade.
+// X weights the previous sun atlas during a step (#371). YZW holds
+// its last displayed eye in the same render space as u_staticShadowEye.
 uniform vec4 u_shadowBlend;
 // Receiver offset along its face normal, in cascade texels at a grazing sun.
 #define SHADOW_NORMAL_OFFSET 1.0
@@ -709,14 +709,13 @@ float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy, bool receiveSu
         // the other side of a wall. Orient the bias for the current eye.
         vec3 viewEye = mul(u_invView, vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         if (dot(face, viewEye - world) < 0.0) face = -face;
-        int level = distanceToEye < u_shadowRanges.x ? 0 : distanceToEye < u_shadowRanges.y ? 1 :
-                    distanceToEye < u_shadowRanges.z ? 2 : 3;
-        float radius = u_shadowRanges[level];
-        float blend = level < 3 ? smoothstep(radius * 0.85, radius, distanceToEye) : 0.0;
         vec3 relative = world - u_shadowOrigin.xyz;
-        float visible = cascadeVisibility(relative, face, dx, dy, level, blend, twoSided);
+        float visible = cascadeVisibility(relative, face, dx, dy, distanceToEye, twoSided);
         if (u_shadowBlend.x > 0.0) {
-            float previous = cascadeVisibilityPrev(relative, face, dx, dy, level, blend, twoSided);
+            // Coarse tiles omit casters inside the finer radius. During
+            // a fade the live eye can travel well beyond that allowance.
+            float oldDistance = length(world - u_shadowBlend.yzw);
+            float previous = cascadeVisibilityPrev(relative, face, dx, dy, oldDistance, twoSided);
             if (previous >= 0.0) visible = mix(visible, previous, u_shadowBlend.x);
         }
         float fade = smoothstep(u_shadowRanges.w * 0.9, u_shadowRanges.w, distanceToEye);

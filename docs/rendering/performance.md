@@ -230,6 +230,73 @@ per frame after the first 1,200 frames. GPU shadow time stayed near
 test forces a new batch list with identical placements, then changes
 a mesh revision while retaining the list.
 
+## Reusing sun depth while driving (#713)
+
+The four light projections snap to whole texels in a fixed basis. Moving
+the camera used to change their depth origin on every frame and forced
+the city to draw again. With all cascades enabled, a held sun, shadow
+caching and Vulkan depth copies up to 2048-pixel tiles, the renderer
+can retain each tile with its own matrix and the depth drawn through
+that matrix. The live camera controls the receiver splits, distance
+fade, floating origin and character visibility every frame.
+
+For a radius R and tile width N, the projection extends to 1.1R and
+one texel spans 2.2R/N. Limit camera travel from the retained centre
+to the smaller of 0.04R and 0.10R minus six texels. Each tile has its
+own limit. The stock radii of 64, 160, 400 and 1,000 m allow 2.56,
+6.4, 16 and 40 m of travel respectively. A world-space displacement
+bounds its projection along either light axis. Six texels allow for the
+half-texel snap, one-texel normal offset, filter taps and tile border.
+The light depth range already extends another 768 m in each direction.
+The coarse cascade may omit a caster only if its shadow fits inside
+85% of the finer radius **minus** the full travel allowance. This keeps
+the moving blend band covered.
+
+Short successive moves eventually cross a limit. Only the affected
+tile needs fresh scenery and a complete depth copy when characters
+are present. The other tiles can keep their clean depth. Collect the
+casters around the current outer projection. Even when neighbouring
+tiles move in opposite directions, the smaller light volume remains
+inside the larger one.
+
+Gaps, changes of world, radius, tile layout or origin and incomplete
+submissions disqualify the retained set. The same ordered mesh,
+placement and draw-setting checks as for a stopped camera run before
+reuse. Changing the radius also invalidates the outer prop collection.
+
+A single step beyond the near limit uses the direct path. With far
+tile alternation enabled, both far tiles reserve at least 4 m for the
+next frame. At stock scale the 400 m and 1,000 m tiles can skip casters
+inside 120 m and 300 m with moving reuse, or 132 m and 336 m with
+only alternation. A step over 4 m or a settings change forces both
+tiles to redraw. Alternation starts only from a tile centred on the
+preceding eye.
+
+A sun step keeps the previous depth and matrices for the normal
+crossfade. The camera can travel tens of metres during that fade.
+Selecting both sets of splits from the current eye could sample an
+empty part of a coarse tile in the previous atlas. The renderer freezes
+the last displayed eye with that atlas, preserving its blend weights
+even when the projections were centred elsewhere. See
+[sun steps](shadows-ao.md#sun-steps-crossfade-and-cascade-radii-371).
+
+A character record includes the first cascade in which the live eye
+places it. Crossing a cutoff therefore changes the live depth even
+with identical bones. Each tile restores its own previous silhouettes
+before drawing the current poses.
+
+The synthetic Vulkan overlay test compares depth with uncached draws
+at the same projection, changes character cutoffs and crosses the travel
+limit, a scale change and a frame gap. Two 20 m squares lie diagonally
+from the eye. The last interior texel of the first square moves from
+52.99 to 54.98 m across the 54.4 m blend threshold on a retained map.
+On a 3 m step the second moves from 133.17 to 136.17 m across the
+136 m threshold on the skipped 400 m tile. The test reads those exact
+texels, checks the second with caching on and off, and checks a full
+redraw after a 5 m jump. A 42 m walk in two-metre steps checks each
+tile's update schedule, depth and projection centre. A one-tile
+refresh also checks that no other tile submitted scenery draws.
+
 ## Stationary sun depth and moving characters (#713)
 
 A changing bone palette forced all four sun cascades to redraw the whole
@@ -247,20 +314,31 @@ An unchanged pose needs neither the copy nor the draws. A held sun step
 over a parked camera refreshes the backdrop in the same redraw. This
 avoids two extra full redraws after each step.
 
-Only the first copy needs every texel. For later poses the renderer
-bounds the previous silhouettes by a sphere around the eye. The upload
-records a cube containing all rest positions. Applying each bone to
-that cube bounds every normalized nonnegative blend in `vs_skin`,
-including unweighted vertices left at rest. Include the instance scale
-and camera distance, then expand by four texels for the snapped centre,
-precision and conservative rasterization. Each tile restores its own
-square. Invalid weights and unbounded transforms use the full tile.
+For each retained tile, restore the rectangle enclosing the previous
+character silhouettes. The upload records a cube containing all rest
+positions. Applying each bone to that cube bounds every normalized
+nonnegative blend in `vs_skin`, including unweighted vertices left at
+rest. Transform the bounds into a sphere around the character root.
+Project that sphere through each actual snapped matrix and expand it
+by four texels for rounding and conservative rasterization. Empty
+rectangles need no copy. Invalid weights and unbounded transforms
+use the full tile. The GPU fixture moves a caster into a single
+quadrant, through the opposite quadrant and back to the centre.
+It checks the bounds and compares the returned pose with a full draw.
 
-The cache compares the unsnapped eye, projection, origin, world, caster
+A counter compared the projected rectangles with the enclosing
+eye-centred squares for the same poses and redraw schedule in a
+3,600-frame Valo City replay. Counting each copied D32F texel once,
+2,544 layered frames requested 17,793 MiB of copies instead of 56,043
+MiB. The 1,977 frames with no scenery refresh accounted for 3,263 and
+37,780 MiB respectively. These totals measure requested copy area.
+Driver bandwidth and frame rate also depend on other passes.
+
+The cache compares the projection centres, matrices, origin, world, caster
 settings, depth cell readiness and draw records. Character records
 include the skin buffer, transform and the 48 bone matrices sent to
 the GPU. Incomplete transient allocations invalidate both layers. Other
-renderers, larger atlases and moving cameras retain direct rendering.
+renderers and larger atlases retain direct rendering for moving characters.
 Resolution changes, interior maps and shutdown release the extra depth.
 
 The synthetic Vulkan test compares depth in all four tiles against

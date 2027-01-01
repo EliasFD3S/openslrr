@@ -154,7 +154,7 @@ atlas and cascade transition use the same kernels as before.
 - `src/render/shadow_cascades.hpp:shadow_projection` builds camera-centred
   radial projections with fixed light-space basis and texel-snapped X/Y.
 - `src/render/bgfx_shadows.cpp:LibBgfxBackend::update_static_shadow` renders
-  four outdoor atlas tiles each frame, keeping garage local shadows separate.
+  four outdoor atlas tiles, keeping garage local shadows separate.
   Radial splits are 64/160/400/1,000 m since #371 (32/100/320/1,000 before);
   off-camera scenery participates.
 - `shaders/scene_shadow.sh` selects adjacent levels and crossfades their
@@ -162,15 +162,16 @@ atlas and cascade transition use the same kernels as before.
   the separate short-range vehicle-caster path and scene-detection limits.
 - `tests/test_scene_shadow_gpu.cpp` checks distinct atlas clears/selection,
   blends and the 1 km fade through actual shaders, plus projection stability.
-- Far cascades alternate while the camera moves (#361, renderer debug option
-  "Far cascades on alternate frames while moving",
-  `render_debug().cascade_alternation`). When the projections changed this
-  frame, cascade 2 (320 m) redraws on even frames and cascade 3 (1,000 m) on
-  odd ones. The skipped tile keeps its depth and its
+- [Bounded camera motion](performance.md#reusing-sun-depth-while-driving-713)
+  allows independent tile updates while tracking animated casters.
+  On the direct path, far cascades can alternate while the camera moves
+  (#361, renderer debug option "Far cascades on alternate frames while moving",
+  `render_debug().cascade_alternation`). Cascade 2 (400 m) redraws on even
+  frames and cascade 3 (1,000 m) on odd ones. The skipped tile keeps its depth and its
   `shadow_cascade_matrices_` entry, so receivers sample it with the matrix
-  it was drawn with; the 10 % extent margin in `cascadeVisibility` covers
-  one frame of camera motion. A still camera draws all four (the caster
-  cache needs it), and `cascade_tile_valid_` drops every tile after an
+  it was drawn with. Both far tiles reserve at least 4 m of movement
+  at the outer edge and the inner caster exclusion. Larger jumps draw
+  all four. `cascade_tile_valid_` drops every tile after an
   atlas re-creation, an origin rebase or a frame that did not reach the sun
   cascades (no sun, point light in the same atlas, shadows off). Consequence
   for later work: a far tile may hold casters one frame old.
@@ -193,8 +194,13 @@ atlas and cascade transition use the same kernels as before.
   `render_debug().shadow_crossfade` seconds (3 s by default since #644, 0.75 before): the cascade
   sampling functions live in `shaders/scene_shadow_cascade.sh`, included
   twice by `scene_shadow.sh`, the second time on `s_staticShadowPrev`
-  (stage 13 in `fs_mesh` and `fs_vehicle`) with `u_shadowCascadesPrev`. Where
-  the previous atlas does not cover a receiver (the camera moved), the new
+  (stage 13 in `fs_mesh` and `fs_vehicle`) with `u_shadowCascadesPrev`.
+  The previous atlas selects its split and overlap from the last displayed
+  eye in `u_shadowBlend.yzw`. Its time weight remains in `u_shadowBlend.x`.
+  A GPU fixture places the receiver 50 m from that eye and 66 m from the
+  live eye, with two differently sloped depth planes. It checks the
+  previous fine shadow, the overlap and the adjacent lit level during a
+  half-fade. Where the previous atlas does not cover a receiver, the new
   atlas alone is used. A crossfade starts only from a complete atlas of the
   previous frame and stops if the shadow origin rebases. It costs a second
   atlas of the same size (64 MB at High) and a second cascade lookup only
@@ -256,10 +262,11 @@ therefore cast nothing; only AO darkened the ground under them.
 `src/render/bgfx_shadows.cpp:update_static_shadow` now takes skinned casters
 from the main-view `instances_`, which are already palette-complete, within
 `kSkinnedShadowRange` (100 m). It draws them in each cascade whose radius
-covers them, with the skinned depth program the AO prepass already uses
-(`vs_skin` + `fs_static_shadow`), and XORs a palette hash into their caster
-stamp so animation invalidates the cached atlas
-(`src/render/bgfx_shadows.cpp:skin_palette_hash`).
+covers them with the skinned depth program the AO prepass already uses
+(`vs_skin` + `fs_static_shadow`). The sun cache checks the palette and
+first participating cascade, then restores old silhouettes and redraws
+current poses where [clean depth](performance.md#stationary-sun-depth-and-moving-characters-713)
+is available.
 
 Pitfalls: rest-pose bounds of skinned meshes do not cover animated limbs, so
 cull by distance, not `shadow_bounds_visible`. `u_skinBones` reads 48 matrices;
@@ -270,8 +277,8 @@ still ignore skinned casters.
 Validated in game by the user together with the AO tile fix: pedestrians cast
 sun shadows in ValoCity and no AO streaks appear around them or the car. A
 build without the AO fix showed the streaks again, which is a quick way to tell
-the two problems apart. No skinned-caster GPU regression or `--perf-log`
-measurement exists yet.
+the two problems apart. The synthetic `sun_skin_overlay` case checks the
+depth of moving characters against uncached draws.
 
 ## AO silhouette streaks around cars and pedestrians (#201)
 
