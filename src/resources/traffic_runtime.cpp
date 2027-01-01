@@ -124,6 +124,13 @@ struct Event {
   std::string text;
 };
 std::unordered_map<void *, Population> populations;
+// Track registers the car even when a brain drives it. Keep the map's
+// canonical key and the existing live ID without rooting either object.
+struct Observer {
+  void *ground;
+  int32_t car_id;
+};
+std::vector<Observer> observers;
 std::unordered_map<int32_t, Registration> registrations;
 std::vector<Event> events;
 // Cars remTrafficCar released, by car: a Bot sent back to traffic takes the
@@ -636,7 +643,7 @@ bool place(Registration &r, const RoadRoutes &graph, const Population &p,
       continue;
     if (initial && distance < 80) {
       PartMatrix frame;
-      if (auto *player = part_controlled_chassis();
+      if (auto *player = race_population_focus();
           player && scene_instances_script_matrix(player, frame.data())) {
         float ahead = -(candidate[0] - focus[0]) * frame[8] -
                       (candidate[2] - focus[2]) * frame[10];
@@ -938,26 +945,33 @@ size_t pooled_cars() {
     count += entry.second.pooled;
   return count;
 }
-// A pooled car of 	ype on ground, or 0.
+// Match the tick's registration order. Hash table iteration can pick a
+// different car on each platform and leave a different hidden pose behind.
 int32_t take_pooled(void *ground, uint32_t type) {
+  Registration *match = nullptr;
+  GameRefState *node = nullptr;
   for (auto &[id, r] : registrations) {
-    if (!r.pooled || r.ground != ground || r.type != type)
+    if (!r.pooled || r.ground != ground || r.type != type ||
+        (match && id >= match->id))
       continue;
     auto *n = gameref_get(r.car);
     if (!n || n->incarnation != r.car_incarnation)
       continue;
-    r.pooled = false;
-    r.prev_edge = r.next_edge = SIZE_MAX;
-    r.speed = 0;
-    r.cleared_crossing = 0;
-    r.stop_since = -1;
-    r.seen_checked = -1;
-    r.settled_since = -1;
-    r.ride_samples.clear();
-    n->fade = 1;
-    return id;
+    match = &r;
+    node = n;
   }
-  return 0;
+  if (!match)
+    return 0;
+  match->pooled = false;
+  match->prev_edge = match->next_edge = SIZE_MAX;
+  match->speed = 0;
+  match->cleared_crossing = 0;
+  match->stop_since = -1;
+  match->seen_checked = -1;
+  match->settled_since = -1;
+  match->ride_samples.clear();
+  node->fade = 1;
+  return match->id;
 }
 int32_t add_car(const RpkIndex &rpk, void *ground, Object *car, Object *where,
                 bool owned) {
@@ -1026,7 +1040,31 @@ int32_t add_car(const RpkIndex &rpk, void *ground, Object *car, Object *where,
   return r.id;
 }
 } // namespace
+void race_set_observer(void *ground, int32_t car_id, bool add) {
+  // Re-adding a car makes it the most recent observer on this map.
+  std::erase_if(observers, [&](const Observer &o) {
+    return o.ground == ground && o.car_id == car_id;
+  });
+  if (add && belongs(part_live_chassis(car_id), ground))
+    observers.push_back({ground, car_id});
+}
+Object *race_population_focus() {
+  if (auto *player = part_controlled_chassis())
+    return player;
+  // Car swaps can leave a previous observer registered. A parked car
+  // reparented to the player no longer belongs to the map.
+  for (auto it = observers.rbegin(); it != observers.rend(); ++it) {
+    auto *car = part_live_chassis(it->car_id);
+    if (belongs(car, it->ground) && belongs(it->ground, scene_instances_world()))
+      return car;
+  }
+  return nullptr;
+}
 void race_traffic_forget(void *key) {
+  std::erase_if(observers, [key](const Observer &o) {
+    const auto *car = gameref_find_live(o.car_id);
+    return o.ground == key || !car || car->key == key;
+  });
   populations.erase(key);
   std::vector<int32_t> ids;
   for (const auto &e : registrations)
@@ -1042,6 +1080,7 @@ void race_traffic_reset() {
   registrations.clear();
   detached.clear();
   enter_requests.clear();
+  observers.clear();
   populations.clear();
   events.clear();
   next_id = 1;
@@ -1537,7 +1576,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
     stats.entered.add(1);
   }
   lap(stats.setup);
-  auto *focus_car = part_controlled_chassis();
+  auto *focus_car = race_population_focus();
   const auto focus = focus_car ? position(focus_car) : RoadPoint{};
   // Three populations (#620), from the density slider: 0 to 100 streamed
   // cars on rails, and apart from them, whatever the density, 6 to 12 racers

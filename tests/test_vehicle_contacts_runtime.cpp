@@ -65,12 +65,7 @@ struct ContactFixture : Fixture {
     // Match test_race_vehicle's original TUFA bootstrap/factory. Only classes
     // are copied: all VM file natives still write below Fixture::root, never
     // into the supplied installation. RPK/CFG/SCX reads use the actual game.
-    for (const auto &entry : fs::recursive_directory_iterator(game))
-      if (entry.is_regular_file() && entry.path().extension() == ".class") {
-        const auto out = root / fs::relative(entry.path(), game);
-        fs::create_directories(out.parent_path());
-        fs::copy_file(entry.path(), out);
-      }
+    copy_game_classes(game);
     packs.set_root(game.string());
     packs.open_all();
     rpk_set_active(&packs);

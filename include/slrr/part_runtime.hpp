@@ -273,6 +273,7 @@ struct PartPhysicsClockStats {
   double dropped = 0;  // game seconds per second dropped: the thread fell behind
   double host_wait = 0;  // share of wall time the frame waited for the thread
   bool free_running = false;
+  bool threaded = true;  // frame-locked batches can also run on the host
 };
 PartPhysicsClockStats part_physics_clock_stats();
 // Solver steps the next `host_ticks` frame-locked 60 Hz host ticks will run
@@ -280,6 +281,8 @@ PartPhysicsClockStats part_physics_clock_stats();
 unsigned part_physics_steps_ahead(unsigned host_ticks);
 bool part_physics_state(Object *car, PartPhysicsState &state);
 Object* part_controlled_chassis();
+// A live ID can also refer to a render, a wheel or another non-car object.
+Object* part_live_chassis(int32_t id);
 // Top-level cars of the active world, for trigger volumes: the chassis key,
 // the id() scripts see for its Vehicle, and the body position in script metres.
 struct PartVehiclePosition {
@@ -352,6 +355,7 @@ bool part_vehicle_hud(VehicleHudState &state);
 // controller's car feeds the vehicle HUD; `osd 0` from the same sender
 // unbinds it. A brain's car replaces the player's (City's race spectator).
 void part_bind_hud(Object *sender, int osd_id);
+// Depth first, parent before children, siblings in ascending parent-slot order.
 std::vector<InstalledPart> part_installed_tree(Object *root);
 Object *vehicle_spawn_stock(Jvm &jvm, RpkIndex &resources, Object *parent,
                             uint32_t chassis, uint32_t texture = 0);

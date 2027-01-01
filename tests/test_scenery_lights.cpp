@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -114,10 +115,27 @@ SLRR_TEST(stock_light_resources) {
   SLRR_REQUIRE(street->has_flare);
   const auto fake = load_light_resource(g.f.packs, g.object(0x16));
   SLRR_REQUIRE(fake && fake->type == LightResourceType::FakePoint);
-  // Every stock type-13 payload parses, and the types match the #235 survey.
+  // The #235 survey counted 89 lights across one installation. A clean
+  // MWM install has a different pack set. Check the core packs separately
+  // so unrelated add-ons cannot make up for a missing stock light.
+  const auto require_lights = [&](const char *path, int minimum) {
+    const auto *pack = g.f.packs.pack_by_path(path);
+    SLRR_REQUIRE(pack);
+    const auto lights = std::count_if(pack->entries.begin(), pack->entries.end(),
+        [](const auto &entry) { return entry.typeof_ == 13; });
+    SLRR_REQUIRE(lights >= minimum);
+  };
+  require_lights("objects.rpk", 5);
+  require_lights("frontend.rpk", 3);
+  require_lights("particles.rpk", 5);
+  require_lights("cars/racers.rpk", 8);
+  require_lights("cars/fake_racers.rpk", 6);
+  require_lights("maps/city.rpk", 1);
+  require_lights("misc/garage.rpk", 2);
+  // Parse every installed type-13 payload, including optional packs.
   std::map<LightResourceType, int> types;
   int total = 0;
-  for (int32_t id = 1; id <= g.f.packs.pack_count(); ++id) {
+  for (int32_t id = 1; id < g.f.packs.pack_count(); ++id) {
     const auto *pack = g.f.packs.pack_by_id(id);
     if (!pack) continue;
     for (const auto &entry : pack->entries) {
@@ -135,7 +153,7 @@ SLRR_TEST(stock_light_resources) {
               types[LightResourceType::FakePoint], types[LightResourceType::FakeSpot],
               types[LightResourceType::Directional], types[LightResourceType::None],
               types[LightResourceType::Unknown]);
-  SLRR_REQUIRE(total >= 89 && types[LightResourceType::Unknown] == 0);
+  SLRR_REQUIRE(types[LightResourceType::Unknown] == 0);
   SLRR_REQUIRE(types[LightResourceType::Point] >= 2 &&
                types[LightResourceType::FakePoint] >= 6);
 }
@@ -416,7 +434,13 @@ SLRR_TEST(selection_frustum_and_distance) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {
+        parser_keywords_and_comments, parser_rejects_malformed_values,
+        selection_budget_groups_and_fade, selection_frustum_and_distance};
+    return standalone::run("scenery_lights", tests);
+  }
   const standalone::Test tests[] = {
       parser_keywords_and_comments, parser_rejects_malformed_values,
       stock_light_resources, valo_city_lamps_registered_with_their_shell,

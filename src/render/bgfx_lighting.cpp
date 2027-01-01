@@ -1,4 +1,5 @@
 // Sun uniforms, baked lightmaps, and the vehicle material pass.
+#include "slrr/game_path.hpp"
 #include "bgfx_lib_backend.hpp"
 #include "point_shadows.hpp"
 #include "shadow_quality.hpp"
@@ -166,7 +167,7 @@ std::string host_flare_atlas(const std::string& stock) {
   last_atlas = stock;
   const auto slash = stock.find_last_of("\\/");
   if (slash != std::string::npos) {
-    const std::string candidate = stock.substr(0, slash + 1) + "openslrr_flares.png";
+    const auto candidate = game_path(stock.substr(0, slash + 1) + "openslrr_flares.png").string();
     std::error_code error;
     if (std::filesystem::exists(candidate, error)) last_atlas = candidate;
   }

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include "slrr/float_chars.hpp"
 #include <charconv>
 #include <cmath>
 #include <filesystem>
@@ -38,7 +39,7 @@ bool number(std::string_view token, float &out) {
     token.remove_prefix(1);
   float value = 0.f;
   const auto parsed =
-      std::from_chars(token.data(), token.data() + token.size(), value);
+      float_chars::from_chars(token.data(), token.data() + token.size(), value);
   if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() ||
       !std::isfinite(value))
     return false;

@@ -13,9 +13,15 @@ try {
   $suiteName = $Suite.Replace("_", "-")
   $outputRoot = Join-Path $buildRoot "$suiteName-tests"
   New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
+  [xml]$project = Get-Content (Join-Path $buildRoot 'slrr_host.vcxproj')
+  # Use the platform selected by CMake, including when a 64-bit shell
+  # launches an ARM64 build.
+  $arch = $project.SelectSingleNode("//*[local-name()='ProjectConfiguration' and *[local-name()='Configuration']='Release']/*[local-name()='Platform']").InnerText
+  if ($arch -notin @('x64', 'ARM64')) { throw "Expected a Release x64 or ARM64 project" }
+  $component = if ($arch -eq 'ARM64') { 'ARM64' } else { 'x86.x64' }
   $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
-  $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-  if (-not $installation) { throw "Visual Studio C++ x64 tools not found" }
+  $installation = & $vswhere -latest -products '*' -requires "Microsoft.VisualStudio.Component.VC.Tools.$component" -property installationPath
+  if (-not $installation) { throw "Visual Studio C++ $arch tools not found" }
   $toolVersion = (Get-Content (Join-Path $installation "VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt")).Trim()
   $toolRoot = Join-Path $installation "VC/Tools/MSVC/$toolVersion"
   $sdkRoot = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
@@ -23,29 +29,32 @@ try {
     Where-Object { Test-Path (Join-Path $_.FullName 'um/Windows.h') } |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty Name
   $env:INCLUDE = @("$toolRoot/include", "$sdkRoot/Include/$sdkVersion/ucrt", "$sdkRoot/Include/$sdkVersion/shared", "$sdkRoot/Include/$sdkVersion/um") -join ';'
-  $env:LIB = @("$toolRoot/lib/x64", "$sdkRoot/Lib/$sdkVersion/ucrt/x64", "$sdkRoot/Lib/$sdkVersion/um/x64") -join ';'
-  $compiler = Join-Path $toolRoot 'bin/Hostx64/x64/cl.exe'
-  [xml]$project = Get-Content (Join-Path $buildRoot 'slrr_host.vcxproj')
-  $dependencies = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|x64')]/*[local-name()='Link']/*[local-name()='AdditionalDependencies']").InnerText
+  $env:LIB = @("$toolRoot/lib/$arch", "$sdkRoot/Lib/$sdkVersion/ucrt/$arch", "$sdkRoot/Lib/$sdkVersion/um/$arch") -join ';'
+  $compiler = Join-Path $toolRoot "bin/Host$arch/$arch/cl.exe"
+  if (-not (Test-Path -LiteralPath $compiler)) {
+    $compiler = Join-Path $toolRoot "bin/Hostx64/$arch/cl.exe"
+  }
+  $dependencies = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|$arch')]/*[local-name()='Link']/*[local-name()='AdditionalDependencies']").InnerText
   $libraries = foreach ($entry in $dependencies.Split(';')) {
     if (-not $entry -or $entry.StartsWith('%(')) { continue }
     $entry = $entry.Replace('$(Configuration)', 'Release')
     if ([IO.Path]::IsPathRooted($entry) -or $entry -notmatch '[/\\]') { $entry }
     else { Join-Path $buildRoot $entry }
   }
-  $objects = (Get-ChildItem (Join-Path $buildRoot 'slrr_host.dir/Release') -Recurse -Filter '*.obj' |
+  [xml]$project = Get-Content (Join-Path $buildRoot 'slrr_runtime.vcxproj')
+  $objects = (Get-ChildItem (Join-Path $buildRoot 'slrr_runtime.dir/Release') -Recurse -Filter '*.obj' |
     Where-Object { $_.Name -ne 'main.obj' }).FullName
   if (-not $objects) { throw "Build slrr_host Release first" }
   $suiteIncludes = @()
   if ($Suite -in @('audio_recovery','video_safety','osd_text_gpu','outline_font','render_programs_gpu','scene_mesh_cache','scene_shadow_gpu')) {
-    $includePaths = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|x64')]/*[local-name()='ClCompile']/*[local-name()='AdditionalIncludeDirectories']").InnerText
+    $includePaths = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|$arch')]/*[local-name()='ClCompile']/*[local-name()='AdditionalIncludeDirectories']").InnerText
     $suiteIncludes = @('/Isrc/render', '/Zc:__cplusplus', '/Zc:preprocessor', '/DBX_CONFIG_DEBUG=0', '/DBGFX_CONFIG_DEBUG_ANNOTATION=0', '/DBGFX_CONFIG_MULTITHREADED=1', '/DBGFX_CONFIG_VIDEO=1', '/DNDEBUG') + @($includePaths.Split(';') | Where-Object { $_ -and -not $_.StartsWith('%(') } | ForEach-Object { "/I$_" })
     # CMake emits imported SDK includes as /external:I, not normal includes.
-    $options = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|x64')]/*[local-name()='ClCompile']/*[local-name()='AdditionalOptions']").InnerText
+    $options = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|$arch')]/*[local-name()='ClCompile']/*[local-name()='AdditionalOptions']").InnerText
     $suiteIncludes += @([regex]::Matches($options, '/external:I\s+"([^"]+)"') | ForEach-Object { "/I$($_.Groups[1].Value)" })
   }
   if ($Suite -eq 'sdl_input') {
-    $includePaths = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|x64')]/*[local-name()='ClCompile']/*[local-name()='AdditionalIncludeDirectories']").InnerText
+    $includePaths = $project.SelectSingleNode("//*[local-name()='ItemDefinitionGroup' and contains(@Condition,'Release|$arch')]/*[local-name()='ClCompile']/*[local-name()='AdditionalIncludeDirectories']").InnerText
     $suiteIncludes = @($includePaths.Split(';') | Where-Object { $_ -and -not $_.StartsWith('%(') } | ForEach-Object { "/I$_" })
   }
   $label = 'after'

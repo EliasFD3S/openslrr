@@ -1,6 +1,7 @@
 #include "standalone_test.hpp"
 
 #include "slrr/job_system.hpp"
+#include "slrr/worker_thread.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -16,16 +17,42 @@
 
 #ifdef _WIN32
 #include <io.h>
-#define dup _dup
-#define dup2 _dup2
-#define fileno _fileno
-#define close _close
 #else
 #include <unistd.h>
 #endif
 
 using slrr::jobs_concurrency;
 using slrr::jobs_parallel_for;
+
+SLRR_TEST(shutdown_wakes_idle_and_timed_workers) {
+  std::mutex mutex;
+  std::condition_variable wake, entered;
+  int sleeping = 0, finished = 0;
+  {
+    std::vector<slrr::WorkerThread> workers;
+    for (int i = 0; i < 6; ++i) {
+      workers.emplace_back(mutex, wake, [&, i](const slrr::WorkerStop& stop) {
+        std::unique_lock lock(mutex);
+        ++sleeping;
+        entered.notify_one();
+        if (i % 2)
+          stop.wait_until(lock, std::chrono::steady_clock::now() + std::chrono::minutes(1), [] { return false; });
+        else
+          stop.wait(lock, [] { return false; });
+        if (stop.stop_requested()) ++finished;
+      });
+    }
+    {
+      std::unique_lock lock(mutex);
+      entered.wait(lock, [&] { return sleeping == 6; });
+    }
+    workers.front().request_stop();
+    workers.front().request_stop();
+    // The remaining workers are stopped by destruction, including those
+    // moved when the vector grew.
+  }
+  SLRR_REQUIRE(finished == 6);
+}
 
 SLRR_TEST(every_index_runs_exactly_once) {
   SLRR_REQUIRE(jobs_concurrency() >= 1);
@@ -113,12 +140,23 @@ template <class Fn>
 std::string capture_stdout(Fn&& fn) {
   const char* path = "test_job_system.stdout.tmp";
   std::fflush(stdout);
+#ifdef _WIN32
+  const int saved = _dup(_fileno(stdout));
+#else
   const int saved = dup(fileno(stdout));
-  SLRR_REQUIRE(std::freopen(path, "w", stdout) != nullptr);
+#endif
+  SLRR_REQUIRE(saved >= 0);
+  // Compare exact bytes on every platform, including Windows CRLF hosts.
+  SLRR_REQUIRE(std::freopen(path, "wb", stdout) != nullptr);
   fn();
   std::fflush(stdout);
-  dup2(saved, fileno(stdout));
+#ifdef _WIN32
+  SLRR_REQUIRE(_dup2(saved, _fileno(stdout)) == 0);
+  _close(saved);
+#else
+  SLRR_REQUIRE(dup2(saved, fileno(stdout)) >= 0);
   close(saved);
+#endif
   std::ifstream in(path, std::ios::binary);
   std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   in.close();
@@ -185,6 +223,7 @@ SLRR_TEST(nested_calls_after_shutdown_stay_serial) {
 
 int main() {
   const slrr::standalone::Test tests[] = {
+      shutdown_wakes_idle_and_timed_workers,
       every_index_runs_exactly_once,
       work_spreads_over_several_threads,
       results_are_visible_to_the_caller,

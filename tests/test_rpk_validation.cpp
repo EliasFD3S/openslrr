@@ -5,7 +5,19 @@ using namespace slrr;
 uint32_t get(const std::vector<uint8_t>& b,size_t p){return uint32_t(b[p])|(uint32_t(b[p+1])<<8)|(uint32_t(b[p+2])<<16)|(uint32_t(b[p+3])<<24);}
 void put(std::vector<uint8_t>& b,size_t p,uint32_t v){for(int i=0;i<4;++i)b[p+i]=uint8_t(v>>(8*i));}
 void save(const fs::path& p,const std::vector<uint8_t>& b){std::ofstream o(p,std::ios::binary);o.write(reinterpret_cast<const char*>(b.data()),b.size());}
-std::vector<uint8_t> pack(const std::vector<uint8_t>& data,uint8_t kind=14){std::vector<uint8_t>b(55+data.size());std::memcpy(b.data(),"RPAK",4);put(b,4,0x200);put(b,16,23);put(b,20,1);put(b,36,1);b[40]=kind;put(b,46,55);put(b,50,uint32_t(data.size()));std::copy(data.begin(),data.end(),b.begin()+55);return b;}
+std::vector<uint8_t> pack(const std::vector<uint8_t>& data, uint8_t kind = 14) {
+  std::vector<uint8_t> b(55);
+  std::memcpy(b.data(), "RPAK", 4);
+  put(b, 4, 0x200);
+  put(b, 16, 23);
+  put(b, 20, 1);
+  put(b, 36, 1);
+  b[40] = kind;
+  put(b, 46, 55);
+  put(b, 50, uint32_t(data.size()));
+  for (uint8_t byte : data) b.push_back(byte);
+  return b;
+}
 std::vector<uint8_t> node(const std::string& text,int kids){std::vector<uint8_t>b(8+kids*23+8+text.size());put(b,4,kids);put(b,8+kids*23,0x00445352);put(b,12+kids*23,uint32_t(text.size()));std::memcpy(b.data()+16+kids*23,text.data(),text.size());return b;}
 int main(int argc,char** argv) try {
  if(argc>1&&std::string(argv[1])=="--corpus"){
@@ -20,6 +32,26 @@ int main(int argc,char** argv) try {
   std::printf("CORPUS packs=%zu accepted_entries=%zu rejected_packs=%zu\n",files,entries,bad);return bad?1:0;
  }
  Fixture f;std::vector<uint8_t> text={'f','l','a','g','s',' ','8','\n'};auto valid=pack(text);
+ {
+  const auto dir = f.root / "MoDs" / "Nested";
+  fs::create_directories(dir / "skip.rpk");
+  const auto file = dir / "Test.RPK";
+  const std::string source = "sourcefile mods\\nested\\sample.PNG\r\n";
+  save(file, pack({source.begin(),source.end()},7));
+  std::ofstream(dir / "Sample.png") << "test";
+  RpkIndex r;
+  r.set_root(f.root.string());
+  const auto names = r.list_rpks("mods\\nested");
+  SLRR_REQUIRE(names.size() == 1 && names[0] == "Test.RPK");
+  const auto id = r.open_lib("mods\\nested/test.rpk");
+  const auto rid = RpkIndex::make_full_id(id,1);
+  SLRR_REQUIRE(r.find_entry(id,1));
+  SLRR_REQUIRE(fs::equivalent(r.disk_path_for_pack(id), file));
+  SLRR_REQUIRE(fs::equivalent(r.texture_path_for_id(rid), dir / "Sample.png"));
+  const auto before = r.pack_count();
+  SLRR_REQUIRE(r.open_all() == 1 && r.pack_count() == before);
+  SLRR_REQUIRE(r.pack_by_path("MoDs/Nested/Test.RPK")->pack_id == id);
+ }
  int serial=0;auto reject=[&](std::vector<uint8_t> data,const char* label){auto path=f.root/("bad"+std::to_string(++serial)+".rpk");save(path,data);RpkIndex r;r.set_root(f.root.string());auto id=r.open_lib(path.filename().string());SLRR_REQUIRE(r.pack_by_id(id)->entries.empty()&&r.pack_by_id(id)->version==0);SLRR_REQUIRE(r.read_payload(RpkIndex::make_full_id(id,1)).empty());std::printf("PASS reject %s\n",label);};
  {auto b=valid;put(b,20,UINT32_MAX);reject(b,"TOC count");}
  {auto b=valid;put(b,8,UINT32_MAX);put(b,12,1);reject(b,"dependency addition overflow");}
@@ -34,9 +66,15 @@ int main(int argc,char** argv) try {
  path=f.root/"large.rpk";save(path,metadata);constexpr uint32_t payload_at=256*1024*1024;
  fs::resize_file(path,uint64_t(payload_at)+text.size());
  {std::fstream out(path,std::ios::binary|std::ios::in|std::ios::out);put(metadata,46,payload_at);out.seekp(46);out.write(reinterpret_cast<const char*>(metadata.data()+46),4);out.seekp(payload_at);out.write(reinterpret_cast<const char*>(text.data()),text.size());SLRR_REQUIRE(out);}
- {RpkIndex r;r.set_root(f.root.string());IO_COUNTERS before{},after{};SLRR_REQUIRE(GetProcessIoCounters(GetCurrentProcess(),&before));auto id=r.open_lib("large.rpk");SLRR_REQUIRE(GetProcessIoCounters(GetCurrentProcess(),&after));
+ {RpkIndex r;r.set_root(f.root.string());
+#ifdef _WIN32
+  IO_COUNTERS before{},after{};SLRR_REQUIRE(GetProcessIoCounters(GetCurrentProcess(),&before));auto id=r.open_lib("large.rpk");SLRR_REQUIRE(GetProcessIoCounters(GetCurrentProcess(),&after));
   const auto bytes=after.ReadTransferCount-before.ReadTransferCount;std::printf("INDEX 256 MiB pack: read %llu bytes\n",static_cast<unsigned long long>(bytes));
   SLRR_REQUIRE(r.find_entry(id,1)&&r.find_entry(id,1)->alias=="alias"&&bytes<64*1024);
+#else
+  auto id = r.open_lib("large.rpk");
+  SLRR_REQUIRE(r.find_entry(id,1) && r.find_entry(id,1)->alias=="alias" && r.payload_disk_reads()==0);
+#endif
   SLRR_REQUIRE(r.read_payload(RpkIndex::make_full_id(id,1))==text);}
  std::puts("PASS metadata-only indexing and deferred large-offset payload read");
  auto root=node("params 0x2\n",2);

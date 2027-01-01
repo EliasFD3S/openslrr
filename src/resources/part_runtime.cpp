@@ -1,3 +1,5 @@
+#include "slrr/worker_thread.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
 #include "slrr/gc_roots.hpp"
@@ -263,7 +265,9 @@ struct Record {
   bool engine_running = false;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
-  std::unordered_map<int, Object *> children;
+  // Mass accumulation and shell sweeps walk the installed tree. The first
+  // shell wins a tie, so use the same slot order on every standard library.
+  std::map<int, Object *> children;
   // disableSlot status: 0 absent, 1 blocked, 2 blocked-and-hidden.
   std::unordered_map<int, int> slot_status;
   std::unordered_map<int, std::string> slot_damage;
@@ -540,6 +544,7 @@ std::unordered_set<Object *> repair_relink_pending;
 std::unordered_map<Object *, std::string> pending_damage;
 void apply_pending_damage();
 struct LoosePanel {
+  Object* part = nullptr;
   physics::RigidBody body;
   PartMatrix carrier_frame{};
   int32_t vehicle = 0;
@@ -553,7 +558,10 @@ struct LoosePanel {
   // skips the car contacts while it leaves; see leaving_carrier.
   unsigned exit_ticks = 0;
 };
-std::unordered_map<Object *, LoosePanel> loose_panels;
+// Loose bodies exchange impulses with a car one after another. Keep them
+// in Record::created order so pointer layout cannot change the solution.
+// Sorting on insertion also avoids moving rigid bodies every frame.
+std::map<uint64_t, LoosePanel> loose_panels;
 // Wheel parts whose corner mount failed when a chassis cage settled during
 // a batch commit; commit_batch detaches them after the cages.
 std::vector<Object *> settled_wheel_releases;
@@ -833,26 +841,20 @@ Selection select(Object *child, Object *root, int own, int target,
           if (consider(parent, &mount, &mate))
             return true;
     }
-    // Children in the order the parent's CFG declares their slots, then any
-    // other slot by id (#383). `children` is a hash map: walking it as is
-    // gave the first free slot in an arbitrary order, so the stock lists
-    // (front left, front right, rear left, rear right) put a GT III's rear
-    // rims and tyres on its left side and the front ones on its right.
+    // Stock installation follows CFG declaration order (#383). It can
+    // differ from slot ID order, e.g. the front and rear rims on a GT III.
+    // Any extra slots follow in ID order.
     std::vector<Object *> ordered;
     ordered.reserve(p->children.size());
     for (const auto &mount : p->config->slots)
       if (const auto it = p->children.find(mount.id); it != p->children.end())
         ordered.push_back(it->second);
     if (ordered.size() < p->children.size()) {
-      std::vector<std::pair<int, Object *>> rest;
       for (const auto &entry : p->children)
         if (std::find_if(p->config->slots.begin(), p->config->slots.end(),
                          [&](const auto &slot) { return slot.id == entry.first; }) ==
             p->config->slots.end())
-          rest.push_back(entry);
-      std::sort(rest.begin(), rest.end(),
-                [](const auto &a, const auto &b) { return a.first < b.first; });
-      for (const auto &entry : rest) ordered.push_back(entry.second);
+          ordered.push_back(entry.second);
     }
     for (Object *next : ordered)
       if (visit(visit, next))
@@ -1236,7 +1238,10 @@ Object *add_part(Jvm &jvm, Object *parent, uint32_t resource,
         : color->second.tag == ValueTag::Int
             ? static_cast<uint32_t>(color->second.v.i)
             : static_cast<uint32_t>(field("color", 0));
-    assign_texture(child, *rec, texture);
+    // Match paint_one and Part.setTexture. A descriptor supplies the body
+    // colour to every stock child, but only a CFG texture slot can use it
+    // or restore it from a save.
+    if (rec->config->texture) assign_texture(child, *rec, texture);
     stock_parts(jvm, child, descriptor);
   }
   return child;
@@ -1946,7 +1951,7 @@ public:
   void push(std::shared_ptr<MassJob> job) {
     std::call_once(started_, [this] {
       for (int i = 0; i < 2; ++i)
-        threads_.emplace_back([this](std::stop_token stop) { work(stop); });
+        threads_.emplace_back(mu_, wake_, [this](const WorkerStop& stop) { work(stop); });
     });
     {
       std::lock_guard lock(mu_);
@@ -1957,17 +1962,16 @@ public:
   ~MassThreads() {
     for (auto &thread : threads_)
       thread.request_stop();
-    wake_.notify_all();
   }
 
 private:
-  void work(std::stop_token stop) {
+  void work(const WorkerStop& stop) {
     while (true) {
       std::shared_ptr<MassJob> job;
       {
         std::unique_lock lock(mu_);
-        if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); }))
-          return;
+        stop.wait(lock, [this] { return !queue_.empty(); });
+        if (queue_.empty()) return;
         job = std::move(queue_.front());
         queue_.pop_front();
       }
@@ -1976,9 +1980,9 @@ private:
   }
   std::once_flag started_;
   std::mutex mu_;
-  std::condition_variable_any wake_;
+  std::condition_variable wake_;
   std::deque<std::shared_ptr<MassJob>> queue_;
-  std::vector<std::jthread> threads_;
+  std::vector<WorkerThread> threads_;
 };
 MassThreads &mass_threads() {
   static MassThreads instance;
@@ -2693,7 +2697,7 @@ bool part_install(Object *child, Object *root, int own, int target,
     p->engine_mount = 1.f;
     p->engine_lost = false;
   }
-  loose_panels.erase(child);
+  loose_panels.erase(c->created);
   if (runtime)
     if (auto *chassis = car(child)) {
       // A rim put back on the car still carries its tyre. Register the
@@ -2853,14 +2857,8 @@ bool part_command(Object *part, const std::string &command) {
     int id;
     if (!(input >> id)) return false;
     if (auto* cam = gameref_find_live(id); cam && cam->kind == GameRefKind::Camera &&
-        controlled_vehicle) {
-      cam->follow_vehicle = controlled_vehicle;
-      cam->aim_look = cam->aim_move = cam->camera_attached = cam->camera_free = false;
-      cam->camera_autozoom = false;
-      cam->cam_pose_init = false;
-      // A rebind is a fresh chase pose; native "control" keeps the angle.
-      cam->follow_hold = false;
-    }
+        controlled_vehicle)
+      gameref_follow_vehicle(*cam, controlled_vehicle);
     return true;
   }
   if (verb == "render" || verb == "hide") {
@@ -3065,14 +3063,14 @@ bool part_command(Object *part, const std::string &command) {
     auto *node = gameref_find_live(target);
     if (!node)
       return true;
-    Object *chassis = nullptr;
-    if (runtime)
-      if (chassis = car(part))
-        for (const auto &descendant : part_installed_tree(part))
-          runtime->invoke_by_name(
-              chassis->class_name, "rempart",
-              {Value::make_obj(chassis), Value::make_obj(descendant.object)},
-              false);
+    Object *chassis = runtime ? car(part) : nullptr;
+    if (chassis) {
+      for (const auto &descendant : part_installed_tree(part))
+        runtime->invoke_by_name(
+            chassis->class_name, "rempart",
+            {Value::make_obj(chassis), Value::make_obj(descendant.object)},
+            false);
+    }
     tree_changed(part);
     if (auto *parent = record(rec->state.parent))
       parent->children.erase(rec->state.parent_slot);
@@ -3222,7 +3220,7 @@ bool part_destroy(Object *part) {
       ++tree_revision;
       ++vehicle->tree_revision;
     }
-  loose_panels.erase(part);
+  loose_panels.erase(rec->created);
   repair_relink_pending.erase(part);
   pending_damage.erase(part);
   if (auto camera = part->fields.find("_hostCockpitCamera"); camera != part->fields.end())
@@ -3496,13 +3494,14 @@ bool dynamics_configure(Object *chassis, Record &rec, const PartMatrix &frame,
   if (!model.ok)
     return unavailable("missing chassis render");
   std::replace(model.source.begin(), model.source.end(), '\\', '/');
-  auto path = std::filesystem::path(index->game_root()) / model.source;
+  auto path = game_path(std::filesystem::path(index->game_root()) / model.source);
   auto ext = path.extension().string();
   for (char &c : ext)
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   if (ext == ".scy") {
     auto scx = path;
     scx.replace_extension(".scx");
+    scx = game_path(scx);
     if (std::filesystem::exists(scx))
       path = scx;
   }
@@ -4804,7 +4803,7 @@ std::string sound_rpk_wav(uint32_t local) {
     auto path =
         index->payload_prop(RpkIndex::make_full_id(index->open_lib("sound.rpk"), local), "sourcefile");
     std::replace(path.begin(), path.end(), '\\', '/');
-    const auto full = std::filesystem::path(index->game_root()) / path;
+    const auto full = game_path(std::filesystem::path(index->game_root()) / path);
     std::error_code error;
     if (!path.empty() && std::filesystem::exists(full, error)) it->second = full.string();
   }
@@ -6152,7 +6151,7 @@ void update_traffic_engine_audio() {
     std::error_code ec;
     bool all = true;
     for (size_t i = 0; i < paths.size(); ++i) {
-      const auto file = dir / kSampleFile[i];
+      const auto file = game_path(dir / kSampleFile[i]);
       all = all && std::filesystem::is_regular_file(file, ec);
       paths[i] = file.string();
     }
@@ -7767,12 +7766,13 @@ void detach_panel(Object* part, Record& rec, Object* chassis, Record& vehicle) {
       moments = {};
   }
   void* const world_parent = chassis_node->parent;
-  auto& loose = loose_panels[part];
+  auto& loose = loose_panels[rec.created];
+  loose.part = part;
   loose.vehicle = gameref_make_live(chassis);
   auto& body = loose.body;
   if (!initialize_loose_body(body, mass, lo - padding, hi + padding, center, &frame,
                              rec.state.resource, moments)) {
-    loose_panels.erase(part);
+    loose_panels.erase(rec.created);
     return;
   }
   const auto& carrier = vehicle.dynamics.body;
@@ -7954,10 +7954,11 @@ Object* part_add_dynamic_native(const PartConfig& config,
     gameref_remove(node);
     return nullptr;
   }
-  auto& loose = loose_panels[node];
+  auto& loose = loose_panels[rec.created];
+  loose.part = node;
   if (!initialize_loose_body(loose.body,mass,lo,hi,center/mass,nullptr,config.resource)) {
     invalid_dynamic_types.insert(config.resource);
-    loose_panels.erase(node);
+    loose_panels.erase(rec.created);
     part_destroy(node);
     return nullptr;
   }
@@ -8083,6 +8084,7 @@ struct SimImpact {
 
 struct SimLoose {
   Object* part = nullptr;
+  uint64_t created = 0;
   uint32_t resource = 0;
   bool native_dynamic = false;
   PartMatrix parent_frame{};
@@ -9722,8 +9724,8 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
 
   for (auto it = loose_panels.begin(); it != loose_panels.end();) {
     auto current = it++;
-    auto* part = current->first;
     auto& loose = current->second;
+    auto* part = loose.part;
     auto* node = gameref_get(part);
     auto* rec = record(part);
     const bool native_dynamic = rec && rec->config->native_kind == "native_dynamic";
@@ -9754,6 +9756,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     }
     SimLoose sim;
     sim.part = part;
+    sim.created = current->first;
     sim.resource = rec ? rec->state.resource : 0;
     sim.native_dynamic = native_dynamic;
     sim.parent_frame = parent_frame;
@@ -10093,7 +10096,7 @@ void commit_batch(SimBatch& batch) {
   }
   if (!publish.empty()) publish_deformations(publish);
   for (const auto& loose : batch.loose) {
-    const auto found = loose_panels.find(loose.part);
+    const auto found = loose_panels.find(loose.created);
     if (found == loose_panels.end()) continue;
     auto& panel = found->second;
     panel.body = loose.body;
@@ -10115,7 +10118,7 @@ void commit_batch(SimBatch& batch) {
   }
   for (size_t index : batch.loose_ended) {
     const auto& loose = batch.loose[index];
-    if (!loose_panels.contains(loose.part)) continue;
+    if (!loose_panels.contains(loose.created)) continue;
     if (loose.end == SimLoose::End::Fault) {
       std::fputs(loose.message.c_str(), stderr);
       if (loose.native_dynamic) scene_instances_settle_dynamic(loose.part, nullptr);
@@ -10123,7 +10126,7 @@ void commit_batch(SimBatch& batch) {
       scene_instances_settle_dynamic(
           loose.part, loose.end == SimLoose::End::Settle ? loose.end_frame.data() : nullptr);
     }
-    loose_panels.erase(loose.part);
+    loose_panels.erase(loose.created);
     part_destroy(loose.part);
   }
   for (const auto& free : batch.free) {
@@ -10660,7 +10663,7 @@ bool parse_ped_kind(uint32_t type_id, PedKind* out) {
     while (!relative.empty() && (relative.front() == ' ' || relative.front() == '\t'))
       relative.erase(relative.begin());
     if (relative.empty()) return false;
-    std::ifstream file(std::filesystem::path(index->game_root()) / relative, std::ios::binary);
+    std::ifstream file(game_path(std::filesystem::path(index->game_root()) / relative), std::ios::binary);
     if (!file) return false;
     std::ostringstream buffer;
     buffer << file.rdbuf();
@@ -10734,7 +10737,7 @@ PedestrianLines& city_walk() {
     loaded = true;
     const std::filesystem::path path =
         std::filesystem::path(index->game_root()) / "maps" / "city" / "ai" / "city.walk";
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(game_path(path), std::ios::binary);
     if (!in) return lines;
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (lines.load(text))
@@ -10754,21 +10757,21 @@ struct PedSlot {
 // thread that owns them; this one never calls into either.
 struct PedSim {
   std::mutex mu;
-  std::condition_variable_any cv;
+  std::condition_variable cv;
   bool posted = false;
   bool ready = false;
   float dt = 0.f;
   std::vector<PedestrianCar> cars;
   PedestrianLines* walk = nullptr;
   std::vector<PedSlot> in, out;
-  void run(std::stop_token stop);
-  std::jthread thread{[this](std::stop_token stop) { run(stop); }};
+  void run(const WorkerStop& stop);
+  WorkerThread thread{mu, cv, [this](const WorkerStop& stop) { run(stop); }};
 };
 
-void PedSim::run(std::stop_token stop) {
+void PedSim::run(const WorkerStop& stop) {
   std::unique_lock lock(mu);
   while (!stop.stop_requested()) {
-    cv.wait(lock, stop, [&] { return posted; });
+    stop.wait(lock, [&] { return posted; });
     if (stop.stop_requested()) return;
     auto slots = std::move(in);
     const float step_dt = dt;
@@ -10880,7 +10883,7 @@ void tick_pedestrians(double seconds) {
       ++it;
     }
   }
-  Object* chassis = part_controlled_chassis();
+  Object* chassis = race_population_focus();
   if (!chassis || !runtime || !index) return;
   PartMatrix car;
   if (!scene_instances_script_matrix(chassis, car.data())) return;
@@ -11417,13 +11420,13 @@ public:
   bool on_thread() const { return std::this_thread::get_id() == thread_.get_id(); }
 
 private:
-  void run(std::stop_token stop) {
+  void run(const WorkerStop& stop) {
     // Frame profiler zones belong to the host thread; the host adds this
     // thread's batch time itself.
     perf::worker_thread() = true;
     std::unique_lock lock(mutex_);
     while (true) {
-      work_.wait(lock, stop, [&] { return batch_ != nullptr; });
+      stop.wait(lock, [&] { return batch_ != nullptr; });
       if (stop.stop_requested()) return;
       SimBatch *batch = batch_;
       lock.unlock();
@@ -11441,12 +11444,12 @@ private:
     }
   }
   std::mutex mutex_;
-  std::condition_variable_any work_;
+  std::condition_variable work_;
   std::condition_variable finished_;
   SimBatch *batch_ = nullptr;
   bool done_ = true;
   std::exception_ptr error_;
-  std::jthread thread_{[this](std::stop_token stop) { run(stop); }};
+  WorkerThread thread_{mutex_, work_, [this](const WorkerStop& stop) { run(stop); }};
 };
 PhysicsWorker &physics_worker() {
   static PhysicsWorker worker;
@@ -11517,11 +11520,11 @@ public:
   }
 
 private:
-  void run(std::stop_token stop) {
+  void run(const WorkerStop& stop) {
     perf::worker_thread() = true;
     std::unique_lock lock(mutex_);
     while (!stop.stop_requested()) {
-      work_.wait(lock, stop, [&] { return batch_ != nullptr && !paused_; });
+      stop.wait(lock, [&] { return batch_ != nullptr && !paused_; });
       if (stop.stop_requested()) return;
       const double step = physics::VehicleDynamics::timestep;
       const auto now = Clock::now();
@@ -11557,17 +11560,17 @@ private:
         continue;
       }
       if (scale_ <= 0) {
-        work_.wait(lock, stop, [&] { return paused_ || batch_ == nullptr; });
+        stop.wait(lock, [&] { return paused_ || batch_ == nullptr; });
         continue;
       }
       // The wall time at which game time reaches the next step.
       const double wait = ((total_steps_ + 1) * step - game_time(now)) / scale_;
-      work_.wait_until(lock, stop, now + std::chrono::duration_cast<Clock::duration>(
+      stop.wait_until(lock, now + std::chrono::duration_cast<Clock::duration>(
           std::chrono::duration<double>(std::max(0.0, wait))), [&] { return paused_; });
     }
   }
   std::mutex mutex_;
-  std::condition_variable_any work_;
+  std::condition_variable work_;
   std::condition_variable idle_;
   SimBatch *batch_ = nullptr;
   bool paused_ = true, stepping_ = false;
@@ -11582,7 +11585,7 @@ private:
   std::exception_ptr error_;
   std::atomic<int64_t> busy_ticks_{0};
   std::atomic<double> dropped_{0};
-  std::jthread thread_{[this](std::stop_token stop) { run(stop); }};
+  WorkerThread thread_{mutex_, work_, [this](const WorkerStop& stop) { run(stop); }};
 };
 PhysicsClock &physics_clock() {
   static PhysicsClock clock;
@@ -11622,6 +11625,7 @@ unsigned part_physics_steps_ahead(unsigned host_ticks) {
 PartPhysicsClockStats part_physics_clock_stats() {
   auto stats = clock_stats;
   stats.hz = physics::VehicleDynamics::frequency;
+  stats.threaded = physics_threaded;
   stats.free_running = physics_threaded && physics_free_running;
   return stats;
 }
@@ -12079,7 +12083,7 @@ void part_drop_actors() {
   water_clear();
 }
 void part_set_hud_preview(const std::string &path) {
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(game_path(path), std::ios::binary);
   if (!input) {
     std::fprintf(stderr, "[hud] cannot open %s\n", path.c_str());
     return;
@@ -12501,6 +12505,15 @@ Object* part_controlled_chassis() {
   return target ? as_part(static_cast<Object*>(target->key)) : nullptr;
 }
 
+Object* part_live_chassis(int32_t id) {
+  const auto* node = gameref_find_live(id);
+  if (!node) return nullptr;
+  // Only part records are safe to inspect. An arbitrary native key need
+  // not point to a script object with a chassis field.
+  auto* key = static_cast<Object*>(node->key);
+  return car(key) == key ? key : nullptr;
+}
+
 std::vector<PartVehiclePosition> part_vehicle_positions() {
   std::vector<PartVehiclePosition> out;
   // The car list, not every part record (#671): the trigger tick asks each
@@ -12811,11 +12824,16 @@ void register_part_natives(Jvm &jvm, RpkIndex &resources) {
       const auto* chassis = record(as_part(self));
       return Value::make_int(chassis ? static_cast<int>(chassis->config->cameras.size()) : 0);
     }
-    if (query == 24 && as_part(self) && runtime) {
-      auto* target = gameref_find_live(controlled_vehicle);
-      auto* controller = host_input_player_controller(*runtime);
-      if (controller && target && as_part(static_cast<Object*>(target->key)) == as_part(self))
-        return Value::make_int(gameref_make_live(controller));
+    // GII_OWNER is the driver, even before an AI starts moving. Objects
+    // without a driver still use the scene parent below.
+    if (query == 24 && runtime) {
+      if (auto* chassis = as_part(self)) {
+        if (auto* controller = host_input_player_controller(*runtime);
+            controller && part_controlled_chassis() == chassis)
+          return Value::make_int(gameref_make_live(controller));
+        if (auto* brain = race_car_brain(chassis))
+          return Value::make_int(gameref_make_live(brain));
+      }
     }
     // GII_CATEGORY: installed and loose parts, the chassis included, are
     // GIR_CAT_PART (9). Painter, CarMarket and the garage drop test it on

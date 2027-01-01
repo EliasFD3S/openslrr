@@ -243,7 +243,7 @@ struct SceneMeshCacheRegression {
   }
 };
 } // namespace slrr
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
   LibBgfxBackend backend;
   try {
     metadata_and_materials();
@@ -251,7 +251,9 @@ int main(int argc, char **argv) {
     if (argc < 2 || std::string_view(argv[1]) != "--synthetic")
       real_asset_metadata();
     SLRR_REQUIRE(backend.open(640, 480, "Shared mesh cache regression"));
+#ifdef _WIN32
     ShowWindow(static_cast<HWND>(backend.native_hwnd()), SW_HIDE);
+#endif
     SceneMeshCacheRegression::gpu(backend);
     backend.close();
     std::puts("PASS source/index ownership, material ordering/blends, skin + "

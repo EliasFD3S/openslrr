@@ -2,9 +2,11 @@
 #include "slrr/osd_registry.hpp"
 #include "slrr/slrr_font.hpp"
 #include "slrr/gc_roots.hpp"
+#include "font_fixture.hpp"
 #include <cstdlib>
+#include <string_view>
 using namespace slrr;
-int main() {
+int main(int argc, char** argv) {
   Fixture f;
   osd_clear_widgets();slrr_text_clear_all();
   f.vm.add_gc_roots([](const GcRootVisitor& visit){osd_visit_gc_roots(visit);font_visit_gc_roots(visit);});
@@ -53,7 +55,9 @@ int main() {
   std::puts("PASS inactive viewports take no clicks until shown; icon sources stay rooted");
 
   const char* font_root = std::getenv("SLRR_GAME_ROOT");
-  slrr_font_set_game_root(fs::absolute(font_root ? font_root : "data/game").string());
+  const bool synthetic = argc > 1 && std::string_view(argv[1]) == "--synthetic";
+  if (synthetic) make_font_fixture(f.root);
+  slrr_font_set_game_root(synthetic ? f.root.string() : fs::absolute(font_root ? font_root : "data/game").string());
   auto* first=f.vm.new_object("java.util.resource.ResourceRef");
   auto* second=f.vm.new_object("java.util.resource.ResourceRef");
   SLRR_REQUIRE(slrr_font_load(first,"slii24")&&slrr_font_load(second,"SLII24"));

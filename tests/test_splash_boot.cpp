@@ -1,6 +1,7 @@
 #include "standalone_test.hpp"
 #include "slrr/boot.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/host_clock.hpp"
 #include "slrr/native_registry.hpp"
 #include "slrr/osd_registry.hpp"
 #include "slrr/section_machine.hpp"
@@ -38,10 +39,9 @@ void boot_renders_splash_and_menu() {
   options.game_root = "game";
   options.render = RenderBackendKind::Bgfx;
   options.window = true;
-  // A bounded boot samples the intros. Use the benchmark's 60 Hz clock so
-  // the three-second splash expires on fast and slow GPUs alike. Without
-  // a car or a map the drive never starts and the normal Init path runs.
-  options.bench_drive_seconds = 1.f;
+  // Advance the three-second splash on fast and slow GPUs alike. This
+  // bounded boot should reach the menu without requesting a timed drive.
+  host_clock_lock_to_frames();
   options.max_frames = 240;
   auto render = create_render_backend(options.render);
   SLRR_REQUIRE(boot_game(vm, *render, options) == 0);

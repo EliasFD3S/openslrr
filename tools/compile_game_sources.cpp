@@ -1,34 +1,42 @@
 #include "slrr/script_compiler.hpp"
 #include <cstdio>
-#include <cwchar>
+#include <string_view>
 #include <exception>
 #include <filesystem>
 
 namespace {
-bool parse_float_mode(const wchar_t* text, slrr::FloatLiteralMode& mode) {
+bool parse_float_mode(std::string_view text, slrr::FloatLiteralMode& mode) {
   using slrr::FloatLiteralMode;
-  if (!std::wcscmp(text, L"auto")) { mode = FloatLiteralMode::Auto; return true; }
-  if (text[0] && !text[1]) {
+  if (text == "auto") { mode = FloatLiteralMode::Auto; return true; }
+  if (text.size() == 1) {
     switch (text[0]) {
-    case L'A': mode = FloatLiteralMode::A; return true;
-    case L'B': mode = FloatLiteralMode::B; return true;
-    case L'C': mode = FloatLiteralMode::C; return true;
-    case L'D': mode = FloatLiteralMode::D; return true;
+    case 'A': mode = FloatLiteralMode::A; return true;
+    case 'B': mode = FloatLiteralMode::B; return true;
+    case 'C': mode = FloatLiteralMode::C; return true;
+    case 'D': mode = FloatLiteralMode::D; return true;
     }
   }
   return false;
 }
 }
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
+  const auto utf8 = [](const auto* value) {
+    const auto encoded = std::filesystem::path(value).u8string();
+    return std::string(encoded.begin(), encoded.end());
+  };
   // Offline rebuilds of stock classes default to auto: each unit keeps the
   // float conversion of the class it replaces (#420). The game's own
   // System.compileAll stays on B, the exe's conversion.
   slrr::ScriptCompileOptions options;
   options.float_mode = slrr::FloatLiteralMode::Auto;
   int first = 1;
-  if (argc >= 2 && !std::wcscmp(argv[1], L"--float-mode")) {
-    if (argc < 3 || !parse_float_mode(argv[2], options.float_mode)) {
+  if (argc >= 2 && utf8(argv[1]) == "--float-mode") {
+    if (argc < 3 || !parse_float_mode(utf8(argv[2]), options.float_mode)) {
       std::fprintf(stderr, "[compiler] --float-mode takes A, B, C, D or auto\n");
       return 2;
     }
@@ -45,10 +53,6 @@ int wmain(int argc, wchar_t** argv) {
 
   slrr::ScriptCompileReport report;
   try {
-    const auto utf8 = [](const wchar_t* value) {
-      const auto encoded = std::filesystem::path(value).u8string();
-      return std::string(encoded.begin(), encoded.end());
-    };
     report = slrr::script_compile_all(utf8(argv[first]), utf8(argv[first + 1]), options);
   } catch (const std::exception& error) {
     std::fprintf(stderr, "[compiler] %s\n", error.what());

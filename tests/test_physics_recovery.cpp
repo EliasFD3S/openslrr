@@ -2,6 +2,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/scene_instances.hpp"
+#include <cstring>
 #include <limits>
 using namespace slrr;
 const float nan_value=std::numeric_limits<float>::quiet_NaN();
@@ -135,7 +136,7 @@ void released_car_without_driver_hits_static_wall(){
   const auto* node=gameref_get(f.good);
   PartPhysicsState state;
   SLRR_REQUIRE(node && part_physics_state(f.good,state) && state.active);
-  std::printf("COASTING wall x=%.3f vx=%.3f ticks=%llu\n",node->pos[0],node->vel[0],state.ticks);
+  std::printf("COASTING wall x=%.3f vx=%.3f ticks=%llu\n",node->pos[0],node->vel[0],static_cast<unsigned long long>(state.ticks));
   SLRR_REQUIRE(node->pos[0]>2 && node->pos[0]<4 && std::fabs(node->vel[0])<2);
   gameref_remove(&wall);
   std::puts("PASS released driverless car keeps static wall response without engine torque");

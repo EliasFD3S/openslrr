@@ -42,6 +42,8 @@ void race_set_traffic_mode(const RpkIndex &, Object *);
 bool race_brain_drives(Object *car);
 // The car a brain was given with `controllable`, or nullptr (#748).
 Object *race_brain_car(void *brain);
+// The scripted driver of a car, excluding the host's self-driven traffic.
+void *race_car_brain(Object *car);
 // Each live brain's car and the figure `renderinstance` gave it (#748).
 std::vector<std::pair<Object *, Object *>> race_brain_drivers();
 // The map a car drives on: its traffic registration's, else the first parent
@@ -51,6 +53,10 @@ void *race_car_ground(const RpkIndex &, Object *car);
 // brakes, settles and rejoins its lane (SLRR_rev bot.ts impact mode).
 void race_note_impact(Object *car);
 void register_traffic_natives(Jvm &, RpkIndex &, SectionMachine &);
+// Traffic and pedestrians follow the player, or a map observer when nobody
+// controls a car. Observing a car does not give it player controls.
+Object *race_population_focus();
+void race_set_observer(void *ground, int32_t car_id, bool add);
 // Motion is bounded independently of the pause/warp-aware signal clock.
 // Omit clock_seconds for callers already supplying simulation steps.
 void race_traffic_tick(Jvm &, float seconds, double clock_seconds = -1);

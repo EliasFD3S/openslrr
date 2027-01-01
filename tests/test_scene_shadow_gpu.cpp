@@ -1,16 +1,23 @@
 // Real GPU pixels through production vehicle/scenery shaders and bindings.
-// Vulkan, the only backend (#714).
+// Pass --synthetic for the asset-free pixel and binding checks.
+// Pass --skip-light-timings to keep the installed scenes and omit the
+// long lighting benchmarks, e.g. on software Vulkan.
 #include "../src/render/bgfx_lib_backend.hpp"
 #include "../src/render/reflection_capture.hpp"
 #include "../src/render/point_shadows.hpp"
 #include "../src/render/shadow_cascades.hpp"
 #include "../src/render/shadow_quality.hpp"
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/mainloop.hpp"
 #include "slrr/script_lights.hpp"
 #include <bx/math.h>
-#include "spirv/fs_mesh.sc.bin.h"
-#include "spirv/fs_vehicle.sc.bin.h"
+#include "fs_mesh.sc.bin.h"
+#include "fs_vehicle.sc.bin.h"
+#include <algorithm>
+#include <cstring>
+#include <functional>
+#include <string_view>
 #include <cstdlib>
 #include <chrono>
 #include <thread>
@@ -28,7 +35,45 @@ void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 using namespace slrr;
 namespace slrr {
 struct SceneShadowRegression {
-  static void ambient_occlusion(LibBgfxBackend& b) {
+  static void check(LibBgfxBackend& b, const std::function<void()>& test) {
+    // All bgfx frame and encoder calls must run on its API thread.
+    b.run_submission(test);
+  }
+  // These cases drive individual passes outside flush(). Collect the
+  // same per-frame inputs as the host after each scene or settings change.
+  static void update_lights(LibBgfxBackend& b) {
+    b.capture_frame_options();
+    b.capture_frame_env();
+    b.collect_frame_scene(nullptr, VideoOptions{});
+    b.update_local_light();
+  }
+
+  static void update_sun_shadows(LibBgfxBackend& b, const float* eye,
+                                 const VideoOptions& video) {
+    b.capture_frame_options();
+    b.capture_frame_env();
+    b.outdoor_lighting_ = scene_instances_outdoor();
+    b.update_static_shadow(eye, video);
+  }
+
+  static void collect_world(LibBgfxBackend& b, const float* view, const float* projection) {
+    b.capture_frame_options();
+    b.capture_frame_env();
+    b.capture_frame_draws();
+    b.sync_instances(view, projection);
+    b.collect_frame_scene(nullptr, VideoOptions{});
+    b.capture_frame_textures();
+  }
+
+  static void prepare_world(LibBgfxBackend& b) {
+    // sync_instances gathers meshes. Submission makes them resident
+    // before the shadow and lighting passes read them.
+    if (b.outdoor_lighting_) b.ensure_depth_cells();
+    b.update_residency();
+    b.update_local_light();
+  }
+
+  static void ambient_occlusion(LibBgfxBackend& b, bool timing) {
     Fixture f;Object root;
     gameref_upsert(&root)->flags=kWorldTreeRoot;
     scene_instances_select(&root,nullptr,false,SceneEnvironment::Interior);
@@ -66,7 +111,7 @@ struct SceneShadowRegression {
     uint16_t draw_view=5;bool draw_blocker=true;
     auto capture=[&](int method,int quality) {
       host_enhanced_graphics().ao_method=method;host_enhanced_graphics().ao_quality=quality;
-      b.update_ambient_occlusion(view,projection,width,height,5);b.draw_previews();
+      b.capture_frame_options();b.update_ambient_occlusion(view,projection,width,height,5);b.draw_previews();
       bgfx::setViewFrameBuffer(draw_view,fb);bgfx::setViewRect(draw_view,0,0,width,height);
       bgfx::setViewClear(draw_view,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
       bgfx::setViewTransform(draw_view,view,render);
@@ -218,7 +263,7 @@ struct SceneShadowRegression {
     }
     // #248: GPU time of the AO passes at 2560x1440, per method and quality,
     // with High also forced to the old full resolution (scale 2).
-    {
+    if (timing) {
       bgfx::setDebug(BGFX_DEBUG_PROFILER);
       const auto ao_ms=[&](int method,int quality,float scale) {
         host_enhanced_graphics().ao_method=method;host_enhanced_graphics().ao_quality=quality;
@@ -227,7 +272,7 @@ struct SceneShadowRegression {
         float big[16];bx::mtxProj(big,60.f,2560.f/1440.f,.05f,100.f,bgfx::getCaps()->homogeneousDepth);
         double pass1=0,all=0;int samples=0;
         for(int frame=0;frame<40;++frame) {
-          b.update_ambient_occlusion(view,big,2560,1440,5);
+          b.capture_frame_options();b.update_ambient_occlusion(view,big,2560,1440,5);
           bgfx::frame();
           const auto* stats=bgfx::getStats();
           if(frame<15||stats->gpuTimerFreq<=0) continue;
@@ -254,7 +299,7 @@ struct SceneShadowRegression {
     }
     // #256: GTAO High at 2560x1440, 3 m radius, on a street-like scene that
     // fills the screen (a 400 m ground and 400 boxes), per AO view.
-    {
+    if (timing) {
       auto ground=std::make_shared<ScxGeometry>();*ground=*floor;
       ground->positions={-200,0,200,200,0,200,-200,0,-200,200,0,-200};++ground->revision;
       b.cache_scene_mesh(ground,nullptr,false);
@@ -276,7 +321,7 @@ struct SceneShadowRegression {
       host_enhanced_graphics().ao_radius=300;
       std::map<uint16_t,double> per_view;int samples=0;
       for(int frame=0;frame<60;++frame) {
-        b.update_ambient_occlusion(street_view,street_proj,2560,1440,5);
+        b.capture_frame_options();b.update_ambient_occlusion(street_view,street_proj,2560,1440,5);
         bgfx::frame();
         const auto* stats=bgfx::getStats();
         if(frame<20||stats->gpuTimerFreq<=0) continue;
@@ -310,9 +355,9 @@ struct SceneShadowRegression {
     receiver.lighting.ambient[0]=receiver.lighting.ambient[1]=receiver.lighting.ambient[2]=0;
     blocker.lighting=receiver.lighting;
     const auto direct=capture(0,1);SLRR_REQUIRE(capture(2,1)==direct);
-    b.update_ambient_occlusion(view,projection,80,60,5);
+    b.capture_frame_options();b.update_ambient_occlusion(view,projection,80,60,5);
     SLRR_REQUIRE(b.ao_screen_width_==80 && b.ao_width_==40);
-    host_enhanced_graphics().ao_method=0;b.update_ambient_occlusion(view,projection,width,height,5);
+    host_enhanced_graphics().ao_method=0;b.capture_frame_options();b.update_ambient_occlusion(view,projection,width,height,5);
     SLRR_REQUIRE(!b.ao_active_ && !bgfx::isValid(b.ao_depth_fb_) && !bgfx::isValid(b.ao_raw_fb_));
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;b.instances_.clear();b.garage_=b.outdoor_lighting_=false;
@@ -401,16 +446,16 @@ struct SceneShadowRegression {
       l.diffuse={1,0,0};l.attenuation={1,.03f,0};l.range=5;return l;
     };
     scene_sun_set_time(22*3600.f);
-    b.car_lights_override_=std::vector<CarLight>{};b.update_local_light();
+    b.car_lights_override_=std::vector<CarLight>{};update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.empty() && b.car_lamp_count_==0);
     const auto unlit=capture();
-    b.car_lights_override_=std::vector<CarLight>{headlight(-.7f),headlight(.7f)};b.update_local_light();
+    b.car_lights_override_=std::vector<CarLight>{headlight(-.7f),headlight(.7f)};update_lights(b);
     SLRR_REQUIRE(b.car_lamp_count_==2 && b.scenery_lamps_.size()==2);
     SLRR_REQUIRE(b.scenery_lamps_[0].cos_outer>-1.f && b.scenery_lamps_[0].range==LibBgfxBackend::kHeadlightRange);
     const auto both=capture();
-    b.car_lights_override_=std::vector<CarLight>{headlight(.7f)};b.update_local_light();
+    b.car_lights_override_=std::vector<CarLight>{headlight(.7f)};update_lights(b);
     const auto one=capture();
-    b.car_lights_override_=std::vector<CarLight>{brake(-.6f),brake(.6f)};b.update_local_light();
+    b.car_lights_override_=std::vector<CarLight>{brake(-.6f),brake(.6f)};update_lights(b);
     SLRR_REQUIRE(b.car_lamp_count_==2);
     const auto braking=capture();
     const long ahead0=patch(unlit,0,10,-1),ahead2=patch(both,0,10,-1),ahead1=patch(one,0,10,-1);
@@ -432,12 +477,12 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(red>red0+25*20 && green-green0<(red-red0)/8 && front_red==ahead0);
     // Debug toggle off: the stock image, no dynamic car lights.
     render_debug().car_lights=false;
-    b.car_lights_override_=std::vector<CarLight>{headlight(-.7f),headlight(.7f),brake(0)};b.update_local_light();
+    b.car_lights_override_=std::vector<CarLight>{headlight(-.7f),headlight(.7f),brake(0)};update_lights(b);
     SLRR_REQUIRE(b.car_lamp_count_==0);
     SLRR_REQUIRE(capture()==unlit);
     render_debug().car_lights=true;
     // Local lights (option 4) off: none either.
-    host_enhanced_graphics().local_lights=false;b.update_local_light();
+    host_enhanced_graphics().local_lights=false;update_lights(b);
     SLRR_REQUIRE(b.car_lamp_count_==0 && b.scenery_lamps_.empty());
     host_enhanced_graphics().local_lights=true;
     b.car_lights_override_.reset();b.scenery_lamps_.clear();
@@ -479,7 +524,7 @@ struct SceneShadowRegression {
     // reflect Z on position and direction, with no additional rotation.
     nitro.position={light->position[0],light->position[1],-light->position[2]};
     nitro.direction={light->direction[0],light->direction[1],-light->direction[2]};
-    b.car_lights_override_=std::vector<CarLight>{nitro};b.update_local_light();
+    b.car_lights_override_=std::vector<CarLight>{nitro};update_lights(b);
     SLRR_REQUIRE(b.car_lamp_count_==0 && b.scenery_lamps_.empty());
     auto mesh=std::make_shared<ScxGeometry>();mesh->info.ok=true;mesh->info.version=4;mesh->position_scale=1;
     mesh->positions={-2,-2,-1.5f,2,-2,-1.5f,-2,2,-1.5f,2,2,-1.5f};
@@ -519,7 +564,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(glow_pixels>10 && energy>100);
     SLRR_REQUIRE(capture(3,true,true)==capture(3,true,false));
     SLRR_REQUIRE(capture(-3,false,true)==dark);  // opposite authored cone
-    host_enhanced_graphics().local_lights=false;b.update_local_light();
+    host_enhanced_graphics().local_lights=false;update_lights(b);
     SLRR_REQUIRE(b.car_lamp_count_==0 && b.scenery_lamps_.empty());
     SLRR_REQUIRE(capture(3,false,true)==visible);  // optical, not option-4 illumination
     b.car_lights_override_=std::vector<CarLight>{};
@@ -613,7 +658,7 @@ struct SceneShadowRegression {
     b.interior_sun_active_=false;b.static_shadow_active_=false;b.car_depth_active_=false;
     b.fixture_shadow_active_=false;b.point_light_.reset();b.local_light_={};
     b.scenery_lamps_.clear();b.fixture_lights_.clear();
-    scene_sun_set_time(12*3600.f);b.update_local_light();
+    scene_sun_set_time(12*3600.f);update_lights(b);
     constexpr uint16_t width=160,height=120;
     float view[16],projection[16],render[16];
     bx::mtxLookAt(view,{3.f,1.f,-5.f},{0,0,0});
@@ -690,6 +735,29 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(lit_level==wall_pixels && lit_front==wall_pixels);
     // Behind the surface: hidden, as authored.
     SLRR_REQUIRE(lit_behind==0);
+
+    // Night facades reuse the lightmap sampler for an emission mask. A
+    // green mask must replace the white fallback for this draw alone. A
+    // missing mask skips the overlay before it can leave any state behind.
+    auto& part = b.instance_meshes_.at(glass_mesh.get());
+    auto& group = part.geo.groups.front();
+    const uint8_t green[] = {0, 255, 0, 255};
+    auto mask = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8,
+                                       BGFX_TEXTURE_NONE, bgfx::copy(green, sizeof(green)));
+    SLRR_REQUIRE(bgfx::isValid(mask));
+    group.emission_index = static_cast<uint16_t>(part.tex.size());
+    part.tex.push_back(mask);
+    const auto masked = capture(0.f, false);
+    part.tex.pop_back();
+    const auto missing = capture(0.f);
+    group.emission_index = 0xffff;
+    const auto restored = capture(0.f, false);
+    bgfx::destroy(mask);
+    size_t green_pixels = 0;
+    for (size_t i = 0; i < masked.size(); i += 4)
+      if (masked[i] < 5 && masked[i+1] >= 200 && masked[i+2] < 5) ++green_pixels;
+    SLRR_REQUIRE(green_pixels >= wall_pixels);
+    SLRR_REQUIRE(missing == bare && restored == alone);
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);b.outdoor_lighting_=false;
     b.instances_.clear();
@@ -782,11 +850,11 @@ struct SceneShadowRegression {
     b.set_headlight_focus(&own_car);
     b.car_lights_override_=std::vector<CarLight>{headlight(-.7f,1.9f,&own_car),headlight(.7f,1.9f,&own_car)};
     render_debug().headlight_shadows=false;
-    b.update_local_light();b.update_headlight_shadows(video);
+    update_lights(b);b.update_headlight_shadows(video);
     SLRR_REQUIRE(b.headlight_shadow_count_==0);
     const auto open=capture();
     render_debug().headlight_shadows=true;
-    b.update_local_light();b.update_headlight_shadows(video);
+    update_lights(b);b.update_headlight_shadows(video);
     std::printf("HEADLIGHT SHADOW tiles %zu (lamp tiles %d %d)\n",b.headlight_shadow_count_,
                 b.scenery_lamps_.size()>1?b.scenery_lamps_[0].shadow_tile:-9,b.scenery_lamps_.size()>1?b.scenery_lamps_[1].shadow_tile:-9);
     SLRR_REQUIRE(b.headlight_shadow_count_==2 && b.scenery_lamps_.size()==2);
@@ -805,7 +873,7 @@ struct SceneShadowRegression {
     std::vector<CarLight> crowd;
     for(int k=0;k<4;++k) {crowd.push_back(headlight(-.7f,1.9f+k*3.f,&other_car));crowd.push_back(headlight(.7f,1.9f+k*3.f,&other_car));}
     crowd.push_back(headlight(-.7f,-20.f,&own_car));crowd.push_back(headlight(.7f,-20.f,&own_car));
-    b.car_lights_override_=crowd;b.update_local_light();b.update_headlight_shadows(video);
+    b.car_lights_override_=crowd;update_lights(b);b.update_headlight_shadows(video);
     size_t own_tiles=0,tiles=0;
     for(const auto& lamp:b.scenery_lamps_) {tiles+=lamp.shadow_tile>=0;own_tiles+=lamp.shadow_tile>=0&&lamp.car==&own_car;}
     std::printf("HEADLIGHT SHADOW budget: %zu tiles, %zu on the followed car (of %zu headlights)\n",tiles,own_tiles,b.scenery_lamps_.size());
@@ -815,13 +883,13 @@ struct SceneShadowRegression {
     double cpu=0;
     for(int frame=0;frame<60;++frame) {
       const auto t0=std::chrono::steady_clock::now();
-      b.update_local_light();b.update_headlight_shadows(video);
+      update_lights(b);b.update_headlight_shadows(video);
       cpu+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
       bgfx::frame();
     }
     std::printf("HEADLIGHT SHADOW selection and submission, 6 tiles, 2 casters: CPU %.3f ms per frame\n",cpu/60.0);
     // Shadows off (option) or local lights off: none.
-    video.shadows=0;b.update_local_light();b.update_headlight_shadows(video);
+    video.shadows=0;update_lights(b);b.update_headlight_shadows(video);
     SLRR_REQUIRE(b.headlight_shadow_count_==0);
     video.shadows=2;
     b.car_lights_override_.reset();b.set_headlight_focus(nullptr);b.scenery_lamps_.clear();b.update_headlight_shadows(video);
@@ -872,16 +940,16 @@ struct SceneShadowRegression {
       SceneryLight behind=lamp;behind.position={0,7.8f,106};more->push_back(behind);
       lights=more;SLRR_REQUIRE(scenery_lights_attach(&shell,lights));
     }
-    scene_sun_set_time(22*3600.f);b.update_local_light();
+    scene_sun_set_time(22*3600.f);update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.size()==1 && b.fixture_lights_.empty());
     const auto street=b.scenery_lamps_.front();
     SLRR_REQUIRE(street.valid() && std::abs(street.position[1]-7.8f)<1e-4f && std::abs(street.position[2])<1e-4f);
     SLRR_REQUIRE(street.range==kSceneryLightMaxRange && street.intensity==kSceneryLightIntensity);
     SLRR_REQUIRE(street.attenuation[1]==.03f && street.color[2]==.615f);
-    host_enhanced_graphics().local_lights=false;b.update_local_light();
+    host_enhanced_graphics().local_lights=false;update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.empty());
     host_enhanced_graphics().local_lights=true;
-    scene_sun_set_time(12*3600.f);b.update_local_light();
+    scene_sun_set_time(12*3600.f);update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.empty());
     auto floor=std::make_shared<ScxGeometry>();floor->info.ok=true;floor->info.version=4;floor->position_scale=1;
     floor->positions={-30,0,30,30,0,30,-30,0,-30,30,0,-30};floor->normals={0,1,0,0,1,0,0,1,0,0,1,0};
@@ -905,7 +973,7 @@ struct SceneShadowRegression {
       throw std::runtime_error("scenery lamp readback timeout");
     };
     const auto day=capture();  // update_local_light at noon: no lamp
-    scene_sun_set_time(22*3600.f);b.update_local_light();
+    scene_sun_set_time(22*3600.f);update_lights(b);
     SLRR_REQUIRE(b.scenery_lamps_.size()==1);
     const auto night=capture();
     b.scenery_lamps_.clear();
@@ -1018,7 +1086,7 @@ struct SceneShadowRegression {
   // road at night; nothing changes by day; at most kLampShadows lamps are
   // shadowed; a newly assigned lamp starts at zero shadow strength; the tile
   // is redrawn only when a dynamic caster moves. Then GPU timing.
-  static void lamp_shadows(LibBgfxBackend& b) {
+  static void lamp_shadows(LibBgfxBackend& b, bool timing) {
     Fixture f;scene_instances_set_resources(&f.packs);
     Object world,shell,prop;
     gameref_upsert(&world)->flags=kWorldTreeRoot;
@@ -1078,7 +1146,7 @@ struct SceneShadowRegression {
     b.instances_={road,car};
     VideoOptions video;video.shadows=2;
     b.lamp_shadow_dt_override_=1.f;  // instant full strength
-    scene_sun_set_time(22*3600.f);b.update_local_light();b.update_lamp_shadows(video);
+    scene_sun_set_time(22*3600.f);update_lights(b);b.update_lamp_shadows(video);
     SLRR_REQUIRE(b.lamp_shadow_count_==1 && b.lamp_shadow_atlas_bound_);
     const auto& slot=b.lamp_shadow_slots_[0];
     std::printf("LAMP SHADOW statics=%zu batches=%zu redraws=%llu\n",slot.statics.size(),
@@ -1118,16 +1186,16 @@ struct SceneShadowRegression {
     std::printf("LAMP SHADOW darkened pixels left=%u right=%u\n",left,right);
     SLRR_REQUIRE(left>15 && right>15 && left+right>60);
     // Unchanged casters: no redraw. A moved car: one redraw.
-    b.update_local_light();b.update_lamp_shadows(video);
+    update_lights(b);b.update_lamp_shadows(video);
     SLRR_REQUIRE(b.lamp_shadow_redraws_==1);
     b.instances_[1].transform[14]+=.5f;
-    b.update_local_light();b.update_lamp_shadows(video);
+    update_lights(b);b.update_lamp_shadows(video);
     SLRR_REQUIRE(b.lamp_shadow_redraws_==2);
     // Shadows off, option 4 off or day: no lamp shadows.
-    video.shadows=0;b.update_local_light();b.update_lamp_shadows(video);
+    video.shadows=0;update_lights(b);b.update_lamp_shadows(video);
     SLRR_REQUIRE(!b.lamp_shadow_atlas_bound_ && b.lamp_shadow_count_==0);
     video.shadows=2;
-    scene_sun_set_time(12*3600.f);b.update_local_light();b.update_lamp_shadows(video);
+    scene_sun_set_time(12*3600.f);update_lights(b);b.update_lamp_shadows(video);
     SLRR_REQUIRE(!b.lamp_shadow_atlas_bound_ && b.scenery_lamps_.empty());
     const auto day=capture();
     b.scenery_lamps_.clear();
@@ -1136,11 +1204,11 @@ struct SceneShadowRegression {
     // image equals the unshadowed one, then fades in.
     scene_sun_set_time(22*3600.f);
     b.lamp_shadow_dt_override_=0.f;
-    b.update_local_light();b.update_lamp_shadows(video);
+    update_lights(b);b.update_lamp_shadows(video);
     SLRR_REQUIRE(b.lamp_shadow_count_==1 && b.lamp_shadow_slots_[0].weight==0.f);
     SLRR_REQUIRE(capture()==unshadowed);
     b.lamp_shadow_dt_override_=.1f;
-    b.update_local_light();b.update_lamp_shadows(video);
+    update_lights(b);b.update_lamp_shadows(video);
     SLRR_REQUIRE(std::abs(b.lamp_shadow_slots_[0].weight-.1f/LibBgfxBackend::kLampShadowFade)<1e-5f);
     const auto partial=capture();
     const unsigned partial_count=darker(partial,unshadowed,0,width);
@@ -1154,7 +1222,7 @@ struct SceneShadowRegression {
       for(int i=0;i<10;++i){auto l=lamp;l.position={-20.f+4.f*i,7.8f,float(i%2)*6.f};many->push_back(l);}
       SLRR_REQUIRE(scenery_lights_attach(&shell,many));
       b.lamp_shadow_dt_override_=1.f;
-      b.update_local_light();b.update_lamp_shadows(video);
+      update_lights(b);b.update_lamp_shadows(video);
       SLRR_REQUIRE(b.lamp_shadow_count_==LibBgfxBackend::kLampShadows);
       float nearest_unshadowed=1e9f,farthest_shadowed=0;
       const bx::Vec3 eye{0,14,-26};
@@ -1166,48 +1234,50 @@ struct SceneShadowRegression {
       }
       SLRR_REQUIRE(farthest_shadowed<=nearest_unshadowed+1e-3f);
       host_enhanced_graphics().shadowed_lamps=saved_shadowed;
-      // GPU cost: road 8 layers at 1920x1080 plus re-rendering every shadow
-      // tile each frame (the car moves), for 0 and kLampShadows shadowed lamps.
-      constexpr uint16_t big_w=1920,big_h=1080;
-      const auto big_color=bgfx::createTexture2D(big_w,big_h,false,1,bgfx::TextureFormat::RGBA8,BGFX_TEXTURE_RT);
-      const auto big_depth=bgfx::createTexture2D(big_w,big_h,false,1,bgfx::TextureFormat::D32F,BGFX_TEXTURE_RT);
-      const bgfx::TextureHandle big_att[]={big_color,big_depth};const auto big_fb=bgfx::createFrameBuffer(2,big_att,true);
-      float big_view[16],big_proj[16],big_render[16];
-      bx::mtxLookAt(big_view,{0,2,-30},{0,1,0});
-      bx::mtxProj(big_proj,60.f,float(big_w)/big_h,.05f,2000.f,bgfx::getCaps()->homogeneousDepth);
-      std::copy(big_proj,big_proj+16,big_render);
-      for(int i:{2,6,10,14}) big_render[i]=bgfx::getCaps()->homogeneousDepth?-big_render[i]:big_render[i+1]-big_render[i];
-      const auto measure=[&](bool shadows,bool move) {
-        double total=0;int samples=0;
-        for(int frame=0;frame<160;++frame) {
-          if(move) b.instances_[1].transform[14]=std::sin(frame*.1f);
-          b.update_local_light();
-          VideoOptions v;v.shadows=shadows?2:0;b.update_lamp_shadows(v);
-          bgfx::setViewMode(5,bgfx::ViewMode::Sequential);
-          bgfx::setViewFrameBuffer(5,big_fb);bgfx::setViewRect(5,0,0,big_w,big_h);
-          bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
-          bgfx::setViewTransform(5,big_view,big_render);
-          for(int layer=0;layer<8;++layer){auto t=road.transform;t[13]=.02f*float(layer);b.draw_instance(5,road,t.data(),false,0);}
-          bgfx::frame();
-          const auto* stats=bgfx::getStats();
-          if(frame>=40 && stats->gpuTimerFreq>0) {
-            total+=double(stats->gpuTimeEnd-stats->gpuTimeBegin)*1000.0/double(stats->gpuTimerFreq);++samples;
+      if (timing) {
+        // GPU cost: road 8 layers at 1920x1080 plus re-rendering every shadow
+        // tile each frame (the car moves), for 0 and kLampShadows shadowed lamps.
+        constexpr uint16_t big_w=1920,big_h=1080;
+        const auto big_color=bgfx::createTexture2D(big_w,big_h,false,1,bgfx::TextureFormat::RGBA8,BGFX_TEXTURE_RT);
+        const auto big_depth=bgfx::createTexture2D(big_w,big_h,false,1,bgfx::TextureFormat::D32F,BGFX_TEXTURE_RT);
+        const bgfx::TextureHandle big_att[]={big_color,big_depth};const auto big_fb=bgfx::createFrameBuffer(2,big_att,true);
+        float big_view[16],big_proj[16],big_render[16];
+        bx::mtxLookAt(big_view,{0,2,-30},{0,1,0});
+        bx::mtxProj(big_proj,60.f,float(big_w)/big_h,.05f,2000.f,bgfx::getCaps()->homogeneousDepth);
+        std::copy(big_proj,big_proj+16,big_render);
+        for(int i:{2,6,10,14}) big_render[i]=bgfx::getCaps()->homogeneousDepth?-big_render[i]:big_render[i+1]-big_render[i];
+        const auto measure=[&](bool shadows,bool move) {
+          double total=0;int samples=0;
+          for(int frame=0;frame<160;++frame) {
+            if(move) b.instances_[1].transform[14]=std::sin(frame*.1f);
+            update_lights(b);
+            VideoOptions v;v.shadows=shadows?2:0;b.update_lamp_shadows(v);
+            bgfx::setViewMode(5,bgfx::ViewMode::Sequential);
+            bgfx::setViewFrameBuffer(5,big_fb);bgfx::setViewRect(5,0,0,big_w,big_h);
+            bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
+            bgfx::setViewTransform(5,big_view,big_render);
+            for(int layer=0;layer<8;++layer){auto t=road.transform;t[13]=.02f*float(layer);b.draw_instance(5,road,t.data(),false,0);}
+            bgfx::frame();
+            const auto* stats=bgfx::getStats();
+            if(frame>=40 && stats->gpuTimerFreq>0) {
+              total+=double(stats->gpuTimeEnd-stats->gpuTimeBegin)*1000.0/double(stats->gpuTimerFreq);++samples;
+            }
           }
-        }
-        bgfx::setViewMode(5,bgfx::ViewMode::Default);
-        return samples?total/samples:0.0;
-      };
-      const auto redraws_before=b.lamp_shadow_redraws_;
-      const double off=measure(false,true);
-      const double cached=measure(true,false);
-      const auto cached_redraws=b.lamp_shadow_redraws_-redraws_before;
-      const double moving=measure(true,true);
-      std::printf("LAMP SHADOW GPU 1920x1080, 8 road layers, 10 lamps (ms/frame): "
-                  "unshadowed=%.3f shadowed-cached=%.3f shadowed-redraw-every-frame=%.3f "
-                  "(cached redraws=%llu, tile %u px)\n",off,cached,moving,
-                  (unsigned long long)cached_redraws,unsigned(b.fixture_shadow_tile_));
-      SLRR_REQUIRE(cached_redraws<=LibBgfxBackend::kLampShadows);
-      bgfx::frame();bgfx::destroy(big_fb);
+          bgfx::setViewMode(5,bgfx::ViewMode::Default);
+          return samples?total/samples:0.0;
+        };
+        const auto redraws_before=b.lamp_shadow_redraws_;
+        const double off=measure(false,true);
+        const double cached=measure(true,false);
+        const auto cached_redraws=b.lamp_shadow_redraws_-redraws_before;
+        const double moving=measure(true,true);
+        std::printf("LAMP SHADOW GPU 1920x1080, 8 road layers, 10 lamps (ms/frame): "
+                    "unshadowed=%.3f shadowed-cached=%.3f shadowed-redraw-every-frame=%.3f "
+                    "(cached redraws=%llu, tile %u px)\n",off,cached,moving,
+                    (unsigned long long)cached_redraws,unsigned(b.fixture_shadow_tile_));
+        SLRR_REQUIRE(cached_redraws<=LibBgfxBackend::kLampShadows);
+        bgfx::frame();bgfx::destroy(big_fb);
+      }
     }
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);
@@ -1264,7 +1334,7 @@ struct SceneShadowRegression {
     const auto frame=[&](const std::array<float,3>& car,float yaw) {
       place_camera(car,yaw);
       b.set_lamp_shadow_focus(car.data());
-      b.update_local_light();b.update_lamp_shadows(video);
+      update_lights(b);b.update_lamp_shadows(video);
     };
     // Settle with the car still, then orbit the camera twice around it.
     const std::array<float,3> parked{0,0,3};
@@ -1315,7 +1385,7 @@ struct SceneShadowRegression {
   // which multiplied its shadow). Seen from a fixed top-down observer, the car's
   // shadow must not change while the game camera orbits the parked car, and
   // must change only gradually while the car drives slowly past lamps.
-  static void car_lamp_shadows(LibBgfxBackend& b) {
+  static void car_lamp_shadows(LibBgfxBackend& b, bool timing) {
     Fixture f;scene_instances_set_resources(&f.packs);
     Object world,shell;
     gameref_upsert(&world)->flags=kWorldTreeRoot;
@@ -1373,7 +1443,7 @@ struct SceneShadowRegression {
       bx::mtxProj(b.cull_proj_,60.f,16.f/9.f,.05f,2000.f,bgfx::getCaps()->homogeneousDepth);
       const float focus[3]={0,0,-car_z};
       b.set_lamp_shadow_focus(focus);
-      b.update_local_light();b.update_lamp_shadows(video);
+      update_lights(b);b.update_lamp_shadows(video);
     };
     // Fixed observer straight above the car.
     constexpr uint16_t width=192,height=192;
@@ -1463,7 +1533,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(max_step<.05f && max_enter<.05f && max_leave<.05f);
     SLRR_REQUIRE(b.lamp_shadow_redraws_-scenery_redraws==b.lamp_shadow_assignments_-assignments);
     // GPU cost: 1920x1080, 8 road layers, car moving every frame.
-    {
+    if (timing) {
       constexpr uint16_t big_w=1920,big_h=1080;
       const auto big_color=bgfx::createTexture2D(big_w,big_h,false,1,bgfx::TextureFormat::RGBA8,BGFX_TEXTURE_RT);
       const auto big_depth=bgfx::createTexture2D(big_w,big_h,false,1,bgfx::TextureFormat::D32F,BGFX_TEXTURE_RT);
@@ -1480,7 +1550,7 @@ struct SceneShadowRegression {
           b.instances_[1].transform[14]=z;
           const float focus[3]={0,0,-z};
           b.set_lamp_shadow_focus(car_tiles?focus:nullptr);
-          b.update_local_light();VideoOptions v;v.shadows=shadows?2:0;b.update_lamp_shadows(v);
+          update_lights(b);VideoOptions v;v.shadows=shadows?2:0;b.update_lamp_shadows(v);
           tile_count=b.car_shadow_tiles_.size();
           bgfx::setViewMode(5,bgfx::ViewMode::Sequential);
           bgfx::setViewFrameBuffer(5,big_fb);bgfx::setViewRect(5,0,0,big_w,big_h);
@@ -1602,7 +1672,7 @@ struct SceneShadowRegression {
         const float z=std::sin(frame*.1f)*.5f;
         b.instances_[1].transform[14]=z;
         const float focus[3]={0,0,-z};b.set_lamp_shadow_focus(focus);
-        b.update_local_light();VideoOptions v;v.shadows=2;b.update_lamp_shadows(v);
+        update_lights(b);VideoOptions v;v.shadows=2;b.update_lamp_shadows(v);
         b.update_ambient_occlusion(view,projection,width,height,5);
         bgfx::setViewFrameBuffer(5,fb);bgfx::setViewRect(5,0,0,width,height);
         bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
@@ -1702,7 +1772,7 @@ struct SceneShadowRegression {
   // shadow arrays are uploaded on the first lit draw of the view and frame;
   // the image must equal the per-draw upload, and unknown views, new frames
   // and changed light data upload again.
-  static void per_view_light_uniforms(LibBgfxBackend& b) {
+  static void per_view_light_uniforms(LibBgfxBackend& b, bool timing) {
     Fixture f;scene_instances_set_resources(&f.packs);
     Object world,shell;
     gameref_upsert(&world)->flags=kWorldTreeRoot;
@@ -1766,7 +1836,7 @@ struct SceneShadowRegression {
     std::copy(view,view+16,b.cull_view_);std::copy(projection,projection+16,b.cull_proj_);
     const float focus[3]={0,0,0};b.set_lamp_shadow_focus(focus);
     VideoOptions video;video.shadows=2;
-    for(int i=0;i<3;++i){b.update_local_light();b.update_lamp_shadows(video);}
+    for(int i=0;i<3;++i){update_lights(b);b.update_lamp_shadows(video);}
     SLRR_REQUIRE(b.scenery_lamps_.size()>6 && b.lamp_shadow_count_>0 && !b.car_shadow_tiles_.empty());
     const uint16_t view_id=5;
     b.set_view_sequential(view_id);
@@ -1802,7 +1872,7 @@ struct SceneShadowRegression {
     before=b.main_bind_.light_array_uploads;
     SLRR_REQUIRE(capture()==per_view && b.main_bind_.light_array_uploads-before==1);
     before=b.main_bind_.light_array_uploads;
-    b.update_local_light();b.update_lamp_shadows(video);
+    update_lights(b);b.update_lamp_shadows(video);
     b.main_bind_.binding_view=view_id;
     SLRR_REQUIRE(!b.light_arrays_current());
     b.main_bind_.binding_view=UINT16_MAX;
@@ -1818,8 +1888,10 @@ struct SceneShadowRegression {
       for(int smoothing=0;smoothing<3;++smoothing) {
         host_enhanced_graphics().shadow_smoothing=smoothing;
         render_debug().lamp_shadow_reference=true;
+        b.capture_frame_options();
         const auto reference=capture();
         render_debug().lamp_shadow_reference=false;
+        b.capture_frame_options();
         const auto fast=capture();
         int worst=0;unsigned differ=0,shaded=0;
         for(size_t i=0;i<fast.size();i+=4) for(int c=0;c<3;++c) {
@@ -1856,15 +1928,22 @@ struct SceneShadowRegression {
       }
       return std::pair{submit/samples,render_thread/samples};
     };
-    const auto uncached=submit_cost(false),cached=submit_cost(true);
-    b.light_array_cache_=true;
-    std::printf("LIGHT UNIFORMS 2000 lit draws: submit %.3f -> %.3f ms, render thread %.3f -> %.3f ms\n",
-                uncached.first,cached.first,uncached.second,cached.second);
+    if (timing) {
+      const auto uncached=submit_cost(false),cached=submit_cost(true);
+      b.light_array_cache_=true;
+      std::printf("LIGHT UNIFORMS 2000 lit draws: submit %.3f -> %.3f ms, render thread %.3f -> %.3f ms\n",
+                  uncached.first,cached.first,uncached.second,cached.second);
+    }
     // #254: fragment uniform size (vec4) of fs_mesh / fs_vehicle, from the
-    // embedded SPIR-V shaders' uniform tables.
+    // embedded shaders' uniform tables.
     struct ShaderBytes {const uint8_t* data;uint32_t size;};
+#ifdef __APPLE__
+    const ShaderBytes mesh_fs{fs_mesh_mtl,sizeof(fs_mesh_mtl)};
+    const ShaderBytes vehicle_fs{fs_vehicle_mtl,sizeof(fs_vehicle_mtl)};
+#else
     const ShaderBytes mesh_fs{fs_mesh_spv,sizeof(fs_mesh_spv)};
     const ShaderBytes vehicle_fs{fs_vehicle_spv,sizeof(fs_vehicle_spv)};
+#endif
     const auto uniform_vec4=[](const uint8_t* data,uint32_t size) {
       const auto shader=bgfx::createShader(bgfx::makeRef(data,size));
       bgfx::UniformHandle handles[128];
@@ -1893,7 +1972,7 @@ struct SceneShadowRegression {
     std::puts("PASS per-view light uniforms: one upload per Sequential view and frame, same image");
   }
   // #262: main-thread cost of a real city frame. Valo City at night, street
-  // view: sync_instances (collection + residency) and world submission
+  // view: scene collection, mesh residency and world submission
   // (draw_dynamic_world into a Sequential view), plus the render thread, and
   // a byte capture compared with the previous build when one is on disk.
   // #264: `width` x `height` also drives the far-size filter, so 2560x1440
@@ -1951,8 +2030,8 @@ struct SceneShadowRegression {
       for(int frame=0;frame<4;++frame) {
         ++b.frames_;
         scene_instances_frame_cache(true);
-        b.sync_instances(view,projection);
-        b.update_local_light();
+        collect_world(b, view, projection);
+        prepare_world(b);
         VideoOptions video;video.shadows=2;
         const float script_eye[3]={eye.x,eye.y,-eye.z};
         b.update_static_shadow(script_eye,video);
@@ -2059,7 +2138,8 @@ struct SceneShadowRegression {
           if(relative.rfind("ped ",0)==0||relative.rfind("ped\t",0)==0) relative.erase(0,4);
           else relative=f.packs.payload_prop(type,"sourcefile");
           while(!relative.empty()&&(relative.front()==' '||relative.front()=='\t')) relative.erase(relative.begin());
-          std::ifstream file(game/relative,std::ios::binary);
+          std::ifstream file(game_path(game / relative), std::ios::binary);
+          SLRR_REQUIRE(file);
           std::ostringstream buffer;buffer<<file.rdbuf();text=buffer.str();
         }
         std::istringstream lines(text);
@@ -2192,9 +2272,9 @@ struct SceneShadowRegression {
         if(cold) std::memset(evict.data(),frame&0xff,evict.size());
         scene_instances_frame_cache(true);
         auto start=std::chrono::steady_clock::now();
-        b.sync_instances(view,projection);
+        collect_world(b, view, projection);
         const double sync=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        b.update_local_light();
+        prepare_world(b);
         if(workers) {
           // The frame order of LibBgfxBackend::flush between update_local_light
           // and the world (#270).
@@ -2376,8 +2456,14 @@ struct SceneShadowRegression {
       scene_instances_frame_cache(true);
       scene_instances_set_size_filter(&LibBgfxBackend::screen_size_keep,&b);
       scene_instances_collect_batches(&frustum,pooled);
-      jobs_parallel_for(2,[&](size_t i){if(i==0) scene_instances_collect_batches(&frustum,serial);});
       scene_instances_set_size_filter(nullptr,nullptr);
+      jobs_parallel_for(2,[&](size_t i){
+        if(i!=0) return;
+        // The nested collection can run on a worker with its own filter.
+        scene_instances_set_size_filter(&LibBgfxBackend::screen_size_keep,&b);
+        scene_instances_collect_batches(&frustum,serial);
+        scene_instances_set_size_filter(nullptr,nullptr);
+      });
       scene_instances_frame_cache(false);
       bool same=pooled.size()==serial.size();size_t placements=0;
       for(size_t i=0;same&&i<pooled.size();++i){
@@ -2556,11 +2642,11 @@ struct SceneShadowRegression {
         host_enhanced_graphics().dynamic_lighting = true;
     b.garage_ = true;
     scene_instances_select(&world, nullptr, false, SceneEnvironment::Interior);
-    b.update_local_light();
+    update_lights(b);
     SLRR_REQUIRE(b.point_light_ && b.point_light_->valid() &&
                  b.point_light_->owner == &neon);
     gameref_set_matrix(&neon, 2, 1, 3, 0, 0, 0);
-    b.update_local_light();
+    update_lights(b);
     SLRR_REQUIRE(b.point_light_->position[0] == 2 &&
                  std::abs(b.point_light_->position[1] - 4.3f) < .0001f &&
                  b.point_light_->position[2] == -3);
@@ -2571,13 +2657,13 @@ struct SceneShadowRegression {
     invalid.intensity = std::numeric_limits<float>::quiet_NaN();
     SLRR_REQUIRE(!invalid.valid());
     host_enhanced_graphics().local_lights = false;
-    b.update_local_light();
+    update_lights(b);
     SLRR_REQUIRE(!b.point_light_);
     host_enhanced_graphics().local_lights = true;
-    b.update_local_light();
+    update_lights(b);
     SLRR_REQUIRE(b.point_light_);
     scene_instances_select(&other, nullptr, false, SceneEnvironment::Interior);
-    b.update_local_light();
+    update_lights(b);
     SLRR_REQUIRE(!b.point_light_ && b.local_light_[3] == 0);
     host_enhanced_graphics() = saved;
     b.garage_ = false;
@@ -2595,6 +2681,8 @@ struct SceneShadowRegression {
     gameref_upsert(&root)->flags = kWorldTreeRoot;
     scene_instances_select(&root, nullptr, false, SceneEnvironment::Exterior);
     scene_sun_set_time(9 * 3600.f);
+    b.capture_frame_options();
+    b.capture_frame_env();
     auto car = std::make_shared<ScxGeometry>();
     car->info.ok = true;
     car->info.version = 4;
@@ -2825,6 +2913,7 @@ struct SceneShadowRegression {
     const auto saved_shadow_options=host_enhanced_graphics();
     for(int quality=0;quality<3;++quality) {
       host_enhanced_graphics().shadow_quality=quality;
+      b.capture_frame_options();
       b.update_fixture_shadows(video);b.draw_previews();bgfx::frame();
       SLRR_REQUIRE(b.fixture_shadow_tile_==(256u<<quality));
       const auto revision=b.fixture_shadow_revision_;
@@ -2832,6 +2921,7 @@ struct SceneShadowRegression {
       std::vector<uint8_t> filters[3];
       for(int filter=0;filter<3;++filter) {
         host_enhanced_graphics().shadow_smoothing=filter;
+        b.capture_frame_options();
         filters[filter]=capture(false);unsigned shaded=0;
         for(size_t i=0;i<bare_wall.size();i+=4)
           if(int(bare_wall[i])-int(filters[filter][i])>8) ++shaded;
@@ -2841,6 +2931,7 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(filters[0]!=filters[1] && filters[1]!=filters[2]);
     }
     host_enhanced_graphics()=saved_shadow_options;
+    b.capture_frame_options();
     std::puts("PASS shadow quality reallocates, smoothing changes pixels without depth redraw");
     caster.transform[14]=5; b.instances_={receiver,caster};
     b.update_fixture_shadows(video);b.draw_previews();bgfx::frame();
@@ -3008,6 +3099,8 @@ struct SceneShadowRegression {
     const auto point_before = b.point_light_;
     const float old_time = scene_sun_time();
     scene_sun_set_time(15.f * 3600);
+    b.capture_frame_env();
+    b.capture_frame_textures();
     b.update_interior_sun(video);
     SLRR_REQUIRE(b.interior_sun_active_);
     SLRR_REQUIRE(b.point_light_ == point_before && b.point_shadow_active_);
@@ -3056,6 +3149,7 @@ struct SceneShadowRegression {
     bgfx::destroy(opaque_mask);
     const auto afternoon_matrix = b.interior_sun_matrix_;
     scene_sun_set_time(16.f * 3600);
+    b.capture_frame_env();
     b.update_interior_sun(video);
     SLRR_REQUIRE(b.interior_sun_matrix_ != afternoon_matrix);
     b.draw_previews();
@@ -3108,6 +3202,7 @@ struct SceneShadowRegression {
                 static_cast<unsigned long long>(blocked_flare));
     SLRR_REQUIRE(visible_flare > blocked_flare + 1000 && blocked_flare == 0);
     scene_sun_set_time(0);
+    b.capture_frame_env();
     b.update_interior_sun(video);
     SLRR_REQUIRE(!b.interior_sun_active_);
     scene_sun_set_time(old_time);
@@ -3119,7 +3214,7 @@ struct SceneShadowRegression {
     gameref_set_parent(&neon,&root);gameref_make_live(&neon);gameref_register_light(&neon);
     const auto graphics=host_enhanced_graphics();
     host_enhanced_graphics().local_lights=host_enhanced_graphics().dynamic_lighting=true;
-    b.update_local_light();
+    update_lights(b);
     std::printf("NEON actual fixture count=%zu\n",b.fixture_lights_.size());
     SLRR_REQUIRE(b.fixture_lights_.size()==9);
     SLRR_REQUIRE(b.point_light_ && b.point_light_->intensity==0 && !b.point_light_->casts_shadows);
@@ -3146,7 +3241,7 @@ struct SceneShadowRegression {
         light->position={anchors[i][0],anchors[i][1],anchors[i][2]};
         light->outer_degrees=80;
       }
-      b.update_local_light();
+      update_lights(b);
       SLRR_REQUIRE(b.fixture_lights_.size()==fixtures.size());
       for(size_t i=0;i<fixtures.size();++i) {
         const auto& got=b.fixture_lights_[i];const auto& want=fixtures[i];
@@ -3162,19 +3257,19 @@ struct SceneShadowRegression {
       std::printf("NEON script fixtures match adapter=%zu\n",b.fixture_lights_.size());
       // Disabled script lights still replace the adapter: the garage is dark.
       for(auto& light:scripted) script_lights_get(&light)->enabled=false;
-      b.update_local_light();SLRR_REQUIRE(b.fixture_lights_.empty());
+      update_lights(b);SLRR_REQUIRE(b.fixture_lights_.empty());
       // The neon stays ambient-only: no shadowed point light comes back.
       SLRR_REQUIRE(b.point_light_ && b.point_light_->owner==&neon &&
                    b.point_light_->intensity==0 && !b.point_light_->casts_shadows);
       // A script point light takes the point record and keeps the neon ambient.
       Object bulb;SLRR_REQUIRE(script_lights_create(&bulb,&stuff,ScriptLightKind::Point));
       script_lights_get(&bulb)->position={0,3,0};
-      b.update_local_light();
+      update_lights(b);
       SLRR_REQUIRE(b.point_light_ && b.point_light_->owner==&bulb && b.point_light_->intensity==24);
       SLRR_REQUIRE(std::abs(b.point_light_->position[1]-3)<1e-4f);
       for(auto& light:scripted) script_lights_destroy(&light);
       script_lights_destroy(&bulb);
-      b.update_local_light();
+      update_lights(b);
       SLRR_REQUIRE(b.fixture_lights_.size()==fixtures.size() && b.fixture_lights_[0].owner==&neon);
       b.fixture_lights_=fixtures;
     }
@@ -3239,19 +3334,20 @@ struct SceneShadowRegression {
     for(size_t i=0;i<tubes_off.size();i+=4) if(tubes_off[i]>180 && tubes_off[i+1]>180 && tubes_off[i+2]>180) ++white;
     std::printf("NEON white tube pixels retained without lights=%u\n",white);SLRR_REQUIRE(white>10);
     for(auto& object:b.instances_) if(object.key==&stuff) object.transform[12]+=2.f;
-    b.update_local_light();
+    update_lights(b);
     SLRR_REQUIRE(b.fixture_lights_.size()==fixtures.size());
     for(size_t i=0;i<fixtures.size();++i)
       SLRR_REQUIRE(std::abs(b.fixture_lights_[i].position[0]-fixtures[i].position[0]-2.f)<.001f);
     for(auto& object:b.instances_) if(object.key==&stuff) object.transform[12]-=2.f;
     scene_instances_select(nullptr,nullptr,false,SceneEnvironment::Interior);
-    b.update_local_light();SLRR_REQUIRE(b.fixture_lights_.empty());
+    update_lights(b);SLRR_REQUIRE(b.fixture_lights_.empty());
     scene_instances_select(&root,nullptr,false,SceneEnvironment::Interior);
-    host_enhanced_graphics().local_lights=false;b.update_local_light();
+    host_enhanced_graphics().local_lights=false;update_lights(b);
     SLRR_REQUIRE(b.fixture_lights_.empty());
     host_enhanced_graphics()=graphics;
     for(int quality=0;quality<3;++quality) {
       host_enhanced_graphics().shadow_quality=quality;
+      b.capture_frame_options();
       b.update_interior_sun(video);b.draw_previews();bgfx::frame();
       SLRR_REQUIRE(b.interior_sun_size_==(512u<<quality));
       SLRR_REQUIRE(bgfx::isValid(b.interior_sun_fb_));
@@ -3354,7 +3450,7 @@ struct SceneShadowRegression {
       b.garage_ = true; b.outdoor_lighting_ = false;
       const auto graphics = host_enhanced_graphics();
       host_enhanced_graphics().local_lights = true;
-      b.update_local_light();
+      update_lights(b);
       SLRR_REQUIRE(b.fixture_lights_.size() == room.anchors.size());
       for (size_t i = 0; i < lights.size(); ++i) {
         const auto& light = b.fixture_lights_[i];
@@ -3491,7 +3587,7 @@ struct SceneShadowRegression {
     }
   }
   static void addon_bounds(LibBgfxBackend& b) {
-    if (!fs::exists("game/maps/Addon_Maps/Drag_Track.rpk")) {
+    if (!fs::exists(game_path("game/maps/Addon_Maps/Drag_Track.rpk"))) {
       std::puts("SKIP optional Drag Track asset regression: addon not installed");
       return;
     }
@@ -3531,7 +3627,7 @@ struct SceneShadowRegression {
     }
     VideoOptions video;video.shadows=2;
     b.garage_=false;b.local_light_={};
-    b.update_static_shadow(eye,video);bgfx::frame();
+    update_sun_shadows(b, eye, video);bgfx::frame();
     SLRR_REQUIRE(b.static_shadow_active_ && b.shadow_meshes_.contains(&g));
     const auto children=gameref_get(&root)->children;
     for(auto child:children)gameref_remove(child);
@@ -3592,8 +3688,9 @@ struct SceneShadowRegression {
     VideoOptions video;
     video.shadows = 2;
     const float eye[3] = {0, 1, 4};
+    const auto shadow = [&] { update_sun_shadows(b, eye, video); };
     b.instances_ = scene_instances_collect();
-    b.update_static_shadow(eye, video);
+    shadow();
     SLRR_REQUIRE(!b.static_shadow_active_);
     // CarMarket inherits an unassigned int: the host object is sparse, but
     // Scene.addSceneElements has created its sun. Exercise that real layout.
@@ -3605,7 +3702,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(scene_instances_light().direction[1] < -.8f);
     // No main-view ground or even visible instances are needed to find the sun.
     b.instances_.clear();
-    b.update_static_shadow(eye, video);
+    shadow();
     bgfx::frame();
     SLRR_REQUIRE(b.static_shadow_active_ && b.shadow_cascades_active_);
     SLRR_REQUIRE(b.shadow_meshes_.contains(geometry.get()));
@@ -3620,7 +3717,7 @@ struct SceneShadowRegression {
     PointLight fixture_light;
     fixture_light.position = {0, 3.3f, 0};
     b.point_light_ = fixture_light;
-    b.update_static_shadow(eye, video);
+    shadow();
     bgfx::frame();
     SLRR_REQUIRE(b.static_shadow_active_ && b.static_shadow_local_ &&
                  b.point_shadow_active_);
@@ -3630,7 +3727,7 @@ struct SceneShadowRegression {
     b.instances_.clear();
     scene_instances_select(&world, &sky, true, SceneEnvironment::Exterior);
     SLRR_REQUIRE(!scene_instances_outdoor());
-    b.update_static_shadow(eye, video);
+    shadow();
     SLRR_REQUIRE(!b.static_shadow_active_);
     scene_instances_select(&world, &sky, false);
     SLRR_REQUIRE(!scene_instances_outdoor());
@@ -3661,14 +3758,14 @@ struct SceneShadowRegression {
     VideoOptions video;
     video.shadows = 2;
     const float eye[3] = {1000, 5, -2000};
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.static_shadow_active_);
     // One stable redraw establishes the caster snapshot after moving light.
-    b.update_static_shadow(eye,video);bgfx::frame();
+    update_sun_shadows(b, eye, video);bgfx::frame();
     SLRR_REQUIRE(b.shadow_cache_valid_);
     auto revision = b.shadow_atlas_revision_;
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision);
     // #371: the shadow light direction holds until the sun has moved
@@ -3678,22 +3775,22 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(sun_step > 0.f);
     const auto held = b.shadow_sun_direction_;
     scene_sun_set_time(scene_sun_time() + 2.f);
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision && b.shadow_sun_direction_ == held);
     // A larger move (about a degree) redraws it with the new direction.
     scene_sun_set_time(scene_sun_time() + 240.f);
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1 && b.shadow_sun_direction_ != held);
     revision = b.shadow_atlas_revision_;
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     revision = b.shadow_atlas_revision_;
     // Step 0 follows the sun every frame, as before #371.
     render_debug().shadow_sun_step = 0.f;
     scene_sun_set_time(scene_sun_time() + .01f);
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
     render_debug().shadow_sun_step = sun_step;
@@ -3706,27 +3803,27 @@ struct SceneShadowRegression {
       // Two continuous frames with a moved camera draw a complete atlas.
       const float moved[3] = {eye[0] + 7.f, eye[1], eye[2]};
       ++b.frames_;
-      b.update_static_shadow(moved, video);bgfx::frame();
+      update_sun_shadows(b, moved, video);bgfx::frame();
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       const auto old_texture = b.static_shadow_tex_;
       const auto old_matrices = b.shadow_cascade_matrices_;
       scene_sun_set_time(scene_sun_time() + 240.f);
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       SLRR_REQUIRE(b.shadow_blending_ && b.shadow_blend_ > .5f);
       SLRR_REQUIRE(b.static_shadow_prev_tex_.idx == old_texture.idx && b.static_shadow_tex_.idx != old_texture.idx);
       SLRR_REQUIRE(b.shadow_cascade_prev_matrices_ == old_matrices && b.shadow_cascade_matrices_ != old_matrices);
       std::this_thread::sleep_for(std::chrono::milliseconds(250));
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       SLRR_REQUIRE(!b.shadow_blending_ && b.shadow_blend_ == 0.f);
       // Crossfade 0: the step lands at once, without a second atlas swap.
       render_debug().shadow_crossfade = 0.f;
       const auto current = b.static_shadow_tex_;
       scene_sun_set_time(scene_sun_time() + 240.f);
       ++b.frames_;
-      b.update_static_shadow(eye, video);bgfx::frame();
+      update_sun_shadows(b, eye, video);bgfx::frame();
       SLRR_REQUIRE(!b.shadow_blending_ && b.static_shadow_tex_.idx == current.idx);
       render_debug().shadow_crossfade = saved_fade;
       revision = b.shadow_atlas_revision_;
@@ -3737,7 +3834,7 @@ struct SceneShadowRegression {
     auto *shell = gameref_get(children.front());
     shell->local_matrix[12] += .25f;
     shell->matrix_override = true;
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
     revision = b.shadow_atlas_revision_;
@@ -3748,7 +3845,7 @@ struct SceneShadowRegression {
         ++std::const_pointer_cast<ScxGeometry>(object.geometry)->revision;
         break;
       }
-    b.update_static_shadow(eye, video);
+    update_sun_shadows(b, eye, video);
     bgfx::frame();
     SLRR_REQUIRE(b.shadow_atlas_revision_ == revision + 1);
     {
@@ -3761,7 +3858,7 @@ struct SceneShadowRegression {
         moving[0] += dx;
         ++b.frames_;
         const auto before = b.shadow_cascade_matrices_;
-        b.update_static_shadow(moving, video);
+        update_sun_shadows(b, moving, video);
         bgfx::frame();
         std::array<bool, 4> drawn{};
         for (size_t c = 0; c < 4; ++c) drawn[c] = b.shadow_cascade_matrices_[c] != before[c];
@@ -4198,14 +4295,27 @@ struct SceneShadowRegression {
   }
 };
 } // namespace slrr
-int main() {
+int main(int argc, char** argv) {
+  const std::string_view mode = argc > 1 ? argv[1] : "";
+  const bool synthetic = mode == "--synthetic";
+  if (argc > 2 || (argc == 2 && !synthetic && mode != "--skip-light-timings")) {
+    std::fputs("usage: scene_shadow_gpu [--synthetic | --skip-light-timings]\n", stderr);
+    return 2;
+  }
+  const bool time_lights = argc == 1;
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   LibBgfxBackend backend;
   try {
     SLRR_REQUIRE(backend.open(320, 240, "Scene shadow integration"));
+#ifdef __APPLE__
+    SLRR_REQUIRE(bgfx::getRendererType() == bgfx::RendererType::Metal);
+#else
     SLRR_REQUIRE(bgfx::getRendererType() == bgfx::RendererType::Vulkan);
+#endif
     std::printf("renderer: %s\n", bgfx::getRendererName(bgfx::getRendererType()));
+#ifdef _WIN32
     ShowWindow(static_cast<HWND>(backend.native_hwnd()), SW_HIDE);
+#endif
     // Captures compare frames rendered at once: a real-time crossfade after a
     // sun step would weigh them differently (#371). Its own test enables it.
     render_debug().shadow_crossfade = 0.f;
@@ -4215,47 +4325,50 @@ int main() {
     const bool keep_going = std::getenv("SLRR_GPU_KEEP_GOING") != nullptr;
     int failed = 0;
     const auto run_case = [&](const char *name, const auto &body) {
-      if (!keep_going) {
-        body();
-        return;
-      }
       try {
-        body();
+        SceneShadowRegression::check(backend, body);
       } catch (const std::exception &e) {
+        if (!keep_going) throw;
         ++failed;
         std::printf("FAIL case %s: %s\n", name, e.what());
       }
     };
 #define SLRR_CASE(call) run_case(#call, [&] { SceneShadowRegression::call; })
     SLRR_CASE(run(backend));
-    SLRR_CASE(real_world_cache(backend));
-    SLRR_CASE(addon_bounds(backend));
+    if (!synthetic) {
+      SLRR_CASE(real_world_cache(backend));
+      SLRR_CASE(addon_bounds(backend));
+    }
     SLRR_CASE(scene_environment(backend));
     SLRR_CASE(reflection_occupants());
-    SLRR_CASE(garage_geometry(backend));
-    SLRR_CASE(garage_fixtures(backend));
+    if (!synthetic) {
+      SLRR_CASE(garage_geometry(backend));
+      SLRR_CASE(garage_fixtures(backend));
+    }
     SLRR_CASE(vehicle_wall(backend));
-    SLRR_CASE(ambient_occlusion(backend));
+    SLRR_CASE(ambient_occlusion(backend, time_lights));
     SLRR_CASE(point_lifetime(backend));
     SLRR_CASE(emissive_overlay_flush(backend));
     SLRR_CASE(scenery_lamps(backend));
     SLRR_CASE(car_lights(backend));
-    SLRR_CASE(nitro_flares(backend));
+    if (!synthetic) SLRR_CASE(nitro_flares(backend));
     SLRR_CASE(headlight_shadows(backend));
-    SLRR_CASE(lamp_cost(backend));
-    SLRR_CASE(lamp_shadows(backend));
+    if (time_lights) SLRR_CASE(lamp_cost(backend));
+    SLRR_CASE(lamp_shadows(backend, time_lights));
     SLRR_CASE(lamp_shadow_stability(backend));
-    SLRR_CASE(car_lamp_shadows(backend));
-    SLRR_CASE(render_debug_overrides(backend));
-    SLRR_CASE(per_view_light_uniforms(backend));
-    SLRR_CASE(city_submission(backend,640,360));
-    SLRR_CASE(city_submission(backend,2560,1440));
-    SLRR_CASE(desert_capture(backend));
-    SLRR_CASE(city_submission(backend,2560,1440,true));
-    SLRR_CASE(city_submission(backend,1280,720,true,true));
-    SLRR_CASE(city_submission(backend,1280,720,true,false,true));
-    // #359: by day, with the sun cascades on worker encoders.
-    SLRR_CASE(city_submission(backend,1280,720,true,true,true));
+    SLRR_CASE(car_lamp_shadows(backend, time_lights));
+    if (!synthetic) SLRR_CASE(render_debug_overrides(backend));
+    SLRR_CASE(per_view_light_uniforms(backend, time_lights));
+    if (!synthetic) {
+      SLRR_CASE(city_submission(backend,640,360));
+      SLRR_CASE(city_submission(backend,2560,1440));
+      SLRR_CASE(desert_capture(backend));
+      SLRR_CASE(city_submission(backend,2560,1440,true));
+      SLRR_CASE(city_submission(backend,1280,720,true,true));
+      SLRR_CASE(city_submission(backend,1280,720,true,false,true));
+      // #359: by day, with the sun cascades on worker encoders.
+      SLRR_CASE(city_submission(backend,1280,720,true,true,true));
+    }
 #undef SLRR_CASE
     if (failed) {
       backend.close();

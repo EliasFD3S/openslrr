@@ -9,12 +9,16 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
 
 namespace slrr {
+
+struct Screenshot;
 
 class BgfxCallback final : public bgfx::CallbackI {
  public:
@@ -33,6 +37,12 @@ class BgfxCallback final : public bgfx::CallbackI {
   void close_pipeline_cache();
   const std::filesystem::path& pipeline_cache_dir() const { return cache_dir_; }
 
+  // bgfx accepts a single readback per framebuffer and frame. Keep its
+  // destinations together until the render thread delivers the pixels.
+  using Screenshots = std::vector<std::shared_ptr<Screenshot>>;
+  void submit_screenshots(Screenshots shots);
+  void clear_screenshots();
+
   void fatal(const char* path, uint16_t line, bgfx::Fatal::Enum code, const char* str) override;
   void traceVargs(const char* path, uint16_t line, const char* format, va_list args) override;
   void profilerBegin(const char*, uint32_t, const char*, uint16_t) override {}
@@ -48,6 +58,10 @@ class BgfxCallback final : public bgfx::CallbackI {
   void captureFrame(const void*, uint32_t) override {}
 
  private:
+  std::mutex screenshot_mutex_;
+  uint64_t next_screenshot_ = 0;
+  std::unordered_map<std::string, Screenshots> screenshots_;
+
   // One cached blob. Once bgfx has read it and handed it back unchanged,
   // the bytes are freed and only the size and digest stay, to recognise the
   // next identical write; a later read reloads the file (#737).

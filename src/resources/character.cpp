@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/skeleton.hpp"
 #include "slrr/format/bon.hpp"
 #include "slrr/format/skl.hpp"
@@ -101,9 +102,7 @@ std::string cache_key(std::string path) {
 }
 
 std::filesystem::path disk_path(const RpkIndex& packs, const std::string& relative) {
-  std::filesystem::path path(relative);
-  if (path.is_absolute()) return path;
-  return std::filesystem::path(packs.game_root()) / path;
+  return game_path(std::filesystem::path(packs.game_root()) / relative);
 }
 
 bool read_bytes(const std::filesystem::path& path, std::vector<uint8_t>* out) {

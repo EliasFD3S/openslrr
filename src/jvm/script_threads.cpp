@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
+#include <new>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -16,6 +18,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <boost/context/fiber.hpp>
+#include <boost/context/protected_fixedsize_stack.hpp>
 #endif
 namespace slrr {
 namespace {
@@ -30,12 +35,24 @@ struct Cancelled {};
 struct Scheduler;
 struct Thread {
   Scheduler* scheduler=nullptr; Object* object=nullptr;
-  void* fiber=nullptr; bool alive=false, suspended=false, stopping=false;
+#ifdef _WIN32
+  void* fiber=nullptr;
+#else
+  // Each suspended stack owns its continuation back to the host. A resume
+  // transfers that ownership, without moving any VM work to another thread.
+  boost::context::fiber fiber, host;
+#endif
+  bool alive=false, suspended=false, stopping=false;
   double wake=0; Jvm::ExecutionState execution;
   uint64_t order=0;  // start order: ties run in it, not by address (#772)
 };
 struct Scheduler {
-  Jvm* vm=nullptr;void* host=nullptr;bool converted=false, ticking=false;
+  Jvm* vm=nullptr;
+#ifdef _WIN32
+  void* host=nullptr;
+  bool converted=false;
+#endif
+  bool ticking=false, shutting_down=false;
   Thread* current=nullptr;Clock::time_point deadline;
   int slice_checkpoints=0, slice_budget=0;  // frame-locked slices (#772)
   size_t next=0;uint64_t started=0;
@@ -45,16 +62,22 @@ struct Scheduler {
 std::unordered_map<Jvm*,std::unique_ptr<Scheduler>> schedulers;
 Scheduler& state(Jvm& vm){auto& p=schedulers[&vm];if(!p){p=std::make_unique<Scheduler>();p->vm=&vm;}return *p;}
 Thread* find(Jvm& vm,Object* o){auto s=schedulers.find(&vm);if(s==schedulers.end())return nullptr;auto i=s->second->threads.find(o);return i==s->second->threads.end()?nullptr:i->second.get();}
-#ifdef _WIN32
-void yield(Scheduler& s){
-  auto& t=*s.current;
+void restore_host(Scheduler& s, Thread& t) {
   s.vm->exchange_execution_state(t.execution);
   s.vm->exchange_execution_state(s.host_execution);
+}
+void yield(Scheduler& s){
+  auto& t=*s.current;
+  restore_host(s, t);
+#ifdef _WIN32
   SwitchToFiber(s.host);
+#else
+  t.host = std::move(t.host).resume();
+#endif
   if(t.stopping)throw Cancelled{};
 }
-void WINAPI entry(void* p){
-  auto& t=*static_cast<Thread*>(p);auto& s=*t.scheduler;
+void run(Thread& t){
+  auto& s=*t.scheduler;
   try {
     if(t.stopping)throw Cancelled{};
     Object* target=t.object;
@@ -63,9 +86,16 @@ void WINAPI entry(void* p){
     s.vm->invoke_by_name(target->class_name,"run",{Value::make_obj(target)},false);
   } catch(const Cancelled&) {} catch(const std::exception& e){std::fprintf(stderr,"[thread] %s\n",e.what());}
   t.alive=false;t.object->fields["_thread_alive"]=Value::make_int(0);
-  yield(s);
+  restore_host(s, t);
+}
+#ifdef _WIN32
+void WINAPI entry(void* p){
+  auto& t=*static_cast<Thread*>(p);
+  run(t);
+  SwitchToFiber(t.scheduler->host);
   std::terminate();
 }
+#endif
 void resume(Scheduler& s,Thread& t){
   // MAX_PRIORITY is used by script loaders. Give CPU-bound loading a
   // bounded frame-sized burst instead of spreading it over dozens of frames.
@@ -76,7 +106,11 @@ void resume(Scheduler& s,Thread& t){
   s.vm->exchange_execution_state(s.host_execution);
   s.vm->exchange_execution_state(t.execution);
   const auto started=Clock::now();
+#ifdef _WIN32
   SwitchToFiber(t.fiber);
+#else
+  t.fiber = std::move(t.fiber).resume();
+#endif
   s.current=nullptr;
   // Slice use (#670): a MAX_PRIORITY loader may hold the frame for 16 ms.
   static auto& t_run=dbg::stat("Scripts/Threads/Run time",dbg::Kind::Time);
@@ -93,9 +127,10 @@ void resume(Scheduler& s,Thread& t){
     std::printf("[thread-stats] %s class=%s priority=%d %.2fms alive=%d\n",named?n->second.v.o->str.c_str():"?",
                 t.object->class_name.c_str(),priority,ran,int(t.alive));
   }
+#ifdef _WIN32
   if(!t.alive && t.fiber){DeleteFiber(t.fiber);t.fiber=nullptr;}
-}
 #endif
+}
 }
 void script_thread_init(Jvm& vm,Object* object,const std::string& name){
   if(!object)return;
@@ -106,11 +141,14 @@ void script_thread_init(Jvm& vm,Object* object,const std::string& name){
 }
 void script_thread_start(Jvm& vm,Object* object){
   if(!object)return;
+  auto& s=state(vm);
+  // A native unwinding on shutdown may attempt to launch another script.
+  // Keep the set of stacks stable until the host has released all of them.
+  if (s.shutting_down) return;
   // A stopped fiber can still own VM frames until it resumes to unwind.
   if(auto* thread=find(vm,object);thread&&thread->alive)return;
   if(!object->fields.contains("_thread_name"))
     script_thread_init(vm,object,object->class_name);
-  auto& s=state(vm);
   auto& entry_state=s.threads[object];
   if(!entry_state)entry_state=std::make_unique<Thread>();
   auto& t=*entry_state;
@@ -122,7 +160,20 @@ void script_thread_start(Jvm& vm,Object* object){
   t.fiber=CreateFiberEx(64*1024,1024*1024,FIBER_FLAG_FLOAT_SWITCH,entry,&t);
   t.alive=t.fiber!=nullptr;
 #else
-  std::fprintf(stderr,"[thread] cooperative stacks require Windows\n");
+  try {
+    t.fiber = boost::context::fiber(std::allocator_arg,
+        boost::context::protected_fixedsize_stack(1024 * 1024),
+        [&t](boost::context::fiber&& host) {
+          t.host = std::move(host);
+          run(t);
+          return std::move(t.host);
+        });
+    t.alive = static_cast<bool>(t.fiber);
+  } catch (const std::bad_alloc&) {
+    // Match a failed CreateFiberEx and leave the object restartable.
+    std::fprintf(stderr, "[thread] cannot allocate a script stack\n");
+    t.alive = false;
+  }
 #endif
   object->fields["_thread_alive"]=Value::make_int(t.alive?1:0);
 }
@@ -144,32 +195,37 @@ void script_thread_stop(Jvm& vm,Object* o){
 }
 void script_thread_suspend(Jvm& vm,Object* o,bool suspended){
   auto* t=find(vm,o);if(!t||!t->alive||t->stopping)return;t->suspended=suspended;
-#ifdef _WIN32
   if(suspended&&t->scheduler->current==t)yield(*t->scheduler);
-#endif
 }
 bool script_thread_active(Jvm& vm){auto i=schedulers.find(&vm);return i!=schedulers.end()&&i->second->current;}
 void script_thread_sleep(Jvm& vm,float ms){
   if(!std::isfinite(ms)||ms<0)ms=0;
   auto& s=state(vm);
-#ifdef _WIN32
-  if(s.current){s.current->wake=now()+double(ms)*.001;yield(s);return;}
-#endif
+  if (s.current) {
+    // Cancellation must unwind in one resume. A cleanup handler cannot
+    // yield a second time, or throw a second exception out of a destructor.
+    if (s.current->stopping) {
+      if (std::uncaught_exceptions()) return;
+      throw Cancelled{};
+    }
+    s.current->wake = now() + double(ms) * .001;
+    yield(s);
+    return;
+  }
   host_script_sleep(ms);
 }
 bool script_thread_checkpoint(Jvm& vm){
   auto i=schedulers.find(&vm);if(i==schedulers.end()||!i->second->current)return false;
   auto& s=*i->second;
-#ifdef _WIN32
   if(s.current->stopping)throw Cancelled{};
   if(host_clock_frame_locked()?--s.slice_checkpoints<=0:Clock::now()>=s.deadline){yield(s);return true;}
-#endif
   return false;
 }
 void script_threads_tick(Jvm& vm){
   auto& s=state(vm);if(s.ticking||s.current)return;
 #ifdef _WIN32
   if(!s.host){s.converted=!IsThreadAFiber();s.host=s.converted?ConvertThreadToFiberEx(nullptr,FIBER_FLAG_FLOAT_SWITCH):GetCurrentFiber();if(!s.host)return;}
+#endif
   s.ticking=true;
   struct Guard{bool& b;~Guard(){b=false;}} guard{s.ticking};
   std::vector<Thread*> ready;
@@ -199,7 +255,6 @@ void script_threads_tick(Jvm& vm){
     if(!i->second->alive && !i->second->fiber)i=s.threads.erase(i);
     else ++i;
   }
-#endif
 }
 void script_threads_roots(Jvm& vm,const GcRootVisitor& visit){
   auto i=schedulers.find(&vm);if(i==schedulers.end())return;
@@ -207,9 +262,27 @@ void script_threads_roots(Jvm& vm,const GcRootVisitor& visit){
 }
 void script_threads_shutdown(Jvm& vm){
   auto i=schedulers.find(&vm);if(i==schedulers.end())return;auto& s=*i->second;
+  if (s.current || s.shutting_down) return;
+  s.shutting_down = true;
+  for(auto& p:s.threads){
+    auto& t=*p.second;
+    if(t.alive){
+      t.stopping=true;
+      t.suspended=false;
 #ifdef _WIN32
-  if(s.current)return;
-  for(auto& p:s.threads){auto& t=*p.second;if(t.alive){t.stopping=true;t.suspended=false;if(s.host)resume(s,t);}if(t.fiber)DeleteFiber(t.fiber);}
+      if (!s.host) {  // shutdown before the first scheduler tick
+        t.object->fields["_thread_alive"] = Value::make_int(0);
+        DeleteFiber(t.fiber);
+        continue;
+      }
+#endif
+      resume(s,t);  // unwind suspended native scopes before releasing the stack
+    }
+#ifdef _WIN32
+    if(t.fiber)DeleteFiber(t.fiber);
+#endif
+  }
+#ifdef _WIN32
   if(s.converted)ConvertFiberToThread();
 #endif
   schedulers.erase(i);

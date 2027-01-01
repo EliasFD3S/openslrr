@@ -4,6 +4,176 @@ Verified notes on map placement, garage shells, pedestrians and shared
 races, moved from the knowledge base. The traffic and race audit is in
 [traffic-races.md](traffic-races.md).
 
+## Desktop game checks (#55)
+
+The demo shortcut sent command 59 to `MainMenu`. Its dialog owns the
+button, so the VM logged a missing method and the benchmark stayed at
+the menu. The host now uses the same command dispatch as a click and
+adopts the script's next section. A fixture checks for exactly one call.
+On patched MWM, Windows and Linux both completed the two-second headless
+race in 423 frames. A Windows Vulkan run also played both installed
+intro movies and completed a three-second race.
+
+During the Test Track introduction, the script pumps about 14 seconds
+of physics before returning control to the host. On MWM the Baiern rolled
+down the slope into the garage exit at tick 617. Its confirmation dialog
+consumed the remaining headless frames. Timed map launches now hold the
+service brake during scripted entry and release it before settling. The
+same four-second drive on Windows and Linux finished in 1,204 frames at
+44.77 km/h. A 300-frame limit returned 13 on both systems. The SDL input
+test covers brake hold, throttle takeover and return to manual controls.
+
+The optional `traffic_runtime` test assumed the older spawn rules. A racer
+without an explicit location can start anywhere on the map (#711). The
+test now moves the observer into range for the staging check and places
+enough racers nearby to test the density caps. It allows two seconds for
+the bounded search for free lanes (#660). The native car test loads the
+installed classes in its temporary VM so the Baiern's constructors can
+call their inherited methods.
+
+## Map observers in the scripted demo (#55)
+
+`Track.enter` skips the controller's `controllable` command in demo mode
+but sends `obs_add` to the map. The host dropped this command and used
+only the controlled car to place traffic and pedestrians. A 25-second
+Valo City demo on Windows showed just the two racers in all 26 samples
+and never started the pedestrian crowd.
+
+`race_population_focus` keeps the controlled car first. Otherwise it
+uses the most recently registered live chassis still under its map in
+the selected world. `obs_rem` removes one registration. Removing the
+map or car also drops it, while releasing an alias leaves it intact.
+This models one local observer. SLRR_rev's `game-type-native.ts` forwards
+command events but supplies no observer policy.
+
+The synthetic `race_brain` test failed on the first valid registration
+before the fix. It covers duplicate commands, stale IDs, reparenting,
+world selection and controller takeover. The private `traffic_runtime`
+test leaves the controller and waits for a map observer before checking
+that cars spawn. With the fix, the same 25-second demo on Windows and
+Linux opened 81 packs and finished in 1,803 frames. The first sample
+had 22 visible cars on both hosts and both logged active pedestrians.
+The private `check_game_drive` target now enters this demo through the
+menu. Its two-second sample checks for a changing scene, traffic beyond
+the two racers, active walkers and dropped observer or camera commands.
+
+## Pursuit steering across the yaw wrap (#55)
+
+Near a straight path the car's yaw and the target heading can straddle
+−π and +π. Rounding the target to a float and wrapping their difference
+with three float trigonometric calls could erase or double a small steering
+correction. An instrumented Valo City demo showed the two x64 hosts giving
+the same driver slightly different steering inputs before the cars visibly
+diverged.
+
+`race_drive_input` now computes the target heading in double precision
+and reduces the difference to a single turn with `std::remainder`. The
+curvature and steering outputs are still floats. The exact half-turn tie
+keeps the positive recovery turn for a target straight behind the car.
+The synthetic `race_brain` test checks both sides of the wrap against a
+straight spline's lateral projection and checks the recovery direction.
+
+For the patched MWM demo at hour 13, compare the two x64 builds at 12 s
+using the larger of the two racers' 3D position differences. On seeds
+0, 1, 3, 6, 7, 15, 26, 42, 53, 73, 97 and 333 the median fell from
+56 mm to 6 mm. On ten further seeds (10 to 100 in steps of 10) it fell
+from 0.64 mm to 0.02 mm, while the largest difference in that group
+grew from 45 mm to 57 mm. Four of the 22 seeds got worse. These are
+short runs and do not establish identical race outcomes.
+
+## Reusing streamed cars (#55)
+
+In the menu demo with seed 30, two pooled cars of the same type were
+available for the same lane. `take_pooled` chose the first match in a
+hash table. At 3.083 s of game time Windows reused registration 8 and
+Linux reused 9. The next reuse left a different hidden car parked, so the
+scene fingerprints disagreed before the measured drive began. Hidden
+cars count in the fingerprint because they can rejoin traffic.
+
+The pool now follows the tick's ascending registration order among live
+cars of the required model on the same map. The private `traffic_runtime`
+test empties a four-car stream and requests one car at a time. It failed
+on Linux before the change and passed on both x64 hosts afterward. The
+initial fingerprints for seeds 30 and 100 now match across those hosts.
+
+## Scene rounding across processors (#55, #772)
+
+The same five-second Valo City drive with a Baiern, seed 42 and start
+hour 13 reached 58.95 km/h on x64 and emulated Linux ARM64. Each sample
+included 21 cars and zero impacts. Five of the six scene fingerprints
+differed, including the starting sample.
+
+On Linux x64, building the runtime with `-mfma -ffp-contract=fast`
+reproduced all six ARM64 fingerprints. Recording the rounded positions
+showed centimetre differences in individual cars. Keeping `-mfma` and
+using `-ffp-contract=off` restored all 126 sampled poses from the x64
+control. The runtime and the separate solver builds now use
+`SLRR_PRECISE`. The `part_config` test multiplies two transforms whose
+X products cancel when rounded separately. It failed with contraction
+enabled and passed with it disabled. The packaged Windows and Linux
+x64 executables and the Linux ARM64 executable under QEMU then matched
+at all six checkpoints, including the initial positions.
+
+Extending that drive to ten seconds exposed a second issue. After the
+first impact the player car could diverge on the same machine. With
+[ordered contacts](../vehicles/notes.md#contact-order-after-a-panel-breaks-away-55),
+12 Windows and 12 Linux x64 runs each repeated all 11 samples on their
+own host, alternating the worker and `--physics-inline`. All ran 723
+frames with 21 cars and one impact. The two builds agreed through eight
+seconds. At nine and ten seconds the player car differed by millimetres
+and crossed rounding boundaries. The 20 traffic cars still matched at
+the fingerprint precision. Use `check_game_drive` to repeat the comparison
+on one build without relying on a particular platform's hashes.
+
+The point of divergence depends on the build. On the same Linux x64
+host with fresh copies of the same game, the packaged build (GCC 11)
+and local build (GCC 15) agreed through the impact at 6 s and differed
+at 7, 8 and 10 s. Their final speeds were 1.44 and 1.40 km/h. The Linux
+x64 packages for `25d75838` and `239989cb` matched at all 11 samples.
+
+## Recorded drives (#55)
+
+A missing or unusable `--replay-path` logged an error and let the host
+continue. With a one-sample recording and `--bench-drive 2`, the Baiern
+accelerated to 24.20 km/h and reported a successful drive on both x64
+hosts. Without an explicit duration a headless run could exit successfully
+without starting the drive. Opening a recording for writing could also
+truncate the replay before the host read it.
+
+The host now loads the replay before starting a career or opening the
+output. It checks the duration, both file identities, each pose update
+and the recording's final flush. A timed drive must finish even in a
+window. The engine fixture covers a missing file, short and zero-duration
+recordings, two names for one file, CRLF input, blocked output and an
+early quit. Linux also checks a buffered write to `/dev/full`.
+
+With `--record-path` on a 320-frame Valo City run, both x64 hosts saved
+317 matching samples. Each replayed the other's file in 440 frames.
+
+On patched MWM, Windows and Linux x64 replayed the 135.44 s reference
+drive in Valo City with a Baiern, seed 42, hour 13 and 1,000 Hz physics.
+All four runs (threaded and inline on each host) completed 8,250 frames
+and matched all 136 scene fingerprints. The solver reported zero speed
+in all 1,355 samples because the recording sets the player car's pose.
+
+With the same seed, hour and physics rate, the 90 s menu demo matched all
+91 fingerprints between threaded and inline runs on each host. Between
+hosts the first six samples matched. By 90 s Windows had 25 cars and 40
+impacts, Linux 28 cars and 42 impacts. A fixed clock and seed do not
+guarantee identical race outcomes.
+
+On Windows, `perf_baseline.ps1` split paths at spaces and tried to read
+the CSV even when the host failed. It now quotes the arguments and checks
+both the exit code and the completion message. Blocking the first capture
+left 15 CSV rows and a completion message, then the host returned 13.
+The script correctly stopped without summarizing those rows.
+
+The low preset also assumed a graphics file existed and the initial
+resolution differed from 1920×1080. It now adds overrides to the private
+game copy, even before the first manual graphics change. The same MWM
+replay with spaces and Unicode in its path produced an 800×600 capture
+with the saved settings and a 1920×1080 capture with the low preset.
+
 ## Garage lifetime correction (#122)
 
 Boot no longer loads G1 meshes unconditionally into the renderer's permanent
@@ -127,7 +297,12 @@ brain commands: `src/resources/race_brain.cpp:race_brain_command` and
 `src/resources/part_runtime.cpp:configure_drive`; route ribbon:
 `src/natives/natives_renderref.cpp:plotRoute`.
 Sources and host limits: EXTERNAL_RESEARCH v221 section and scripting/runtime.md shared
-race section. Tests: road_routes, race_brain, traffic_runtime and race_vehicle.
+race section. Tests include road_routes, race_brain, traffic_runtime and race_vehicle.
+CTest runs `road_routes_test --synthetic` for one-way roads, crossing
+selection and signal timing. `race_brain_test --synthetic` creates a car and
+a short spline under a temporary game root, loads `Tracks/Bend.SPL` through
+the command path `tracks\bend.spl` and checks braking and steering.
+Running the two programs without arguments also exercises the original maps.
 A real assembled Baiern moves under original Bot.startRace commands in an
 isolated fixture; this is not proof of finished career day/night/ROC sessions.
 A brain outside traffic finds its ground through the car's parents
@@ -478,7 +653,8 @@ Not fixed:
   t=2 s; the mouse over the window is the likely cause, not proven.
 - Other `records` walks keep the hash map's order (11 loops); none showed
   in these runs.
-- `traffic_runtime` tests 6 and 7 fail (above).
+- The two `traffic_runtime` failures above are historical. See the
+  [desktop checks](#desktop-game-checks-55) for the updated fixtures.
 
 ## Maps as scenes (#765)
 
@@ -528,9 +704,8 @@ Validation:
   the car lot (111), new (112) and used (122) dealers open and close; TEST
   TRACK goes through `load` and `StartMap`. `--bench-map Flat` 93.6 km/h and
   `Tsukuba` 86.8 km/h at 8 s.
-- Test Track's bench stops on the stock "Go back to the garage?" question
-  at the start, on `main` too. `--auto-cmd demo` misses
-  `MainMenu.osdCommand` with the stock scripts on `main` too.
+- The Test Track exit prompt and demo dispatch failures originally seen
+  here are covered by the [desktop checks](#desktop-game-checks-55).
 - Third round: the game data keeps four add-on maps (Valo City, Test
   Track, Flat Test, Tsukuba Circuit, now with its split); the MWM add-ons
   without sources, their MW_Mod scripts and `maps/DamageTrack`,

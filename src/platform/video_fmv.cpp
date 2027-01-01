@@ -1,4 +1,8 @@
 #include "slrr/video_fmv.hpp"
+#include "slrr/game_path.hpp"
+#include "slrr/host_input.hpp"
+#include <chrono>
+#include <thread>
 #include "slrr/video_cinepak.hpp"
 #include "slrr/video_frame.hpp"
 
@@ -58,6 +62,14 @@ namespace {
 
 std::string g_root;
 int g_audio_streams = 0;
+bool g_playing = false;
+bool g_non_exclusive = false;
+bool g_frame_ready = false;
+bool g_use_cinepak = false;
+uint64_t g_frame_serial = 0;
+int g_w = 0;
+int g_h = 0;
+std::vector<uint8_t> g_bgra;
 #ifdef _WIN32
 HWND g_hwnd = nullptr;
 IGraphBuilder *g_graph = nullptr;
@@ -69,21 +81,13 @@ IBasicVideo *g_bvideo = nullptr;
 ISampleGrabber *g_grabber = nullptr;
 bool g_com = false;
 bool g_ds_ready = false;
-bool g_playing = false;
 bool g_loop = false;
-bool g_non_exclusive = false;
-bool g_frame_ready = false;
-bool g_use_cinepak = false;
-uint64_t g_frame_serial = 0;
 #ifdef _WIN64
 bool g_use_vlc = false;
 #endif
-int g_w = 0;
-int g_h = 0;
 bool g_rgb32_top_down = false;
 char g_path[MAX_PATH] = {};
 std::vector<uint8_t> g_scratch;
-std::vector<uint8_t> g_bgra;
 bool g_use_avi = false;
 PAVISTREAM g_avi_stream = nullptr;
 PGETFRAME g_avi_get = nullptr;
@@ -652,10 +656,10 @@ void avi_pump() {
 #endif
 
 int32_t video_fmv_open(const char *path, int32_t non_exclusive, int32_t loop) {
-#ifdef _WIN32
   if (!path || !path[0])
     return -1;
   video_fmv_close();
+#ifdef _WIN32
 
   const std::string resolved = resolve_path(path);
   const DWORD attr = GetFileAttributesA(resolved.c_str());
@@ -667,8 +671,13 @@ int32_t video_fmv_open(const char *path, int32_t non_exclusive, int32_t loop) {
   if (wpath.empty())
     return -1;
 
-  // Every SLRR movie is Cinepak, which 64-bit Windows cannot decode.
-  if (cinepak_fmv_open(std::filesystem::path(wpath), loop != 0)) {
+  const std::filesystem::path file(wpath);
+#else
+  const auto file = game_path(std::filesystem::path(g_root) / path);
+  const auto resolved = file.string();
+#endif
+  // Decode the original movies on every platform before trying OS codecs.
+  if (cinepak_fmv_open(file, loop != 0)) {
     g_use_cinepak = true;
     g_non_exclusive = non_exclusive != 0;
     g_playing = true;
@@ -677,6 +686,7 @@ int32_t video_fmv_open(const char *path, int32_t non_exclusive, int32_t loop) {
     return 0;
   }
 
+#ifdef _WIN32
 #ifdef _WIN64
   if (vlc_fmv_open(wpath, loop != 0)) {
     g_use_vlc = true;
@@ -775,20 +785,18 @@ int32_t video_fmv_open(const char *path, int32_t non_exclusive, int32_t loop) {
               g_h);
   return 0;
 #else
-  (void)path;
-  (void)non_exclusive;
-  (void)loop;
+  std::fprintf(stderr, "[fmv] missing or unsupported movie: %s\n", resolved.c_str());
   return -1;
 #endif
 }
 
 void video_fmv_close() {
   g_audio_streams = 0;
-#ifdef _WIN32
   if (g_use_cinepak) {
     cinepak_fmv_close();
     g_use_cinepak = false;
   }
+#ifdef _WIN32
 #ifdef _WIN64
   if (g_use_vlc) {
     vlc_fmv_close();
@@ -797,6 +805,10 @@ void video_fmv_close() {
 #endif
   avi_release();
   release_graph();
+#else
+  g_playing = g_frame_ready = g_non_exclusive = false;
+  g_w = g_h = 0;
+  g_bgra.clear();
 #endif
 }
 
@@ -808,8 +820,8 @@ int32_t video_fmv_audio_stream_count() {
   return g_audio_streams;
 }
 bool video_fmv_audio_running() {
-#ifdef _WIN32
   if (g_use_cinepak) return cinepak_fmv_audio_running();
+#ifdef _WIN32
 #ifdef _WIN64
   if (g_use_vlc) return vlc_fmv_audio_running();
 #endif
@@ -821,11 +833,7 @@ bool video_fmv_audio_running() {
 #endif
 }
 int32_t video_fmv_is_playing() {
-#ifdef _WIN32
   return g_playing ? 1 : 0;
-#else
-  return 0;
-#endif
 }
 
 bool g_block_osd = false;
@@ -841,15 +849,10 @@ bool video_fmv_block_osd() {
 }
 
 int32_t video_fmv_is_non_exclusive() {
-#ifdef _WIN32
   return g_non_exclusive ? 1 : 0;
-#else
-  return 0;
-#endif
 }
 
 void video_fmv_pump() {
-#ifdef _WIN32
   if (!g_playing)
     return;
   if (g_use_cinepak) {
@@ -877,6 +880,7 @@ void video_fmv_pump() {
     return;
   }
 #endif
+#ifdef _WIN32
   if (g_use_avi) {
     avi_pump();
     return;
@@ -888,35 +892,19 @@ void video_fmv_pump() {
 }
 
 int32_t video_fmv_width() {
-#ifdef _WIN32
   return g_w;
-#else
-  return 0;
-#endif
 }
 
 int32_t video_fmv_height() {
-#ifdef _WIN32
   return g_h;
-#else
-  return 0;
-#endif
 }
 
 const uint8_t *video_fmv_bgra() {
-#ifdef _WIN32
   return g_frame_ready && !g_bgra.empty() ? g_bgra.data() : nullptr;
-#else
-  return nullptr;
-#endif
 }
 
 bool video_fmv_frame_ready() {
-#ifdef _WIN32
   return g_frame_ready;
-#else
-  return false;
-#endif
 }
 
 uint64_t video_fmv_frame_serial() {
@@ -935,7 +923,6 @@ void video_fmv_letterbox(int32_t screen_w, int32_t screen_h, float *out_left,
   *out_top = 0.f;
   *out_w = static_cast<float>(screen_w);
   *out_h = static_cast<float>(screen_h);
-#ifdef _WIN32
   if (screen_w <= 0 || screen_h <= 0 || g_w <= 0 || g_h <= 0)
     return;
   const float sw = static_cast<float>(screen_w);
@@ -955,10 +942,6 @@ void video_fmv_letterbox(int32_t screen_w, int32_t screen_h, float *out_left,
     *out_w = sw;
     *out_left = 0.f;
   }
-#else
-  (void)screen_w;
-  (void)screen_h;
-#endif
 }
 
 int32_t video_fmv_play_boot_intros(int32_t max_frames_each,
@@ -975,6 +958,9 @@ int32_t video_fmv_play_boot_intros(int32_t max_frames_each,
     SetForegroundWindow(g_hwnd);
     SetFocus(g_hwnd);
   }
+#else
+  auto esc = []() { return host_input_physical_axis(0, 1) > .5f; };
+#endif
   // ESC skips one intro at a time (edge), then must release before the next.
   bool cancelled = false;
   auto tick = [&]() {
@@ -984,7 +970,7 @@ int32_t video_fmv_play_boot_intros(int32_t max_frames_each,
   auto wait_esc_up = [&]() {
     while (!cancelled && esc()) {
       if (!tick()) break;
-      Sleep(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   };
   // Poll once even when ESC is not held, before opening the first decoder.
@@ -1008,17 +994,13 @@ int32_t video_fmv_play_boot_intros(int32_t max_frames_each,
       }
       ++frames;
       if (max_frames_each > 0 && frames >= max_frames_each) break;
-      Sleep(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     video_fmv_close();
     if (skipped) wait_esc_up();
   }
   video_fmv_set_block_osd(false);
   wait_esc_up();
-#else
-  (void)max_frames_each;
-  (void)pump;
-#endif
   std::printf("[fmv] boot intros played=%d\n", played);
   return played;
 }

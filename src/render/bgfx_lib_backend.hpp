@@ -49,6 +49,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include "../platform/desktop_window.hpp"
 #endif
 
 namespace slrr {
@@ -128,7 +130,7 @@ class LibBgfxBackend final : public IRenderBackend {
 
   bool quit_requested() const override { return quit_; }
   void request_quit() override { quit_ = true; }
-  bool request_screenshot(const std::string& path) override;
+  std::shared_ptr<const Screenshot> request_screenshot(const std::string& path) override;
 
   void flush() override;
 
@@ -147,7 +149,13 @@ class LibBgfxBackend final : public IRenderBackend {
   void set_osd_overlay(bool enabled) { osd_overlay_request_ = enabled; }
   bool osd_draw_enabled() const { return garage_request_ || osd_overlay_request_; }
 
-  void* native_hwnd() const { return hwnd_; }
+  void* native_hwnd() const {
+#ifdef _WIN32
+    return hwnd_;
+#else
+    return desktop_.native();
+#endif
+  }
 
   void set_scx_mesh(int32_t version, int32_t groups, int32_t vertices,
                     int32_t triangles, const float bbox_min[3],
@@ -172,6 +180,7 @@ class LibBgfxBackend final : public IRenderBackend {
 
  private:
   friend struct SceneMeshCacheRegression;
+  friend struct ShaderRegression;
   friend struct SceneShadowRegression;
   DebugOverlay debug_overlay_;
   bool debug_was_visible_ = false;
@@ -759,6 +768,17 @@ class LibBgfxBackend final : public IRenderBackend {
 
 #ifdef _WIN32
   static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+  HWND hwnd_ = nullptr;
+  bool raw_mouse_ = false;
+#else
+  DesktopWindow desktop_;
+  void pump_desktop();
+#endif
+  enum class PointerEvent { LeftDown, RightDown, LeftUp, RightUp, Move, Cancel, Sync };
+  void pointer_event(PointerEvent event, int x, int y, uint32_t timestamp);
+  void capture_pointer(bool capture);
+  void lock_camera_pointer(bool lock);
+  void destroy_window();
 
   bgfx::TextureHandle tex_for_osd_icon(const std::string& path);
   // Painter textures (paint_texture.hpp), uploaded again when their pixels
@@ -796,7 +816,6 @@ class LibBgfxBackend final : public IRenderBackend {
   std::unordered_map<std::string, ScxGeometry> hud_preview_meshes_;
 
 
-  HWND hwnd_ = nullptr;
   bool shown_ = false;
   // A submitted frame asked to show the hidden window; the next collection
   // shows it on the game thread, which owns the window (#676).
@@ -811,7 +830,6 @@ class LibBgfxBackend final : public IRenderBackend {
   int lmb_x_ = 0;
   int lmb_y_ = 0;
   bool have_mouse_ = false;
-  bool raw_mouse_ = false;
   bool camera_cursor_clipped_ = false;
   bool lmb_down_ = false;
   // HostInput::pointer_epoch when the left/right button went down.
@@ -821,16 +839,15 @@ class LibBgfxBackend final : public IRenderBackend {
   Object* inventory_drag_source_ = nullptr;
   bool inventory_dragging_ = false;
   char inventory_drag_cursor_ = 'J';
-#endif
 
   bool ready_ = false;
   bool quit_ = false;
   bool garage_ = false;
   bool osd_overlay_ = false;
   bool garage_request_ = false, osd_overlay_request_ = false;
-  // Screenshots the game asked for, taken by the next submission (#676).
+  // A flush moves these to its frame before posting the submission (#676).
   std::mutex screenshot_mutex_;
-  std::vector<std::string> screenshot_requests_;
+  std::vector<std::shared_ptr<Screenshot>> screenshot_requests_;
   // Openingpic stays up after the boot movie. Once the menu or its movie
   // has covered it, a later empty frame must not bring that still back.
   bool opening_retired_ = false;
@@ -1064,6 +1081,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // collection of N+1 waits for it (step 2c).
   struct FrameCollect {
     VideoOptions video;
+    std::vector<std::shared_ptr<Screenshot>> screenshots;
     bool loading = false, covered = false;
     bool reset = false;  // the swap chain needs bgfx::reset
     uint32_t reset_flags = 0;

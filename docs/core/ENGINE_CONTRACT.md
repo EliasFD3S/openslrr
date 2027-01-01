@@ -33,8 +33,8 @@ or presenting them as a guarantee.
 ## 1. Purpose and scope
 
 OpenSLRR is a C++20 reimplementation of the engine required to run the scripts
-and data of Street Legal Racing: Redline. The current target is Windows
-x64, with bgfx for rendering. The game data is not distributed here.
+and data of Street Legal Racing: Redline. The desktop targets are Windows
+x64, 64-bit Linux and macOS with bgfx for rendering. Supply your own game data.
 The main functional reference is SLRR 2.2.1 MWM.
 
 Scripts control a large part of the game: menus, sections, the catalog,
@@ -166,7 +166,9 @@ Script integers are `int32_t`, even though the process is x64.
 `Object` carries, among other things, the class name, the fields, string
 contents, and array slots. An object's identity is not its contents.
 Arrays have `is_array`, `slots`, and a script `length` field that must be kept
-up to date.
+up to date. Numeric array slots use the declared element type for their
+initial value, growth and stores. Overloaded calls such as `File.write`
+depend on that runtime type, including for integral values in a `float[]`.
 
 ### Resolution and signatures
 
@@ -201,10 +203,12 @@ table: [scripting/notes.md](../scripting/notes.md#slscripts-folders-763).
 
 ### Host-specific conventions
 
-`System.arraycopy` currently keeps an automatic destination-growth behavior
-used by the host. The `native_arraycopy` helper validates ranges and
-overflows, keeps overlapping copies, and updates `length`. Do not "normalize"
-it to Java SE without analyzing the scripts and the existing regressions.
+`System.arraycopy` grows a short destination and updates `length`. It
+validates the source range and destination size before changing the array
+and snapshots the source values for overlapping copies. Numeric copies and
+skipped elements follow the destination descriptor, just like TREE stores.
+Object copies retain reference identity and leave null gaps. Keep this host
+behavior unless changes have been checked against the scripts and tests.
 
 A native with a body is not necessarily complete. Distinguish, in the audits:
 absent, explicit no-op, fixed/mock value, partial, implemented, and validated
@@ -225,9 +229,13 @@ The career clock/day transition uses this general static-field behavior.
 
 ## 6. Threads, events, and dialogs
 
-Script threads are cooperative and implemented with Windows fibers. They keep
+Script threads use Win32 fibers on Windows and Boost.Context fibers on Linux
+and macOS. They keep
 their interpreter stack and their C++ call stack across a sleep/wait.
 They are not parallel Java workers. The VM stays on the host thread.
+All script threads in one VM share the same `Math.random` sequence.
+Keep this state in the VM's native registration so switching fibers
+cannot change which stream a script uses.
 
 `start` schedules execution. `sleep` suspends until a deadline. `wait` waits
 for a notification. `stop` must let scopes unwind before the stack is
@@ -291,13 +299,21 @@ which applies them in solver order with the chassis as it was when hit. Host
 code that may run while a batch is in flight and changes what a batch reads
 calls `part_physics_join()` first: the scene collision mutators,
 `part_destroy` and the debug overlay's tyre tuning do. In free-running mode
-the join pauses the thread until the next sync. `--physics-inline` runs the
+the join pauses the thread until the next sync. Boot must join physics
+on exit before shutting down the VM and the renderer, even if the last
+frame had no vehicles. `--physics-inline` runs the
 frame-locked batch on the host thread; from the same starting state the
 fixed-step benchmark gives the same states either way. The fixed-step
 benchmark is also repeatable from run to run (#772): code that the
 simulation depends on reads time from `host_clock_seconds()`
 (`include/slrr/host_clock.hpp`), not from the steady clock, and walks the
-cars in `car_records()` order, not in the `records` map's.
+cars in `car_records()` order. Installed subtrees visit siblings by
+parent slot ID. Stock installation still follows the CFG slot declarations.
+Loose panels and promoted props enter the solver in part creation order.
+Free PhysicsRef bodies enter in live ID order, including after reactivation.
+Contact resolution can change the velocity seen by the next body, so these
+orders matter even for serial steps. For the limits of comparing two
+different builds, see [the city drive checks](../world/notes.md#desktop-game-checks-55).
 
 Loading work that only reads files goes to the shared worker pool in
 `src/platform/job_system.cpp`: one worker per logical processor besides
@@ -335,7 +351,11 @@ the frame mutates; [MILESTONES.md M7](../planning/MILESTONES.md#m7--multicore-fr
 how to spread it. The first exception (#266) is the placement loop of
 `scene_instances_collect_batches`: it reads data no one writes during the
 batch, its jobs list placements per run of visible cells, and the host
-thread appends the runs in order. Map prop LOD levels are the one value it
+thread appends the runs in order. The caller passes its size filter,
+filter context and active LOD view to the jobs. Worker threads have their
+own thread-local state and may have no bound submission world. The
+filter must support concurrent reads until collection returns.
+Map prop LOD levels are the one value it
 writes, through `std::atomic_ref` (see [KNOWLEDGE_BASE.md §5.10](KNOWLEDGE_BASE.md#510-threads-and-the-worker-pool)). Walker
 skin palettes (#268) are the second: the host thread prepares each
 character, jobs rebuild different characters, and the host publishes them.
@@ -467,6 +487,12 @@ not just widening the host's pack counter.
 Indexing reads only the header, dependencies and TOC; payloads are read on
 demand. Payload streams use a 64-entry LRU, independent of installed pack
 count, so visiting many packs does not retain a CRT file stream for each.
+Game-relative pack lookup keys ignore case, slash direction, repeated
+internal separators and `./` components. An absolute path under the
+installation uses the same key. On POSIX the host prefix is case
+sensitive. Keep the spelling of the registered path for disk access
+and write game-relative paths in saves. Script scans of an indexed pack
+must reuse its ID and children.
 Pack basename lookup and the generation-scoped parent/child index avoid
 repeated global scans during resource traversal. Exact path lookup still
 wins over the first-opened basename match, and children retain pack/TOC
@@ -617,6 +643,9 @@ the hub and the mesh before multiplying the input by -1.
 Scripts choose the parts and call the natives. CFGs describe the slots,
 poses, bodies, wheels, and render rules. `part_runtime.cpp` connects the
 live objects to that description and to the simulation.
+
+A stock descriptor's colour applies only to a part with a CFG `texture`
+slot. Assembly, painting and reloading a vehicle must use the same rule.
 
 `attach`/`compatible` rules, slot IDs, and wheel indices have distinct roles.
 Suspension-to-wheel associations must not be inferred from mesh order alone.
@@ -906,11 +935,12 @@ The tyre/drive model (revision `8ac2ba9`) and the nitrous contract are in
 
 ## 12. Enhanced rendering
 
-The current product uses bgfx on Vulkan, its only backend since #714: bgfx is
-built without the others and every shader is compiled for SPIR-V alone. A
-machine without a Vulkan driver stops at start. Compiled pipelines are cached
-outside the game folder, in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`; the game
-never depends on that folder. `--render-bgfx` is not required. Historical
+Each desktop build selects one bgfx backend and embeds matching shaders.
+Windows and Linux use Vulkan with SPIR-V. macOS uses Metal. A machine without
+the selected driver stops at startup. The optional pipeline cache uses
+`OpenSLRR/pipeline-cache` under `%LOCALAPPDATA%` on Windows, `~/Library/Caches`
+on macOS and `$XDG_CACHE_HOME` or `~/.cache` on Linux. Set `SLRR_PIPELINE_CACHE=0`
+to disable it. `--render-bgfx` is optional. Historical
 enums, files, or comments that mention D3D9/WGL are not a description of the
 production path. Read CMake and `bgfx_lib_backend`.
 
@@ -952,11 +982,20 @@ the collection's copies (`frame_graphics()`, `frame_debug()`); `garage_` and
 `osd_overlay_` take the game thread's requests at the start of the
 collection. Texture ids are resolved by the collection (`draws_.textures`),
 the OSD copy keeps the fonts it draws (`slrr_font_share`), the paint
-registry is read under its lock (`paint_texture_copy_shown`), screenshots
-are queued for the submission and the hidden window is shown by the next
-collection. The submission runs on the submission thread (step 2c): `open`
+registry is read under its lock (`paint_texture_copy_shown`) and the hidden
+window is shown by the next collection. Queue screenshots before `flush`.
+The next successful collection takes those requests with its scene, so
+an older submission cannot capture the following frame's requests.
+bgfx accepts one readback per framebuffer per frame. The callback shares
+that frame across the requested files. A null request means rejection.
+Each accepted request has its own `saved` flag, set after the file closes
+successfully. Check it after renderer shutdown for a definitive result.
+The submission runs on the submission thread (step 2c): `open`
 creates the window on the host thread, then `bgfx::init` and the GPU
 resources run there, as do `close`'s releases and `bgfx::shutdown`.
+On macOS the host creates the Metal view with SDL's automatic drawable
+resizing disabled. After creation only bgfx changes the drawable size,
+so it always matches the depth and multisample targets for that frame.
 `flush` waits for submission N, collects frame N+1 and posts its
 submission, so submission N runs beside the game update of frame N+1. The
 two phases never overlap and their members need no second copy; the game
@@ -1026,6 +1065,10 @@ and 35 are CAMERA FOV and DYNAMIC FOV; the speed widening is at most
 `dynamic_max` (8 degrees). Its chase view is the stock follow camera below
 (the same ext_camera mapping, no slide, lag or lean effects); its shake
 fires only on bumps and knocks.
+For a car, `GII_OWNER` (24) selects the player controller first, then the
+bound script brain, then the scene parent. A brain's `camera <id>` uses
+the stock follow path without changing the controlled vehicle. Scripted
+`move` and `look` release that binding so staged shots keep their own aim.
 Without the director (no driven car, or a staged camera), the stock follow
 path applies. Its chase and interior views widen with the smoothed chassis
 speed (smoothstep from 30 to 250 km/h, up to 62 degrees), and its chase eye
@@ -1040,8 +1083,10 @@ pull-back scale with them (20/42 of the angle, 1.2 m back and 0.8 m in per
 7 m). A car with the stock line or none keeps the view
 above ([notes](../ui/notes.md#chase-camera-reads-ext_camera-529)).
 
-SDL3 owns joystick/gamepad discovery and polling on that same host thread;
-Win32 still owns the window, keyboard scan codes and mouse. Devices 0/1 remain
+SDL3 discovers and polls joysticks and gamepads on the host thread.
+Win32 handles the window, keyboard and mouse on Windows. SDL3 handles them
+on Linux and macOS and maps physical keys to the saved PC scan codes.
+Devices 0/1 remain
 `SysKeyboard`/`SysMouse`. Device 2 keeps the saved name `XInput Gamepad` and its
 24 split-positive channels/default controls as a compatibility alias for the
 primary SDL gamepad. Slots 3+ expose every peripheral's signed axes, then buttons,
@@ -1345,6 +1390,17 @@ present wait, with bgfx render-thread and GPU time and draw counts. The
 `--bench-map ValoCity --bench-drive N` run advances a fixed 1/60 s per frame,
 so builds compare row by row on the same street until the car's first
 crash (README, [KNOWLEDGE_BASE §3](KNOWLEDGE_BASE.md#3-build-run-and-diagnostics)).
+Keep `SLRR_PRECISE` on the runtime, Physics Lab and separate builds of
+the solver. A multiply followed by an addition must round the product
+before the sum. Implicit contraction on one CPU can change the centimetre
+positions recorded in the scene fingerprint, even before the first impact.
+See the [scene comparison](../world/notes.md#scene-rounding-across-processors-55-772).
+
+For a timed map launch, hold the brakes through scripted map entry.
+Scripts can pump physics for several seconds before the benchmark has
+control. Release the brakes before the usual settling period. An unknown
+map or an unfinished timed headless drive returns status 13. Frame-limited
+smoke tests without a timed drive can still succeed at the frame limit.
 
 A diagnostic can modify options or a save. Use a copy, or preserve and
 restore the files involved. A headless probe does not replace a visual
@@ -1414,6 +1470,9 @@ documentation in the same delivery.
 
 Selected GroundRef resources own their road graph, cached route, traffic model
 weights and traffic restrictions (`race_runtime.cpp`, `traffic_runtime.cpp`).
+Traffic and pedestrians follow the controlled car. Without one they use
+the latest live `obs_add` car on a map in the selected world. These weak
+registrations grant no input, camera or HUD ownership.
 AI command interpretation belongs to `race_brain.cpp`; its controls feed the
 existing Part mechanical solver. Java still owns the race state machine and
 outcome. Visible four-wheel native traffic, native racer doubles and scripted rivals

@@ -2,6 +2,9 @@ $input a_position, a_normal, a_texcoord0, a_texcoord1, a_texcoord2, a_color0, i_
 $output v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_staticShadow, v_worldPos, v_tint
 
 #include <bgfx_shader.sh>
+#ifdef SLRR_4BIT_RASTER
+#include "subpixel_depth.sh"
+#endif
 
 uniform mat4 u_staticShadowMtx;
 
@@ -16,6 +19,9 @@ void main()
 	v_texcoord2 = a_texcoord2;
 	v_color0 = a_color0;
 	v_tint = i_data4;
+#ifdef SLRR_4BIT_RASTER
+	gl_Position.z = subpixelDepth(gl_Position, position.xyz, v_normal);
+#endif
 	// Night overlays (#264): the same relative depth bias as vs_mesh (#281),
 	// no geometry offset. The flag rides in the instance colour's w (2 for
 	// overlays, 1 otherwise): a u_alphaTest uniform in this shader made the

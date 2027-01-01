@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/part_config.hpp"
 #include "slrr/rpk_index.hpp"
 #include <algorithm>
@@ -562,7 +563,7 @@ PartConfig load_part_config(const RpkIndex &resources, uint32_t resource) {
   if (kind != "car" && kind != "part")
     return missing;
   std::replace(path.begin(), path.end(), '\\', '/');
-  std::ifstream input(std::filesystem::path(resources.game_root()) / path,
+  std::ifstream input(game_path(std::filesystem::path(resources.game_root()) / path),
                       std::ios::binary);
   if (!input) {
     missing.errors.push_back("missing CFG: " + path);

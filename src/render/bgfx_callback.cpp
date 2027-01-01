@@ -4,11 +4,12 @@
 // compiling it again. The blobs are kept in memory until bgfx has used them,
 // and the disk is read and written by the cache's own thread (#737).
 #include "bgfx_callback.hpp"
+#include "slrr/render_backend.hpp"
 
 #include <bimg/bimg.h>
 #include <bx/allocator.h>
 #include <bx/debug.h>
-#include <bx/file.h>
+#include <bx/readerwriter.h>
 
 #include <chrono>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace slrr {
@@ -62,7 +64,20 @@ void BgfxCallback::open_pipeline_cache() {
   std::filesystem::path dir = env_path("SLRR_PIPELINE_CACHE");
   if (dir == "0") return;
   if (dir.empty()) {
+#ifdef _WIN32
     const auto local = env_path("LOCALAPPDATA");
+#elif defined(__APPLE__)
+    const auto home = env_path("HOME");
+    if (home.empty()) return;
+    const auto local = home / "Library/Caches";
+#else
+    auto local = env_path("XDG_CACHE_HOME");
+    if (!local.is_absolute()) {
+      const auto home = env_path("HOME");
+      if (home.empty()) return;
+      local = home / ".cache";
+    }
+#endif
     if (local.empty()) return;
     dir = local / "OpenSLRR" / "pipeline-cache";
   }
@@ -276,27 +291,68 @@ void BgfxCallback::cacheWrite(uint64_t id, const void* data, uint32_t size) {
   cache_cv_.notify_one();
 }
 
-// bgfx's own screenshot writer (CallbackStub): a TGA beside the given path.
-// --bench-shots relies on it.
-void BgfxCallback::screenShot(const char* file_path, uint32_t width, uint32_t height, uint32_t pitch,
-                              bgfx::TextureFormat::Enum format, const void* data, uint32_t, bool yflip) {
-  const std::string path = std::string(file_path) + ".tga";
-  bx::FileWriter writer;
-  if (!bx::open(&writer, path.c_str())) return;
-  if (format == bgfx::TextureFormat::RGBA8) {
-    bimg::imageSwizzleBgra8(const_cast<void*>(data), pitch, width, height, data, pitch);
-    bimg::imageWriteTga(&writer, width, height, pitch, data, false, yflip);
-  } else if (format == bgfx::TextureFormat::BGRA8) {
-    bimg::imageWriteTga(&writer, width, height, pitch, data, false, yflip);
-  } else {
-    const uint32_t dst_pitch = width * 4;
-    std::vector<uint8_t> converted(size_t(dst_pitch) * height);
-    bx::DefaultAllocator allocator;
-    bimg::imageConvert(&allocator, converted.data(), bimg::TextureFormat::BGRA8, data,
-                       bimg::TextureFormat::Enum(format), width, height, 1);
-    bimg::imageWriteTga(&writer, width, height, dst_pitch, converted.data(), false, yflip);
+void BgfxCallback::submit_screenshots(Screenshots shots) {
+  // A short unique key also handles successive frames writing the same path.
+  const auto id = ++next_screenshot_;
+  const auto key = std::to_string(id);
+  {
+    std::lock_guard lock(screenshot_mutex_);
+    // A swapchain without readback support can skip the callback. Each
+    // bgfx::frame waits for the previous render, so only the immediately
+    // preceding submission can still be in flight. Keep skipped shots unsaved.
+    if (id > 2) screenshots_.erase(std::to_string(id - 2));
+    screenshots_.emplace(key, std::move(shots));
   }
-  bx::close(&writer);
+  bgfx::requestScreenShot(BGFX_INVALID_HANDLE, key.c_str());
+}
+
+void BgfxCallback::clear_screenshots() {
+  std::lock_guard lock(screenshot_mutex_);
+  screenshots_.clear();
+}
+
+void BgfxCallback::screenShot(const char* key, uint32_t width, uint32_t height, uint32_t pitch,
+                              bgfx::TextureFormat::Enum format, const void* data, uint32_t, bool yflip) {
+  Screenshots shots;
+  {
+    std::lock_guard lock(screenshot_mutex_);
+    auto it = screenshots_.find(key);
+    if (it == screenshots_.end()) return;
+    shots = std::move(it->second);
+    screenshots_.erase(it);
+  }
+  // Encode once without modifying the driver's buffer. A failure writing
+  // one destination must not prevent the others from receiving this frame.
+  const uint64_t bytes = 18 + uint64_t(width) * height * 4;
+  if (!data || !width || !height || width > UINT16_MAX || height > UINT16_MAX || bytes > INT32_MAX)
+    return;
+  std::vector<uint8_t> converted;
+  if (format != bgfx::TextureFormat::BGRA8) {
+    const uint32_t dst_pitch = width * 4;
+    converted.resize(size_t(dst_pitch) * height);
+    if (format == bgfx::TextureFormat::RGBA8) {
+      bimg::imageSwizzleBgra8(converted.data(), dst_pitch, width, height, data, pitch);
+    } else {
+      bx::DefaultAllocator allocator;
+      if (!bimg::imageConvert(&allocator, converted.data(), bimg::TextureFormat::BGRA8, data,
+                              bimg::TextureFormat::Enum(format), width, height, 1)) return;
+    }
+    data = converted.data();
+    pitch = dst_pitch;
+  }
+  std::vector<char> tga(static_cast<size_t>(bytes));
+  bx::StaticMemoryBlock block(tga.data(), static_cast<uint32_t>(bytes));
+  bx::MemoryWriter writer(&block);
+  bx::Error error;
+  const int32_t written = bimg::imageWriteTga(&writer, width, height, pitch, data, false, yflip, &error);
+  if (!error.isOk() || written != static_cast<int32_t>(bytes)) return;
+  for (const auto& shot : shots) {
+    std::ofstream file(shot->path, std::ios::binary);
+    file.write(tga.data(), written);
+    file.close();
+    if (file) shot->saved = true;
+    else std::fprintf(stderr, "[bgfx] cannot write screenshot %s\n", shot->path.c_str());
+  }
 }
 
 }  // namespace slrr

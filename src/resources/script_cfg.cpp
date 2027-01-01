@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/script_cfg.hpp"
 
 #include <cctype>
@@ -176,7 +177,7 @@ const std::unordered_map<uint32_t, ScriptCfg>& frontend_scripts(
   if (rpk.game_root().empty()) return map;
   built = true;
   const std::filesystem::path dir =
-      std::filesystem::path(rpk.game_root()) / "frontend" / "scripts";
+      game_path(std::filesystem::path(rpk.game_root()) / "frontend" / "scripts");
   std::error_code ec;
   if (!std::filesystem::is_directory(dir, ec)) return map;
   for (const auto& ent : std::filesystem::directory_iterator(dir, ec)) {

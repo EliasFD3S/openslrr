@@ -2,6 +2,7 @@
 #include "slrr/script_compiler.hpp"
 #include "slrr/gameref.hpp"
 #include <tuple>
+#include <string_view>
 using namespace slrr;
 fs::path compile(Fixture& f,const char* filename,const char* source) {
  fs::create_directories(f.root/"probe/src");
@@ -175,4 +176,11 @@ void map_script_folders() {
  SLRR_REQUIRE(f.vm.classpath_error().find("sl/Scripts/scenes/ProbeCity.class and maps/probe_city/Scripts/ProbeCity.class")!=std::string::npos);
  std::puts("PASS map Scripts folders: java.game on the classpath from the start, duplicate with sl/Scripts stops");
 }
-int main(){const standalone::Test tests[]={class_lifetime,constructors,stock_dummy,script_folders,inherited_statics,map_script_folders};return standalone::run("class_lifetime",tests);}
+int main(int argc, char **argv) {
+  const standalone::Test synthetic[] = {class_lifetime, constructors, script_folders,
+                                       inherited_statics, map_script_folders};
+  const int result = standalone::run("class_lifetime", synthetic);
+  if (result || (argc > 1 && std::string_view(argv[1]) == "--synthetic")) return result;
+  const standalone::Test stock[] = {stock_dummy};
+  return standalone::run("class_lifetime_stock", stock);
+}

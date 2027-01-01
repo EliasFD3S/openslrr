@@ -2,6 +2,7 @@
 
 #include "slrr/scx_mesh.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -13,8 +14,15 @@ void render_set_glass_crack_texture(const std::string& path);
 class Jvm;
 class SectionMachine;
 
+// A request can outlive the host frame. The renderer marks it saved only
+// after the file has closed successfully. close() drains pending readbacks.
+struct Screenshot {
+  std::string path;
+  std::atomic_bool saved{false};
+};
+
 // Thin GPU backend behind GfxEngine / RenderRef / Viewport / Camera natives.
-// The supported Windows x64 build always links libbgfx for game rendering.
+// The desktop host uses bgfx with Metal on macOS and Vulkan on Linux and Windows.
 // Null remains available for headless probes and tests.
 class IRenderBackend {
  public:
@@ -32,7 +40,8 @@ class IRenderBackend {
 
   // GfxEngine.flush() — clear / draw queued work / present.
   virtual void flush() = 0;
-  virtual bool request_screenshot(const std::string&) { return false; }
+  // Capture the next submitted frame. Queue the request before flush().
+  virtual std::shared_ptr<const Screenshot> request_screenshot(const std::string&) { return {}; }
 
   virtual int32_t width() const = 0;
   virtual int32_t height() const = 0;

@@ -11,10 +11,13 @@ namespace {
 
 // Inertia of a point mass `mass` at offset d: m (|d|^2 E - d d^T).
 std::array<double, 9> offset_inertia(double mass, Vec3 d) {
-  const double r2 = d.dot(d);
-  return {mass * (r2 - d.x * d.x), -mass * d.x * d.y, -mass * d.x * d.z,
-          -mass * d.y * d.x, mass * (r2 - d.y * d.y), -mass * d.y * d.z,
-          -mass * d.z * d.x, -mass * d.z * d.y, mass * (r2 - d.z * d.z)};
+  // Sum the perpendicular squares directly. Subtracting an almost equal
+  // square loses thin moments and can leave a residual on an axis under FMA.
+  const double xx = d.x * d.x, yy = d.y * d.y, zz = d.z * d.z;
+  const double xy = -mass * d.x * d.y, xz = -mass * d.x * d.z, yz = -mass * d.y * d.z;
+  return {mass * (yy + zz), xy, xz,
+          xy, mass * (xx + zz), yz,
+          xz, yz, mass * (xx + yy)};
 }
 
 bool finite(const MassProperties& p) {

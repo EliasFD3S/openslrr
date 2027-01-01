@@ -123,6 +123,8 @@ void scene_instances_forget_spawned_maps();
 void* scene_instances_world();
 // Optional projected-size filter: true keeps the sphere. No depth/occlusion
 // data is read. Null disables filtering for shadow maps and reflection faces.
+// Set on the collecting thread. Batch jobs can call the filter concurrently
+// with the same user pointer until scene_instances_collect_batches returns.
 using SceneSizeFilter = bool (*)(const float center[3], float radius, void* user);
 void scene_instances_set_size_filter(SceneSizeFilter test, void* user);
 // Map prop LOD (#252). The stock `lods` thresholds are size ratios; the

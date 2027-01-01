@@ -218,6 +218,28 @@ validation directory and is explicitly a before image.
   shows on all 4,200 interior pixels, 1.5 mm in front too, 1.5 mm behind on
   none. With the old 2 mm push the glass 1.5 mm behind showed on every pixel.
 
+### Vulkan raster precision on SwiftShader (#55)
+
+The same 160 × 120 wall test on Windows x64 and Linux ARM64 produced
+3,958 lit pixels out of 4,199 at the surface and 27 through the wall.
+SwiftShader reports four subpixel bits. Rounding vertex locations to
+a 1/16-pixel grid changes the depth interpolated across differently
+tessellated sloping surfaces. Increasing the overlay bias makes the
+leak through the wall worse.
+
+For SwiftShader (Vulkan adapter `1ae0:c0de`), the mesh, instanced and
+texture-array vertex shaders use `shaders/subpixel_depth.sh`. It projects
+the vertex tangent plane to clip space and evaluates depth at the rounded
+position before applying the existing overlay bias. The correction only
+affects depth. It is bounded to 0.035% of clip z for grazing normals and
+skipped for degenerate planes. Other adapters keep the original shaders.
+
+The original test now lights all 4,199 interior pixels at the surface
+and in front, with zero showing through from behind. A separate
+SwiftShader sweep over 12 sizes from 160 × 120 to 1280 × 960 showed the
+same result on all 1,047,892 interior samples. Verify this with
+`scene_shadow_gpu --synthetic` and compare the `EMISSIVE OVERLAY` line.
+
 ## Lamp glass snapped onto the lens (#284)
 
 - The stock lamp-glass meshes (`light_flags` renders such as `_CITY`,

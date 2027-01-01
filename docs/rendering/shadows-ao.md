@@ -274,6 +274,21 @@ contact darkening under them comes only from AO.
   for both; every case within 2 % of the reference. The house itself was not
   located in the harness; the synthetic wall reproduces the fault.
 
+### Distant contact shading on Metal and Vulkan (#55)
+
+The asset-free wall test now refreshes the debug options that select the
+full-resolution depth reference. It exposed a difference at the base of a
+wall 40 m from the camera. At 160×120 the 1.5 m radius spans fewer than two
+half-resolution texels. Many rays sampled the same depth and missed the
+wall-floor contact. HBAO differed from the reference by over eight levels
+on 229 of 10,110 visible pixels on Metal and 222 on software Vulkan.
+
+For radii up to two AO texels, `sampleDelta` uses the original depth grid,
+still with one fetch per tap. Wider radii keep the lower-resolution linear
+depth path. Both renderers matched the full-resolution sampling in that
+frontal case. The same test checks grazing angles, silhouettes, reflection
+views, both algorithms and all three quality levels.
+
 ## Sun shadow acne, the driver's shadow and 4K cascades (#595)
 
 Reported by Elias at Tsukuba and in Valo City: dashed shadows along wall

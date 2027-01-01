@@ -6,7 +6,8 @@ and loader-priority natives are unchanged.
 ## Threads
 
 `Thread.init`, `start`, `stop`, `isAlive`, `sleep`, `suspend` and `resume` now
-manage real cooperative executions. Windows fibers retain the C++ interpreter
+manage cooperative executions. Win32 fibers on Windows and Boost.Context
+fibers on macOS and Linux retain the C++ interpreter
 and native-call stacks, allowing nested Java calls to resume at the exact
 instruction after a sleep or wait. All VM execution stays on the host OS
 thread; there are no concurrent Java worker threads.

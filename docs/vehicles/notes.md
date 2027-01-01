@@ -5,6 +5,66 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Contact order after a panel breaks away (#55)
+
+The solver applies one impulse at a time. In the seed 42 Valo City drive
+the Baiern lost two panels on the first impact. Two runs of a Linux
+build could then differ because detached bodies came from a hash table
+keyed by pointers. Forcing creation order on that build gave one result
+five times. Reversing it gave the other result five times.
+
+The host now keeps the loose bodies in a map keyed by the part's creation
+number. It uses the same number to commit a batch and to remove an entry
+when a part settles, is destroyed or is fitted again. Free PhysicsRef
+bodies are collected by live ID. The `physicsref` test activates six boxes
+out of order and fixes and releases one of them again.
+
+Installed shells also broke ties in different orders on Windows and Linux.
+Before the fix, a detached panel's position differed by about 4 cm one
+frame after release. The installed tree now visits siblings by slot ID.
+Stock assembly still chooses mounts in CFG order (#383). On both hosts a
+two-slot reassembly test in `save_persistence` failed before this change
+and passed afterwards. The [city test](../world/notes.md#desktop-game-checks-55)
+also compares worker and inline batches through the collision.
+
+## Physics shutdown in short sessions (#55)
+
+On Windows the two-frame dialog fixture intermittently hung after
+logging a successful exit. The same input completed 16 consecutive
+runs in each of the batch and inline modes. In the default mode the
+physics clock can keep taking steps after `part_physics_end`, even in
+an empty scene. It could still be using the solver team at teardown.
+
+`close_game` now calls `part_physics_join` after disabling the script
+pump, before shutting down script threads and the renderer. This waits
+for the active step and leaves the clock paused. The previously failing
+fixture completed 60 consecutive runs with the default clock and the
+original timeout. The full `engine_boot` test passed on Windows and Linux.
+
+## Stock body colour after a save and reload (#55)
+
+`Part.addPart` assigned the descriptor's body colour to all attached
+parts. On the first reload, `Part.setTexture` ignored the colour on
+parts without a CFG texture slot. A Baiern kept all 80 parts but lost
+59 unused paint references. Reloading on the same operating system
+gave the same result as copying the save between Windows and Linux.
+
+Stock assembly now checks the CFG slot just as `paint_one` and
+`Part.setTexture` do. The private `race_vehicle` test checks both
+paintable panels and parts with no paint slot on the Baiern and Enula.
+It failed on each car before the change and passed on Windows and Linux
+x64 afterward. With the [numeric array fix](../scripting/notes.md#numeric-arrays-and-saved-gear-ratios-55),
+the Baiern's vehicle file survived both transfers byte for byte.
+
+## Inertia on ARM64 (#55)
+
+The old diagonal terms subtracted the axial square from the total squared
+distance. With floating-point contraction on Apple Silicon this left a
+nonzero residual for a mass exactly on the axis and could discard the
+contribution of small transverse offsets. `mass_properties.cpp` now sums
+the two perpendicular squared distances directly. The `mass_properties`
+test checks both a collinear mass and a thin assembly on ARM64.
+
 ## Per-body physics failure containment (#75)
 
 The rigid-body kernel deliberately throws on invalid mass/bounds/orientation,
@@ -167,9 +227,11 @@ the dependency table, as in `src/resources/rpk_index.cpp:RpkIndex::parse_rpak`):
   destroys them otherwise (0x00452836, view record `car + idx * 0x2B8 +
   0x11C`); the flag is not decoded (probably the internal camera). OpenSLRR
   keeps them on every car with the lines, in every view.
-- Tests: `tests/test_cockpit_needles.cpp` (suite `cockpit_needles`): parse
-  defaults and limits, stock Baiern (flat) and Enula (pitched) at rest and
-  driving, pivot and axis fixed, pins removed with the car.
+- CTest runs `cockpit_needles_test --synthetic` to check gauge limits,
+  malformed inputs and shifter defaults. The complete suite in
+  `tests/test_cockpit_needles.cpp` also checks the Baiern (flat) and Enula
+  (pitched) at rest and driving, fixed pivots and axes, and pin removal when
+  the car is destroyed. Those cases need the original cars.
 - Pin material: `cars\meshes\pin_small.SCX` is SCX3 with one group of flags
   `0x101` (SCX3 blend) on `cars	extures\Pin.dds`, a DXT5 card that is clear
   except for the needle. The vehicle path
@@ -225,6 +287,12 @@ the dependency table, as in `src/resources/rpk_index.cpp:RpkIndex::parse_rpak`):
   `tests/test_vehicle_dynamics.cpp`, `tests/test_script_lights.cpp` and the
   `scene_shadow_gpu` nitrous case. Compilation and actual gameplay captures
   must still be reported separately; these sources alone are not pixel acceptance.
+- In the private MWM test run (#55), `start` released the chassis but left
+  the ignition off. The test now selects `engine auto` (#504). Its separate
+  solver prediction includes the cold idle offset (#553), which affects
+  pumping loss. The stock injector consumed 0.000254386933 over the 17
+  solver steps in the Linux check, matching the prediction. The full
+  lifecycle test also passed on Windows with the original tolerances.
 
 ## Doors and hoods open with build 606's spring (#327, from #204)
 
@@ -828,6 +896,13 @@ Extra 750. Not checked in game.
 Left: the charge heating is bypassed (no intercooler part, #417); the leak speed,
 efficiencies and belt rating are handbook values, not measurements; the
 blower pulley is not a player tuning (no save-format change).
+
+The portable `port_flow_test --synthetic` runs the dyno checks without
+loading game data. The old comparison at 2,000 rpm predated #540. With the
+test's 1.5 drive ratio, the turbo reaches its cap at (900 + 2,025) / 1.5 =
+1,950 rpm. The blower reaches 70% of its gauge maximum at 2,000 rpm and
+leads the turbo at 1,000 rpm. The tests now check both regimes, along with
+knock, belt slip, cooling and efficiency.
 
 ## Hauler's SuperDuty engine re-spec (#417)
 

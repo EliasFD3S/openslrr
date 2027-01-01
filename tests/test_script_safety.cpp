@@ -2,8 +2,10 @@
 #include "slrr/script_compiler.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/script_threads.hpp"
 #include "slrr/ui_time.hpp"
 #include <cmath>
+#include <iterator>
 #include <limits>
 using namespace slrr;
 int main() {
@@ -25,6 +27,52 @@ int main() {
   auto call=[&](const char* owner,const char* method,const char* sig,std::vector<Value> args,Object* self=nullptr){
     return f.registry.invoke(owner,method,sig,self,args);
   };
+  // System.arraycopy grows the host destination, including skipped elements.
+  // The destination descriptor determines the tags consumed by File.write.
+  auto copy=[&](Object& src,int from,Object& dst,int to,int count){
+    call("java.lang.System","arraycopy","(Ljava.lang.Object;ILjava.lang.Object;II)V",
+         {Value::make_obj(&src),I(from),Value::make_obj(&dst),I(to),I(count)});
+  };
+  Object ints,floats,untyped;
+  ints.is_array=floats.is_array=untyped.is_array=true;
+  ints.class_name="[I";
+  floats.class_name="[F";
+  ints.slots={I(6),I(-1),I(3)};
+  floats.slots={F(2.5f)};
+  copy(ints,1,floats,3,2);
+  SLRR_REQUIRE(floats.slots.size()==5 && floats.fields.at("length").v.i==5);
+  const float copied[]{2.5f,0.f,0.f,-1.f,3.f};
+  for(size_t i=0;i<std::size(copied);++i)
+    SLRR_REQUIRE(floats.slots[i].tag==ValueTag::Float && floats.slots[i].v.f==copied[i]);
+  copy(floats,2,floats,3,3);
+  SLRR_REQUIRE(floats.slots.size()==6 && floats.fields.at("length").v.i==6);
+  SLRR_REQUIRE(floats.slots[3].v.f==0.f && floats.slots[4].v.f==-1.f && floats.slots[5].v.f==3.f);
+  floats.slots[1]=nan;
+  floats.slots[2]=F(1e30f);
+  copy(floats,0,ints,4,3);
+  const int copied_ints[]{6,-1,3,0,2,0,INT32_MAX};
+  SLRR_REQUIRE(ints.slots.size()==std::size(copied_ints));
+  for(size_t i=0;i<ints.slots.size();++i)
+    SLRR_REQUIRE(ints.slots[i].tag==ValueTag::Int && ints.slots[i].v.i==copied_ints[i]);
+  copy(ints,0,untyped,1,1);
+  copy(ints,0,untyped,INT32_MAX,1);
+  copy(ints,INT32_MAX,untyped,0,1);
+  call("java.lang.System","arraycopy","(Ljava.lang.Object;ILjava.lang.Object;II)V",
+       {Value::make_obj(&ints),nan,Value::make_obj(&untyped),I(0),I(1)});
+  SLRR_REQUIRE(untyped.slots.size()==2 && untyped.fields.at("length").v.i==2);
+  SLRR_REQUIRE(untyped.slots[0].tag==ValueTag::Obj && untyped.slots[0].v.o==nullptr);
+  SLRR_REQUIRE(untyped.slots[1].tag==ValueTag::Int && untyped.slots[1].v.i==6);
+  Object refs,second,third;
+  refs.is_array=true;
+  refs.class_name="[Ljava.lang.Object;";
+  refs.slots={Value::make_obj(&object),Value::make_obj(&second),Value::make_obj(&third)};
+  copy(refs,0,refs,1,3);
+  copy(refs,1,refs,0,3);
+  copy(refs,0,refs,5,1);
+  const Object* identities[]{&object,&second,&third,&third,nullptr,&object};
+  SLRR_REQUIRE(refs.slots.size()==std::size(identities) && refs.fields.at("length").v.i==6);
+  for(size_t i=0;i<refs.slots.size();++i)
+    SLRR_REQUIRE(refs.slots[i].tag==ValueTag::Obj && refs.slots[i].v.o==identities[i]);
   SLRR_REQUIRE(call("java.game.OptionsDialog","getRendererOption","(I)I",{}).v.i==0);
   auto& graphics=host_enhanced_graphics();const int previous=graphics.msaa;
   call("java.game.OptionsDialog","setRendererOption","(II)V",{});
@@ -92,6 +140,22 @@ int main() {
 public class Safety {
  public static void store(int[] a,int i,int v){a[i]=v;}
  public static void compound(int[] a,int i,int v){a[i]+=v;}
+ public static int[] fees(float price){
+   int[] a;
+   a=new int[1];
+   a[0]=price;
+   a[0]+=1.5;
+   return a;
+ }
+ public static float[] ratios(){
+   float[] a;
+   a=new float[4];
+   a[1]=1;
+   a[2]=2.5;
+   a[3]+=2;
+   a[6]=-1;
+   return a;
+ }
 }
 )JAVA";
   auto report=script_compile_all(f.root.string(),"probe");
@@ -107,6 +171,18 @@ public class Safety {
     store("store",index,99);store("compound",index,99);
     SLRR_REQUIRE(array.slots.size()==4 && array.fields["length"].v.i==4 && array.slots[3].v.i==11);
   }
+  // A float[] stays typed when the expression assigned to it is integral.
+  // File.write chooses its overload from the value it gets from the array.
+  const auto ratios=f.vm.invoke("probe.Safety","ratios","()[F",{},true);
+  SLRR_REQUIRE(ratios.tag==ValueTag::Obj && ratios.v.o && ratios.v.o->is_array);
+  const auto &slots=ratios.v.o->slots;
+  const float expected[]{0.f,1.f,2.5f,2.f,0.f,0.f,-1.f};
+  SLRR_REQUIRE(slots.size()==std::size(expected));
+  for(size_t i=0;i<slots.size();++i)
+    SLRR_REQUIRE(slots[i].tag==ValueTag::Float && slots[i].v.f==expected[i]);
+  const auto fees=f.vm.invoke("probe.Safety","fees","(F)[I",{F(3.9f)},true);
+  SLRR_REQUIRE(fees.tag==ValueTag::Obj && fees.v.o && fees.v.o->slots.size()==1);
+  SLRR_REQUIRE(fees.v.o->slots[0].tag==ValueTag::Int && fees.v.o->slots[0].v.i==4);
   // The patched Math class: its constants and script helpers, read from a
   // caller compiled against it.
   const fs::path math_class=fs::path("patch/system/Scripts/lang/Math.class");
@@ -123,6 +199,11 @@ public class MathUse {
  public static float absmin(float a,float b){return Math.min(Math.abs(a),Math.abs(b));}
  public static float wave(float a){return Math.sin(a)+Math.max(Math.sign(a),0.0);}
  public static int pick(int n){return Math.randomInt(n);}
+ public static void seed(int n){Math.setrandseed(n);}
+ public static void reset(){Math.randomize();}
+ public static float draw(){return Math.random();}
+ public static float workerDraw;
+ public void run(){workerDraw=Math.random();}
 }
 )JAVA";
   report=script_compile_all(f.root.string(),"probe2");
@@ -138,6 +219,32 @@ public class MathUse {
   SLRR_REQUIRE(close_to(as_float(use("wave","(F)F",{F(1.5707964f)})),2.f) && close_to(as_float(use("wave","(F)F",{F(-1.5707964f)})),-1.f));
   for(int i=0;i<50;++i){const int r=use("pick","(I)I",{I(3)}).v.i;SLRR_REQUIRE(r>=0 && r<3);}
   SLRR_REQUIRE(use("pick","(I)I",{I(0)}).v.i==0);
+  // The same Windows sequence must span the host and a script fiber.
+  // The Windows CRT gives a new fiber its own default seed.
+  const auto old_seed=natives_random_seed();
+  natives_fix_random_seed(42);
+  auto draw=[&]{return as_float(use("draw","()F",{}));};
+  use("reset","()V",{});
+  SLRR_REQUIRE(draw()==175.f/32768.f);
+  auto* worker=f.vm.new_object("probe2.MathUse");
+  script_thread_start(f.vm,worker);
+  for(int i=0;i<10 && script_thread_alive(f.vm,worker);++i) script_threads_tick(f.vm);
+  SLRR_REQUIRE(!script_thread_alive(f.vm,worker));
+  script_threads_shutdown(f.vm);
+  SLRR_REQUIRE(as_float(f.vm.get_static("probe2.MathUse","workerDraw"))==400.f/32768.f);
+  {
+    Fixture other;
+    register_lang_natives(other.vm,other.packs,other.sections);
+    SLRR_REQUIRE(other.registry.invoke("java.lang.Math","random","()F",nullptr,{}).v.f==175.f/32768.f);
+  }
+  SLRR_REQUIRE(draw()==17869.f/32768.f);
+  use("seed","(I)V",{I(-1)});
+  SLRR_REQUIRE(draw()==35.f/32768.f);
+  use("seed","(I)V",{I(30091)});
+  SLRR_REQUIRE(draw()==32767.f/32768.f);
+  use("reset","()V",{});
+  SLRR_REQUIRE(draw()==175.f/32768.f);
+  natives_fix_random_seed(old_seed);
   store("store",(1<<20)-1,7);
   SLRR_REQUIRE(array.slots.size()==(1<<20) && array.slots.back().v.i==7);
   std::puts("PASS native short/mistagged/boxed arguments; bounded direct and compound array stores");

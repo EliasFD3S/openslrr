@@ -29,7 +29,6 @@
 
 namespace slrr {
 
-#ifdef _WIN32
   bgfx::TextureHandle LibBgfxBackend::tex_for_osd_icon(const std::string& path)
 {
     if (path.empty()) return white_tex_;
@@ -69,8 +68,6 @@ namespace slrr {
     osd_tex_[path] = th;
     return th;
   }
-#endif
-#ifdef _WIN32
   bgfx::TextureHandle LibBgfxBackend::paint_texture_handle(uint32_t id)
 {
     // The registry is the game thread's: read the revision, and copy the
@@ -223,8 +220,6 @@ namespace slrr {
                    BGFX_STATE_MSAA);
     submit_counted(osd_view_, program_);
   }
-#endif
-#ifdef _WIN32
   bgfx::TextureHandle LibBgfxBackend::tex_for_font(void* font_key)
 {
     if (!font_key) return white_tex_;
@@ -248,8 +243,6 @@ namespace slrr {
     font_tex_[font->cache_key] = th;
     return th;
   }
-#endif
-#ifdef _WIN32
   void LibBgfxBackend::draw_osd_texts(int32_t only_layer, bool filter_layer, bool behind_ui)
 {
     const auto& texts = osd_frame_.texts;
@@ -273,8 +266,6 @@ namespace slrr {
                     t.custom_effects ? &t.effects : nullptr);
     }
   }
-#endif
-#ifdef _WIN32
   void LibBgfxBackend::draw_tooltip()
 {
     if (width_ <= 0 || height_ <= 0) return;
@@ -363,8 +354,6 @@ namespace slrr {
 
     draw_osd_line(font_key, h->tip, bx, by - text_h * 0.5f, 1, 0xFFFFFFFFu);
   }
-#endif
-#ifdef _WIN32
   void LibBgfxBackend::draw_fmv(uint16_t view_id)
 {
     // The movie frame captured after video_fmv_pump() (#676).
@@ -458,8 +447,6 @@ namespace slrr {
                    BGFX_STATE_MSAA);
     submit_counted(view_id, program_);
   }
-#endif
-#ifdef _WIN32
 void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
   const uint32_t gps_id = osd_frame_.gps_id;  // resolved by the collection (#676)
   const auto &widgets = osd_frame_.widgets;
@@ -1124,9 +1111,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
       draw_osd_quad(plate);
     }
   }
-#endif
 
-#ifdef _WIN32
   void LibBgfxBackend::draw_osd_line(void* font_key, const std::string& text, float x, float y,
                      int align, uint32_t argb, const SlrrFontEffects* effects)
 {
@@ -1176,7 +1161,6 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
       submit_counted(osd_view_, text_program_);
     }
   }
-#endif
 
 
 }  // namespace slrr

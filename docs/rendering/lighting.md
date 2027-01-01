@@ -100,6 +100,11 @@ inventing new Java classes.
   `ResourceRef.java`), text payloads. 89 entries: 35 `spot`, 27 `fakespot`,
   15 `directional`, 5 `fakepoint`, 2 `point`, 1 `fake point` (with a space),
   4 base classes without a `type` line.
+- The original count is specific to that set of packs. On the 2.2.1 MWM
+  copy used for #55, a separate table-of-contents scan counted 49 entries
+  both before and after the patch. The full `scenery_lights` test now
+  checks minimum counts in the core packs individually and parses every
+  installed light. Windows and Linux both read all 49 with no unknown types.
 - Common keywords: `type`, `diffuse a r g b`, `specular`, `ambient`,
   `position x y z`, `direction x y z`, `range f`, usually `attenuation c l q`
   (`1 .03 0` or `0 0 0`). Spot and fake lights add `theta`/`phi` cone angles

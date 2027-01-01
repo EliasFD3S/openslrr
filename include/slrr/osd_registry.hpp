@@ -198,6 +198,7 @@ bool osd_loading_dialog();
 // Last widget is a string field. Focus it so keys edit osd.stringValue.
 void osd_mark_string_input(Object* gadget, Object* value, void* text_key,
                            const std::string& input);
+bool osd_accepts_text_input();
 // StringInput.key: backspace 8, enter 13, escape 27, length limit 16.
 void osd_on_char(int ascii);
 

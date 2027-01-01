@@ -1,26 +1,63 @@
 # Building and running in detail
 
-The [README](../../README.md) covers the short path: requirements, a
-one-command branch build, the manual build and the basic launch commands.
-This page keeps the full details. Build-system issue notes live in
-[build.md](build.md); compile-speed edge cases are in
-[AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases).
+The [README](../../README.md#quick-start) covers downloads, a safe game
+copy, the build commands and launch options. See also the
+[build notes](build.md) and [build-speed details](../../AGENTS.md#build-speed-and-its-edge-cases).
+
+## Preparing a game folder
+
+Run `python3 scripts/prepare_game.py SOURCE DESTINATION` in the checkout. The
+helper reads the matching `patch/` directory. For the installed copy, use
+`python3 prepare_game.py SOURCE DESTINATION --patch PATH_TO_PATCH`. On Windows,
+use `py -3`. The command needs enough free space for the new copy. To check a
+tree first, add `--check`. The check validates the system class marker and
+file layout. It cannot verify the game edition or the contents of every asset.
+
+The helper builds a temporary tree beside the destination, then renames
+it into place. If another process creates the destination during the copy,
+setup stops and leaves that path alone. POSIX builds claim the destination
+with `mkdir` because a plain rename can replace an empty directory. After
+a failed copy or rename, correct the cause and retry with a free destination.
+The helper copies save data as separate writable files. It merges
+directory spellings, applies the patch including top-level RPK files, and
+omits superseded classes and Java sources from their previous script folders.
+A moved source must travel with its compiled class if one exists. A source
+in another folder would recreate a duplicate class on the next compilation.
+Conflicting scripts, ambiguous filenames and links inside either tree produce
+diagnostics before copying. Use a fresh game copy for each patch revision.
+
+The host checks the working directory first, then the directory of the
+launcher if you ran a symlink by path. SDL supplies the executable directory
+for the final search, including when you start `slrr_host` through `PATH`.
+An explicit `--root` or `SLRR_GAME_ROOT` overrides discovery. A bad override stops startup so the engine
+cannot accidentally write to another installation.
+
+The Windows host and script compiler request a
+[UTF-8 process code page](https://learn.microsoft.com/en-us/windows/apps/design/globalizing/use-utf8-code-page)
+for paths on Windows 10 version 1903 and later. On older Windows builds,
+use a game folder name representable in the system code page. The setup
+helper escapes characters when reporting a path to a legacy console.
+The synthetic startup test uses a directory with spaces and non-ASCII
+characters for compilation, setup, launch and save reload.
 
 ## Branch helper
 
 `scripts/build-run-branch.ps1 -Branch <name> -GameRoot <path>` builds and
-launches one branch (see the README's quick start).
+launches a branch of `antomys/openslrr` on Windows. It builds in `build`
+on x64 or `build-arm64` on ARM64. The helper modifies
+its game folder in place. For a separate copy with sorted game classes use
+the setup procedure above.
 
 The execution-policy override applies only to that PowerShell process and must
 be permitted by your organization. The helper prints the fetched branch commit
 before building and the exact executable path/commit before launch; check those
 messages to confirm which revision is running. Replace `main` with the desired branch and
 the path with your SLRR 2.2.1 MWM installation. The helper fetches the latest branch tip on every run and checks it out in a separate checkout under
-`%LOCALAPPDATA%\OpenSLRR-branch-builds`, builds Release, applies every payload
-folder from that checkout's `patch/` to `GameRoot`, verifies copied file hashes,
-and launches it. This installs the branch's compiled game scripts/UI and assets,
-not just the engine. Top-level patch documentation is not copied. Existing files
-are backed up before deployment under `<Workspace>/patch-backups/<unique-id>/`,
+`%LOCALAPPDATA%\OpenSLRR-branch-builds\antomys`, builds Release, applies the payload
+folders and top-level RPK files from `patch/` to `GameRoot`, verifies copied file hashes,
+and launches the game. This installs the branch's compiled game scripts, UI
+and assets. Top-level documentation stays in the checkout. The helper backs up
+existing files before deployment under `<Workspace>/patch-backups/<unique-id>/`,
 with a manifest recording the commit and newly added files. Backups must remain
 outside `GameRoot` so old classes cannot shadow the new ones. A failed deployment
 stops launch; it may leave a partially applied patch (use the backup to restore).
@@ -42,9 +79,24 @@ use separate copies if running branches concurrently or to protect existing save
 
 ## Toolchain and video codecs
 
-The original intros and the menu background are Cinepak AVI files with PCM sound, which Open SLRR decodes itself; 64-bit Windows has no Cinepak codec, and no VLC installation is needed. Other formats, such as H.264/AAC in MP4, need **VLC 3.x for Windows x64**. Open SLRR looks in the standard VideoLAN installation directory. For a custom installation, set `SLRR_VLC_DIR` to the absolute folder containing `libvlc.dll`, `libvlccore.dll`, and `plugins`.
+The engine decodes the original Cinepak AVI movies and mixes their PCM
+audio with SDL3_mixer on all desktop targets. The optional VLC and system
+codec paths are Windows-specific. A LibVLC 3 installation for H.264/AAC mod
+videos must have the same CPU architecture as the engine.
 
 ## Dependencies
+
+On Linux install Boost.Context 1.70+ from the distribution or configure
+with `-DSLRR_FETCH_BOOST=ON`. On macOS and with Linux standard libraries
+that lack floating-point `std::from_chars` or `std::to_chars`, the default build compiles the
+pinned Boost.Context and Boost.Charconv sources. `-DSLRR_FETCH_BOOST=OFF` uses an
+installed Boost 1.85+ with both static libraries. Match the deployment
+target when building these libraries. The source archive can be supplied
+offline with `-DFETCHCONTENT_SOURCE_DIR_BOOST=...`.
+
+CMake downloads the pinned bgfx.cmake wrapper on clean checkouts. An optional
+bgfx.cmake checkout under `third_party/` takes priority. The override for a local
+wrapper is `-DFETCHCONTENT_SOURCE_DIR_BGFX_CMAKE=...`.
 
 CMake downloads the hash-pinned SDL 3.4.20 and SDL3_mixer 3.2.4 sources and builds them statically (peripherals, audio output, WAV and MP3 decoding); no SDL DLL is needed. Offline builds can supply `-DFETCHCONTENT_SOURCE_DIR_SDL3=<SDL source directory>` and `-DFETCHCONTENT_SOURCE_DIR_SDL3_MIXER=<SDL_mixer source directory>`.
 
@@ -73,29 +125,174 @@ fork's `openslrr` branch, push it, and update `SLRR_BGFX_COMMIT`.
 ### Faster builds
 
 - Every target compiles its files in parallel (`/MP`). Set `-DSLRR_COMPILE_JOBS=<n>` to cap the `cl.exe` processes per project; the default uses all logical processors. `slrr_host` also precompiles the standard headers most sources include.
-- The shader compiler `shaderc` (with glslang, SPIRV-Tools and Tint) is most of bgfx's build time and is the same for every checkout. To build it once and reuse it from any number of checkouts or worktrees, set `-DSLRR_TOOLS_CACHE_DIR=<dir>` or the environment variable of that name. The first build fills `<dir>/shaderc-<key>` under a lock while other builds wait; the key covers the files of `third_party/bgfx.cmake`, the revisions and uncommitted changes of bgfx, bimg and bx, and the compiler, so a changed pin, edit or toolchain builds a new copy. bgfx counts as its upstream commit (`SLRR_BGFX_UPSTREAM`) plus every change since it outside bgfx's `src` `renderer_*` files, so a fork commit that only patches renderers reuses the cached `shaderc`. Leave it unset to build `shaderc` inside the build directory. See [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
+- The shader compiler `shaderc` (with glslang, SPIRV-Tools and Tint) is most of bgfx's build time and is the same for every checkout. To build it once and reuse it from any number of checkouts or worktrees, set `-DSLRR_TOOLS_CACHE_DIR=<dir>` or the environment variable of that name. The first build fills `<dir>/shaderc-<key>` under a lock while other builds wait; the key covers the files of the selected bgfx.cmake wrapper, the revisions and uncommitted changes of bgfx, bimg and bx, and the compiler, so a changed pin, edit or toolchain builds a new copy. bgfx counts as its upstream commit (`SLRR_BGFX_UPSTREAM`) plus every change since it outside bgfx's `src` `renderer_*` files, so a fork commit that only patches renderers reuses the cached `shaderc`. Leave it unset to build `shaderc` inside the build directory. See [AGENTS.md](../../AGENTS.md#build-speed-and-its-edge-cases) for edge cases.
 
 ## Regression tests
 
-Continuous integration (#788, `.github/workflows/ci.yml`) runs on every pull
-request and push to `main`, without the game files (they live in the private
-openslrr-data repository): `scripts/check_knowledge_refs.py` on Ubuntu, and on
-`windows-2022` the CTest standalone tests (`BUILD_TESTING=ON`; the runners have
-no audio device, so `SDL_AUDIO_DRIVER=dummy`), `physics_lab
---hz 1000` and a build of `compile_game_sources`. The CTest tests include
-the standalone physics tests (#790), built against `slrr_physics_test_lib`
-(the `src/physics` sources): `physics_tick_rate`, `vehicle_dynamics`,
-`vehicle_contacts`, `wheel_mount`, `flap_hinge`, `dynamic_response`,
-`mass_properties`, `missing_support`, `scene_collision` and `water_load`. The
-other `run_save_io_tests.ps1` suites need the full `slrr_host` objects (bgfx
-and `shaderc`) or the VM and are not in it yet.
+The [workflow](../../.github/workflows/ci.yml) builds the host, compiler,
+Physics Lab and CTest suite for Windows, Linux and macOS on x64 and
+ARM64. The universal macOS build runs tests on an Intel runner and checks
+that each installed executable contains both Apple Silicon and Intel code.
+CI signs both slices ad hoc and verifies the signatures. The Mac-only
+`metal_view` test resizes a hidden Cocoa window and verifies that its
+drawable keeps the original size until the renderer takes over. It needs
+no Metal device and skips if Cocoa is unavailable. On Windows the
+workflow checks the build tools, installs a synthetic patch and runs the
+graphics tests when the runner includes a matching SwiftShader Vulkan
+driver and loader. The loader is placed beside the test binaries
+because bx excludes PATH from its Windows DLL search. CI checks the staged
+package for accidental inclusion of the test driver. Tests set
+`SLRR_NO_DIALOGS=1` to route driver and classpath errors to the log without
+waiting for a Windows message box.
+CI uses synthetic fixtures and a dummy audio device. Linux CI also runs
+the Vulkan tests and a windowed game boot under Xvfb and headless Weston
+with Mesa. Both Linux CPU architectures build in an Ubuntu 22.04 container
+so the packages run on distributions that still provide glibc 2.35.
+The engine artifacts contain no retail data or patch payload.
+
+The installed engine check prints two checksums in CI. To compare builds
+of the same revision, run `cmake -DREPORT_FORMATS=ON -P check_engine.cmake`
+in each extracted package. One checksum covers the synthetic class names
+and bytecode, the other covers the save loaded by a second process. These
+checksums exclude temporary paths and file timestamps.
+
+### Private game tests
+
+To run the 25 game integration programs on any desktop, configure with
+`BUILD_TESTING=ON` and Python 3.9+ available. Install Pillow and fontTools
+in that interpreter for the outline font tests. Set `SLRR_STOCK_GAME_ROOT`
+to an absolute path to **unpatched SLRR 2.2.1 MWM**. Use the folder
+containing `system/Scripts`. In PowerShell, for example, run
+
+```powershell
+$env:SLRR_STOCK_GAME_ROOT = (Resolve-Path .\game\game).Path
+cmake --build build --config Release --target check_game_data --parallel 3
+```
+
+On Linux or macOS use `export SLRR_STOCK_GAME_ROOT=/path/to/stock/game`
+and the same build command. The target creates stock and patched copies
+and font fixtures in a temporary folder under the build directory. The
+copies use the setup tool's file inventory and preserve folder spelling
+without copying read-only permissions or desktop metadata. The font
+baker reuses the existing frontend and fonts directories regardless of
+case and refuses to replace a font with a differently cased name.
+The target runs the programs serially, reports skipped checks for missing add-ons
+and removes the copies on exit. It needs no display. The separate
+`game_test_programs` build target only compiles the extra programs.
+Neither CTest nor CI runs private game tests automatically.
+
+For a focused headless comparison, set the same `SLRR_STOCK_GAME_ROOT`
+and run
+
+```sh
+cmake --build build --config Release --target check_game_drive --parallel 3
+```
+
+The target drives the same Baiern twice in Valo City, with seed 42 and
+the 1,000 Hz solver. It checks that one process uses the physics thread and
+the other runs inline, that an impact occurs and that the scene fingerprints
+match at all 11 samples from zero to ten seconds. No display or font tools
+are needed. This compares two runs of one build. Small platform differences
+after an impact can cross a fingerprint's rounding boundary.
+
+The same target then launches the menu demo for two seconds. It sets
+aside the save folder in the disposable copy so the game starts with
+default traffic and pedestrian settings. The demo must handle the observer
+and camera commands, move the scene and populate the streets around the
+two AI cars.
+
+To test the installed game in a window, configure with `-DSLRR_GPU_TESTS=ON`
+and keep the same `SLRR_STOCK_GAME_ROOT`. A separate target needs a display
+and Python 3.9 or newer. It skips font baking and uses dummy audio.
+
+```sh
+cmake --build build --config Release --target check_game_desktop --parallel 3
+```
+
+This target opens the splash and menu, checks the installed meshes and
+drives a Baiern in Valo City by day and by night. It checks that both
+daytime frames and the first night frame are complete and contain more
+than a single colour. The night drive deliberately blocks
+the final output path and expects the host to name the failed image and
+exit with code 13. The game copy and captures are temporary. On a software
+Vulkan driver the drives can take several minutes each. The drive and
+desktop checks allow up to 30 minutes per process.
+
+When invoked directly without arguments, the programs with a
+`--synthetic` mode run their full suite. Most expect a writable `game/`
+under the working directory. The font and port-flow suites default to
+`data/game/` and some comparisons need a second, unpatched tree.
+For example, CTest checks lamp
+selection and fading, prop detail thresholds and material opacity without
+a game install. The full `scenery_lights`, `prop_lod` and `map_alpha` suites
+also examine the original resource packs and meshes.
+
+For the `outline_font` integration test, [bake the fonts](#outline-fonts)
+and run `python tests/test_bake_slrr_fonts.py --write-otf build/font-fixtures/test.otf`
+from the checkout. Set `SLRR_GAME_ROOT` to the baked copy if it lives outside
+`data/game`. The [windowed splash check](../rendering/backend.md#uniform-ownership-per-draw-728)
+uses a writable `game/` and samples two frames per installed intro.
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON -DSLRR_GPU_TESTS=ON
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Set `SLRR_GPU_TESTS=OFF` for a machine without a display or graphics
+driver. For an isolated Linux display install `xvfb xauth mesa-vulkan-drivers`
+and run `SDL_VIDEO_DRIVER=x11 xvfb-run -a ctest --test-dir build --output-on-failure`.
+On a running Wayland desktop use `SDL_VIDEO_DRIVER=wayland`. The GPU tests
+check shader creation, mesh caching, actual pixel readback before and after a
+resize, input, and the windowed game loop. On disposable Linux displays set
+`SLRR_TEST_DISPLAY_MODES=1` to check desktop-sized and windowed resolutions.
+If a window manager declines fullscreen or is absent, the game requests the
+same resolution in a window. Use `ctest --test-dir build -L desktop`
+to repeat these on a second display server. A synthetic SCX and PNG exercise
+font loading, text drawing, and the return to a clean frame after hiding it.
+`scene_shadow_gpu --synthetic` checks light and shadow results on generated
+geometry, including headlights, street lamps, shadows on vertical surfaces,
+distance cascades and ambient occlusion. The longer timing and retail
+scene checks remain available by running that program without the flag
+from a directory containing a prepared `game/`. For software Vulkan,
+`scene_shadow_gpu --skip-light-timings` omits the dedicated lighting
+benchmarks. It keeps the pixel comparisons, garage and desert scenes,
+and all six city runs including the cache and worker comparisons.
+
+In both configurations `engine_boot` compiles a minimal classpath, runs the
+GC probe and starts a section with a thread that yields twice and requests
+a clean shutdown. The first process saves an integer, a float and a string
+through the script file API. Another process opens the same file with different
+capitalization and slashes and checks its contents. With Python available, the
+test also applies a generated patch, recompiles the copy and reloads the save.
+It checks the one-frame limit with a suspended thread, a nested wait and
+startup failures. A missing Init class exits with code 4 before the main loop.
+
+CI repeats the test with the installed executables. From a writable engine
+folder run `cmake -P check_engine.cmake` to check the installed package, or
+`cmake -DWINDOW=ON -P check_engine.cmake` to include a window. The script
+creates a disposable game folder under the working directory. Add
+`--log-level=VERBOSE` before `-P` for the programs' output.
+
+For smoke testing an installed game on a machine without a display, run
+`./slrr_host --game --headless-frames 8 --root game` on a separate writable
+copy. This skips intros and opens the null renderer. It still runs scripts
+and may change saves or options. Use an external timeout for unattended
+tests since a frame limit cannot interrupt arbitrary script code. Omit
+`--window` and `--no-wait` in this mode.
+
+Add `--auto-new` to test the garage with script defaults and the default
+portrait. A positional player name overrides the default name. The windowed
+`--no-wait` shortcut does the same and stops after three frames. Both skip
+the name and character dialogs. Neither requests a save when starting, but
+leaving the garage can trigger the usual autosave. Use a disposable copy.
 
 Audio regressions (muted, through the real SDL audio device):
 
 ```powershell
 cmake -S . -B build -DBUILD_TESTING=ON
-cmake --build build --config Release --target audio_recovery --parallel
-ctest --test-dir build -C Release --output-on-failure
+cmake --build build --config Release --target audio_recovery video_safety_test --parallel
+ctest --test-dir build -C Release --output-on-failure -R "audio_recovery|video_safety"
 # Optional: also start all four playlists from a private game copy.
 .\build\Release\audio_recovery.exe --root data\game
 # Cinepak PCM, clock fallback, looping and video cancellation regressions.
@@ -113,10 +310,16 @@ To measure frame time on a repeatable Valo City drive (the same street, frame by
 ```
 
 `--bench-map NAME` enters the first map whose class name or selector name contains NAME, without case, through `MapRegistry.enter`, without the map's own options (#765, docs/world/maps.md).
+During a timed drive the host holds the brake through the map introduction.
+Allow time for it in the headless frame limit. For example, Test Track
+spends about 14 simulated seconds in the introduction.
 
 `--weather clear|few|scattered|broken|overcast|mist|fog` (#612) starts with that weather (default scattered); see docs/rendering/lighting.md.
 
-The renderer runs on Vulkan only (#714): bgfx is built without its other backends, shaders are compiled for SPIR-V alone, and the host stops at start when no Vulkan driver is found. `--renderer` and `SLRR_RENDERER` are gone. `SLRR_GPU_VENDOR=nvidia|amd|intel` pins the adapter on a machine with two GPUs (docs/rendering/backend.md). Vulkan pipelines are kept in `%LOCALAPPDATA%\OpenSLRR\pipeline-cache`, so the second launch does not compile them again; `SLRR_PIPELINE_CACHE=<directory>` moves that cache and `SLRR_PIPELINE_CACHE=0` turns it off (for a cold-start measurement). Deleting the folder is safe.
+The renderer uses Vulkan with SPIR-V on Windows and Linux, and Metal on
+macOS. On Vulkan, `SLRR_GPU_VENDOR=nvidia|amd|intel` selects the adapter.
+Set `SLRR_PIPELINE_CACHE=0` to disable pipeline caching or supply an explicit
+cache directory. The defaults are listed in the [engine contract](../core/ENGINE_CONTRACT.md#12-enhanced-rendering).
 
 On Windows the game presents its Vulkan frames through a DXGI flip-model swap chain (#729), so the Xbox Game Bar and other overlays work as with a Direct3D game; the log says `[bgfx] present: DXGI flip model`. `BGFX_VK_PRESENT=native` uses the Vulkan swap chain instead, for an A/B or if a driver misbehaves (docs/rendering/backend.md). `BGFX_VK_RECORD_THREADS=<n>` sets the Vulkan recording workers (0 records serially, #719). `BGFX_VK_PRECREATE=0` stops building at load the pipelines the previous run used, `BGFX_VK_PRECREATE=1` to `3` sets the number of threads that build them (#737).
 
@@ -127,21 +330,48 @@ On Windows the game presents its Vulkan frames through a DXGI flip-model swap ch
 `SLRR_GC_THREADS=<n>` sets the threads that mark during a garbage collection, the waiting host thread included: 1 keeps the whole collection on the host thread, for an A/B. By default the worker pool's thread count, at most eight (#740, docs/scripting/vm-gc.md). `SLRR_GC_STATS=1` adds per-phase and per-root-source lines to the `[gc]` log.
 
 That straight run leaves the road after about 12 s. For measurements, replay a
-recorded drive instead: play normally with `--record-path drive.path`, then
-run the benchmark with `--replay-path drive.path` (no `--bench-drive`; the
-drive lasts the recording). `scripts/perf_baseline.ps1 -SourceRoot game -Out
+recorded drive. Play normally with `--record-path drive.path`, then
+replace `--bench-drive 40` in the example with `--replay-path drive.path`.
+The drive lasts the recording unless you specify a duration separately.
+Use different files for recording and replay. The host returns exit code
+13 if it cannot read a usable recording, apply a replay pose, write the
+recording or finish a timed drive, including when the window closes early.
+
+`scripts/perf_baseline.ps1 -SourceRoot game -Out
 DIR -ReplayPath assets\validation\perf-baseline\drive.path` replays the
 reference drive by day and night, on all cores, four P-cores and four
 E-cores, with the saved settings and a low preset, and writes a summary.
-`--seed N` fixes the script random numbers and the traffic placement
-(racers and police patrols).
+Use `-Cpus all` on machines without that core layout. The script creates
+any missing graphics overrides in the preset's private copy. It stops on
+a timeout, a nonzero exit or a missing `[bench] drive done` line. Check
+the run's `.err.txt` and `.out.txt` files for the cause.
+
+`--seed N` fixes the initial script random sequence, restarts it on
+`Math.randomize()` and seeds traffic placement (racers and police patrols).
+Script threads share a sequence, so the order of calls matters. The same
+seed does not guarantee identical physics across processors.
 
 For career-only performance issues, use `--bench-career save/carrer/NAME`
-instead of `--spawn-car`, with `--bench-map ValoCity`. This invokes the original
-career loader; use a copied game/save root for repeatable measurements because
-normal career working files and options can be written. `--bench-realtime` keeps
-wall-clock frame deltas, including stalls/catch-up, rather than the default
-fixed 1/60 s simulation benchmark. Its two-second warm-up and drive duration are
+with `--bench-map ValoCity`. The original career loader can write working
+files and options, so measure on a copied game and save tree. A career
+without an active car can open the garage. Adding `--bench-map` to that
+request exits with code 12 before entering the map.
+
+With both `--bench-map` and `--bench-drive`, the host acknowledges a
+waiting, single-button `WarningDialog` during map entry. This lets a new
+career pass its first-visit hint in a timed run. Other dialogs still need
+input. Normal play and a map opened without a timed drive keep the hint.
+
+To exercise the scripted demo from the menu, run
+`./slrr_host --game --window --root game --auto-cmd demo --bench-drive 3 --seed 42`.
+For a bounded run without a display, replace `--window` with
+`--headless-frames 1200`. A completed measurement prints `[bench] drive done`.
+An unknown map or a headless run that ends before the requested drive
+finishes returns exit code 13.
+
+The benchmark defaults to a fixed 1/60 s simulation step. With
+`--bench-realtime`, the host keeps wall-clock frame deltas, including
+stalls and catch-up. Its two-second warm-up and drive duration are
 wall-clock durations. `--bench-traffic 0..1` sets the city traffic density for
 the run (the perf roots have none); with 1, about 100 cars share the physics
 thread.
@@ -185,13 +415,45 @@ and the far size cull (4 px by default). **Buffers** shows the lamp/fixture shad
 the sun cascade atlas and the AO buffer. **Options (saved)** holds the saved
 Enhanced graphics options as before.
 
-`--perf-log` prints one `[perf]` line per simulated second and writes the same fields to the CSV file. Add `--bench-shots DIR` to capture the window every 10 seconds (`--bench-shot-every S` for another interval; the shots are then numbered `t000`, `t001`...).
+`--perf-log` prints one `[perf]` line per simulated second and writes the same fields to the CSV file.
+
+For a windowed drive, `--bench-shots DIR` creates the directory and
+captures the first frame of the drive, then every ten seconds (`t00.tga`,
+`t10.tga`, …). With `--bench-shot-every S` set to another interval, the
+filenames use the shot number. For example, a four-second drive with
+`--bench-shot-every 2` writes `t000.tga`, `t001.tga` and `t002.tga`,
+including the final frame. A directory creation, readback or file write
+failure returns exit code 13. The host checks pending images after the
+renderer closes and reports the first missing file.
 
 Crash bench (#570): `--bench-crash head|offset|tbone|rear` puts a second car on the map once the drive starts and launches the cars into each other at `--crash-kph` (50): head-on 40 m apart (offset: 0.9 m aside), or the player into the other one parked across its path (tbone) or ahead facing the same way (rear), 30 m ahead. `--crash-car pack:id` picks the other car (else the `--spawn-car` model). `--bench-crash wall` (#574) launches the player alone into Flat Test's container wall from `--crash-at x,z` (default 25 m before its east end). Nobody drives; `[crash]` lines give both cars' speed, wheels on the ground and installed parts every 0.1 s. Use it on Flat Test (`--bench-map Flat`). The run writes `save/game/options` on exit like a normal session.
 The CSV's `interpolation_ms` field measures render-pose publication inside Physics, not downstream pose readers or scene-cache work. Do not add it to the inclusive Physics total.
-During the drive, a `[bench] t=… speed=… rpm=… gear=…` line every 0.1 s of simulated time gives a speed trace at the interval of the original-game telemetry. A `[fingerprint] t=… cars=… hidden=… impacts=… hash=…` line every simulated second sums up the scene (#772): the top-level cars, streamed traffic included, how many are hidden, the impacts committed since start, and a hash of every car's pose (to the centimetre and 0.01 rad) and that count. With `--replay-path` the bench car is kinematic and its speed reads 0, so compare these lines to show that a change left the simulation alone: two runs of one build with the same `--seed` print the same lines, and another seed prints others.
+During a drive, `[bench]` reports speed, rpm and gear every 0.1 simulated
+seconds. The solver reads zero speed for a replayed car because the
+recording sets its pose directly. Compare the `[fingerprint]` lines
+instead. Every simulated second they report the number of top-level cars,
+including hidden traffic, the hidden count, impacts since the start and
+a hash of the car poses rounded to centimetres and 0.01 radians (#772).
 
-A frame-locked bench (every bench without `--bench-realtime`, and `--auto-cmd demo`) replays the same way on any machine (#772). From the first script on, its clock (`include/slrr/host_clock.hpp`) advances 1/60 s a frame, the loading and script-pumped frames included. Script sleeps, GameType timers, `System.currentTime`, loading-plate waits and the traffic's occlusion refresh read it. Script threads yield after a count of interpreter checkpoints rather than after milliseconds. The car list keeps the cars' creation order, and the bench takes no player input: keys, the mouse and pads are ignored (Alt+F4 still closes the window). The bench line `[bench] drive start: … clock … s` gives the clock when the drive starts. On a map without ground props, such as an add-on drag strip (Drag_Track, about 12 s of straight road; no longer in the game data, #765), the drive starts once the car has rested on all its wheels for 5 s.
+By default a benchmark or `--auto-cmd demo` uses a frame clock
+(`include/slrr/host_clock.hpp`). It advances 1/60 s per frame from the
+first script, including frames during loading and script waits. Script
+sleeps, GameType timers, `System.currentTime`, loading plates and traffic
+occlusion use this clock. Script threads yield after a fixed number of
+interpreter checkpoints. The host visits cars in creation order and ignores
+keyboard, mouse and gamepad input. Alt+F4 still closes the window.
+`--bench-realtime` disables the frame lock.
+
+Use the same build, game data, settings and `--seed` to check repeatability.
+Across builds, check the fingerprints even with the same seed. In the
+[Windows and Linux comparisons](../world/notes.md#recorded-drives-55)
+the reference recording matched for its full length and the AI race
+began to differ at six seconds.
+
+The `[bench] drive start` line gives the starting clock. On a map without
+ground props the drive starts once the car has rested on all its wheels
+for five seconds. This applies to add-on drag strips such as Drag_Track,
+which left the game data in #765.
 
 **World** sets the game clock and the weather. Select a visible vehicle or a preview in **Vehicle**, or use **Freeze
 telemetry** to hold a sample. **Tuning** changes tyre parameters and

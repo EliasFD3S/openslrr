@@ -1,4 +1,5 @@
 #include "save_json.hpp"
+#include "slrr/float_chars.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -18,6 +19,7 @@ constexpr int kMaxDepth = 512;
 // ---------------------------------------------------------------- JSON DOM
 
 struct Json {
+  Json();
   enum Type : uint8_t { Null, Bool, Number, String, Array, Object };
   Type type = Null;
   bool boolean = false;
@@ -40,6 +42,10 @@ struct Json {
   }
   void add(std::string key, Json value) { members.emplace_back(std::move(key), std::move(value)); }
 };
+
+// Instantiate the vector of pairs only once its Json value type is
+// complete. Clang with libstdc++ otherwise rejects the recursive member.
+Json::Json() = default;
 
 int hex_digit(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -295,7 +301,7 @@ Json float_json(uint32_t bits) {
     return o;
   }
   char buffer[64];
-  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), v);
+  const auto result = float_chars::to_chars(buffer, buffer + sizeof(buffer), v);
   std::string text(buffer, result.ptr);
   // A decimal point keeps floats distinguishable from ints in `values`.
   if (text.find_first_of(".eE") == std::string::npos) text += ".0";
@@ -361,7 +367,7 @@ bool float_of(const Json& j, uint32_t& bits) {
   }
   if (j.type != Json::Number) return false;
   float v = 0;
-  const auto r = std::from_chars(j.text.data(), j.text.data() + j.text.size(), v);
+  const auto r = float_chars::from_chars(j.text.data(), j.text.data() + j.text.size(), v);
   if (r.ec != std::errc{} || r.ptr != j.text.data() + j.text.size() || !std::isfinite(v))
     return false;
   std::memcpy(&bits, &v, 4);

@@ -4,6 +4,13 @@ Verified notes on OSD drawing, viewports and cameras, the garage paint
 booth and input, moved from the knowledge base. Script-side section and
 dialog behaviour is in [../scripting/runtime.md](../scripting/runtime.md).
 
+## Tooltip rendering test (#55)
+
+The standalone fixture set the script's `_rect` field but left the render
+node unmarked. It now sets `osd_rect` as the Rectangle constructor does.
+The test checks that the background appears once through the OSD and
+stays out of the ordinary scene on Windows and Linux.
+
 ## Three-decimal elapsed time (#131)
 
 format_game_time used %g for seconds, producing variable decimal counts.
