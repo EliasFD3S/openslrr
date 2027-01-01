@@ -19,7 +19,7 @@ SAMPLER2D(s_meshMix, 2);
 SAMPLER2DSHADOW(s_staticShadow, 3);
 SAMPLER2DSHADOW(s_carDepth, 4);
 uniform mat4 u_carDepthMtx;
-uniform vec4 u_carDepthParams;
+uniform vec4 u_carDepthParams; // map, texel, bias, contact enable + distant sun strength
 SAMPLER2DSHADOW(s_interiorSun, 5);
 SAMPLER2DSHADOW(s_fixtureShadow, 7);
 SAMPLER2D(s_sunAperture, 8);
@@ -90,13 +90,14 @@ float cloudTransmittance(vec3 ray, float jitter)
 #ifndef PROP_ARRAY
 // Ground only. Evaluate in the interpolated chassis frame so the penumbra
 // follows banking, suspension and fitted tyres without a scene-depth pass.
-float vehicleContact(vec3 world, vec3 face)
+// X is the existing all-light contact multiplier. Y occludes direct
+// sunlight only, with the complementary weight of the near depth map.
+vec2 vehicleContact(vec3 world, float sunWeight)
 {
-    if (u_carDepthParams.w < 0.5 || face.y * face.y < 0.16 * dot(face, face)) return 1.0;
     ivec2 cell = ivec2(floor(world.xz * 0.5)) & ivec2(127, 127);
     uvec4 bits = uvec4(lightData(cell.x, 6)) & uvec4(lightData(128 + cell.y, 6));
     uvec2 cars = uvec2(bits.x | (bits.y << 16u), bits.z | (bits.w << 16u));
-    float occlusion = 0.0;
+    float occlusion = 0.0, projected = 0.0;
     for (int k = 0; k < 64; ++k) {
         int i;
         if (cars.x != 0u) {
@@ -117,7 +118,30 @@ float vehicleContact(vec3 world, vec3 face)
         float h = dot(d, cross(right.xyz, forward.xyz));
         if (h < -1.35 || h > 0.35) continue;
         vec2 p = vec2(dot(d, right.xyz), dot(d, forward.xyz));
-        vec2 q = abs(p) - vec2(right.w, forward.w) + 0.45;
+        vec2 extent = vec2(right.w, forward.w);
+        vec4 sweep = lightData(i*4 + 3, 4);
+        if (sunWeight > 0.0 && abs(h) < 0.35 && sweep.z > 0.0) {
+            // Sweeping a rectangle along a segment adds just one
+            // separating axis, perpendicular to the light's travel.
+            // Move the receiver onto the tyre plane along that ray.
+            vec2 core = max(extent - 0.16, vec2(0.0, 0.0));
+            vec2 q = abs(p + sweep.xy * (h - sweep.z)) - core - abs(sweep.xy) * sweep.z;
+            float outside = max(q.x, q.y);
+            if (outside < 0.32 && origin.w > projected) {
+                vec2 axis = vec2(-sweep.y, sweep.x);
+                float slope2 = dot(axis, axis);
+                float side = abs(dot(p, axis)) - dot(core, abs(axis));
+                outside = max(outside, side * inversesqrt(max(slope2, 1e-5)));
+                float shadow = (1.0 - smoothstep(0.0, 0.32, outside))
+                             * (1.0 - smoothstep(0.12, 0.35, abs(h)))
+                             * (1.0 - smoothstep(9.0, 36.0, slope2));
+                projected = max(projected, origin.w * shadow);
+            }
+        }
+        // The grid covers the swept silhouette even inside the near
+        // map and in shade. Avoid the tyre reads beyond the contact area.
+        if (any(greaterThan(abs(p), extent + sweep.w))) continue;
+        vec2 q = abs(p) - extent + 0.45;
         float edge = length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - 0.45;
         float body = (1.0 - smoothstep(-0.7, 0.55, edge))
                    * (1.0 - smoothstep(0.12, 1.35, -h))
@@ -133,9 +157,9 @@ float vehicleContact(vec3 world, vec3 face)
             patchShade = max(patchShade, tyre);
         }
         occlusion = max(occlusion, origin.w * (0.52 * body + 0.42 * patchShade));
-        if (occlusion >= 0.78) break;
+        if (occlusion >= 0.78 && sunWeight <= 0.0) break;
     }
-    return 1.0 - min(0.78, occlusion);
+    return vec2(1.0 - min(0.78, occlusion), sunWeight * projected);
 }
 #endif
 
@@ -317,8 +341,14 @@ void main()
 #else
 	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos, worldDx, worldDy, receiveSun, twoSided);
 #endif
-	float carVisibility = 1.0;
+	float sunVisibility = u_staticShadowParams.w > 0.5 ? 1.0 : visibility;
+	float carVisibility = 1.0, carCoverage = 0.0, occluded = 0.0;
 	float smokeTransmit = receiveSun ? smokeShadowTransmit(v_worldPos) : 1.0;
+#ifndef PROP_ARRAY
+	bool groundReceiver = u_carDepthParams.w > 0.5 && face.y * face.y >= 0.16 * dot(face, face);
+	float distantSun = groundReceiver && receiveSun && u_sunDir.w > 0.5 && sunVisibility > 0.0
+	                 ? max(u_carDepthParams.w - 1.0, 0.0) : 0.0;
+#endif
 	if (receiveSun && u_carDepthParams.x > 0.5) {
 		vec3 p = mul(u_carDepthMtx, vec4(v_worldPos, 1.0)).xyz;
 		float edge = min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y));
@@ -329,10 +359,24 @@ void main()
 			              + shadow2D(s_carDepth, vec3(p.xy - offset.xy, depth))
 			              + shadow2D(s_carDepth, vec3(p.xy + offset.yx, depth))
 			              + shadow2D(s_carDepth, vec3(p.xy - offset.yx, depth));
-			carVisibility -= (1.0 - samples * 0.25) * smoothstep(0.005, 0.06, edge);
+			occluded = 1.0 - samples * 0.25;
+			carVisibility -= occluded * smoothstep(0.005, 0.06, edge);
+#ifndef PROP_ARRAY
+			// A caster can leave the light's depth interval before
+			// its receiver. Let a footprint fill missing occlusion.
+			edge = min(edge, min(0.5 * (p.z - 0.05), 1.0 - p.z));
+			carCoverage = smoothstep(0.005, 0.06, edge);
+#endif
 		}
 	}
-	float sunVisibility = u_staticShadowParams.w > 0.5 ? 1.0 : visibility;
+#ifndef PROP_ARRAY
+	vec2 footprint = vec2(1.0, 0.0);
+	if (groundReceiver) {
+		footprint = vehicleContact(v_worldPos, distantSun * (1.0 - carCoverage));
+		// Keep every valid map shadow even near the depth clip planes.
+		carVisibility = min(carVisibility, 1.0 - (occluded * carCoverage + footprint.y));
+	}
+#endif
 	float localVisibility = u_staticShadowParams.w > 0.5 ? visibility : 1.0;
 	vec3 illumination = vec3(light, light, light) * sunVisibility *
 	                    mix(0.55, 1.0, carVisibility) * mix(0.55, 1.0, smokeTransmit);
@@ -377,7 +421,7 @@ void main()
 		vec3 highlights = roadSun + lampSpecular;
 		shaded = sqrt(energy + 0.24 * paving * highlights);
 	}
-	shaded *= vehicleContact(v_worldPos, face);
+	shaded *= footprint.x;
 	if (alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
 	// Self-lit fixtures use their authored HDR gain.
 	if (abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;

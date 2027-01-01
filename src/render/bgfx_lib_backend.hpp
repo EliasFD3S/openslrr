@@ -1583,6 +1583,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bool car_depth_active_ = false;
   uint16_t car_depth_size_=2048;
   void update_car_depth(const float* position, const VideoOptions& video);
+  float vehicle_sun_strength() const;
   uint16_t static_shadow_size_ = 0;
   float static_shadow_distance_ = 0.f;
   bgfx::UniformHandle u_static_shadow_eye_ = BGFX_INVALID_HANDLE;

@@ -1089,10 +1089,20 @@ static std::array<float, 3> pack_lamp_grid(const LampLight* lamps, size_t count,
   return {low[0], low[1], scale};
 }
 
+// Use the same held sun as update_car_depth. Below the horizon, or
+// without the near map, the existing contact remains the only footprint.
+float LibBgfxBackend::vehicle_sun_strength() const {
+  const auto& sun = env_.light;
+  if (!car_depth_active_ || !shadow_sun_valid_ || !sun.has_direction ||
+      !(sun.diffuse[0] > 0.f || sun.diffuse[1] > 0.f || sun.diffuse[2] > 0.f)) return 0.f;
+  const float t = std::clamp((-shadow_sun_direction_[1] - .08f) / .20f, 0.f, 1.f);
+  return .9f * t * t * (3.f - 2.f * t);
+}
+
 // Rows 4 and 5 use four texels per car. Axes are local to the chassis,
 // with only the final world Z reflected. The contact plane is at the tyre
 // bottoms, including the current suspension travel. No floor ray is needed.
-static void pack_vehicle_contact(const VehicleFootprint& car, size_t index,
+static void pack_vehicle_contact(const VehicleFootprint& car, size_t index, const float* travel,
                                  float* body, float* tyres, float* masks) {
   const auto& m = car.frame;
   const auto& lo = car.box_min;
@@ -1128,15 +1138,35 @@ static void pack_vehicle_contact(const VehicleFootprint& car, size_t index,
     x_bound = std::max(x_bound, std::abs(t[0]) + t[3] + .35f);
     z_bound = std::max(z_bound, std::abs(t[2]) + .6f);
   }
+  // Intersect the ray with the banked tyre plane. Both the held sun
+  // and the chassis axes here are still in script space. The silhouette
+  // rises to 90% of the measured roof height and travels at most 4 m.
+  if (travel) {
+    const auto along = [&](int axis) {
+      return m[axis]*travel[0] + m[axis+1]*travel[1] + m[axis+2]*travel[2];
+    };
+    const float down = -along(4), roof = hi[1] - cy;
+    if (down > .16f && roof > 0.f && std::isfinite(roof)) {
+      body[12] = along(0) / down;
+      body[13] = along(8) / down;
+      body[14] = std::min(.45f * roof, 2.f * down);
+    }
+  }
+  // Include outboard wheels when rejecting contacts in the shader.
+  body[15] = std::max(x_bound - body[7], z_bound - body[11]);
   // A repeating 256 m grid bounds the candidate list. An alias can only
   // add a candidate, never a shadow. Its exact coordinates are checked
   // by the shader. Include vertical falloff projected by chassis tilt.
   for (int axis : {0, 2}) {
     const float r = std::abs(body[4+axis]) * x_bound + std::abs(body[8+axis]) * z_bound
                   + std::abs(m[4+axis]) * 1.5f + .1f;
-    if (!(r < 128.f)) return;
-    const int first = int(std::floor((body[axis] - r) * .5f));
-    const int last = int(std::floor((body[axis] + r) * .5f));
+    // Extend only the down-sun end plus the shader's 35 cm allowance
+    // for receiver height relative to the tyre plane.
+    const float slope = body[4+axis] * body[12] + body[8+axis] * body[13];
+    const float shift = 2.f * body[14] * slope, pad = .35f * std::abs(slope);
+    if (!(r < 128.f && pad < 128.f && std::abs(shift) < 128.f)) return;
+    const int first = int(std::floor((body[axis] - r - pad + std::min(0.f, shift)) * .5f));
+    const int last = int(std::floor((body[axis] + r + pad + std::max(0.f, shift)) * .5f));
     for (int j = first; j <= std::min(last, first + 127); ++j)
       masks[4 * (axis * 64 + (j & 127)) + index / 16] += float(1u << (index % 16));
   }
@@ -1180,8 +1210,9 @@ void LibBgfxBackend::upload_light_data() {
       std::copy(m + column * 4, m + column * 4 + 4, texel(x + column, y));
   };
   static_assert(kVehicleFootprints * 4 == kLightDataWidth);
+  const float* travel = vehicle_sun_strength() > 0.f ? shadow_sun_direction_.data() : nullptr;
   for (size_t i = 0; i < std::min(scene_.footprints.size(), kVehicleFootprints); ++i)
-    pack_vehicle_contact(scene_.footprints[i], i, texel(int(i)*4, 4), texel(int(i)*4, 5), texel(0, 6));
+    pack_vehicle_contact(scene_.footprints[i], i, travel, texel(int(i)*4, 4), texel(int(i)*4, 5), texel(0, 6));
   for (int i = 0; i < count; ++i) {
     const auto& values = patterns[i]->corners;
     std::copy(values.begin(), values.end(), texel(0, kLightDataRows + i));
@@ -1549,7 +1580,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     const bool receive_car = receive_static_shadow && car_depth_active_;
     const bool contact = ground && receive_static_shadow && !scene_.footprints.empty();
     const float car_params[4] = {receive_car ? 1.f : 0.f, 1.f / car_depth_size_, .0006f,
-                                 contact ? 1.f : 0.f};
+                                 contact ? 1.f + vehicle_sun_strength() : 0.f};
     set_uniform(u_car_depth_params_, car_params);
     if (receive_car) set_uniform(u_car_depth_mtx_, car_depth_matrix_.data(), 16);
     set_texture(4, s_car_depth_, receive_car ? car_depth_tex_ : depth_white_,

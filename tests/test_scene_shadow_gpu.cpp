@@ -1486,7 +1486,7 @@ struct SceneShadowRegression {
       car.wheels[0] = {2.2f,0,3,.4f};
       b.scene_.footprints = {car};
       const auto bank = capture();
-      const auto shade = [&](float x, float z) {
+      const auto bank_pixel = [&](const auto& image, float x, float z) {
         float vp[16], clip[4];
         const float point[4] = {x, -s*z, c*z, 1};
         bx::mtxMul(vp, view, projection);
@@ -1495,12 +1495,107 @@ struct SceneShadowRegression {
         int py = int((.5f - clip[1] / clip[3] * .5f) * height);
         if (bgfx::getCaps()->originBottomLeft) py = height - 1 - py;
         SLRR_REQUIRE(px >= 0 && px < width && py >= 0 && py < height);
-        return at(clear, px, py) - at(bank, px, py);
+        return at(image, px, py);
+      };
+      const auto shade = [&](float x, float z) {
+        return bank_pixel(clear, x, z) - bank_pixel(bank, x, z);
       };
       const int body = shade(7,4), tyre = shade(7,6.2f);
       std::printf("CONTACT bank body %d, outboard tyre %d\n", body, tyre);
       SLRR_REQUIRE(body > 6 && tyre > 2);
       SLRR_REQUIRE(shade(7,-4) == 0 && shade(7,1.8f) == 0 && shade(1,4) == 0);
+
+      // Only the bank renders. Its empty near vehicle map must take
+      // precedence over the approximation until its coverage falls off.
+      const auto lighting = road.lighting, world_light = b.env_.light;
+      const auto held = b.shadow_sun_direction_;
+      const auto depth_matrix = b.car_depth_matrix_;
+      const bool valid = b.shadow_sun_valid_, clouds = b.frame_graphics_.volumetric_clouds;
+      b.frame_graphics_.volumetric_clouds = false;
+      b.shadow_sun_valid_ = false;
+      std::fill_n(road.lighting.diffuse, 3, .8f);
+      // Two metres along the bank per metre down, in script space.
+      road.lighting.direction[1] = -2.f*s - c;
+      road.lighting.direction[2] = -2.f*c + s;
+      b.env_.light = road.lighting;
+      VideoOptions video;
+      video.shadows = 2;
+      const float origin[] = {0, 0, 0};
+      b.update_car_depth(origin, video);
+      SLRR_REQUIRE(b.car_depth_active_);
+      bgfx::frame();
+      // Bring the outboard tyre in. The projected test point now lies
+      // beyond both the tyre and the original broad-phase mask (Z > 6).
+      car.wheels[0][0] = .8f;
+      b.scene_.footprints = {car};
+      const auto down = [&](const auto& image) { return bank_pixel(image, 7, 6.7f); };
+      const auto up = [&](const auto& image) { return bank_pixel(image, 7, 1.3f); };
+      const auto close_tile = capture();
+      b.car_depth_matrix_.fill(0);
+      b.car_depth_matrix_[12] = .0325f;  // halfway across the XY fade
+      b.car_depth_matrix_[13] = b.car_depth_matrix_[14] = .5f;
+      const auto transition = capture();
+      b.car_depth_matrix_[12] = -1.f;
+      const auto distant = capture();
+      const int gain = down(close_tile) - down(distant);
+      SLRR_REQUIRE(gain > 40 && std::abs(up(close_tile) - up(distant)) <= 1);
+      SLRR_REQUIRE(std::abs(2 * down(transition) - down(close_tile) - down(distant)) <= 3);
+      b.scene_.footprints[0].fade = .5f;
+      SLRR_REQUIRE(std::abs(down(capture()) - down(transition)) <= 2);
+      // Neither a road at a different height nor the next wrap of the
+      // mask can pick up the displaced silhouette.
+      b.scene_.footprints.clear();
+      const auto bare = capture();
+      for (const int axis : {12, 13}) {
+        b.scene_.footprints = {car};
+        b.scene_.footprints[0].frame[axis] += axis == 12 ? 256.f : 2.f;
+        SLRR_REQUIRE(capture() == bare);
+      }
+      // A caster near a light-space clip plane can leave the map.
+      // Fill a gap with the longer footprint, but never erase a valid
+      // near shadow when a different car enters the scene.
+      b.scene_.footprints = {car};
+      b.car_depth_matrix_[12] = .5f;
+      b.car_depth_matrix_[14] = .04f;
+      SLRR_REQUIRE(std::abs(down(capture()) - down(distant)) <= 1);
+      constexpr uint16_t shadow_view = LibBgfxBackend::kVehicleShadowFirst;
+      bgfx::setViewFrameBuffer(shadow_view, b.car_depth_fb_);
+      bgfx::setViewRect(shadow_view, 0, 0, b.car_depth_size_, b.car_depth_size_);
+      bgfx::setViewClear(shadow_view, BGFX_CLEAR_DEPTH, 0, 0.f, 0);
+      bgfx::touch(shadow_view);
+      bgfx::frame();
+      b.scene_.footprints.clear();
+      const auto blocked = capture();
+      SLRR_REQUIRE(down(blocked) + 40 < down(bare));
+      b.scene_.footprints = {car};
+      b.scene_.footprints[0].frame[12] += 50.f;
+      for (float depth : {.04f, .5f, .98f}) {
+        b.car_depth_matrix_[14] = depth;
+        const auto with_neighbour = capture();
+        SLRR_REQUIRE(with_neighbour == blocked);
+      }
+      b.car_depth_matrix_[12] = -1.f;
+      b.car_depth_matrix_[14] = .5f;
+      // Hold the receiver's lighting fixed while reversing just the
+      // caster direction. The shadow follows the near map's held sun.
+      b.scene_.footprints = {car};
+      auto reverse = road.lighting;
+      reverse.direction[1] = 2.f*s - c;
+      reverse.direction[2] = 2.f*c + s;
+      b.shadow_sun_direction(reverse);
+      const auto opposite = capture();
+      SLRR_REQUIRE(up(opposite) + 8 < up(close_tile) && down(opposite) == down(close_tile));
+      road.lighting = lighting;
+      const auto ambient = capture();
+      b.car_depth_active_ = false;
+      SLRR_REQUIRE(capture() == ambient);
+      b.env_.light = world_light;
+      b.car_depth_matrix_ = depth_matrix;
+      b.shadow_sun_direction_ = held;
+      b.shadow_sun_valid_ = valid;
+      b.frame_graphics_.volumetric_clouds = clouds;
+      std::printf("Traffic sun on bank: near %d, edge %d, distant %d, reversed %d\n",
+                  down(close_tile), down(transition), down(distant), down(opposite));
       std::copy(street_view.begin(), street_view.end(), view);
       b.scene_.footprints.clear();
       bx::mtxIdentity(road.transform.data());

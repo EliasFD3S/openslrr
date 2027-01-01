@@ -61,6 +61,39 @@ street-level angle a pixel could span the entire contact patch.
 Real city captures by day and night show the effect under the approaching
 taxi and more distant traffic.
 
+The moving vehicle depth map spans 28 m. Outside it, cars kept tyre
+contact but lost their directional shadows. During daylight the renderer
+projects the chassis box along the same held sun direction onto the plane
+through the tyre bottoms. A spare texel per car holds the ray slope in
+chassis space, half the projected box height and the contact margin.
+The X and Z masks include the displacement and the receiver height
+allowance. No new pass, sampler or physics query is needed.
+
+The ground shader tests the swept rectangle along the two chassis axes
+and perpendicular to the ray. It weights the result by the vehicle fade
+and the uncovered fraction of the depth map, including the near and far
+clip planes. A footprint can fill gaps at those planes. Existing depth
+occlusion always survives, even if the only vehicle with a footprint is
+elsewhere. The strongest overlapping silhouette affects only direct
+sunlight. The original contact multiplier still applies after lighting.
+
+This approximation uses 90% of the roof height and limits the displacement
+to 4 m. It fades at low sun angles and on receivers more than 12 cm from
+the tyre plane, reaching zero at 35 cm to avoid other road levels. Sharp
+changes of gradient can shorten the shadow. Individual mirrors, panels
+and wheel shapes remain the responsibility of the near depth map.
+The banked-road GPU fixture checks the map handoff, reversed sun, fading,
+separate road levels, grid wraparound and unchanged ambient contact.
+It also fills the near tile with depth to check the clip planes. An
+unrelated car left this tile unchanged on the RTX 4060 Laptop GPU and
+SwiftShader. Both measured 112, 71 and 30 at the same lit, half-covered
+and projected samples on the bank.
+
+Four 1920 × 1080 daylight drives recorded the same 61
+simulation samples in Valo City. After 900 of 3600 frames, the world
+pass took 2.70–2.76 ms before projection and 2.73–2.75 ms with it.
+Throughput stayed within 149–151 frames/s.
+
 ## Opaque sun casters and depth cells (#713)
 
 The opaque scenery groups in a sun cascade used to run the same program

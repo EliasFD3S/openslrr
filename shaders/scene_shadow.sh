@@ -50,7 +50,8 @@ uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
 // axis [192,256). Matrices are stored by column.
 // Row 3: 128 X and 128 Z intervals, each holding four 16-bit lamp masks.
 // Rows 4 and 5: per vehicle, centre/fade, right/half-width, forward/
-// half-length, reserved, then four chassis-relative tyre contact points.
+// half-length, projected sun (chassis XZ slope, half height, tyre
+// margin), then four chassis-relative tyre contact points.
 // Row 6: 128 X and 128 Z intervals for vehicle contacts (2 m, wrapped).
 // Rows 7 to 22 as needed: packed headlight responses, one profile per row.
 SAMPLER2D(s_lightData, 11);
