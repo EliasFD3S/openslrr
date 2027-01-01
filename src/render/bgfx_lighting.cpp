@@ -1702,11 +1702,17 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         // Use the enhanced outdoor finish only with scene lighting and
         // reflections. Garage fixtures, emissive lenses and previews keep
         // their existing material behaviour.
+        // SCX4 traffic bodies bake the colour into Tex or ColorMixTex
+        // sections with a reflection slot. Keep their texture and colour
+        // mixing, including any per-car tint in the instance stream.
+        const bool textured_coat = part.geo.info.version == 4 && !painted && has_tex &&
+            !tex_missing && !transparent && group.diffuse[3] >= .99f && !instance.glass_opaque &&
+            (kind_id == 0x0cu || color_mix_env) && group.reflection_index != 0xffff && strength > 0.f;
         const bool coated = enhanced_env && exterior &&
-            (painted || chrome || bare_cap || glass || color_mix_env);
+            (painted || chrome || bare_cap || glass || color_mix_env || textured_coat);
         const float reflection[4] = {live_env ? 1.f : enhanced_env ? 2.f : 0.f,
                                      two_sided ? 1.f : 0.f, batch ? paint_mode : 0.f,
-                                     coated ? 1.f : 0.f};
+                                     coated ? (textured_coat ? 2.f : 1.f) : 0.f};
         enc()->setUniform(u_dynamic_reflection_, reflection);
         if (live_env) {
           set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);

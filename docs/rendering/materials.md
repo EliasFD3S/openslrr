@@ -59,6 +59,20 @@ and a dark scene. Separate 1080p ValoCity captures checked moving light
 on the Baiern at noon and at night. Preview materials, garage fixtures
 and switched-on lamp glass retain their existing lighting.
 
+SCX4 traffic bodies can store the finish directly in a reflective
+`Tex` or `ColorMixTex` section without a player paint slot. Adding
+the full probe to the lit texture washed out light bodywork. Opaque
+sections with a valid base texture and a positive reflection strength
+now share the paint response. They sample the probe once and retain
+the original texture alpha and instance tint. Transparent sections and
+breakable opaque covers keep their existing paths.
+
+The GPU test compares a bright texel across paint, texture and colour
+mix surfaces under the same white probe. A second texel with zero
+alpha exposes the underlying colour on an opaque panel and disappears
+on the cutout. At 54 seconds in the seed 3 daytime ValoCity replay,
+the van's bonnet seams and the wagon's wood grain remain visible.
+
 ## Emission and material passes (#713)
 
 The reflection capture used only the opaque pass for every instance.

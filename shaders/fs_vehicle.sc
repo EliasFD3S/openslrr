@@ -17,7 +17,7 @@ SAMPLER2D(s_glassCrack, 15);
 #include "fog_shafts.sh"
 // x: reflection mode, y: two-sided material, z: what an instance's paint
 // (v_tint) does to the diffuse: 1 multiplies it, 2 replaces it.
-// w enables the enhanced outdoor coating for reflective materials.
+// w enables the exterior coating. 2 marks opaque textured panels.
 uniform vec4 u_dynamicReflection;
 uniform vec4 u_reflectionProbe;
 uniform vec4 u_reflectionBoxMin;
@@ -188,6 +188,15 @@ vec2 channelUv(float channel, vec2 uv0, vec2 uv1, vec2 uv2)
     if (channel > 0.5) return uv1;
     return uv0;
 }
+// Combine pigment and reflection in approximate linear light. Applying
+// the probe as an extra light bleaches bright markings on the texture.
+vec3 coatedPanel(vec3 pigment, vec3 env, float reflectance, vec3 glint, float sheen)
+{
+    vec3 broad = u_vehicleSpec.rgb * u_sunSpec.rgb * sheen;
+    vec3 body = mix(pigment * pigment, env * env, reflectance);
+    return sqrt(body + glint + broad * broad);
+}
+
 void main()
 {
     // Differentiate the surface before fade or cutout can discard a lane.
@@ -324,7 +333,7 @@ void main()
             : u_sunDiff.rgb * (0.06 + 0.28 * saturate(worldRay.y)));
         if (u_dynamicReflection.x < 1.5) {
             capture = textureCube(s_sceneReflection, worldRay).rgb;
-            if (coated && u_vehicleLayers.w < 1.5) {
+            if (coated && u_vehicleLayers.w > 0.5 && u_vehicleLayers.w < 1.5) {
                 // The probe has no mip chain. Filter its reflection in
                 // direction space, so the footprint can cross a cube edge.
                 vec3 axis = abs(worldRay.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -361,8 +370,13 @@ void main()
         // A shattered lens is gone; the housing behind it stays.
         if (u_glassCrack.w > 1.5) discard;
         vec3 pane = mixed*illum;
-        pane += directSpecular + localSpecular;
-        if (u_vehicleLayers.w > 4.5) pane += environment*weight;
+        if (u_dynamicReflection.w > 1.5) {
+            pane = coatedPanel(pane, environment, coatWeight * coatFresnel(nv), coatLight,
+                               0.15 * ndl * sheen * sunHighlight) + localSpecular;
+        } else {
+            pane += directSpecular + localSpecular;
+            if (u_vehicleLayers.w > 4.5) pane += environment*weight;
+        }
         if (u_glassCrack.w > 0.0) {
             vec2 crack = glassCrack(v_worldPos, normalize(mul(u_invView, vec4(n, 0.0)).xyz));
             vec3 shard = max(illum, vec3(0.35, 0.35, 0.35)) * 0.9 + u_vehicleSpec.rgb * spec * sunHighlight + 0.2;
@@ -432,15 +446,10 @@ void main()
         if (coated) color += sqrt(max(lampHighlight * u_vehicleSpec.rgb * coatWeight, vec3(0.0, 0.0, 0.0)));
         vec3 sp = u_sunSpec.a > 0.5 ? u_sunSpec.rgb : vec3(0.5, 0.5, 0.5);
         color += u_vehicleSpec.rgb*pow(ndh, max(u_vehicleSpec.a, 1.0))*sp*step(0.001, ndl)*sunVisibility;
-    } else if (u_vehicleLayers.w > 0.5) {
+    } else if (u_vehicleLayers.w > 0.5 || coated) {
         if (coated) {
-            // The stock textures and scene target are gamma encoded.
-            // Mix the pigment and clear coat in approximate linear light,
-            // then add the direct glints before returning to scene space.
-            float r = coatWeight * coatFresnel(nv);
-            vec3 body = mix(color * color, environment * environment, r);
-            vec3 broad = u_vehicleSpec.rgb * u_sunSpec.rgb * (0.15 * ndl * sheen * sunHighlight);
-            color = sqrt(body + coatLight + broad * broad) + localSpecular;
+            color = coatedPanel(color, environment, coatWeight * coatFresnel(nv), coatLight,
+                                0.15 * ndl * sheen * sunHighlight) + localSpecular;
         } else if (u_dynamicReflection.x > 0.5) {
             float reflectance = clamp(weight * (0.55 + 0.55 * fres), 0.0, 0.72);
             color = mix(color, environment, reflectance);

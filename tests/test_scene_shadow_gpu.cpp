@@ -5173,6 +5173,47 @@ struct SceneShadowRegression {
       std::printf("CABIN GLASS front %d back %d grazing %d lens %d\n", face, back, grazing, lens);
       SLRR_REQUIRE(face > 300 && std::abs(face - back) <= 3 && face > grazing + 45);
       SLRR_REQUIRE(std::abs(lens - 3 * 152 * std::sqrt(.65f)) <= 3 && face < lens);
+      // A bright probe should preserve both the original texel and the
+      // SCX4 colour mix on an opaque body, just as on a painted section.
+      auto panel = std::make_shared<ScxGeometry>(*geo);
+      panel->normals = {0,0,1, 0,0,1, 0,0,1};
+      auto& body = panel->groups.front();
+      body.material_type = 0x0cu;
+      body.texture_index = 0;
+      body.reflection_index = 1;
+      body.reflection_strength = .5f;
+      b.cache_scene_mesh(panel, nullptr, false);
+      auto& part = b.instance_meshes_.at(panel.get());
+      part.geo.textures.emplace_back("panel");
+      const uint8_t opaque[] = {232, 195, 139, 255};
+      part.tex.push_back(bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8));
+      SLRR_REQUIRE(bgfx::isValid(part.tex.front()));
+      bgfx::updateTexture2D(part.tex.front(), 0, 0, 0, 0, 1, 1, bgfx::copy(opaque, sizeof(opaque)));
+      instance.geometry = panel;
+      instance.paint_slot = 0;
+      b.reflection_ready_ = true;
+      std::fill_n(instance.lighting.ambient, 3, .84f);
+      auto& surface = part.geo.groups.front();
+      const int painted = pixel(true, false, .9f, b.kWorldView);
+      instance.paint_slot = -1;
+      const int textured = pixel(true, false, .9f, b.kWorldView);
+      surface.material_type = 0x0fu;
+      const int mixed = pixel(true, false, .9f, b.kWorldView);
+      std::printf("BODY COAT painted %d tex %d mix %d\n", painted, textured, mixed);
+      SLRR_REQUIRE(painted > 410 && painted < 600);
+      SLRR_REQUIRE(std::abs(textured - painted) <= 3 && std::abs(mixed - painted) <= 3);
+      // Transparent ColorMixTex keeps its cutout. Zero texture alpha in
+      // an opaque section instead reveals the original car colour.
+      const uint8_t clear[] = {232, 195, 139, 0};
+      bgfx::updateTexture2D(part.tex.front(), 0, 0, 0, 0, 1, 1, bgfx::copy(clear, sizeof(clear)));
+      std::fill_n(surface.diffuse, 3, .25f);
+      const int tint = pixel(true, false, .9f, b.kWorldView);
+      surface.material_flags |= 0x40000000u;
+      const int cut = pixel(true, false, .9f, b.kWorldView, false, false, 1);
+      std::printf("BODY COAT tint %d cut %d\n", tint, cut);
+      SLRR_REQUIRE(tint > 120 && tint < painted - 120 && cut == 0);
+      b.destroy_part(part);
+      b.instance_meshes_.erase(panel.get());
       bgfx::destroy(probe);
       probe = saved_probe;
       b.reflection_box_valid_ = saved_box;
