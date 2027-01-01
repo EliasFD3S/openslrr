@@ -1328,7 +1328,7 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
 void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix,
                                       bool receive_static_shadow, const SceneSun* sun,
                                       const float* sky, bgfx::TextureHandle emission_mask,
-                                      const float* flare_eye, bool ground)
+                                      const float* flare_eye, bool ground, float pavement)
 {
     // Every mesh draw needs the authored UVs, including garage shells and
     // aperture masks. UI and ungrouped meshes use the identity transform.
@@ -1366,7 +1366,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
                             frame_graphics().dynamic_lighting;
       const float ambient[4] = {sun->ambient[0], sun->ambient[1], sun->ambient[2],
                                 exterior ? env_.sky_fill : 0.f};
-      const float diffuse[4] = {sun->diffuse[0], sun->diffuse[1], sun->diffuse[2], 0.f};
+      const float diffuse[4] = {sun->diffuse[0], sun->diffuse[1], sun->diffuse[2],
+                                exterior ? pavement : 0.f};
       set_uniform(u_sun_amb_, ambient);
       set_uniform(u_sun_diff_, diffuse);
     }
@@ -1731,10 +1732,17 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
           (world_mesh && graphics.dynamic_lighting &&
            (outdoor_lighting_ || (garage_ && instance.lighting.set &&
                                   instance.lighting.has_direction)));
+      // A diffuse replacement may have a different finish. Paving is
+      // visible in reflection captures as well as in the world pass.
+      const float finish = world_mesh && group && !cut && !material_mix && !vertex_mix &&
+                           tex.idx != white_tex_.idx && instance.texture_replacements.empty() &&
+                           texture_index < part.geo.pavement.size()
+                             ? part.geo.pavement[texture_index] : 0.f;
+      const bool ground = part.geo.ground_polygons &&
+          (view_id == kWorldView ||
+           (view_id >= kWorldOpaqueView && view_id < kWorldOpaqueView + kWorldOpaqueViews));
       bind_baked_light(group, mix, world_mesh, scene_light ? &instance.lighting : nullptr,
-                       procedural_sky ? sky : nullptr, mask, nullptr, part.geo.ground_polygons &&
-                       (view_id == kWorldView ||
-                        (view_id >= kWorldOpaqueView && view_id < kWorldOpaqueView + kWorldOpaqueViews)));
+                       procedural_sky ? sky : nullptr, mask, nullptr, ground, finish);
       bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
 
       uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA;

@@ -26,7 +26,7 @@ SAMPLER2D(s_sunAperture, 8);
 #include "scene_shadow.sh"
 #include "ambient_occlusion.sh"
 uniform vec4 u_sunAmb;
-uniform vec4 u_sunDiff;
+uniform vec4 u_sunDiff; // rgb sunlight, w dry paving response on directional mesh draws
 uniform vec4 u_localLight; // world position, radius
 uniform vec4 u_sunDir;
 // xyz: camera position, w: 0 textured, 1 clear, 2 volumetric.
@@ -249,6 +249,24 @@ void main()
 	}
 	// Stock maps bake the sun into a second texture. Dynamic lights
 	// replace that image, leaving its sampler for emission masks only.
+	// The array path draws instanced props, never ground polygons.
+#ifdef PROP_ARRAY
+	float paving = 0.0;
+#else
+	float paving = u_sunDir.w > 0.5 ? u_sunDiff.w : 0.0;
+#endif
+	vec3 roadView = vec3(0.0, 0.0, 0.0);
+	vec3 roadAmbient = vec3(0.0, 0.0, 0.0);
+	vec3 roadSun = vec3(0.0, 0.0, 0.0);
+	// Rough asphalt has a wide highlight. Use the eye of this view,
+	// including cube faces, and keep grass strips in the atlas matte.
+	if (paving > 0.0) {
+		roadView = normalize(mul(u_invView, vec4(0.0, 0.0, 0.0, 1.0)).xyz - v_worldPos);
+		float grass = smoothstep(0.025, 0.085, tex.g - 0.5 * (tex.r + tex.b));
+		// Keep warm painted lines out of the grass mask.
+		grass *= smoothstep(-0.04, 0.0, tex.g - tex.r);
+		paving *= smoothstep(0.65, 0.9, n.y) * (1.0 - grass);
+	}
 	float visibility = sceneShadowVisibility(v_staticShadow, v_worldPos);
 	float carVisibility = 1.0;
 	float smokeTransmit = smokeShadowTransmit(v_worldPos);
@@ -287,7 +305,10 @@ void main()
 		// Only sunlit receivers need the procedural noise along the sun ray.
 		// The derivative-based shadow lookup above stays outside this branch.
 		if (direct > 0.0) direct *= cloudShadow(v_worldPos, sun);
-		illumination = outdoorAmbient(u_sunAmb, n.y) * ambientVisibility(gl_FragCoord.xy) + u_sunDiff.rgb * direct;
+		roadAmbient = outdoorAmbient(u_sunAmb, n.y) * ambientVisibility(gl_FragCoord.xy);
+		illumination = roadAmbient + u_sunDiff.rgb * direct;
+		if (paving > 0.0 && direct > 0.0)
+			roadSun = u_sunDiff.rgb * u_sunDiff.rgb * direct * coatResponse(n, roadView, sun, 0.5);
 	}
 	if (u_localLight.w > 0.0) {
 		vec3 delta = u_localLight.xyz - v_worldPos;
@@ -303,12 +324,24 @@ void main()
     // wall while the ground beside them stayed grazing-dark. Lamps light them
     // as the ground they stand on.
     bool cutoutCard=alphaTest.x>0.5 || alphaTest.x<0.0;
-    illumination+=lampLighting(cutoutCard?vec3(0.0,1.0,0.0):n,v_worldPos);
+	vec3 lampSpecular;
+	vec3 lamps = lampLighting(cutoutCard ? vec3(0.0, 1.0, 0.0) : n, v_worldPos,
+	                           roadView, paving > 0.0 ? 0.5 : 0.0, true, lampSpecular);
+	illumination += lamps;
 	illumination += interiorSunDiffuse(n,v_worldPos);
-#ifndef PROP_ARRAY
-    illumination *= vehicleContact(v_worldPos, face);
-#endif
 	vec3 shaded = tex.rgb * tint * placement * illumination;
+#ifndef PROP_ARRAY
+	if (paving > 0.0) {
+		// A rough surface reflects a broad patch of sky near the horizon.
+		// The same lamp samples already include cones and occlusion.
+		// Mix diffuse and reflected light in approximate linear space.
+		float r = paving * (0.016 + 0.20 * coatFresnel(dot(n, roadView)));
+		vec3 energy = mix(shaded * shaded, roadAmbient * roadAmbient, r);
+		vec3 highlights = roadSun + lampSpecular;
+		shaded = sqrt(energy + 0.24 * paving * highlights);
+	}
+	shaded *= vehicleContact(v_worldPos, face);
+#endif
 	if (alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
 	// Self-lit fixtures use their authored HDR gain.
 	if (abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;

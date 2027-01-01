@@ -8,6 +8,14 @@ which keeps the backend overview. Issue notes are grouped in
 [performance.md](performance.md), [materials.md](materials.md) and
 [backend.md](backend.md); the overhaul plan in [roadmap.md](roadmap.md).
 
+## Ground material response
+
+In the directional mesh path `u_sunDiff.w` holds the strength of the
+[rough pavement finish](materials.md#dry-pavement-713). Only outdoor
+dynamic lighting sets it. Unrecognised textures, replacements, cutouts,
+mixed materials, props and missing maps get zero. Both the world and
+the reflection capture use their own view for grazing highlights.
+
 ## Reflections
 
 The branch has double-buffered dynamic cubemaps, a capture framebuffer, and

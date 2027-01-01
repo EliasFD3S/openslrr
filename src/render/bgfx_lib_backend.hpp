@@ -491,7 +491,7 @@ class LibBgfxBackend final : public IRenderBackend {
   void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
                         bool receive_static_shadow = false, const SceneSun* sun = nullptr,
                         const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE,
-                        const float* flare_eye = nullptr, bool ground = false);
+                        const float* flare_eye = nullptr, bool ground = false, float pavement = 0.f);
 
 
   // Car draw reduction: the same car part (mesh, paint texture, texture

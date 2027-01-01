@@ -38,12 +38,19 @@ static ScxGeometry fixture() {
 }
 static void metadata_and_materials() {
   auto g = fixture();
+  g.textures = {"maps/textures/CenTers.DDS", "maps\\textures\\Cross.dds",
+                "crossing.dds", "parkolo01.dds", "grass.dds", "wall.dds"};
   const auto original = g.indices;
   auto plain = prepare_scene_mesh(g, false);
   SLRR_REQUIRE(plain.metadata.index_count == 9 &&
                plain.metadata.vertex_count == 3);
   SLRR_REQUIRE(&plain.indices(g) == &g.indices && plain.merged_indices.empty());
   auto merged = prepare_scene_mesh(g, true);
+  SLRR_REQUIRE(merged.metadata.pavement == std::vector<float>({1, 1, 0, .55f, 0, 0}));
+  SLRR_REQUIRE(plain.metadata.pavement == merged.metadata.pavement);
+  auto prop = g;
+  prop.ground_polygons = false;
+  SLRR_REQUIRE(SceneMeshData(prop).pavement.empty());
   SLRR_REQUIRE(merged.metadata.groups.size() == 2);
   SLRR_REQUIRE(merged.indices(g) ==
                std::vector<uint32_t>({0, 1, 2, 1, 2, 0, 2, 1, 0}));

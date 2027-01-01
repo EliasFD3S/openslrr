@@ -1047,6 +1047,77 @@ struct SceneShadowRegression {
       const float expected = (std::sqrt(2.f * x * (x + .2f) + .01f) - .1f) * 255.f;
       SLRR_REQUIRE(one > 10 && std::abs(two - expected) < 3.f);
     }
+    {
+      // A street lamp on the reflected view ray should draw a broad
+      // highlight on asphalt. The same atlas also contains grass.
+      auto& part = b.instance_meshes_.at(floor.get());
+      auto& group = part.geo.groups.front();
+      auto sample = [](std::array<uint8_t, 4> rgba) {
+        return bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8,
+                                      0, bgfx::copy(rgba.data(), 4));
+      };
+      const auto asphalt = sample({94, 94, 94, 255});
+      const auto grass = sample({96, 131, 72, 255});
+      const auto black = sample({0, 0, 0, 255});
+      const auto stripe = sample({198, 158, 32, 255});
+      SLRR_REQUIRE(bgfx::isValid(asphalt) && bgfx::isValid(grass) &&
+                   bgfx::isValid(black) && bgfx::isValid(stripe));
+      const auto lighting = road.lighting;
+      const auto textures = part.tex;
+      const auto slot = group.texture_index;
+      const auto response = part.geo.pavement;
+      const auto version = part.geo.info.version;
+      // Ground POLY sections are SCX3. The script SCX4 fixture otherwise
+      // uses a legacy cutout that cannot receive the paving finish.
+      part.geo.info.version = 3;
+      group.texture_index = 0;
+      part.tex = {asphalt};
+      part.geo.pavement = {0.f};
+      const auto centre = [&] { return at(capture(), width / 2, height / 2); };
+      auto source = street;
+      source.position = {0.f, 7.f, 13.f};
+      source.intensity = 2.f;
+      b.scenery_lamps_ = {source};
+      const int matte = centre();
+      part.geo.pavement[0] = 1.f;
+      const int sheen = centre();
+      // Isolate the reflected component on a black road. Two identical
+      // lamps should double its energy, including in the overlap.
+      part.tex = {black};
+      const int one = centre();
+      b.scenery_lamps_ = {source, source};
+      const int two = centre();
+      b.scenery_lamps_.clear();
+      const int zero = centre();
+      SLRR_REQUIRE(one > zero + 12 && std::abs(two*two + zero*zero - 2*one*one) < 4*two);
+      part.tex = {asphalt};
+      const int dark = centre();
+      std::fill_n(road.lighting.ambient, 3, .5f);
+      const int sky = centre();
+      part.geo.pavement[0] = 0.f;
+      const int diffuse = centre();
+      std::printf("PAVEMENT lamp %d -> %d, sky %d -> %d, dark %d\n",
+                  matte, sheen, diffuse, sky, dark);
+      SLRR_REQUIRE(sheen > matte + 3 && matte > dark + 8 && sky > diffuse + 2);
+      part.tex = {grass};
+      b.scenery_lamps_ = {source};
+      const auto turf = capture();
+      part.geo.pavement[0] = 1.f;
+      SLRR_REQUIRE(capture() == turf);
+      part.tex = {stripe};
+      const auto painted = capture();
+      part.geo.pavement[0] = 0.f;
+      SLRR_REQUIRE(capture() != painted);
+      road.lighting = lighting;
+      part.tex = textures;
+      part.geo.pavement = response;
+      part.geo.info.version = version;
+      group.texture_index = slot;
+      bgfx::destroy(black);
+      bgfx::destroy(stripe);
+      bgfx::destroy(asphalt);
+      bgfx::destroy(grass);
+    }
     // Vehicle contact uses the same ground at night even with no car
     // depth map. Put a car over the origin, at both signed grid seams.
     VehicleFootprint car;

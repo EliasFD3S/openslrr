@@ -2,6 +2,27 @@
 
 Alpha, colour mixing, culling, emissive overlays and lamp glass.
 
+## Dry pavement (#713)
+
+The city stores buildings, grass, roads and kerbs together in its POLY
+shell. Many unrelated polygons inherit the same default physics surface.
+`SceneMeshData` classifies the stock asphalt and concrete texture stems
+once per mesh. The shader fades the response on steep faces and on the
+green verges painted into some road textures. This is a heuristic. A mod
+that reuses a stock name can inherit that finish.
+
+Outdoors with dynamic lighting, rough GGX highlights follow the sun,
+headlights and street lamps. A shallow viewing angle catches more sky.
+The original painted markings and texture colours remain the diffuse
+base. The pass reuses the existing ambient, light and shadow samples.
+Contact darkening and fog apply to the combined result. The same finish
+appears in the car's reflection probe.
+
+The mesh cache tests check the texture classification. `scene_shadow_gpu`
+compares the lamp and skylight response to an unclassified surface,
+checks that an unlit road stays dark and that green atlas strips keep
+their original pixels.
+
 ## Exterior paint and glass (#713)
 
 Lit exterior paint now reflects the sky and city through a dielectric

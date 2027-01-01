@@ -354,7 +354,11 @@ float coatResponse(vec3 n, vec3 view, vec3 light, float alpha)
     return min(8.0, distribution * masking * coatFresnel(dot(view, h)));
 }
 
-vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highlight)
+// The ground combines reflected light with squared diffuse colour.
+// Decode each source before summing so a second lamp cannot brighten
+// another lamp's glint. Car clear coat uses its own calibrated gain.
+vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, bool squareIncident,
+                  out vec3 highlight)
 {
     vec3 sum=vec3(0.0,0.0,0.0);
     highlight = sum;
@@ -393,7 +397,7 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highl
         sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0) {
             float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
-            highlight += incident * coatResponse(n, view, toward, alpha);
+            highlight += (squareIncident ? incident * incident : incident) * coatResponse(n, view, toward, alpha);
         }
     }
     } else {
@@ -415,7 +419,7 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highl
         sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0) {
             float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
-            highlight += incident * coatResponse(n, view, toward, alpha);
+            highlight += (squareIncident ? incident * incident : incident) * coatResponse(n, view, toward, alpha);
         }
     }
     }
@@ -450,21 +454,14 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 view, float coatAlpha, out vec3 highl
         vec3 incident = colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
         sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0)
-            highlight += incident * coatResponse(n, view, delta * inv, min(0.5, coatAlpha + 0.16 * inv));
+            highlight += (squareIncident ? incident * incident : incident) *
+                         coatResponse(n, view, delta * inv, min(0.5, coatAlpha + 0.16 * inv));
     }
     // Approximate linear light for overlapping lamps in a gamma-encoded
     // scene. Decode as (x + 0.1)^2 - 0.01, then invert after summation.
     // One lamp is unchanged. The linear term preserves dim beam edges
     // and keeps a fading lamp responsive all the way to zero.
     return max(sqrt(sum + 0.01) - 0.1, vec3(0.0, 0.0, 0.0));
-}
-
-// Scenery uses diffuse lighting only. The constant zero lets shaderc
-// eliminate the highlight path, including the half vectors.
-vec3 lampLighting(vec3 n, vec3 world)
-{
-    vec3 unused;
-    return lampLighting(n, world, vec3(0.0, 0.0, 0.0), 0.0, unused);
 }
 
 // Independent interior daylight field; ambient is never multiplied by it.
