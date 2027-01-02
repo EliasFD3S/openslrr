@@ -149,6 +149,7 @@ struct PlacementLod {
   float radius = 0.f;
   std::vector<float> sizes;
   int level = -1;
+  float size = 0.f;  // published together with level by epoch
   uint64_t epoch = 0;  // g_lod_epoch of the update that chose `level` (#257)
 };
 // `hidden` changes on the game thread while a submission may read it (#676).
@@ -3264,6 +3265,22 @@ bool sphere_visible(const SceneFrustum* frustum, const std::array<float, 3>& wor
   return true;
 }
 
+// Use the hysteresis band as a continuous transition in the main colour
+// view. Neighbouring bands can meet but must never overlap. Quantise the
+// cut to 1/256 so both members encode exactly the same threshold even if
+// they use different materials or one goes through the single mesh path.
+float lod_transition(const PlacementLod& lod, int boundary, float size) {
+  if (boundary < 0 || boundary >= int(lod.sizes.size())) return 0;
+  const float t = lod.sizes[boundary];
+  if (!(t > 0 && std::isfinite(t))) return 0;
+  float lo = t / 1.1f, hi = t * 1.1f;
+  if (boundary > 0) lo = std::max(lo, .5f * (t + lod.sizes[boundary - 1]));
+  if (boundary + 1 < int(lod.sizes.size())) hi = std::min(hi, .5f * (t + lod.sizes[boundary + 1]));
+  if (!(size > lo && size < hi && lo < t && t < hi)) return 0;
+  const float weight = .5f + .5f * (size - t) / (size < t ? t - lo : hi - t);
+  return std::clamp(std::round(weight * 256.f), 1.f, 255.f) / 256.f;
+}
+
 // Whether `prop` draws at its placement's current LOD (#252).
 // The batch loop calls this from several jobs at once (#266). A placement's
 // level and epoch are read and written through atomic_ref: two jobs may meet
@@ -3272,7 +3289,8 @@ bool sphere_visible(const SceneFrustum* frustum, const std::array<float, 3>& wor
 // job that reads a level another job has just stored still gets the same
 // answer, and the frame's choices match a serial loop's.
 bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatrix& shell,
-                      const ScenePropLodView& view) {
+                      const ScenePropLodView& view, float& cut) {
+  cut = 0;
   if (prop.lod_min < 0 || prop.lod_index < 0 ||
       static_cast<size_t>(prop.lod_index) >= map.lods.size())
     return true;
@@ -3280,6 +3298,8 @@ bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatr
   int level = static_cast<int>(entry.sizes.size());
   if (view.valid && !view.force_highest) {
     AtomicRef<int> stored_level(entry.level);
+    AtomicRef<float> stored_size(entry.size);
+    float size;
     AtomicRef<uint64_t> stored_epoch(entry.epoch);
     const uint64_t epoch = stored_epoch.load(std::memory_order_acquire);
     const int previous = stored_level.load(std::memory_order_relaxed);
@@ -3287,18 +3307,30 @@ bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatr
       // Chosen this frame (the other chain member, the other collection
       // path) or a non-updating pass reusing the main view's choice.
       level = previous;
+      size = stored_size.load(std::memory_order_relaxed);
     } else {
       const auto world = transform_point(shell, entry.center);
       const float dx = world[0] - view.eye[0], dy = world[1] - view.eye[1],
                   dz = world[2] - view.eye[2];
       const float distance = std::sqrt(dx * dx + dy * dy + dz * dz) *
                              std::clamp(view.bias, .1f, 10.f);
-      level = scene_prop_lod_level(previous, entry.radius / std::max(distance, .01f),
-                                   entry.sizes);
+      size = entry.radius / std::max(distance, .01f);
+      level = scene_prop_lod_level(previous, size, entry.sizes);
       if (view.update) {
         stored_level.store(level, std::memory_order_relaxed);
+        stored_size.store(size, std::memory_order_relaxed);
         stored_epoch.store(g_lod_epoch, std::memory_order_release);
       }
+    }
+    if (view.crossfade) {
+      // A range shared between levels remains intact at the internal
+      // boundaries, e.g. the stock low mesh spans levels 0 and 1.
+      cut = lod_transition(entry, prop.lod_min - 1, size);
+      if (!cut) cut = -lod_transition(entry, prop.lod_max, size);
+      if (cut) return true;
+      // At a shared edge of two tightly spaced bands the old hysteretic
+      // level can lag by one. Only the middle mesh covers that exact edge.
+      level = scene_prop_lod_level(-1, size, entry.sizes);
     }
   }
   return level >= prop.lod_min && level <= prop.lod_max;
@@ -3691,14 +3723,15 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
         for (const auto index : cell.unbatched) {
           const auto& prop = cell.props[index];
           if (prop_hidden(prop) || (prop.night_only && !frame.night)) continue;
-          if (!prop_lod_visible(map, prop, shell, active_lod_view())) continue;
+          float cut;
+          if (!prop_lod_visible(map, prop, shell, active_lod_view(), cut)) continue;
           if (!sphere_visible(frustum, prop.world_center, prop.radius)) continue;
           if (g_size_filter &&
               !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) continue;
           if (casters_only && prop.night_only) continue;  // emissive, never a caster
           if (night_batches && prop.night_only && prop.night_slot >= 0) {
             auto& batch = (*night_batches)[night_offset + static_cast<size_t>(prop.night_slot)];
-            if (batch.geometry) batch.instances.push_back({prop.render_matrix, prop.color});
+            if (batch.geometry) batch.instances.push_back({prop.render_matrix, prop.color, cut});
             continue;
           }
           auto mesh = geometry(prop.render_id);
@@ -3706,6 +3739,7 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
           SceneInstance instance;
           instance.cull_backfaces = true;
           instance.ground_prop = true;
+          instance.lod_cut = cut;
           instance.type_id = static_cast<int32_t>(prop.render_id);
           instance.color = prop.color;
           instance.emissive_overlay = prop.night_only;
@@ -3885,6 +3919,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
     uint32_t slot;
     uint32_t face_mask_or_pos;  // single views assign a batch index in the merge
     const GroundProp* prop;
+    float cut;
   };
   static thread_local std::vector<std::vector<Hit>> t_hit_runs;
   auto& hit_runs = t_hit_runs;  // the jobs below must see the caller's
@@ -3899,7 +3934,8 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
                                   const GroundProp& prop) {
         // LOD first (#257): the non-selected chain member costs one cached
         // lookup instead of a frustum test.
-        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view)) return;
+        float cut;
+        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view, cut)) return;
         const uint32_t mask = visible_faces(visible.face_mask, prop.world_center, prop.radius);
         if (!mask) return;
         if (size_filter &&
@@ -3909,7 +3945,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
           if (!reflection_size_visible(*draw.geometry, prop.render_matrix, {c[0], c[1], -c[2]},
                                        reflection_origin)) return;
         }
-        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), mask, &prop});
+        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), mask, &prop, cut});
       });
     }
   });
@@ -3921,7 +3957,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
         uint32_t mask = hit.face_mask_or_pos;
         while (mask) {
           auto& batch = faces[std::countr_zero(mask)].batches[hit.slot];
-          batch.instances.push_back({hit.prop->render_matrix, hit.prop->color});
+          batch.instances.push_back({hit.prop->render_matrix, hit.prop->color, hit.cut});
           mask &= mask - 1;
         }
       }
@@ -3938,7 +3974,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
   if (runs == 1 || hit_total < kParallelMergeMin) {
     for (size_t run = 0; run < runs; ++run)
       for (const auto& hit : hit_runs[run])
-        out[hit.slot].instances.push_back({hit.prop->render_matrix, hit.prop->color});
+        out[hit.slot].instances.push_back({hit.prop->render_matrix, hit.prop->color, hit.cut});
     return;
   }
   static thread_local std::vector<uint32_t> t_slot_fill;
@@ -3953,6 +3989,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
       auto& instance = out[hit.slot].instances[hit.face_mask_or_pos];
       instance.transform = hit.prop->render_matrix;
       instance.color = hit.prop->color;
+      instance.lod_cut = hit.cut;
     }
   });
 }

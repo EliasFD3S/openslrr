@@ -92,9 +92,9 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### LOD, draws and residency
 
-- LOD levels switch with 10 % hysteresis and no crossfade; the radius and
-  distance reading is inferred, not confirmed against the original. The
-  collection keeps both chain meshes (about +0.3 ms).
+- [Main-view LOD crossfade](performance.md#map-detail-transitions-746)
+  uses the 10 % band. The radius and distance reading is inferred. The
+  collection keeps both chain meshes.
 - Not instanced: reflection faces, pedestrians, lamps. Lamp shadow slots,
   fixture lights, point shadows and the interior sun draw car parts one by
   one. Prop sections with a missing or stub texture draw per mesh.
@@ -222,7 +222,7 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
 2. Weather, second step: rain, snow and thunder, weather in the career save,
    a script that uses `Weather`.
 3. Reverse and indicator lights.
-4. LOD crossfade (dither, as traffic fade-in already does).
+4. Check the CFG LOD radius convention against the original engine.
 5. Pedestrians in the lamp, fixture and reflection passes.
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
    sub-allocation and staging chunks (#717), parallel recording of offscreen

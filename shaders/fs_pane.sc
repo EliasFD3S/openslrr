@@ -3,6 +3,7 @@ $input v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_staticShadow
 #include <bgfx_shader.sh>
 #include "coat.sh"
 #include "fog.sh"
+#include "prop_lod.sh"
 
 SAMPLERCUBE(s_sceneReflection, 4);
 uniform vec4 u_color;
@@ -10,6 +11,7 @@ uniform vec4 u_alphaTest; // x: strength of the SCX4 environment layer
 
 void main()
 {
+	applyPropLod(v_tint.w, gl_FragCoord.xy);
 	// Untextured panes use straight alpha. Keep the authored tint on
 	// transmitted light, including when the street behind it is dark.
 	vec3 tint = u_color.rgb * v_tint.rgb;

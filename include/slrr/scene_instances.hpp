@@ -57,6 +57,9 @@ struct SceneInstance {
   // gpu_skin set and an empty palette; it is kept for residency, not drawn.
   bool gpu_skin = false;
   std::vector<float> skin;
+  // Screen-door LOD transition. Positive keeps samples below the cut,
+  // negative keeps the complement. Zero is a complete placement.
+  float lod_cut = 0;
 };
 
 // Flat blob under a traffic car (kocsiarnyek). Vectors are metres in the
@@ -64,7 +67,12 @@ struct SceneInstance {
 struct SceneBatchInstance {
   std::array<float, 16> transform{};
   uint32_t color = 0xffffff;
+  float lod_cut = 0;
 };
+// A depth-only pass that reuses the main list draws one silhouette.
+inline bool scene_prop_dominant(float cut) {
+  return cut == 0 || (cut > 0 ? cut >= .5f : cut > -.5f);
+}
 struct SceneBatch {
   std::shared_ptr<const ScxGeometry> geometry;
   SceneSun lighting{};
@@ -137,6 +145,7 @@ struct ScenePropLodView {
   std::array<float, 3> eye{};
   float bias = 1.f;
   bool force_highest = false, update = false, valid = false;
+  bool crossfade = false;  // main colour collection only
 };
 void scene_instances_set_lod_view(const ScenePropLodView& view);
 // LOD level for size ratio `size` with ascending `thresholds`: the number of

@@ -492,7 +492,7 @@ class LibBgfxBackend final : public IRenderBackend {
   std::array<float, 3> lamp_grid_{};   // XZ lower corner, cells per metre
   uint64_t light_data_updates_ = 0;    // texture updates, for tests
   void upload_light_data();
-  bool bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group);
+  bool bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group, float lod_cut = 0);
   void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
                         bool receive_static_shadow = false, const SceneSun* sun = nullptr,
                         const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE,
@@ -688,6 +688,7 @@ class LibBgfxBackend final : public IRenderBackend {
   struct PropPlacement {
     const float* matrix;
     uint32_t color;
+    float lod_cut = 0;
   };
   void draw_props_instanced(uint16_t view_id, const ScenePart& part, const SceneSun& lighting,
                             bool emissive, int pass, const PropPlacement* placements,

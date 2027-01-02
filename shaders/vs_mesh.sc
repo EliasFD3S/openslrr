@@ -17,7 +17,7 @@ void main()
 	v_texcoord1 = a_texcoord1;
 	v_texcoord2 = a_texcoord2;
 	v_color0 = a_color0;
-	v_tint = vec4(1.0, 1.0, 1.0, 1.0);
+	v_tint = vec4(1.0, 1.0, 1.0, u_alphaTest.w);
 	vec4 world = mul(u_model[0], vec4(a_position, 1.0));
 #ifdef SLRR_4BIT_RASTER
 	gl_Position.z = subpixelDepth(gl_Position, world.xyz, v_normal);

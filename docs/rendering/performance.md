@@ -655,6 +655,29 @@ cover shadows, headlights, camera motion and fading.
   31,075). Draw calls are not reduced by LOD itself (a low mesh replaces the
   high one); the size cull removes records.
 
+## Map detail transitions (#746)
+
+The main view uses the former hysteresis band for a continuous transition.
+At radius / distance equal to a CFG threshold, half of the pixels belong to
+each detail level. The high mesh takes the samples below the cut and the
+low mesh takes the remainder. A shared range (stock `lod 0 1`) stays whole
+at internal thresholds. Adjacent bands cannot overlap. The placement
+publishes the projected size and the hysteretic level in the same epoch.
+Shadow and reflection requests still use one level. Camera depth takes
+the dominant member. The original radius convention remains unconfirmed.
+SLRR_rev v221's [lod-distance.ts](https://github.com/nedobylskiy/SLRR_rev/blob/b4d2b4e3995e369d6eda57fe95e9f7a46d1cea54/src/render/lod-distance.ts) derives steps for generated
+meshes, whereas these placements carry authored thresholds and ranges.
+
+The 1/256 cut travels in the fractional part of the material selector for
+single draws and the overlay flag for instanced and texture array draws.
+The existing 80-byte GPU instance stride and the material selectors stay
+intact. `prop_lod` covers motion in both directions, non-updating views
+and the force-highest option. `scene_shadow_gpu` compares pixel masks
+across the three draw paths with and without MSAA, including cutouts and
+reflective panes. The fixed 11 s day replay matched the previous 12 scene
+fingerprints. Day and 23:00 Valo City captures showed intact facades and
+foliage. The night capture at 10 s also showed the oncoming taxi's lights.
+
 ## Light data texture (#254)
 
 - The fixture, street lamp, lamp-tile and car-tile arrays moved out of the

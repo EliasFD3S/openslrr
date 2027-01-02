@@ -1842,7 +1842,7 @@ LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
     lod_view.bias = frame_debug().lod_bias *
         kPropDetailBias[std::clamp(frame_graphics().prop_detail, 0, 3)];
     lod_view.force_highest = frame_debug().force_highest_lod;
-    lod_view.update = lod_view.valid = true;
+    lod_view.crossfade = lod_view.update = lod_view.valid = true;
     scene_instances_set_lod_view(lod_view);
     // prop_batches_ keeps its layout and vector capacity from frame to frame
     // (#260).
@@ -1858,7 +1858,7 @@ LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
       instances_ = scene_instances_collect(&frustum, &resident_props, true, &night_batches_);
     }
     if (!frame_debug().map_props) night_batches_.clear();
-    lod_view.update = false;
+    lod_view.crossfade = lod_view.update = false;
     scene_instances_set_lod_view(lod_view);
     // Debug toggles (#243): removing the records removes every pass they feed.
     {
@@ -3676,7 +3676,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
         group.lighting = &instance.lighting;
         group.placements.clear();
       }
-      blended_groups_[g].placements.push_back({instance.transform.data(), instance.color});
+      blended_groups_[g].placements.push_back({instance.transform.data(), instance.color, instance.lod_cut});
     }
     blended_group_count_ = groups;
   }
@@ -3750,7 +3750,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
           if (found == instance_meshes_.end()) continue;
           placement_scratch_.clear();
           for (const auto& placement : batch.instances)
-            placement_scratch_.push_back({placement.transform.data(), placement.color});
+            placement_scratch_.push_back({placement.transform.data(), placement.color, placement.lod_cut});
           draw_props_instanced(view_id, found->second, batch.lighting, true, 1,
                                placement_scratch_.data(), placement_scratch_.size());
         }

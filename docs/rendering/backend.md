@@ -68,6 +68,14 @@ With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
 write. The OSD now binds the plate's tint and alpha once. The lighting
 pass chooses the sun or point light before writing direction and ambient.
 
+Reflective SCX4 panes also had two writers for `u_alphaTest`. Both
+`draw_instance` and `draw_props_instanced` bound the ordinary settings
+before `bind_pane` replaced them. The pane now owns the settings for a
+successful bind and the caller sets them only for the fallback (#746).
+The Vulkan `scene_shadow_gpu` test draws a slanted pane with a red cube
+map and checks the reflected colour and complementary LOD coverage on
+the individual and instanced paths.
+
 Valo City, the garage and the mesh cache test exposed five more cases.
 
 - An empty depth pass could leave `u_apertureParams` on the encoder.

@@ -1510,7 +1510,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
 // Blended SCX4 map panes can request an environment layer without a
 // static image. Use a complete outdoor capture, only in the world pass.
 // Leave authored maps, luminous surfaces and all other blends alone.
-bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group) {
+bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group,
+                               float lod_cut) {
   if (view != kWorldView || !group || part.geo.info.version != 4 ||
       !scx_surface(4, *group).blend || group->self_illuminated || group->mix_vertex_color ||
       group->texture_index != 0xffff || group->mix_index != 0xffff ||
@@ -1524,7 +1525,7 @@ bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGr
   const auto slot = group->reflection_index;
   if (slot < part.tex.size() && bgfx::isValid(part.tex[slot]) && part.tex[slot].idx != white_tex_.idx)
     return false;
-  const float settings[4] = {std::min(group->reflection_strength, 1.f), 1.f, 1.f, 0.f};
+  const float settings[4] = {std::min(group->reflection_strength, 1.f), 1.f, 1.f, .25f * lod_cut};
   enc()->setUniform(u_alpha_test_, settings);
   set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);
   bind_fog(view);
@@ -1921,7 +1922,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       const bool fixture_emitter=group && group->self_illuminated;
       // fs_mesh lets the sun light either face of an authored two-sided card.
       const float two_sided = authored_alpha && (flags & 0x02000000u) ? 4.f : 0.f;
-      const float settings[4] = {alpha_test, instance.emissive_overlay ? 2.f : fixture_emitter ? 1.25f : instance.sky || blend || vertex_mix ? 1.f : preview ? .5f : 0.f,
+      float settings[4] = {alpha_test, instance.emissive_overlay ? 2.f : fixture_emitter ? 1.25f : instance.sky || blend || vertex_mix ? 1.f : preview ? .5f : 0.f,
                                  two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f), material_mix ? -2.f : vertex_mix ? -1.f :
                                  baked_vertex_light(part.geo.ground_polygons && !preview) ? -3.f :
                                  !blend && preview && tex.idx != white_tex_.idx ? 1.f : 0.f};
@@ -1938,7 +1939,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         scx_modulate_blend(part.geo.info.version, *group, tint, premultiplied);
       if (instance.emissive_overlay && group && group->emission_index == 0xffff)
         for (int c = 0; c < 3; ++c) tint[c] *= group->emission_color[c];
-      enc()->setUniform(u_alpha_test_,settings);enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
+      enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
       {
         const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain(view_id) : 1.f;
         const float emissive[4] = {gain, 0.f, 0.f, 0.f};
@@ -1952,8 +1953,14 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       const bool pane = blend && !preview && instance.ground_prop && !instance.emissive_overlay &&
           !instance.vehicle_material && !instance.light_flags && instance.texture_replacements.empty() &&
           instance.fade >= .999f && instance.opacity == 1.f && !skinned && !instance.sky &&
-          bind_pane(view_id, part, group);
-      if (!pane) set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
+          bind_pane(view_id, part, group, instance.lod_cut);
+      if (!pane) {
+        // The material selector uses integer values with half-integer
+        // boundaries. Its fractional part carries the single mesh LOD cut.
+        settings[3] += .25f * instance.lod_cut;
+        enc()->setUniform(u_alpha_test_, settings);
+        set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
+      }
       bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
       if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff) {
         const auto candidate = texture(group->mix_index);
@@ -2158,9 +2165,9 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
         dst[i].color[0] = tint[0];
         dst[i].color[1] = tint[1];
         dst[i].color[2] = tint[2];
-        dst[i].color[3] = emissive ? 2.f : 1.f;  // vs_mesh_inst: 2 = overlay offset
+        // The same fractional cut also preserves the overlay flag (>1.5).
+        dst[i].color[3] = (emissive ? 2.f : 1.f) + .25f * placement.lod_cut;
       }
-      enc()->setUniform(u_alpha_test_, settings);
       {
         const float gain = emissive || fixture_emitter ? emissive_gain(view_id) : 1.f;
         const float emissive_u[4] = {gain, 0.f, 0.f, 0.f};
@@ -2172,6 +2179,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       enc()->setIndexBuffer(part.ibh, first, index_count);
       const bool pane = blend && !emissive && bind_pane(view_id, part, group);
       if (!pane) {
+        enc()->setUniform(u_alpha_test_, settings);
         set_texture(0, s_tex_, tex, world_sampler());
         bind_baked_light(group, mix, world_mesh, scene_light ? &lighting : nullptr, nullptr, mask);
         bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
@@ -2209,6 +2217,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   if (!bgfx::isValid(program) || zone_batches.empty()) return;
   // Submit the array runs even when they leave no ordinary draws (#619).
   const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();
+  const bool camera_depth = shadow && &zone_batches == &prop_batches_;
   if (arrays) draw_prop_arrays(view_id);
 
   // A placement belongs to one list zone (#264), but each mesh and light
@@ -2256,8 +2265,12 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     }
     auto& range = ranges[slot->second];
     if (!range.part) continue;
-    range.count += batch.instances.size();
-    total += batch.instances.size();
+    const size_t count = camera_depth
+        ? std::count_if(batch.instances.begin(), batch.instances.end(),
+                        [](const auto& placement) { return scene_prop_dominant(placement.lod_cut); })
+        : batch.instances.size();
+    range.count += count;
+    total += count;
     zones.push_back({&batch, slot->second});
   }
   if (!total) return;
@@ -2295,9 +2308,10 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   auto* dst = reinterpret_cast<PropInstance*>(idb.data);
   for (const auto& zone : zones) {
     auto& range = ranges[zone.range];
-    const size_t count = std::min(zone.batch->instances.size(), range.first + range.count - range.next);
-    for (size_t i = 0; i < count; ++i) {
-      const auto& src = zone.batch->instances[i];
+    const size_t end = range.first + range.count;
+    for (const auto& src : zone.batch->instances) {
+      if (range.next == end) break;
+      if (camera_depth && !scene_prop_dominant(src.lod_cut)) continue;
       auto& out = dst[range.next++];
       std::memcpy(out.matrix, src.transform.data(), sizeof(out.matrix));
       if (shadow && !local)
@@ -2305,7 +2319,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
       out.color[0] = ((src.color >> 16) & 255) / 255.f;
       out.color[1] = ((src.color >> 8) & 255) / 255.f;
       out.color[2] = (src.color & 255) / 255.f;
-      out.color[3] = 1.f;
+      out.color[3] = 1.f + .25f * src.lod_cut;
     }
   }
   for (const auto& range : ranges) {

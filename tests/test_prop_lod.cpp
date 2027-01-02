@@ -159,6 +159,40 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   scene_instances_bind_world(nullptr);
   scene_instances_collect_batches(nullptr, live);
   scene_instances_frame_cache(false);
+  // Two-metre radius about the pivot. At 20 metres the first placement
+  // in the first cell is exactly on its 0.1 boundary.
+  view.crossfade = view.update = true;
+  const auto transition = [&](float height) {
+    view.eye = {8.f, height, 0.f};
+    scene_instances_set_lod_view(view);
+    std::vector<SceneBatch> draws;
+    scene_instances_collect_batches(nullptr, draws);
+    float hi = 0, lo = 0;
+    int members = 0, depth = 0;
+    for (const auto& batch : draws) {
+      for (const auto& item : batch.instances) {
+        if (item.transform[12] != 8.f || item.transform[14] != 0.f) continue;
+        ++members;
+        if (scene_prop_dominant(item.lod_cut)) ++depth;
+        (batch.geometry == high ? hi : lo) = item.lod_cut;
+      }
+    }
+    SLRR_REQUIRE(depth == 1 && hi == -lo);
+    SLRR_REQUIRE(members == (hi != 0 ? 2 : 1));
+    return hi;
+  };
+  SLRR_REQUIRE(transition(23.f) == 0);
+  const float far_cut = transition(21.f);
+  SLRR_REQUIRE(far_cut > 0 && far_cut < .5f);
+  SLRR_REQUIRE(transition(20.f) == .5f);
+  const float near_cut = transition(19.f);
+  SLRR_REQUIRE(near_cut > .5f && near_cut < 1.f);
+  SLRR_REQUIRE(transition(17.f) == 0);
+  SLRR_REQUIRE(transition(21.f) == far_cut);
+  view.crossfade = view.update = false;
+  SLRR_REQUIRE(transition(20.f) == 0);
+  view.crossfade = view.update = view.force_highest = true;
+  SLRR_REQUIRE(transition(20.f) == 0);
   scene_instances_set_lod_view({});
   gameref_remove(&shell);
   gameref_remove(&root);

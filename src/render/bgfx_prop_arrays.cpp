@@ -691,7 +691,7 @@ void LibBgfxBackend::prepare_prop_arrays(const float* view, const float* proj,
       out.color[0] = ((instance->color >> 16) & 255) / 255.f;
       out.color[1] = ((instance->color >> 8) & 255) / 255.f;
       out.color[2] = (instance->color & 255) / 255.f;
-      out.color[3] = 1.f;
+      out.color[3] = 1.f + .25f * instance->lod_cut;
       std::memcpy(instances->data + cursor++ * sizeof(out), &out, sizeof(out));
     }
     for (const auto& run : mesh->runs) {

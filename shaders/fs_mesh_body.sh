@@ -3,6 +3,7 @@
 // from texture arrays; otherwise from the draw's uniforms.
 
 #include <bgfx_shader.sh>
+#include "prop_lod.sh"
 
 #ifdef PROP_ARRAY
 // Map props drawn from texture arrays (#619): the base and mix maps are
@@ -257,6 +258,7 @@ void main()
 #if defined(PROP_ARRAY) && !defined(PROP_ARRAY_BASE_ONLY)
 	if (alphaTest.w < -1.5) matColor = texelFetch(s_propMaterials, ivec2(4, material), 0);
 #endif
+	applyPropLod(v_tint.w, gl_FragCoord.xy);
 	vec3 tint = matColor.rgb;
 	// The instanced prop path carries the placement colour here (1 elsewhere).
 	vec3 placement = v_tint.rgb;

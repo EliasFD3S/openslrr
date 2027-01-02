@@ -698,6 +698,12 @@ add_custom_command(
   OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_pane.sc.bin.h"
   APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/coat.sh"
 )
+foreach(_lod_shader IN ITEMS mesh mesh_arr mesh_arr_base pane)
+  add_custom_command(
+    OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_lod_shader}.sc.bin.h"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/prop_lod.sh"
+  )
+endforeach()
 foreach(_shadow_receiver IN ITEMS mesh mesh_arr mesh_arr_base vehicle sky)
   add_custom_command(
     OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_shadow_receiver}.sc.bin.h"

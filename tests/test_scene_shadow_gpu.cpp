@@ -988,16 +988,21 @@ struct SceneShadowRegression {
     const auto readback=bgfx::createTexture2D(width,height,false,1,bgfx::TextureFormat::RGBA8,BGFX_TEXTURE_BLIT_DST|BGFX_TEXTURE_READ_BACK);
     // offset: glass position along +Z (away from the camera) in metres;
     // nan draws no glass. with_wall false draws the glass alone.
-    auto capture=[&](float offset,bool with_wall=true) {
+    auto capture=[&](float offset,bool with_wall=true, int pane=0, float cut=0.f) {
       bgfx::setViewFrameBuffer(5,fb);bgfx::setViewRect(5,0,0,width,height);
       bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
       bgfx::setViewTransform(5,view,render);
       bgfx::setViewMode(5,bgfx::ViewMode::Sequential);  // the wall's depth first, as in the world view
       if(with_wall) b.draw_instance(5,wall,wall.transform.data(),false,0);
       if(!std::isnan(offset)) {
-        SceneInstance glass=wall;glass.geometry=glass_mesh;glass.emissive_overlay=true;
+        SceneInstance glass=wall;glass.geometry=glass_mesh;glass.emissive_overlay=!pane;
         glass.transform[14]=offset;
-        b.draw_instance(5,glass,glass.transform.data(),false,1);
+        glass.cull_backfaces=glass.ground_prop=pane!=0;
+        glass.lod_cut=cut;
+        if(pane==2) {
+          LibBgfxBackend::PropPlacement item{glass.transform.data(),glass.color,cut};
+          b.draw_props_instanced(5,b.instance_meshes_.at(glass_mesh.get()),glass.lighting,false,1,&item,1);
+        } else b.draw_instance(5,glass,glass.transform.data(),false,1);
       }
       bgfx::TextureRegion dst,src;dst.init(readback);src.init(color);bgfx::blit(100,dst,src);bgfx::frame();
       std::vector<uint8_t> bytes(width*height*4);const auto ready=bgfx::read(dst,bytes.data());
@@ -1072,6 +1077,39 @@ struct SceneShadowRegression {
       if (masked[i] < 5 && masked[i+1] >= 200 && masked[i+2] < 5) ++green_pixels;
     SLRR_REQUIRE(green_pixels >= wall_pixels);
     SLRR_REQUIRE(missing == bare && restored == alone);
+    // A reflective facade chooses pane settings in place of mesh settings.
+    // Check the actual probe sampler and LOD masks on both submission paths.
+    const auto saved_group = group;
+    const auto old_graphics = b.frame_graphics_;
+    const auto old_debug = b.frame_debug_;
+    const bool scene = b.reflection_scene_, ready = b.reflection_ready_;
+    auto& cube = b.reflection_cubes_[b.reflection_write_ ^ 1];
+    const auto old_cube = cube;
+    std::array<uint32_t, 6 * 4 * 4> red;
+    red.fill(0xff0000ff);
+    cube = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
+                                   bgfx::copy(red.data(), sizeof(red)));
+    SLRR_REQUIRE(bgfx::isValid(cube));
+    b.frame_graphics_.dynamic_lighting = b.frame_graphics_.dynamic_reflections = true;
+    b.frame_debug_.reflections = b.reflection_scene_ = b.reflection_ready_ = true;
+    group.material_flags = 0x42000000u;
+    group.reflection_index = 0;
+    group.reflection_strength = 1;
+    group.diffuse[3] = .35f;
+    const auto pane = capture(0, false, 1);
+    const auto half = capture(0, false, 1, .5f);
+    const auto other = capture(0, false, 2, -.5f);
+    SLRR_REQUIRE(pane[centre] > pane[centre + 1]);
+    for (size_t i = 0; i < pane.size(); i += 4) {
+      SLRR_REQUIRE((half[i] == 0 || other[i] == 0) && int(half[i]) + int(other[i]) == pane[i]);
+    }
+    bgfx::destroy(cube);
+    cube = old_cube;
+    b.frame_graphics_ = old_graphics;
+    b.frame_debug_ = old_debug;
+    b.reflection_scene_ = scene;
+    b.reflection_ready_ = ready;
+    group = saved_group;
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);b.outdoor_lighting_=false;
     b.instances_.clear();
@@ -3048,7 +3086,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(bgfx::isValid(fb) && bgfx::isValid(readback));
     const auto capture = [&](bool arrays, size_t direct, size_t indirect,
                              const float* projection = nullptr, bool cull = false,
-                             bool expect_base = true) {
+                             bool expect_base = true, bool single = false) {
       ++b.frames_;
       b.frame_debug_.prop_arrays = arrays;
       b.apply_base_view_order();
@@ -3075,7 +3113,16 @@ struct SceneShadowRegression {
         if (!projection) SLRR_REQUIRE(keys.size() > 1 && base_count == (expect_base ? 1 : 0));
       }
       const auto before = b.view_draws_[view];
-      b.draw_prop_batches(view, b.prop_batches_, false);
+      if (single) {
+        SceneInstance prop;
+        prop.ground_prop = prop.cull_backfaces = true;
+        prop.geometry = mesh;
+        prop.lighting = batch.lighting;
+        prop.lod_cut = b.prop_batches_.front().instances.front().lod_cut;
+        b.draw_instance(view, prop, identity, false, 0);
+      } else {
+        b.draw_prop_batches(view, b.prop_batches_, false);
+      }
       const auto draws = b.view_draws_[view] - before;
       const size_t expected = direct + (arrays ? b.prop_array_draws_.size() : 0);
       SLRR_REQUIRE(draws > 0 && draws == expected);
@@ -3090,6 +3137,27 @@ struct SceneShadowRegression {
       throw std::runtime_error("prop array readback timeout");
     };
     const auto plain = capture(false, mesh->groups.size(), 0);
+    // The two chain members may take entirely different shader paths.
+    // Every covered pixel must belong to exactly one of them, also when
+    // an alpha-tested group uses MSAA coverage.
+    auto& lod_cut = b.prop_batches_.front().instances.front().lod_cut;
+    lod_cut = .375f;
+    const auto detailed = capture(true, 0, 1);
+    const auto direct_lod = capture(false, mesh->groups.size(), 0);
+    lod_cut = -.375f;
+    const auto coarse = capture(false, mesh->groups.size(), 0, nullptr, false, true, true);
+    lod_cut = 0;
+    const auto lit = [](const auto& image, size_t pixel) {
+      return image[pixel] || image[pixel + 1] || image[pixel + 2];
+    };
+    int selected = 0, total = 0;
+    for (size_t i = 0; i < plain.size(); i += 4) {
+      SLRR_REQUIRE(lit(detailed, i) == lit(direct_lod, i));
+      SLRR_REQUIRE(int(lit(detailed, i)) + int(lit(coarse, i)) == int(lit(plain, i)));
+      selected += lit(detailed, i);
+      total += lit(plain, i);
+    }
+    SLRR_REQUIRE(total > 1000 && selected > total * .35 && selected < total * .40);
     if (wide_supported) {
       const auto& uploaded = b.props_.meshes.at(wide.get());
       SLRR_REQUIRE(uploaded.any_legacy && uploaded.legacy.front() && !uploaded.runs.empty());
