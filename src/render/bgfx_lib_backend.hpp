@@ -1433,6 +1433,12 @@ class LibBgfxBackend final : public IRenderBackend {
 
   void update_reflections(const float* eye);
   void destroy_reflections();
+  static constexpr uint16_t kProbeSize = 256;
+  void copy_probe_face(uint16_t view, uint16_t face, bgfx::TextureHandle source,
+                       bgfx::TextureHandle cube);
+  bgfx::ProgramHandle probe_filter_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_probe_face_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle probe_levels_ = BGFX_INVALID_HANDLE;
   std::array<bgfx::TextureHandle, 2> reflection_cubes_{{
       BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}};
   size_t reflection_write_ = 0;

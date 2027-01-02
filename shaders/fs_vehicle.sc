@@ -362,22 +362,27 @@ void main()
         vec3 capture = u_sunAmb.rgb + (u_sunDir.w < -0.5 ? vec3(0.0,0.0,0.0)
             : u_sunDiff.rgb * (0.06 + 0.28 * saturate(worldRay.y)));
         if (u_dynamicReflection.x < 1.5) {
-            capture = textureCube(s_sceneReflection, worldRay).rgb;
             if (coated && u_vehicleLayers.w > 0.5 && u_vehicleLayers.w < 1.5) {
-                // The probe has no mip chain. Filter its reflection in
-                // direction space, so the footprint can cross a cube edge.
+                // Each tap covers part of the roughness lobe. Keep the
+                // directional taps so the footprint can cross cube edges.
                 vec3 axis = abs(worldRay.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
                 vec3 t = normalize(cross(worldRay, axis));
                 vec3 b = cross(worldRay, t);
                 float radius = (roomCoat ? 0.04 : 0.075) * coatAlpha;
+                // The full angular footprint spans two radii on a
+                // 256-texel face with a 90-degree field of view.
+                float lod = min(3.0, log2(max(1.0, radius * 256.0)));
                 // Average the same five encoded samples in approximate
                 // linear light, like the coat and diffuse combination.
-                vec3 left = textureCube(s_sceneReflection, worldRay - t * radius).rgb;
-                vec3 right = textureCube(s_sceneReflection, worldRay + t * radius).rgb;
-                vec3 up = textureCube(s_sceneReflection, worldRay + b * radius).rgb;
-                vec3 down = textureCube(s_sceneReflection, worldRay - b * radius).rgb;
+                capture = textureCubeLod(s_sceneReflection, worldRay, lod).rgb;
+                vec3 left = textureCubeLod(s_sceneReflection, worldRay - t * radius, lod).rgb;
+                vec3 right = textureCubeLod(s_sceneReflection, worldRay + t * radius, lod).rgb;
+                vec3 up = textureCubeLod(s_sceneReflection, worldRay + b * radius, lod).rgb;
+                vec3 down = textureCubeLod(s_sceneReflection, worldRay - b * radius, lod).rgb;
                 vec3 sides = left * left + right * right + up * up + down * down;
                 capture = sqrt((2.0 * capture * capture + sides) / 6.0);
+            } else {
+                capture = textureCubeLod(s_sceneReflection, worldRay, 0.0).rgb;
             }
         }
         // Keep dark parts of the scene visible in the reflection without

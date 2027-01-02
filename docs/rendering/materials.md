@@ -29,13 +29,50 @@ Lit exterior paint now reflects the sky and city through a dielectric
 clear coat. The original paint, diffuse and detail maps supply the base
 colour. The SCX reflection strength and complemented detail alpha control
 the coverage. View-dependent Fresnel increases reflection at grazing
-angles. The dynamic probe has no mip chain, so painted panels filter a
-small footprint in direction space across cube edges. Average the five
-samples in approximate linear light to keep narrow highlights bright.
+angles. Painted panels use [filtered reflection faces](#filtered-reflection-faces-746)
+and five taps in direction space across cube edges. The taps are averaged
+in approximate linear light to keep narrow highlights bright.
 In a garage, intersect the reflected ray with the room bounds. Ignore
 parallel axes and retain the original direction if the hit coincides
 with the probe. The readback checks alternating black and white stripes
 and a ray that starts on a wall and runs along it.
+
+### Filtered reflection faces (#746)
+
+The original five taps could miss a narrow glint between them. On a
+device with compute and writable RGBA8 images, `cs_probe_filter.sc`
+reduces a 256×256 face to 128², 64² and 32² in one dispatch. Each work
+group reads an 8×8 block. It averages squared RGB and takes a square
+root only for storage, like the paint shader. The intermediate texture
+packs all three levels into 128×192 pixels. Together with the two cubes'
+extra levels this costs about 1.09 MiB before allocation padding.
+
+After each face draw the next view copies level zero and filters the
+source. The following view copies the three rectangles to that face
+before the next dispatch can reuse the intermediate texture. A reader
+keeps the previous complete six-face probe and origin until publication.
+Paint selects a fractional level from the lobe diameter in texels, capped
+at three. Glass, chrome and uncoated surfaces explicitly read level zero.
+Smaller levels are unused. Without compute the single-level sampler
+clamps all taps to level zero. This is a box filter with directional
+taps. A full microfacet convolution and linear scene pipeline remain
+part of #287.
+
+Release `scene_shadow_gpu` checked every filtered texel of a six-face
+pattern. A black and white checker gave 180/255, and the face and
+orientation channels matched exactly. A probe lit only on level two gave
+an RGB sum of 153 on rough paint and zero on polished paint. The old
+single-level stripe and room parallax cases also passed.
+
+On the 1080p fixed Valo City comparison (validation-1, native Vulkan,
+11 s, 13:00) average reflection GPU time went from 2.660 to 2.752 ms.
+The garage at 20:00 went from 1.533 to 1.557 ms over 5 s. The night drive
+changed GPU operating point (world time 18.10 to 8.22 ms), so its timing
+is inconclusive. Both drives matched 12/12 scene fingerprints. Reflected
+highlights changed as expected. A separate 7 s synchronization validation
+run logged no messages.
+
+### Glass and panel response
 
 Enhanced cabin glass uses the same Fresnel angle on the front and back.
 Light both sides of a two-sided pane with the normal facing the viewer.

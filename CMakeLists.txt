@@ -670,10 +670,11 @@ bgfx_compile_shaders(
   OUT_FILES_VAR SLRR_FS_SHADER_HEADERS
 )
 
-# Map props from texture arrays (#619): the indirect draw arguments.
+# Indirect prop draws (#619) and filtered reflection faces (#746).
 bgfx_compile_shaders(
   TYPE COMPUTE
   SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cs_prop_indirect.sc"
+          "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cs_probe_filter.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"

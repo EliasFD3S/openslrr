@@ -67,9 +67,11 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Materials and reflections
 
-- No PBR material model: legacy SCX materials, no clearcoat, roughness
-  filtering or optional material-format extension; baked detail stays in the
-  diffuse textures; no area lights.
+- Stock SCX paint uses a dielectric clear coat (#713) and
+  [roughness-filtered probes](materials.md#filtered-reflection-faces-746).
+  Rectangular fixtures have finite extent. Baked detail remains in
+  diffuse textures. The full linear-light pipeline, indirect lighting
+  and optional material-format extension remain open (#287).
 - No generic emitter authoring (SCX has no light format); outdoor punctual
   sources come from adapters only.
 - [Reflection faces](performance.md#reflection-draw-lists-746) reach 300 m.

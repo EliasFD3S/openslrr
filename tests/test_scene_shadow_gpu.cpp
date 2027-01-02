@@ -4092,6 +4092,70 @@ struct SceneShadowRegression {
     gameref_remove(root);scene_instances_set_resources(nullptr);
     std::puts("PASS city frame cost recorded");
   }
+  static void reflection_filter(LibBgfxBackend& b) {
+    if (!(bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE) ||
+        !(bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE))
+      return;
+    SLRR_REQUIRE(bgfx::isValid(b.probe_filter_) && bgfx::isValid(b.s_probe_face_));
+    constexpr auto side = b.kProbeSize;
+    constexpr auto format = bgfx::TextureFormat::RGBA8;
+    const auto old_levels = b.probe_levels_;
+    b.probe_levels_ = bgfx::createTexture2D(side / 2, 3 * side / 4, false, 1, format, BGFX_TEXTURE_COMPUTE_WRITE);
+    const auto cube = bgfx::createTextureCube(side, true, 1, format, BGFX_TEXTURE_BLIT_DST);
+    const auto sheet = bgfx::createTexture2D(side, 6 * side, false, 1, format,
+                                            BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    SLRR_REQUIRE(bgfx::isValid(b.probe_levels_) && bgfx::isValid(cube) && bgfx::isValid(sheet));
+    // Each face has its own green value. The checkerboard averages to
+    // sqrt(1/2) in red. Blue catches flipped axes and wrong atlas offsets.
+    std::vector<uint8_t> pixels(side * side * 4, 255);
+    std::array<bgfx::TextureHandle, 6> sources;
+    for (uint16_t f = 0; f < 6; ++f) {
+      for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+        auto* rgb = &pixels[4 * (y * side + x)];
+        rgb[0] = ((x ^ y) & 1) * 255;
+        rgb[1] = uint8_t(25 + 40 * f);
+        rgb[2] = uint8_t(4 * (x / 8) + 3 * (y / 8));
+      }
+      sources[f] = bgfx::createTexture2D(side, side, false, 1, format, 0,
+                                         bgfx::copy(pixels.data(), uint32_t(pixels.size())));
+      SLRR_REQUIRE(bgfx::isValid(sources[f]));
+      b.copy_probe_face(uint16_t(73 + 2 * f), f, sources[f], cube);
+    }
+    for (uint16_t f = 0; f < 6; ++f) for (uint8_t level = 1; level <= 3; ++level) {
+      const auto size = uint16_t(side >> level);
+      bgfx::TextureRegion src, dst;
+      src.init(cube, 0, 0, size, size);
+      src.z = f;
+      src.depth = 1;
+      src.mip = level;
+      dst.init(sheet, 0, uint16_t(f * side + side - 2 * size), size, size);
+      bgfx::blit(100, dst, src);
+    }
+    bgfx::frame();
+    pixels.resize(6 * side * side * 4);
+    bgfx::TextureRegion all;
+    all.init(sheet);
+    const auto ready = bgfx::read(all, pixels.data());
+    for (int i = 0; i < 16 && bgfx::frame() < ready; ++i) {}
+    for (auto source : sources) bgfx::destroy(source);
+    bgfx::destroy(sheet);
+    bgfx::destroy(cube);
+    bgfx::destroy(b.probe_levels_);
+    b.probe_levels_ = old_levels;
+    int error = 0;
+    for (int f = 0; f < 6; ++f) for (int level = 1; level <= 3; ++level) {
+      const int size = side >> level;
+      for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+        const auto* rgb = &pixels[4 * (((f + 1) * side - 2 * size + y) * side + x)];
+        const int blue = 4 * ((x << level) / 8) + 3 * ((y << level) / 8);
+        error = std::max({error, std::abs(rgb[0] - 180), std::abs(rgb[1] - (25 + 40 * f)),
+                          std::abs(rgb[2] - blue)});
+      }
+    }
+    std::printf("PROBE six faces, three linear-light levels, max error %d\n", error);
+    SLRR_REQUIRE(error <= 1);
+  }
+
   static void reflection_size() {
     auto mesh = std::make_shared<ScxGeometry>();
     mesh->position_scale = .01f;
@@ -6739,6 +6803,21 @@ struct SceneShadowRegression {
         probe = white_probe;
         std::printf("BODY COAT striped probe %d\n", reflection);
         SLRR_REQUIRE(std::abs(reflection - 3 * 255 * std::sqrt(.04f / 3.f)) <= 4.f);
+        // Only mip two is white. A rough panel samples the broad
+        // reflection, a polished one stays on the two black levels.
+        std::array<uint32_t, 6 * (16 + 4 + 1)> levels{};
+        for (size_t i = 20; i < levels.size(); i += 21) levels[i] = 0xffffffffu;
+        probe = bgfx::createTextureCube(4, true, 1, bgfx::TextureFormat::RGBA8, 0,
+                                        bgfx::copy(levels.data(), sizeof(levels)));
+        SLRR_REQUIRE(bgfx::isValid(probe));
+        const int rough = pixel(true, false, .9f, b.kWorldView);
+        surface.shininess = 128.f;
+        const int polished = pixel(true, false, .9f, b.kWorldView);
+        surface.shininess = 1.f;
+        bgfx::destroy(probe);
+        probe = white_probe;
+        std::printf("BODY COAT rough %d polished %d\n", rough, polished);
+        SLRR_REQUIRE(std::abs(rough - 3 * 255 * .2f) <= 3.f && polished == 0);
         // Project a ray parallel to the right wall, starting on it.
         // The room probe is near the back wall so the same point that
         // reads a black face without parallax now reads the bright +X.
@@ -7360,6 +7439,7 @@ int main(int argc, char** argv) {
     SLRR_CASE(scene_environment(backend));
     SLRR_CASE(sun_skin_overlay(backend));
     SLRR_CASE(reflection_size());
+    SLRR_CASE(reflection_filter(backend));
     SLRR_CASE(reflection_occupants());
     if (!synthetic) {
       SLRR_CASE(garage_geometry(backend));
