@@ -1230,7 +1230,8 @@ void LibBgfxBackend::upload_light_data() {
     put(128 + x, 0, lamp.attenuation[0], lamp.attenuation[1], lamp.attenuation[2], lamp.cos_inner);
     put(192 + x, 0, lamp.direction[0], lamp.direction[1], lamp.direction[2], lamp.cos_outer);
     // Row 2 from 128 (after the headlight shadow rects): beam shaping.
-    put(128 + x, 2, lamp.above_axis_cut, float(beam_row[i]), lamp.traffic_spot ? 1.f : 0.f, 0.f);
+    put(128 + x, 2, lamp.above_axis_cut, float(beam_row[i]), lamp.traffic_spot ? 1.f : 0.f,
+        lamp.shadow_weight);
     if (beam_row[i])
       put(192 + x, 2, lamp.right[0], lamp.right[1], lamp.right[2], 0.f);
   }

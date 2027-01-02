@@ -80,8 +80,8 @@ The delivered increments of the overhaul (#201) follow as history.
 - [Skinned casters](shadows-ao.md#interior-and-off-camera-casters-746)
   reach fixtures, point lights and interior daylight. Outdoor sun shadows
   retain the 100 m limit. Scenery lamp tiles remain separate.
-- Headlight shadows: casters outside the camera view cast nothing, brake
-  lights cast no shadow, tiles switch on and off without a fade.
+- [Headlight and brake shadows](lighting.md#headlight-shadows-283) collect
+  props in each beam and fade on tile changes. The atlas holds six beams.
 - The sun normal offset (one texel) reaches about 1 m in the farthest 2K
   cascade, so thin far shadows may detach (cost of the #595 acne fix).
 - AO: one depth layer, no temporal accumulation or deinterleaving, half

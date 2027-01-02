@@ -3581,7 +3581,8 @@ bool static_caster(const SceneInstance& instance) {
 std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
                                          std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
                                          bool complete_character_palettes,
-                                         std::vector<SceneBatch>* night_batches, bool casters_only) {
+                                         std::vector<SceneBatch>* night_batches, bool casters_only,
+                                         bool props_only = false) {
   std::vector<SceneInstance> out;
   // Night layout (#264): entries keep their instance vectors' capacity.
   size_t night_total = 0;
@@ -3594,7 +3595,9 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
   // may drop: they are read from `bases`, the unfiltered list.
   std::vector<SceneInstance> local;
   const std::vector<SceneInstance>* bases = &out;
-  if (casters_only) {
+  if (props_only) {
+    bases = &world_instances(local);
+  } else if (casters_only) {
     const auto& world = world_instances(local);
     bases = &world;
     perf::Scope scope(perf::Zone::WorldCopy);
@@ -3772,6 +3775,10 @@ std::vector<SceneInstance> scene_instances_collect(
 
 std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* frustum) {
   return collect_scene(frustum, nullptr, false, nullptr, true);
+}
+
+std::vector<SceneInstance> scene_instances_collect_prop_casters(const SceneFrustum* frustum) {
+  return collect_scene(frustum, nullptr, false, nullptr, true, true);
 }
 
 

@@ -2396,6 +2396,7 @@ void LibBgfxBackend::update_car_lights() {
       lamp.source = light.part;
       lamp.car = light.car;
       lamp.headlight = light.kind == CarLightKind::Headlight;
+      lamp.brake = light.kind == CarLightKind::Brake;
       if (light.kind == CarLightKind::Headlight) {
         lamp.color = hue(light.diffuse, {1.f, .96f, .88f});
         lamp.intensity = kHeadlightIntensity;
@@ -3516,14 +3517,15 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
   if (!garage_ && outdoor_lighting_ && video.shadows != 0 && options.dynamic_lighting &&
       frame_debug().vehicles && debug_overlay_.render_options().shadows)
     collect_vehicle_footprints();
-  // The chassis of each vehicle instance, so a headlight leaves its own car
-  // out of its shadow (update_headlight_shadows): only while one is lit.
+  // Exclude the emitter's own chassis from the headlight and brake tiles.
   s.chassis.clear();
   const auto& lights = frame_car_lights();
   if (!garage_ && video.shadows != 0 && options.headlight_shadows && options.car_lights && options.local_lights &&
       frame_debug().headlight_shadows && frame_debug().car_lights &&
       std::any_of(lights.begin(), lights.end(),
-                  [](const CarLight& light) { return light.kind == CarLightKind::Headlight; })) {
+                  [](const CarLight& light) {
+                    return light.kind == CarLightKind::Headlight || light.kind == CarLightKind::Brake;
+                  })) {
     s.chassis.assign(instances_.size(), nullptr);
     for (size_t i = 0; i < instances_.size(); ++i)
       if (instances_[i].vehicle_material && instances_[i].key)

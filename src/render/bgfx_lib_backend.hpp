@@ -1538,6 +1538,13 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle s_headlight_shadow_=BGFX_INVALID_HANDLE,u_headlight_shadow_=BGFX_INVALID_HANDLE;
   uint16_t headlight_shadow_tile_=0;
   size_t headlight_shadow_count_=0;
+  struct CarShadow {
+    const void *source = nullptr, *car = nullptr;
+    bool brake = false;
+    float weight = 0;
+  };
+  std::array<CarShadow, kHeadlightShadows> car_shadows_{};
+  double car_shadow_clock_ = -1;
   std::array<std::array<float,16>,kHeadlightShadows> headlight_shadow_matrices_{};
   std::array<std::array<float,4>,kHeadlightShadows> headlight_shadow_rects_{};
   uint64_t headlight_shadow_redraws_=0;  // tiles drawn, for tests

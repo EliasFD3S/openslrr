@@ -804,19 +804,16 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
 
 // A separate directional field: punctual shadow visibility must never occlude
 // sunlight, nor may the sky's ambient term replace the direct source.
-// Headlight shadows (#283). Every lit headlight beam in the lamp array is a
-// candidate (update_car_lights already applied the #279 rules: installed
-// part, running engine, wear); the followed car's come first, then the
-// others in the array's nearest-first order, up to kHeadlightShadows tiles.
-// One perspective frustum per headlight part, along its beam, 2 x the outer
-// cone half-angle plus a margin wide, from kHeadlightShadowNear to its range.
-// Casters are the main view's: world meshes, vehicles other than the
-// light's own car, characters, and the instanced props in the frustum (a
-// caster outside the camera view but inside a beam casts nothing; the beams
-// point ahead of the followed car, mostly inside the view). Tiles are redrawn
-// every frame: the beams move with their cars.
+// Moving car lights (#283, #746). A perspective frustum per beam, from
+// kHeadlightShadowNear to the light's range. Rebuild the prop lists from
+// the frozen map so a camera turn cannot remove an occluder.
 void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
-  for (auto &lamp : scenery_lamps_) lamp.shadow_tile = -1;
+  for (auto &lamp : scenery_lamps_) {
+    lamp.shadow_tile = -1;
+    lamp.shadow_weight = 0;
+  }
+  const auto previous = car_shadows_;
+  car_shadows_ = {};
   const size_t was = headlight_shadow_count_;
   headlight_shadow_count_ = 0;
   if (was) ++light_uniform_revision_;
@@ -827,15 +824,49 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
       !frame_debug().car_lights || !frame_graphics().local_lights ||
       !bgfx::isValid(static_shadow_program_))
     return;
-  std::vector<size_t> picks;
-  for (int pass = 0; pass < 2 && picks.size() < budget; ++pass)
-    for (size_t i = 0; i < std::min(scenery_lamps_.size(), kSceneryLamps) && picks.size() < budget; ++i) {
+  std::vector<size_t> candidates;
+  for (int pass = 0; pass < 2; ++pass)
+    for (size_t i = 0; i < std::min(scenery_lamps_.size(), kSceneryLamps); ++i) {
       const auto &lamp = scenery_lamps_[i];
-      if (!lamp.headlight || !(lamp.intensity > 0.f) || lamp.cos_outer < -1.f) continue;
+      if ((!lamp.headlight && !lamp.brake) || !(lamp.intensity > 0.f) || lamp.cos_outer < -1.f)
+        continue;
       const bool focus = headlight_focus_car_ && lamp.car == headlight_focus_car_;
       if (focus != (pass == 0)) continue;
-      picks.push_back(i);
+      candidates.push_back(i);
     }
+  if (candidates.empty()) return;
+  // A displaced light keeps its moving tile while the shadow fades.
+  // Reversing the order during a fade continues from the current weight.
+  // A lamp that is no longer emitting needs no tile at all.
+  const double now = std::chrono::duration<double>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  const float dt = lamp_shadow_dt_override_ >= 0.f ? lamp_shadow_dt_override_
+      : was ? float(std::clamp(now - car_shadow_clock_, 0., .1)) : 1.f / 60.f;
+  car_shadow_clock_ = now;
+  const float step = std::min(1.f, dt / .15f);
+  std::vector<size_t> picks;
+  const auto keep = [&](size_t i, float weight) {
+    auto &lamp = scenery_lamps_[i];
+    car_shadows_[picks.size()] = {lamp.source, lamp.car, lamp.brake, weight};
+    lamp.shadow_weight = weight;
+    picks.push_back(i);
+  };
+  for (size_t t = 0; t < was && picks.size() < budget; ++t) {
+    const auto &old = previous[t];
+    const auto found = std::find_if(candidates.begin(), candidates.end(), [&](size_t i) {
+      const auto &lamp = scenery_lamps_[i];
+      return lamp.source == old.source && lamp.car == old.car && lamp.brake == old.brake &&
+             std::find(picks.begin(), picks.end(), i) == picks.end();
+    });
+    if (found == candidates.end()) continue;
+    const bool selected = size_t(found - candidates.begin()) < budget;
+    if (selected || old.weight > step)
+      keep(*found, selected ? std::min(1.f, old.weight + step) : old.weight - step);
+  }
+  for (size_t k = 0; k < std::min(budget, candidates.size()) && picks.size() < budget; ++k) {
+    const auto i = candidates[k];
+    if (std::find(picks.begin(), picks.end(), i) == picks.end()) keep(i, step);
+  }
   if (picks.empty()) return;
   perf::Scope perf_scope(perf::Zone::Shadows);
   const uint16_t tile = uint16_t(std::max<int>(64, local_shadow_resolution(frame_debug(), frame_graphics()) / 2));
@@ -878,55 +909,52 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
     const float u = 1.f / 3.f, v = .5f;
     headlight_shadow_rects_[t] = {float(t % 3) * u, float(t / 3) * v, u, v};
     const auto frustum = view_frustum(view, proj);
-    auto casters = std::make_shared<std::vector<const SceneInstance *>>();
-    for (size_t i = 0; i < instances_.size(); ++i) {
-      const auto &instance = instances_[i];
+    struct TileDraws {
+      std::vector<SceneInstance> props;
+      std::vector<SceneBatch> batches;
+      std::vector<const SceneInstance *> casters;
+    };
+    auto draws = std::make_shared<TileDraws>();
+    if (frame_debug().map_props) {
+      scene_instances_collect_batches(&frustum, draws->batches);
+      draws->props = scene_instances_collect_prop_casters(&frustum);
+    }
+    const auto consider = [&](const SceneInstance &instance) {
       if (!instance.geometry || instance.sky || instance.light_flags || instance.emissive_overlay ||
           instance.opacity < .99f || instance.geometry->ground_polygons)
-        continue;
-      if (instance.vehicle_material && lamp.car && i < owner.size() && owner[i] == lamp.car) continue;
+        return;
       const auto found = instance_meshes_.find(instance.geometry.get());
-      if (found == instance_meshes_.end() || !bgfx::isValid(found->second.ibh)) continue;
+      if (found == instance_meshes_.end() || !bgfx::isValid(found->second.ibh)) return;
       if (instance.gpu_skin) {
         if (instance.skin.size() < 48u * 16u || !bgfx::isValid(found->second.skin_vbh) ||
             !bgfx::isValid(ao_skin_depth_program_) || !frame_debug().skinned_casters)
-          continue;
+          return;
         const float dx = instance.transform[12] - lamp.position[0];
         const float dy = instance.transform[13] - lamp.position[1];
         const float dz = instance.transform[14] - lamp.position[2];
-        if (dx * dx + dy * dy + dz * dz > (lamp.range + 3.f) * (lamp.range + 3.f)) continue;
+        if (dx * dx + dy * dy + dz * dz > (lamp.range + 3.f) * (lamp.range + 3.f)) return;
       } else if (!bgfx::isValid(found->second.vbh) ||
                  !shadow_bounds_visible(*instance.geometry, instance.transform, frustum)) {
-        continue;
+        return;
       }
-      casters->push_back(&instance);
+      draws->casters.push_back(&instance);
+    };
+    for (size_t i = 0; i < instances_.size(); ++i) {
+      const auto &instance = instances_[i];
+      if (instance.ground_prop) continue;
+      if (instance.vehicle_material && lamp.car && i < owner.size() && owner[i] == lamp.car) continue;
+      consider(instance);
     }
-    auto batches = std::make_shared<std::vector<SceneBatch>>();
-    const float reach2 = (lamp.range + 10.f) * (lamp.range + 10.f);
-    for (const auto &batch : prop_batches_) {
-      if (batch.instances.empty() || !batch.geometry) continue;
-      SceneBatch kept;
-      kept.geometry = batch.geometry;
-      kept.lighting = batch.lighting;
-      for (const auto &instance : batch.instances) {
-        const float dx = instance.transform[12] - lamp.position[0];
-        const float dy = instance.transform[13] - lamp.position[1];
-        const float dz = instance.transform[14] - lamp.position[2];
-        if (dx * dx + dy * dy + dz * dz > reach2) continue;
-        if (shadow_bounds_visible(*batch.geometry, instance.transform, frustum))
-          kept.instances.push_back(instance);
-      }
-      if (!kept.instances.empty()) batches->push_back(std::move(kept));
-    }
+    for (const auto &prop : draws->props) consider(prop);
     const uint16_t view_id = uint16_t(kHeadlightShadowView + t);
     bgfx::setViewFrameBuffer(view_id, headlight_shadow_fb_);
     bgfx::setViewRect(view_id, uint16_t(t % 3 * tile), uint16_t(t / 3 * tile), tile, tile);
     bgfx::setViewClear(view_id, BGFX_CLEAR_DEPTH, 0, 1.f);
     bgfx::setViewTransform(view_id, view, proj);
     // One job per tile view (#270): it may run on a worker encoder.
-    queue_or_run([this, view_id, casters, batches, conservative] {
+    queue_or_run([this, view_id, draws, conservative] {
       enc()->touch(view_id);
-      for (const auto *instance : *casters) {
+      for (const auto *instance : draws->casters) {
         const auto &part = instance_meshes_.at(instance->geometry.get());
         const bool skinned = instance->gpu_skin;
         for (const auto &group : part.shadow_groups) {
@@ -953,7 +981,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
           submit_counted(view_id, skinned ? ao_skin_depth_program_ : static_shadow_program_);
         }
       }
-      draw_prop_batches(view_id, *batches, true, conservative);
+      draw_prop_batches(view_id, draws->batches, true, conservative);
     });
     lamp.shadow_tile = int(t);
     ++headlight_shadow_redraws_;

@@ -907,7 +907,7 @@ show more road detail while nearby vertical markings remain legible.
   own D32F atlas, 3 × 2 tiles of half the local shadow resolution (128, 256
   or 512 px by Shadow quality), views 145–150, ordered before the world with
   the other shadow views (`draw_previews`).
-- Candidates are the lit headlight beams in the lamp array, so the #279 rules
+- Candidates are lit headlights and brake lights in the lamp array, so the #279 rules
   (installed part, running engine, condition above 0.25) already apply. The
   followed car's (`set_headlight_focus`, the same car as the lamp shadow
   focus) go first, then the others in the array's nearest-first order, up to
@@ -918,14 +918,12 @@ show more road detail while nearby vertical markings remain legible.
   direction (`u_smokeShadowMtx`). `bind_scene_shadow` binds it at stage 14
   for `fs_mesh.sc` and `fs_vehicle.sc` (`smokeShadowTransmit`). See
   [vehicles/driving-model.md](../vehicles/driving-model.md#tyre-smoke-ground-dust-and-skid-marks-454).
-- One perspective frustum per headlight part: from the lamp along its beam,
-  2 × the outer half-angle + 4° wide, near 0.15 m, far = the beam range
-  (60 m). Casters are the main view's instances (world meshes except the
-  ground polygon, vehicles except the light's own car through
-  `part_render_owner`/`part_chassis`, characters within reach) and the
-  instanced props whose bounds meet the frustum. A caster outside the camera
-  view casts nothing, a known gap; the beams point ahead of the followed car,
-  mostly inside the view. Tiles are redrawn every frame (the beams move).
+- Each beam's perspective frustum covers the outer cone with 4° margin,
+  capped at 170°. Near is 0.15 m and far is the light range (up to 60 m
+  for headlights, 6 m for brake lights). Opaque world meshes, nearby
+  characters and other cars cast shadows. The ground polygon and emitting
+  car are excluded. Each tile collects instanced and individual props
+  from the frozen map independently of camera culling (#746).
 - Each tile view is one `queue_or_run` job (#270), so it is submitted on a
   worker encoder when worker encoders are on.
 - Shader: a lamp entry's colour `.w` holds its tile + 1;
@@ -945,9 +943,16 @@ show more road detail while nearby vertical markings remain legible.
   tiles), two runs: GPU +0.15 / +0.26 ms (the headlight views 0.234 / 0.247
   ms), render thread +0.17 / +0.36 ms, host submission +0.05 / +0.19 ms, 386
   more draws.
-- Not done: casters outside the camera view, brake light shadows, a
-  per-headlight shadow fade on budget changes (a tile switches on or off at
-  once), not validated in game.
+- Budget changes (#746) fade visibility over 150 ms. A displaced source
+  keeps its tile, redrawn at its current pose, until its weight falls to
+  zero. Reversing priority mid-fade continues from that weight. Switching
+  the light itself off frees the tile immediately. Row 2, column 128+i,
+  component w carries the shadow weight. The pixel test checks an
+  intermediate shadow and two cars exchanging one tile. The road behind
+  a box under a brake light went from 1057 to 900, also 900 with the
+  box only in the frozen map and absent from both camera lists.
+  A fixed night replay matched 12/12 scene fingerprints with no Vulkan
+  synchronization validation messages. The replay does not force a tile swap.
 
 ## Issue #141: separated clouds and stronger daylight
 

@@ -172,6 +172,9 @@ std::vector<SceneInstance> scene_instances_collect(
 // Same order as the full collection with those entries removed; the frame's
 // world list is filtered instead of copied whole.
 std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* frustum);
+// Unbatched map casters only. Car lights already hold the world's meshes
+// but need the props inside their cones, independent of the camera.
+std::vector<SceneInstance> scene_instances_collect_prop_casters(const SceneFrustum* frustum);
 // Repeated opaque props already grouped per cell. reflection_origin, in
 // render metres, drops placements that cover fewer than about four pixels
 // of a 256² reflection face.

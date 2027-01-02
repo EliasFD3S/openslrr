@@ -549,7 +549,9 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 dwx, vec3 dwy, vec3 view,
         float window=saturate(1.0-(d2/r2)*(d2/r2));
         vec3 a=lightData(128+i,0).xyz;
         vec4 colour=lightData(64+i,0);
-        float visibility=colour.w>0.5?headlightVisibility(int(colour.w-0.5),world,delta*inv):1.0;
+        float visibility=1.0;
+        if (colour.w>0.5)
+            visibility=mix(1.0,headlightVisibility(int(colour.w-0.5),world,delta*inv),lightData(128+i,2).w);
         vec3 incident = colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
         sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0)

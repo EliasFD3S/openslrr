@@ -1207,13 +1207,13 @@ struct SceneShadowRegression {
     const auto readback=bgfx::createTexture2D(width,height,false,1,bgfx::TextureFormat::RGBA8,BGFX_TEXTURE_BLIT_DST|BGFX_TEXTURE_READ_BACK);
     // Tiles are views 145+, after this test's view 5: draw them in the
     // frame before the capture (the game orders them before the world).
-    auto capture=[&]() {
+    auto capture=[&](bool show_block=true) {
       bgfx::frame();
       bgfx::setViewFrameBuffer(5,fb);bgfx::setViewRect(5,0,0,width,height);
       bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
       bgfx::setViewTransform(5,view,render);
       b.draw_instance(5,road,road.transform.data(),false,0);
-      b.draw_instance(5,block,block.transform.data(),false,0);
+      if(show_block) b.draw_instance(5,block,block.transform.data(),false,0);
       bgfx::TextureRegion dst,src;dst.init(readback);src.init(color);bgfx::blit(100,dst,src);bgfx::frame();
       std::vector<uint8_t> bytes(width*height*4);const auto ready=bgfx::read(dst,bytes.data());
       for(int i=0;i<16;++i) if(bgfx::frame()>=ready) return bytes;
@@ -1251,6 +1251,10 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(b.headlight_shadow_count_==0);
     const auto open=capture();
     render_debug().headlight_shadows=true;
+    b.lamp_shadow_dt_override_=.075f;
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.headlight_shadow_count_==2 && b.scenery_lamps_[0].shadow_weight==.5f);
+    const auto halfway=capture();
     update_lights(b);b.update_headlight_shadows(video);
     std::printf("HEADLIGHT SHADOW tiles %zu (lamp tiles %d %d)\n",b.headlight_shadow_count_,
                 b.scenery_lamps_.size()>1?b.scenery_lamps_[0].shadow_tile:-9,b.scenery_lamps_.size()>1?b.scenery_lamps_[1].shadow_tile:-9);
@@ -1263,8 +1267,79 @@ struct SceneShadowRegression {
     std::printf("HEADLIGHT SHADOW road behind the box %ld -> %ld, beside it %ld -> %ld, in front %ld -> %ld\n",
                 behind_open,behind_shadow,beside_open,beside_shadow,front_open,front_shadow);
     SLRR_REQUIRE(behind_shadow<behind_open-(behind_open/3));
+    SLRR_REQUIRE(behind_shadow<patch(halfway,0,14) && patch(halfway,0,14)<behind_open);
     SLRR_REQUIRE(std::abs(beside_shadow-beside_open)<=beside_open/20+15);
     SLRR_REQUIRE(std::abs(front_shadow-front_open)<=front_open/20+15);
+    // A brake spot uses the same moving atlas at short range. Force
+    // competition for a single tile and change focus without extinguishing
+    // either source. The outgoing spot must darken less before replacement.
+    auto tail=headlight(0,6.f,&own_car);
+    tail.kind=CarLightKind::Brake;
+    tail.diffuse={.5f,0,0};
+    b.car_lights_override_=std::vector<CarLight>{tail};
+    render_debug().headlight_shadows=false;
+    update_lights(b);b.update_headlight_shadows(video);
+    // The close brake patch lies behind the box from the camera too.
+    // Keep the occluder in the light pass and read only the road.
+    const auto tail_open=capture(false);
+    render_debug().headlight_shadows=true;
+    const auto saved_tiles=render_debug().headlight_tiles;
+    render_debug().headlight_tiles=1;
+    b.lamp_shadow_dt_override_=.15f;
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.headlight_shadow_count_==1 && b.scenery_lamps_[0].brake);
+    const auto tail_shadow=capture(false);
+    std::printf("BRAKE SHADOW road behind the box %ld -> %ld\n",
+                patch(tail_open,0,10),patch(tail_shadow,0,10));
+    SLRR_REQUIRE(patch(tail_shadow,0,10)<patch(tail_open,0,10));
+    // Move the box entirely out of the camera's draw lists and put it
+    // in a frozen map batch. Only the light frustum can find it now.
+    {
+      write_pack(f.root / "beam.rpk", {}, {{0, 1, "native object box.cfg\n"},
+                                           {0, 2, "", 14}, {0, 3, "", 14}});
+      std::ofstream(f.root / "box.cfg") << "render 0x2\n";
+      const auto pack = f.packs.open_lib("beam.rpk");
+      const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+      scene_instances_override_mesh(id(2),box);
+      scene_instances_override_mesh(id(3),floor);
+      Object shell;
+      auto *node=gameref_upsert(&shell,GameRefKind::RenderRef);
+      node->empty=false;
+      gameref_set_type(*node,int32_t(id(3)));
+      gameref_set_parent(&shell,&world);
+      GroundMapData map;
+      map.render_id=id(3);
+      map.placements.push_back({id(1),0,{0.f,0.f,-8.f}});
+      scene_instances_add_ground_props(map);
+      b.instances_.pop_back();
+      SLRR_REQUIRE(b.prop_batches_.empty());
+      scene_instances_frame_cache(true);
+      const auto snapshot=scene_instances_freeze_passes(nullptr,0.f);
+      scene_instances_frame_cache(false);
+      SLRR_REQUIRE(snapshot);
+      update_lights(b);
+      scene_instances_bind_world(snapshot.get());
+      b.update_headlight_shadows(video);
+      scene_instances_bind_world(nullptr);
+      const auto off_camera=capture(false);
+      std::printf("BRAKE SHADOW outside camera lists %ld\n",patch(off_camera,0,10));
+      SLRR_REQUIRE(patch(off_camera,0,10)<patch(tail_open,0,10));
+      b.instances_.push_back(block);
+      gameref_remove(&shell);
+    }
+    b.lamp_shadow_dt_override_=.075f;
+    b.car_lights_override_->push_back(headlight(0,4.f,&other_car));
+    b.set_headlight_focus(&other_car);
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.scenery_lamps_[1].brake && b.scenery_lamps_[1].shadow_weight==.5f &&
+                 b.scenery_lamps_[0].shadow_tile<0);
+    bgfx::frame();
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.scenery_lamps_[1].shadow_tile<0 && b.scenery_lamps_[0].shadow_weight==.5f);
+    bgfx::frame();
+    b.lamp_shadow_dt_override_=.15f;
+    render_debug().headlight_tiles=saved_tiles;
+    b.set_headlight_focus(&own_car);
     // Overfill the 16-light list before choosing six shadow tiles.
     // Every other car is closer to the eye than the two followed beams.
     std::vector<CarLight> crowd;
@@ -1298,6 +1373,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(b.headlight_shadow_count_==0);
     video.shadows=2;
     b.car_lights_override_.reset();b.set_headlight_focus(nullptr);b.scenery_lamps_.clear();b.update_headlight_shadows(video);
+    b.lamp_shadow_dt_override_=-1.f;
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);
     b.instances_.clear();b.fixture_lights_.clear();b.outdoor_lighting_=false;b.car_lamp_count_=0;
