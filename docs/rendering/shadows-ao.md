@@ -110,15 +110,22 @@ per-mesh remap runs before placement transforms and preserves triangle
 order, winding and repeated faces. The textured mesh is untouched.
 
 A cell with up to 65,535 unique placed vertices stores 16-bit indices and leaves
-the restart value unused. Larger cells keep 32-bit indices. Draw counts
-remain 32-bit on both paths. The upload budget counts the actual bytes
-and permits a single oversized cell to progress by itself.
+the restart value unused. Each 256 m cell can emit several buffers, split
+between whole placements. Only a single placement larger than the limit
+needs 32-bit indices. Both paths keep 32-bit draw counts. The upload
+budget counts the actual bytes and permits a single oversized cell to
+progress by itself. [Moving or replacing a ground shell](performance.md#moving-ground-shells-746)
+invalidates the buffers, including a bake still in progress.
 
 On the Valo City drive the same 497 meshes kept 13,845,504 indices
 across 390 cells. Narrow indices alone reduced the buffers from
 110.5 to 86.9 MiB. Joining seams reduced the placed position count
 from 5,037,025 to 2,739,842 and let 389 cells use narrow indices.
-Together the buffers now use 58.5 MiB. The mesh test checks the bits
+The buffers used 58.5 MiB before the placement split. With movable
+meshes in the ordinary batches, the new grid uses 54.6 MiB in 135
+buffers of positions and as many buffers of 16-bit indices. A promoted
+prop invalidates the cached sun draw list without rebuilding the city.
+The mesh test checks the bits
 of every referenced position, invalid indices and the 65,535 boundary.
 The real city readback with sun, AO and six cube
 faces matched the full-range reference and worker submission matched

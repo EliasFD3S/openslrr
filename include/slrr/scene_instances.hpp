@@ -116,6 +116,18 @@ bool scene_instances_has_ground_props();
 // Render ids of the maps with a shell in the world (the bound one on a
 // submission), sorted.
 void scene_instances_world_map_ids(std::vector<uint32_t>& out);
+// One entry per shell in the bound frame. The same map can appear twice
+// at different positions. A map bake has a unique generation. Its batch
+// revision changes when a loose prop enters or leaves the batches.
+struct ScenePropShell {
+  std::array<float, 16> transform{};
+  uint64_t generation = 0;
+  uint64_t revision = 0;
+  bool operator==(const ScenePropShell&) const = default;
+};
+enum class ScenePropChange { Unchanged, Batches, Layout };
+// Only a layout change requires rebuilding static world-space depth buffers.
+ScenePropChange scene_instances_refresh_prop_shells(std::vector<ScenePropShell>& previous);
 // The batchable meshes of these maps (their batch layouts, #260), each once,
 // in map and slot order. The prop texture arrays are built from them.
 void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
@@ -188,6 +200,8 @@ std::vector<SceneInstance> scene_instances_collect_prop_casters(const SceneFrust
 void scene_instances_collect_batches(const SceneFrustum* frustum,
                                      std::vector<SceneBatch>& out,
                                      const float* reflection_origin = nullptr);
+// All placements of meshes that can be baked into static depth buffers.
+void scene_instances_collect_depth_batches(std::vector<SceneBatch>& out);
 std::vector<SceneInstance> scene_instances_collect_root(void *root);
 // The renderer encloses one flush in this scope. Inside it, collections of
 // the active world reuse a single snapshot of its render objects instead of

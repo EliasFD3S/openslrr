@@ -139,6 +139,11 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   scene_instances_frame_cache(true);
   const auto snapshot = scene_instances_freeze_world();
   SLRR_REQUIRE(snapshot);
+  std::vector<ScenePropShell> sources;
+  const auto refresh = [&] { return scene_instances_refresh_prop_shells(sources); };
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources.size() == 1);
+  const auto original = sources;
+  SLRR_REQUIRE(refresh() == ScenePropChange::Unchanged);
   // Build another frame of the same map after moving its shell. The
   // previous submission must keep its own culling centres and transforms.
   scene_instances_frame_cache(false);
@@ -146,6 +151,7 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   scene_instances_frame_cache(true);
   std::vector<SceneBatch> moved;
   scene_instances_collect_batches(nullptr, moved);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources != original);
   size_t shifted = 0;
   for (const auto &batch : moved)
     for (const auto &item : batch.instances) {
@@ -159,6 +165,7 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   view.eye[1] = 10000.f;
   scene_instances_set_lod_view(view);
   scene_instances_bind_world(snapshot.get());
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources == original);
   float limit = 12.f;
   scene_instances_set_size_filter([](const float center[3], float, void *user) {
     return center[0] > *static_cast<const float *>(user);
@@ -221,12 +228,16 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   gameref_set_matrix(&second, 40, 0, 0, 0, 0, 0);
   std::vector<SceneBatch> both;
   scene_instances_collect_batches(nullptr, both);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources.size() == 2);
+  SLRR_REQUIRE(sources[0].generation == sources[1].generation && sources[0].transform != sources[1].transform);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Unchanged);
   std::array<size_t, 2> halves{};
   for (const auto &batch : both)
     for (const auto &item : batch.instances)
       ++halves[item.transform[12] >= 40.f];
   SLRR_REQUIRE(halves[0] == 2 * cells && halves[1] == 2 * cells);
   gameref_remove(&second);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources == original);
   scene_instances_set_lod_view({});
   gameref_remove(&shell);
   gameref_remove(&root);

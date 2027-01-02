@@ -106,9 +106,10 @@ The delivered increments of the overhaul (#201) follow as history.
   use the white array (#746).
 - [Incremental residency](performance.md#incremental-residency-746) skips
   the sweep for pose-only changes. Changed membership still costs a sweep.
-- Valo City [depth cells](performance.md#entry-intervals) already use
-  16-bit indices where possible. The large city sample needed one
-  32-bit cell among 390.
+- Valo City [depth cells](performance.md#moving-ground-shells-746) use
+  16-bit indices in all 135 buffers. The 256 m grid saves draws but
+  culls more coarsely. A single mesh with over 65,535 placed vertices
+  still needs a 32-bit buffer.
 - The [car draw comparison](performance.md#car-draw-comparison-746) covers
   traffic fade-in, edge culling, a crash and night lights. The control
   disables both instancing and camera culling.

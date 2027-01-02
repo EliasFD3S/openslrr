@@ -1320,6 +1320,96 @@ struct SceneShadowRegression {
     std::puts("PASS emissive overlays sit flush: level glass shows, glass behind the surface stays hidden");
   }
 
+  // Opaque depth cells are baked over multiple submissions. A move in
+  // that window must restart the bake, including for a frozen old frame.
+  static void depth_cell_cache(LibBgfxBackend& b) {
+    Fixture f;
+    write_pack(f.root / "cells.rpk", {}, {{0, 1, "native object prop.cfg\n"}, {0, 2, "", 14},
+        {0, 3, "", 14}, {0, 4, "native object large.cfg\n"}, {0, 5, "", 14}});
+    std::ofstream(f.root / "prop.cfg") << "render 0x2\n";
+    std::ofstream(f.root / "large.cfg") << "render 0x5\n";
+    const auto pack = f.packs.open_lib("cells.rpk");
+    const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+    scene_instances_set_resources(&f.packs);
+    const auto mesh = [&](uint32_t local, uint32_t vertices) {
+      auto g = std::make_shared<ScxGeometry>();
+      g->info.ok = true;
+      g->info.version = 4;
+      g->position_scale = 1.f;
+      for (uint32_t i = 0; i < vertices; i += 3) {
+        const float z = float(i) / vertices;
+        g->positions.insert(g->positions.end(), {-.6f, 0, z, .6f, 0, z, 0, 1, z});
+        g->indices.insert(g->indices.end(), {i, i + 1, i + 2});
+      }
+      g->groups.emplace_back().index_count = vertices;
+      scene_instances_override_mesh(id(local), g);
+    };
+    // Each pair of ordinary placements exceeds the 16-bit limit.
+    // Only the single oversize placement requires a wide index buffer.
+    constexpr uint32_t vertices = 32769, copies = 20;
+    mesh(2, vertices);
+    mesh(3, 3);
+    mesh(5, vertices * 2);
+    Object world, shell;
+    gameref_upsert(&world)->flags = kWorldTreeRoot;
+    auto* node = gameref_upsert(&shell, GameRefKind::RenderRef);
+    node->empty = false;
+    gameref_set_type(*node, int32_t(id(3)));
+    gameref_set_parent(&shell, &world);
+    scene_instances_select(&world, nullptr, false, SceneEnvironment::Exterior);
+    GroundMapData map;
+    map.render_id = id(3);
+    for (uint32_t i = 0; i < copies; ++i) map.placements.push_back({id(1), 0, {float(i), 0, 0}});
+    map.placements.push_back({id(4), 0, {256, 0, 0}});
+    scene_instances_add_ground_props(map);
+    scene_instances_frame_cache(true);
+    const auto snapshot = scene_instances_freeze_passes();
+    scene_instances_frame_cache(false);
+    SLRR_REQUIRE(snapshot);
+    b.destroy_depth_cells();
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(b.depth_build_ && !b.depth_cells_ready());
+    const auto finish = [&] {
+      for (int i = 0; i < 4 && b.depth_build_; ++i) b.ensure_depth_cells();
+      SLRR_REQUIRE(!b.depth_build_ && b.depth_cells_.size() == copies + 1);
+      const auto& storage = b.depth_cell_storage_;
+      SLRR_REQUIRE(storage.indices16 == copies * vertices && storage.indices32 == vertices * 2);
+      float left = b.depth_cells_.front().lower[0];
+      for (const auto& cell : b.depth_cells_) left = std::min(left, cell.lower[0]);
+      return left;
+    };
+    gameref_set_matrix(&shell, 40, 0, 0, 0, 0, 0);
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(b.depth_build_ && !b.depth_cells_ready());
+    const float moved = finish();
+    const auto vb = b.depth_cells_.front().vbh;
+    b.ao_history_.valid = b.shadow_cache_valid_ = true;
+    b.cascade_tile_valid_.fill(true);
+    b.sun_batch_cache_ = b.sun_far_batch_cache_ = std::make_shared<std::vector<SceneBatch>>();
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(!b.depth_build_ && b.depth_cells_.front().vbh.idx == vb.idx);
+    SLRR_REQUIRE(b.ao_history_.valid && b.shadow_cache_valid_ && b.sun_batch_cache_);
+    const float original = [&] {
+      scene_instances_bind_world(snapshot.get());
+      struct Unbind {
+        ~Unbind() { scene_instances_bind_world(nullptr); }
+      } unbind;
+      b.ensure_depth_cells();
+      SLRR_REQUIRE(!b.ao_history_.valid && !b.shadow_cache_valid_);
+      SLRR_REQUIRE(!b.sun_batch_cache_ && !b.sun_far_batch_cache_);
+      for (bool valid : b.cascade_tile_valid_) SLRR_REQUIRE(!valid);
+      return finish();
+    }();
+    SLRR_REQUIRE(std::abs(moved - original - 40.f) < 1e-4f);
+    gameref_remove(&shell);
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(b.depth_cells_.empty() && !b.depth_build_);
+    b.destroy_depth_cells();
+    gameref_remove(&world);
+    scene_instances_set_resources(nullptr);
+    std::printf("PASS depth cells narrow by placement, x %.2f -> %.2f, removal clears cache\n", original, moved);
+  }
+
   // #283: headlight beams cast shadows. A box 8 m ahead of the car darkens
   // the road behind it only with headlight shadows on; the road beside it is
   // unchanged. The followed car's headlights take the first tiles, the
@@ -7836,6 +7926,7 @@ int main(int argc, char** argv) {
     SLRR_CASE(present_diagonals(backend));
     SLRR_CASE(mixed_index_widths(backend));
     SLRR_CASE(prop_shadow_depth(backend));
+    SLRR_CASE(depth_cell_cache(backend));
     SLRR_CASE(prop_array_materials(backend, false));
     SLRR_CASE(prop_array_materials(backend, true));
     SLRR_CASE(run(backend));

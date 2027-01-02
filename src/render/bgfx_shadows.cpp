@@ -1462,9 +1462,9 @@ std::array<float, 3> LibBgfxBackend::shadow_sun_direction(const SceneSun& sun) {
 // Static depth cells (#613). The sun cascades and the AO prepass drew the map
 // props as instanced batches: about one draw per visible distinct mesh, ~900
 // draws a day frame on Valo City. Depth needs no texture for opaque sections,
-// so they are merged once per world, in world space, per 128 m cell, with
-// positions only (Valo City: about 3.6 M vertices, 64 MB). Cutout sections
-// still draw from the batches (draw_prop_batches skip_cell_opaque).
+// so fixed placements are merged by cell in world space, positions only.
+// Cutouts and meshes with movable placements still draw from the batches
+// (draw_prop_batches skip_cell_opaque).
 struct LibBgfxBackend::DepthBuild {
   struct Placed {
     const ScxGeometry* geometry;
@@ -1499,22 +1499,33 @@ void LibBgfxBackend::destroy_depth_cells() {
 
 void LibBgfxBackend::ensure_depth_cells() {
   void* const world = scene_instances_world();
-  if (world == depth_cells_world_ &&
-      (world == nullptr || !depth_cells_.empty() || depth_build_)) {
+  auto change = scene_instances_refresh_prop_shells(depth_cell_shells_);
+  if (world != depth_cells_world_) change = ScenePropChange::Layout;
+  if (change != ScenePropChange::Unchanged) {
+    sun_batch_cache_.reset();
+    sun_far_batch_cache_.reset();
+    shadow_cache_valid_ = sun_backdrop_valid_ = sun_scenery_stable_ = false;
+    cascade_tile_valid_.fill(false);
+  }
+  // Loose props use ordinary batches. Waking or settling one changes
+  // the sun draws but leaves the static world-space cells intact.
+  if (change != ScenePropChange::Layout) {
     if (depth_build_) create_depth_cells();
     return;
   }
+  // Even a partial bake must go if its shell moved within the world.
   destroy_depth_cells();
-  depth_cells_world_ = world;
+  ao_history_.valid = false;
   if (!world || !bgfx::isValid(depth_program_)) return;
+  depth_cells_world_ = world;
+  if (depth_cell_shells_.empty()) return;
   auto build = std::make_shared<DepthBuild>();
   auto& all = build->batches;
-  scene_instances_collect_batches(nullptr, all);
-  if (all.empty()) {
-    depth_cells_world_ = nullptr;  // the world's props may not be loaded yet
-    return;
-  }
-  constexpr float kCell = 128.f;
+  scene_instances_collect_depth_batches(all);
+  if (all.empty()) return;
+  // On Valo, 256 m keeps cascade submissions below the original
+  // 128 m grid even with movable props in separate draws (#746).
+  constexpr float kCell = 256.f;
   std::unordered_map<uint64_t, DepthBuild::Cell> cells;
   // Reserve the table before dispatch. Each job writes a distinct mesh.
   std::vector<std::pair<const ScxGeometry*, DepthCellMesh*>> unique;
@@ -1552,6 +1563,12 @@ void LibBgfxBackend::ensure_depth_cells() {
       const auto& m = instance.transform;
       const auto cx = int32_t(std::floor(m[12] / kCell)), cz = int32_t(std::floor(m[14] / kCell));
       auto& cell = cells[(uint64_t(uint32_t(cx)) << 32) | uint32_t(cz)];
+      // Cut only at placement boundaries. A single larger mesh keeps
+      // 32-bit indices without widening all its neighbours.
+      if (cell.vertices && cell.vertices + opaque.vertices.size() > UINT16_MAX) {
+        build->cells.push_back(std::move(cell));
+        cell = {};
+      }
       cell.placed.push_back({&geo, &opaque, m.data()});
       cell.vertices += opaque.vertices.size();
       cell.indices += opaque.indices.size();
@@ -1559,7 +1576,7 @@ void LibBgfxBackend::ensure_depth_cells() {
   }
   std::printf("[render] static depth positions: %zu -> %zu vertices, %zu bytes saved\n",
               source_vertices, welded_vertices, (source_vertices - welded_vertices) * 3 * sizeof(float));
-  build->cells.reserve(cells.size());
+  build->cells.reserve(build->cells.size() + cells.size());
   for (auto& [key, cell] : cells)
     if (cell.vertices) build->cells.push_back(std::move(cell));
   depth_build_ = std::move(build);
@@ -1627,7 +1644,11 @@ void LibBgfxBackend::create_depth_cells() {
     if (!bgfx::isValid(out.vbh) || !bgfx::isValid(out.ibh)) {
       if (bgfx::isValid(out.vbh)) bgfx::destroy(out.vbh);
       if (bgfx::isValid(out.ibh)) bgfx::destroy(out.ibh);
-      continue;
+      // Enabling a partial set would hide the missing cell's original
+      // opaque batches. Use them all until the next layout change.
+      destroy_depth_cells();
+      depth_cells_world_ = scene_instances_world();
+      return;
     }
     std::copy(std::begin(cell.lower), std::end(cell.lower), out.lower);
     std::copy(std::begin(cell.upper), std::end(cell.upper), out.upper);

@@ -1460,12 +1460,14 @@ draw per visible distinct mesh, so the map props' opaque sections are merged
 across meshes for depth:
 
 - `ensure_depth_cells` (bgfx_shadows.cpp, on the API thread each frame
-  before the depth jobs, rebuilt when `scene_instances_world()` changes)
-  collects every map batch (`scene_instances_collect_batches(nullptr)`),
+  before the depth jobs, rebuilt when the world or its
+  [ground shells](#moving-ground-shells-746) change)
+  collects the fixed map batches (`scene_instances_collect_depth_batches`),
   keeps each mesh's opaque, non-blended sections, compacts their vertices and
   writes every placement in world space, positions only (`depth_layout_`, 12
-  bytes), into 128 m cells keyed by the placement's x/z. Valo City: 356
-  cells, 504 meshes, 53.8 MB. Since #703 the cells are filled on the job pool
+  bytes), into cells keyed by the placement's x/z. The original 128 m
+  grid had 356 cells, 504 meshes and 53.8 MB in this Valo City run.
+  Since #703 the cells are filled on the job pool
   and handed to bgfx 8 MB per frame (`create_depth_cells`); the passes use
   them once all exist.
 - `vs_depth.sc`/`fs_depth.sc` (`depth_program_`): position only, the model
@@ -3309,8 +3311,9 @@ resource reuse with a held camera. They do not measure frame times.
 Depth-cell construction now transforms and uploads the same slice of whole
 cells per frame (8 MiB, or one oversize cell). A shared build pins source
 geometry until completion or invalidation. The original per-cell index
-selection already used 16 bits in 389 of 390 Valo cells, saving 26,967,456
-bytes. The one wide cell needs 32 bits. Total buffer data was 61,293,600 bytes.
+selection used 16 bits in 389 of 390 Valo cells, saving 26,967,456 bytes.
+The original 61,293,600 bytes included a single wide cell. See the
+[placement split](#moving-ground-shells-746) for the new layout.
 
 Before these host changes the first two uncovered pump intervals took
 71.1 / 95.6 ms on all cores, 89.0 / 168 ms on E4. Mesh preparation alone
@@ -3458,6 +3461,35 @@ per-view GPU counters showed 244.77 ms in GPU frame 15, including 131.74,
 replay the much larger delay was absent. Neither the worker queue nor
 the time inside DXGI Present alone accounts for this variation.
 
+### Entry after the static depth changes
+
+Four 25 s realtime runs on the same warmed game tree, with the new
+[depth layout](#moving-ground-shells-746) and the DXGI fix. All times
+are milliseconds. Entry covers host intervals 7–22. The drive sample
+starts at interval 67 and omits the final two intervals.
+
+| Presenter and CPU | 7 | 8 | Peak at entry | Wait for submission at that peak | Drive median / p95 / max | Over 33 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| DXGI all | 13.94 | 25.73 | 43.52 | 40.22 | 7.54 / 39.95 / 44.61 | 326/1,886 |
+| Native E4 | 27.98 | 48.66 | 101.41 | 81.53 | 7.21 / 38.55 / 76.42 | 296/2,038 |
+| DXGI E4 | 25.77 | 50.14 | 83.62 | 74.10 | 7.56 / 39.89 / 44.03 | 323/1,675 |
+| Native all | 18.13 | 30.86 | 41.55 | 37.31 | 7.19 / 39.16 / 52.55 | 320/1,637 |
+
+All four drives built the city buffers once. Excluding the first 74 and
+last two Vulkan frames, recording waits averaged 0.002–0.012 ms.
+The p95 was zero new sets in each run. The p95 fence wait was 34–37 ms
+on the DXGI command slot or the native back buffer. Present took under
+0.8 ms at p95 in each run. Later waits still break the 33 ms goal.
+
+For context, `nvidia-smi` sampled graphics clocks, utilization and power
+every 100 ms. Match the nearest sample to the midpoint of each interval
+using the creation time of the host trace as the end of interval 1.
+Across the four runs, intervals over 33 ms had median waits of 32.7–35.1
+ms for submission, a reported graphics clock of 1,890 MHz and 22–23 W
+board power. Shorter intervals had medians of 2.6–4.5 ms, 1,860–1,950 MHz
+and about 40 W. The sampling period spans several frames. This correlation
+cannot identify the cause of an individual stall.
+
 ## Incremental residency (#746)
 
 Compare the ordered use list, including the deformation owner and whether
@@ -3580,6 +3612,66 @@ Two copies of the map in the same frame retain 192 placements apiece.
 Release `scene_shadow_gpu` and installed `map_props` passed, with optional
 Tsukuba absent. The fixed night replay kept all 12 fingerprints. The
 largest channel differences were 1/255 at entry and 6/255 at ten seconds.
+
+The sun and AO passes had another copy of the old positions. The depth
+builder checked the world handle alone. Moving the shell 40 m within that
+world left the leftmost caster at x=-0.60. Each submission now compares
+its ordered shell transforms and map generations with the last bake.
+Moving, replacing or removing a shell discards any partial upload,
+cached sun batches, reusable cascade tiles and AO history. The ordinary
+batches cover every opaque section until all replacement buffers are
+ready. They also cover the scene if a buffer allocation fails.
+
+A mesh with even one movable placement stays in the ordinary batches.
+The depth and AO passes skip baked groups by mesh, so this choice applies
+across all active shells. Waking or settling a batched prop changes the
+sun batch revision without discarding the static buffers. Rebuilding
+everything on every wake caused three extra city bakes in the first six
+seconds of the fixed replay. A later bake also captured different LODs.
+
+The `scene_shadow_gpu` regression moves the shell during a 9.8 MiB bake.
+It finds x=39.40 on the next submission, x=-0.60 on the frozen original
+and no cells on removal. Of 21 placements it stores 20 with 16-bit
+indices. The one 65,538-vertex mesh still uses 32 bits. The installed
+`vehicle_contacts_runtime` test puts a 50 kg city prop on the flat pad
+and wakes it with an AI car. It checks that the placement disappears
+from the ordinary batches and only their revision changes.
+
+Smaller depth cells made the index buffers narrower at a high draw cost.
+Six fixed six-second Valo drives used grids of 128, 64, 96, 96, 64 and
+128 m in that order. The 128 m grid took about 582 cascade draws per
+frame. The 64 and 96 m grids took 1,362 and 800. GPU timings varied
+enough that neither smaller grid showed a consistent improvement.
+The builder now splits a cell before the next placement would take
+its vertex count past 65,535. A single larger placement still uses
+32-bit indices.
+
+Keeping movable meshes out of the cells raised the draw count on the
+128 m grid. Eight more fixed drives used 128, 192, 256, 160, 160, 256,
+192 and 128 m cells. Each run built one set of buffers. All seven
+one-second captures and all vehicle fingerprints in each drive matched
+the 128 m control exactly.
+
+| Grid (m) | Static depth cells | Cascade draws per frame |
+|---:|---:|---:|
+| 128 | 390 | 675 |
+| 160 | 264 | 565 |
+| 192 | 205 | 511 |
+| 256 | 135 | 458 |
+
+Six High GTAO repeats (128, 256, 192, 192, 256, 128 m) likewise matched
+the High control byte for byte. AO prepass draws fell from 265 to 209.
+The 256 m grid reduces submissions at the cost of coarser culling.
+The two 128 m runs averaged 37.7 and 38.2 ms per frame, the 256 m runs
+40.7 and 40.5 ms and the 192 m runs 17.4 and 17.8 ms. World GPU time
+also varied from 6.1 to 15.0 ms. These measurements support a draw
+count reduction, with no clear conclusion on frame time.
+
+All four sizes stored 2,593,769 positions and 13,076,190 indices in
+57,277,608 bytes (54.6 MiB). All indices were 16-bit. The new grid uses
+135 cells. The six-second replay kept all seven fingerprints from
+before the moving-prop fix. Up to 24 pixels per capture changed, with a
+maximum channel difference of 12/255.
 
 ## HUD and button updates (#746)
 

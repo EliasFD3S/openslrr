@@ -197,6 +197,8 @@ struct DormantProp {
 };
 struct GroundPropMap {
   uint32_t render_id = 0;
+  uint64_t generation = 0;
+  uint64_t prop_revision = 0;
   // The props are stable after the map bake. Retain cell and prop order
   // for the signal overlay without visiting every prop on a phase change.
   std::vector<const GroundProp*> signals;
@@ -222,6 +224,7 @@ struct GroundPropMap {
   // Persistent batch layout (#260): one slot per batchable mesh of the map.
   std::vector<uint32_t> batch_ids;
   std::vector<std::shared_ptr<const ScxGeometry>> batch_geometry;
+  std::unordered_set<const ScxGeometry*> movable_meshes;
   // The same for the night-only meshes, instanced as night overlays (#264).
   std::vector<uint32_t> night_ids;
   std::vector<std::shared_ptr<const ScxGeometry>> night_geometry;
@@ -234,6 +237,8 @@ uint64_t g_lod_epoch = 1;
 std::unordered_map<uint32_t, GroundPropMap> g_ground_props;
 // Maps whose shells were spawned since the main view last showed a world (#744).
 std::vector<uint32_t> g_spawned_maps;
+// Assigned on the game thread, including when a map id is loaded again.
+uint64_t g_prop_generation = 0;
 // The map is cached per render id and outlives its GroundRef: each visit to a
 // city builds a new GroundRef, so the one to parent a promoted prop to is
 // taken from the shell that woke it, never stored with the placement.
@@ -1213,10 +1218,14 @@ void dormant_cells(const DormantProp& entry, Visit&& visit) {
     for (int32_t z = z0; z <= z1; ++z) visit(floor_cell(x, z));
 }
 
-void show_dormant(DormantProp& entry, bool shown) {
+void show_dormant(GroundPropMap& map, DormantProp& entry, bool shown) {
+  bool batched = false;
   for (const auto& [cell, prop] : entry.props)
-    if (prop < cell->props.size())  // read by the submission's queries (#676)
+    if (prop < cell->props.size()) {  // read by the submission's queries (#676)
       AtomicRef<bool>(cell->props[prop].hidden).store(!shown, std::memory_order_relaxed);
+      batched |= cell->props[prop].batched;
+    }
+  if (batched) ++map.prop_revision;
 }
 }  // namespace
 
@@ -1278,7 +1287,7 @@ void scene_instances_promote_dynamics() {
     // The frame the loose solver places the body in (see advance_loose_panels).
     if (!scene_instances_ground_frame(ground, entry.live_shell.data())) entry.live_shell = shell;
     g_live_dormant[node] = {map, index};
-    show_dormant(entry, false);
+    show_dormant(*map, entry, false);
   }
 }
 
@@ -1329,7 +1338,7 @@ bool scene_instances_settle_dynamic(void* node, const float* world_frame) {
   }
   entry.live = nullptr;
   entry.promoted = false;
-  show_dormant(entry, true);
+  show_dormant(*map, entry, true);
   return true;
 }
 
@@ -3383,6 +3392,7 @@ struct WorldShell {
   GroundPropMap* map = nullptr;
   std::shared_ptr<const ShellPlacements> placements;
   PartMatrix shell{};
+  uint64_t prop_revision = 0;
   SceneSun lighting{};
   std::shared_ptr<const ScxGeometry> glow;
 };
@@ -3420,6 +3430,7 @@ void build_world_frame(const std::vector<SceneInstance>& bases, WorldFrame& fram
     WorldShell entry;
     if (!scene_instances_script_matrix(base.key, entry.shell.data())) continue;
     entry.placements = shell_placements(found->second, entry.shell);
+    entry.prop_revision = found->second.prop_revision;
     entry.map = &found->second;
     entry.lighting = base.lighting;
     entry.glow = signal_geometry(found->second);
@@ -3834,6 +3845,28 @@ void scene_instances_world_map_ids(std::vector<uint32_t>& out) {
   out.erase(std::unique(out.begin(), out.end()), out.end());
 }
 
+ScenePropChange scene_instances_refresh_prop_shells(std::vector<ScenePropShell>& previous) {
+  if (!scene_instances_world() || g_ground_props.empty()) {
+    const bool changed = !previous.empty();
+    previous.clear();
+    return changed ? ScenePropChange::Layout : ScenePropChange::Unchanged;
+  }
+  std::vector<SceneInstance> local;
+  WorldFrame local_frame;
+  const auto& shells = world_frame(world_instances(local), local_frame).shells;
+  bool layout = previous.size() != shells.size(), batches = false;
+  previous.resize(shells.size());
+  for (size_t i = 0; i < shells.size(); ++i) {
+    const auto& shell = shells[i];
+    auto& old = previous[i];
+    layout |= old.generation != shell.map->generation || old.transform != shell.shell;
+    batches |= old.revision != shell.prop_revision;
+    old = {shell.shell, shell.map->generation, shell.prop_revision};
+  }
+  if (layout) return ScenePropChange::Layout;
+  return batches ? ScenePropChange::Batches : ScenePropChange::Unchanged;
+}
+
 void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
                                       std::vector<std::shared_ptr<const ScxGeometry>>& out) {
   out.clear();
@@ -4056,6 +4089,21 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
 void scene_instances_collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>& out,
                                      const float* reflection_origin) {
   collect_batches<false>(frustum, out, reflection_origin, {});
+}
+
+void scene_instances_collect_depth_batches(std::vector<SceneBatch>& out) {
+  scene_instances_collect_batches(nullptr, out);
+  if (out.empty()) return;
+  std::vector<SceneInstance> local;
+  WorldFrame local_frame;
+  const auto& shells = world_frame(world_instances(local), local_frame).shells;
+  // The depth passes skip a whole mesh once its opaque sections are
+  // baked. Leave it on the normal path if *any* shell can move a copy.
+  std::erase_if(out, [&](const auto& batch) {
+    return std::any_of(shells.begin(), shells.end(), [&](const auto& shell) {
+      return shell.map->movable_meshes.contains(batch.geometry.get());
+    });
+  });
 }
 
 void scene_instances_collect_reflection_batches(std::span<SceneReflectionFace> faces,
@@ -4856,6 +4904,9 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
           props_map.batch_geometry.push_back(geometry(batch.render_id));
         }
         batch.slot = found->second;
+        if (std::any_of(batch.indices.begin(), batch.indices.end(),
+                        [&](uint32_t i) { return cell.props[i].dormant >= 0; }))
+          props_map.movable_meshes.insert(props_map.batch_geometry[batch.slot].get());
       }
     std::unordered_map<uint32_t, uint32_t> night_slot_of;
     for (auto& [key, cell] : cells)
@@ -4876,6 +4927,7 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
   }
   std::erase_if(cells, [](const auto& entry) { return entry.second.props.empty(); });
   props_map.placements.reset();
+  props_map.generation = ++g_prop_generation;
   props_map.prop_count = 0;
   uint32_t cell_slot = 0;
   for (auto& [key, cell] : cells) {

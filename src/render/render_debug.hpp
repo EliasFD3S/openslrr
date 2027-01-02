@@ -121,7 +121,7 @@ struct RenderDebugOverrides {
   float shadow_crossfade = 3.f;
   // Reuse the sun's outer-frustum map props across frames (#359).
   bool sun_batch_cache = true;
-  // Static depth cells (#613): map props merged per 128 m cell for the sun
+  // Static depth cells (#613): fixed map props merged by cell for the sun
   // cascades and the AO prepass.
   bool depth_cells = true;
   // Casters whose whole shadow lies where a finer cascade is read skip the

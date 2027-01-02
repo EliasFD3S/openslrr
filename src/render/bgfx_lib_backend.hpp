@@ -582,10 +582,9 @@ class LibBgfxBackend final : public IRenderBackend {
   void draw_prop_batches(uint16_t view_id, const std::vector<SceneBatch>& batches,
                          bool shadow, bool conservative = false, bool reversed_depth = false,
                          int shadow_local = -1, bool skip_cell_opaque = false);
-  // Static depth cells (#613): every opaque section of the world's map props,
-  // in world space, positions only, merged per 128 m cell; one draw per
-  // visible cell in the sun cascades and the AO prepass. Built on the API
-  // thread when the world changes (ensure_depth_cells), read-only afterwards.
+  // Static depth cells (#613, #746): merge opaque sections of fixed map
+  // meshes into world-space position buffers. The cascades and AO prepass
+  // share them until a shell transform or the map layout changes.
   struct DepthCell {
     bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
@@ -594,6 +593,7 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   std::vector<DepthCell> depth_cells_;
   std::unordered_set<const ScxGeometry*> depth_cell_meshes_;
+  std::vector<ScenePropShell> depth_cell_shells_;
   void* depth_cells_world_ = nullptr;
   struct DepthCellStorage {
     size_t bytes = 0, cells16 = 0, indices16 = 0, indices32 = 0;
