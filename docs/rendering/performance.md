@@ -1720,9 +1720,9 @@ overlaps it.
   keeps its source mesh's box) lies outside the camera frustum are skipped
   there (`car_culled`, `CarBatch::visible`); the shadow, reflection and
   lamp passes keep their own culling.
-- Residency never skips in career: about nine deformed traffic parts
-  change every frame, so its "same uses as last frame" shortcut does not
-  apply. An incremental residency update is left for later.
+- The identical-use shortcut did not fire in career. Tracing the actual
+  revisions in #746 found repeated CPU poses of springs, dampers, drivers
+  and pedestrians. See [incremental residency](#incremental-residency-746).
 
 Same session, interleaved runs, 30 s each, camera culling off (temporary
 switch, removed) then on:
@@ -3295,3 +3295,28 @@ Vulkan / DXGI order, did not reproduce it. Frame median / p95 in the same
 interval selection was 34.87 / 41.36, 28.29 / 39.68, 27.29 / 40.38 and
 33.72 / 41.20 ms. This sample cannot isolate the original stall or support
 changing the presentation default. The fixed-step replay remained stable.
+
+## Incremental residency (#746)
+
+Compare the ordered use list, including the deformation owner and whether
+each use only pins an existing shadow buffer. With identical membership
+and ownership, refresh the sources whose revision changed, once per
+source even when a second placement or preview uses it. A retention pin
+alone never uploads. Any membership change still runs the full mark,
+prepare and release pass. A CPU pose from `character_posed` only updates
+positions and normals, so it can reuse the colour and shadow index buffers.
+Changing material ranges, indices or textures still takes the general path.
+
+Windows Release, 25 s frame-locked Valo replay on the substitute career
+above. 1,505 trace intervals per run after dropping the first 120 and
+last three. All 26 population and pose fingerprints matched across runs.
+Times are for CPU submission residency only, in ms. Counts include startup.
+
+| Affinity | Median before / after | p95 before / after | Max before / after | Revision-only / full sweeps after |
+| --- | --- | --- | --- | --- |
+| All | 0.443 / 0.218 | 0.978 / 0.601 | 1.859 / 5.502 | 1168 / 403 |
+| Four E | 0.547 / 0.292 | 1.118 / 0.641 | 1.742 / 3.130 | 1148 / 390 |
+
+The isolated maxima got worse. The counters measure skipped work. Frame time also depends on other passes. `scene_mesh_cache` exercises changed
+topology, a CPU pose, duplicate uses, shadow retention and final release.
+Both that test and `scene_shadow_gpu` passed on Vulkan.

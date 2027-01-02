@@ -98,7 +98,8 @@ The delivered increments of the overhaul (#201) follow as history.
 - Not instanced: reflection faces, pedestrians, lamps. Lamp shadow slots,
   fixture lights, point shadows and the interior sun draw car parts one by
   one. Missing and placeholder prop maps now use the white array (#746).
-- GPU residency never skips in career (no incremental update).
+- [Incremental residency](performance.md#incremental-residency-746) skips
+  the sweep for pose-only changes. Changed membership still costs a sweep.
 - Depth cells take about 54 MB on Valo City.
 - Car instancing (fade-in, damage, lights, culling at the screen edge) is not
   validated in game.
@@ -174,8 +175,8 @@ The delivered increments of the overhaul (#201) follow as history.
 
 - `scene_shadow_gpu` has not run since #676; `scenery_lights` test 3 failed
   on the patched game folder when last recorded (#608).
-- No automated test of the OSD under/over-preview choice; the garage parts
-  bar, catalog and inset cameras need an in-game check after #676.
+- The [preview priority test](../ui/notes.md#osd-plates-over-preview-cameras-348)
+  covers the garage parts strip, catalog, inset, and dialog order (#746).
 - Not reported in game: free camera, F1 views and blends, shake at speed;
   night glow validated in game only, not by capture.
 - No matched baseline scenes for dealer, garage and addon maps; cascade

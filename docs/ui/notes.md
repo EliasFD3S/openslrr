@@ -138,8 +138,11 @@ previews. Evidence is in assets/validation/map-views/{before,after}.txt.
 - Catalog (Osd 10 / CarViewport 12) and MultiPlayer (Osd 10 / car viewports
   12) keep their plates under the cars.
 - Validation: bench drive in ValoCity (Baiern, `--bench-shots`). Before, the
-  map covered the frame; after, the frame is drawn over it. No automated test
-  covers the OSD view choice.
+  map covered the frame; after, the frame is drawn over it. The
+  `scene_mesh_cache` test (#746) now calls the renderer's
+  `osd_plate_view` with the captured widget and viewport data. It checks
+  the bezel, parts strip, catalog, modal purchase plate, fullscreen page
+  and dialog, edge contacts and mixed priorities in both orders.
 
 ## File texture replacement and hidden preview viewports
 

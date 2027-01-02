@@ -597,6 +597,7 @@ std::shared_ptr<const ScxGeometry> character_posed(void* key, int32_t type_id,
     return nullptr;
   if (!character->posed || character->posed_from != bind) {
     character->posed = std::make_shared<ScxGeometry>(*bind);
+    character->posed->pose_only = true;
     character->posed_from = bind;
     character->posed_serial = character->pose_serial + 1;
   }

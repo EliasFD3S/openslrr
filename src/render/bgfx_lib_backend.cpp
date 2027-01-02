@@ -1779,15 +1779,23 @@ LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
         bgfx::destroy(part.vbh);
       if (bgfx::isValid(part.skin_vbh))
         bgfx::destroy(part.skin_vbh);
+      part.vbh = BGFX_INVALID_HANDLE;
+      part.skin_vbh = BGFX_INVALID_HANDLE;
+      part.revision = source->revision;
+      // CPU poses keep their topology. In particular, the depth order
+      // and material runs belong to the bind mesh across all its poses.
+      if (source->pose_only && !textures_changed && !part.ground &&
+          bgfx::isValid(part.ibh) && part.geo.vertex_count == source->positions.size() / 3 &&
+          part.geo.index_count == source->indices.size()) {
+        part.vbh = bgfx::createVertexBuffer(owned_bgfx_memory(build_mesh_vertices(*source)), layout_);
+        return part;
+      }
       if (bgfx::isValid(part.ibh))
         bgfx::destroy(part.ibh);
       if (bgfx::isValid(part.depth_ibh))
         bgfx::destroy(part.depth_ibh);
-      part.vbh = BGFX_INVALID_HANDLE;
-      part.skin_vbh = BGFX_INVALID_HANDLE;
       part.ibh = BGFX_INVALID_HANDLE;
       part.depth_ibh = BGFX_INVALID_HANDLE;
-      part.revision = source->revision;
       upload_part(part);
       if (textures_changed)
         load_part_textures(part, map_prop);
@@ -1939,16 +1947,54 @@ LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
       if (found == instance_meshes_.end() || bgfx::isValid(found->second.skin_vbh)) return;
       upload_skin(found->second);
     };
-    if (residency_cache_ && residency_count_ == instance_meshes_.size() &&
-        uses == residency_uses_) {
-      // Every mesh is resident at the same revision and nothing else is:
-      // cache_scene_mesh and the sweep below would change nothing.
-      ++residency_skips_;
+    // A changed pose can revise a few sources while the entire resident
+    // set stays in place. Validate membership and ownership before making
+    // any edits. A shadow pin never upgrades to a visible use by accident.
+    bool same = residency_cache_ && residency_count_ == instance_meshes_.size() &&
+                uses.size() == residency_uses_.size();
+    residency_changed_.clear();
+    if (same) {
+      for (size_t i = 0; i < uses.size(); ++i) {
+        const auto& old = residency_uses_[i];
+        const auto& use = uses[i];
+        if (old == use) continue;
+        if (old.key != use.key || old.deformed_owner != use.deformed_owner ||
+            old.shadow_only != use.shadow_only || !instance_meshes_.contains(use.key)) {
+          same = false;
+          break;
+        }
+        residency_changed_.push_back(i);
+      }
+    }
+    if (same) {
+      if (residency_changed_.empty()) {
+        ++residency_skips_;
+        static auto& unchanged = dbg::stat("Render/Residency/Unchanged frames", dbg::Kind::Count);
+        unchanged.add(1);
+      } else {
+        ++residency_patches_;
+        static auto& incremental = dbg::stat("Render/Residency/Revision-only frames", dbg::Kind::Count);
+        static auto& updates = dbg::stat("Render/Residency/Revised meshes", dbg::Kind::Count);
+        incremental.add(1);
+        dbg::Timer timer(residency_stats().create);
+        for (size_t i : residency_changed_) {
+          const auto& use = uses[i];
+          auto& part = instance_meshes_.at(use.key);
+          if (part.revision == use.revision) continue;  // shared with another placement or preview
+          const bool map_prop = i < pins + resident_props.size() ||
+              (i < pins + resident_props.size() + warm_props_.size() && !use.key->ground_polygons);
+          cache_scene_mesh(part.source, nullptr, map_prop);
+          updates.add(1);
+        }
+        residency_uses_.swap(uses);
+      }
       for (const auto& instance : instances_) ensure_skin(instance);
       for (const auto& preview : previews_)
         for (const auto& instance : preview.instances) ensure_skin(instance);
       return;
     }
+    static auto& sweeps = dbg::stat("Render/Residency/Full sweeps", dbg::Kind::Count);
+    sweeps.add(1);
     // Mark the resident entry directly. A change in one preview or
     // vehicle no longer allocates a hash node for every model in town.
     for (size_t i = 0; i < pins; ++i) {

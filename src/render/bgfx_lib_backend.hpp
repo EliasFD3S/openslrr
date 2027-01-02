@@ -238,8 +238,10 @@ class LibBgfxBackend final : public IRenderBackend {
     bool operator==(const ResidencyUse&) const = default;
   };
   std::vector<ResidencyUse> residency_uses_, residency_scratch_;
+  std::vector<size_t> residency_changed_;  // visible entries at a new revision
   size_t residency_count_ = SIZE_MAX;  // instance_meshes_.size() after the sweep
   uint64_t residency_skips_ = 0;       // for tests
+  uint64_t residency_patches_ = 0;
   bool residency_cache_ = true;        // tests: false rebuilds every frame
 
   // `deformed`: the source is the owner's crash-deformed mesh
@@ -1226,6 +1228,7 @@ class LibBgfxBackend final : public IRenderBackend {
     const auto i = size_t(&w - osd_frame_.widgets.data());
     return i < osd_frame_.flags.size() ? osd_frame_.flags[i] : 0;
   }
+  uint16_t osd_plate_view(const OsdWidget& w) const;
   void collect_frame_scene(const GameRefState* script_camera, const VideoOptions& video);
   void place_scenery_lights();
   void capture_frame_draws();

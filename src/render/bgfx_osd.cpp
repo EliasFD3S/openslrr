@@ -849,6 +849,32 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
   }
 }
 
+  uint16_t LibBgfxBackend::osd_plate_view(const OsdWidget& w) const
+{
+    // BUY PART must cover the catalog previews, including the part names.
+    if (frame_osd_flags(w) & FrameOsd::kModal) return kOsdView;
+    // Only a partial plate can sit under a higher (or equal priority)
+    // slot camera. A full-screen dialog should never open a hole onto a car.
+    if (w.half_w <= 0.9f || w.half_h <= 0.9f) {
+      const float left = (w.x - w.half_w + 1.f) * 0.5f;
+      const float top = (w.y - w.half_h + 1.f) * 0.5f;
+      const float right = (w.x + w.half_w + 1.f) * 0.5f;
+      const float bot = (w.y + w.half_h + 1.f) * 0.5f;
+      bool above = false;
+      for (const auto& p : previews_) {
+        const auto& v = p.viewport;
+        const float width = std::min(right, v.vp_x + v.vp_w) - std::max(left, v.vp_x);
+        const float height = std::min(bot, v.vp_y + v.vp_h) - std::max(top, v.vp_y);
+        if (width <= 0.01f || height <= 0.01f) continue;
+        if (v.vp_pri >= w.layer) return kOsdUnder;  // parts strip
+        above = true;
+      }
+      if (above) return kOsdView;  // GPS frame above the navigator
+    }
+    // A tooltip may have a lower layer than the captured page background.
+    return w.layer == osd_frame_.page_background_layer ? kOsdUnder : kOsdView;
+}
+
   void LibBgfxBackend::draw_osd()
 {
     perf::Scope perf_scope(perf::Zone::Osd);
@@ -938,33 +964,6 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
     // selector was showing that still instead of the loading picture.
     if (other_plate || movie) opening_retired_ = true;
 
-    // The parts bar is an opaque plate. On a later OSD layer it is submitted
-    // above the slot cameras and the cans disappear. A plate that only covers
-    // a preview slot stays under that camera. A fullscreen plate still covers
-    // the preview, so a dialog does not open a hole onto the car.
-    // Viewport priority still decides between the plate and the camera:
-    // the GPS frame (Player Osd, priority 18) must cover the navigator
-    // (viewport 12), while the slot cameras share the parts bar's viewport.
-    enum class PreviewOverlap { None, Behind, Above };
-    auto plate_preview_overlap = [&](const OsdWidget& w) {
-      if (w.half_w > 0.9f && w.half_h > 0.9f) return PreviewOverlap::None;
-      const float left = (w.x - w.half_w + 1.f) * 0.5f;
-      const float top = (w.y - w.half_h + 1.f) * 0.5f;
-      const float right = (w.x + w.half_w + 1.f) * 0.5f;
-      const float bot = (w.y + w.half_h + 1.f) * 0.5f;
-      PreviewOverlap overlap = PreviewOverlap::None;
-      for (const auto& p : previews_) {
-        const float x0 = std::max(left, p.viewport.vp_x);
-        const float y0 = std::max(top, p.viewport.vp_y);
-        const float x1 = std::min(right, p.viewport.vp_x + p.viewport.vp_w);
-        const float y1 = std::min(bot, p.viewport.vp_y + p.viewport.vp_h);
-        if (x1 - x0 <= 0.01f || y1 - y0 <= 0.01f) continue;
-        if (p.viewport.vp_pri >= w.layer) return PreviewOverlap::Behind;
-        overlap = PreviewOverlap::Above;
-      }
-      return overlap;
-    };
-
     struct IconDraw { const OsdWidget* widget; bool glow, color_chip; };
     std::unordered_map<int32_t, std::array<std::vector<IconDraw>, 3>> icon_passes;
     // Classify once per frame. Keep registry order within each layer/pass.
@@ -993,9 +992,6 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
       const int which = knob ? 2 : (glow ? 0 : 1);
       icon_passes[w.layer][which].push_back({&w, glow, color_chip});
     }
-    // Cursor tooltips/text can add a lower layer. They must not promote
-    // the page background above preview cameras by changing layers.front().
-    const int32_t page_background_layer = osd_frame_.page_background_layer;
     for (int32_t layer : layers) {
       // Credits first, then plates and icons, then labels. The frame and
       // button textures cover the scroller; the header and BACK stay readable.
@@ -1015,15 +1011,7 @@ void LibBgfxBackend::draw_vehicle_hud(const VehicleHudState& hud) {
         if ((opening_retired_ || movie || other_plate) &&
             is_opening(w.icon_path))
           continue;
-        // A modal dialog (BUY PART) overlaps the catalog previews. Sending
-        // that plate to view 2 put it under the parts and under their names.
-        const PreviewOverlap overlap = plate_preview_overlap(w);
-        osd_view_ = (!(frame_osd_flags(w) & FrameOsd::kModal) &&
-                     overlap != PreviewOverlap::Above &&
-                     (layer == page_background_layer ||
-                      overlap == PreviewOverlap::Behind))
-                        ? kOsdUnder
-                        : kOsdView;
+        osd_view_ = osd_plate_view(w);
         draw_osd_quad(w);
       }
       osd_view_ = kOsdView;

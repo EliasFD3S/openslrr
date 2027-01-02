@@ -412,6 +412,50 @@ static void real_asset_metadata() {
 }
 namespace slrr {
 struct SceneMeshCacheRegression {
+  static void check_plate_views(LibBgfxBackend& b) {
+    auto& frame = b.osd_frame_;
+    frame.flags = {0};
+    auto& plate = frame.widgets.emplace_back();
+    plate.x = plate.y = 0.f;
+    plate.half_w = plate.half_h = 0.5f;
+    auto& slot = b.previews_.emplace_back().viewport;
+    slot.vp_x = slot.vp_y = 0.4f;
+    slot.vp_w = slot.vp_h = 0.2f;
+    slot.vp_pri = 12;
+    auto under = [&] { SLRR_REQUIRE(b.osd_plate_view(plate) == b.kOsdUnder); };
+    auto over = [&] { SLRR_REQUIRE(b.osd_plate_view(plate) == b.kOsdView); };
+
+    frame.page_background_layer = plate.layer = 18;
+    over();  // the GPS bezel covers the inset, even on the lowest plate
+    frame.page_background_layer = 5;
+    plate.layer = 10;
+    under();  // catalog
+    frame.flags[0] = LibBgfxBackend::FrameOsd::kModal;
+    over();  // BUY PART
+    frame.flags[0] = 0;
+    slot.vp_pri = plate.layer = 15;
+    under();  // garage parts strip shares its viewport with the slots
+    slot.vp_x = 0.745f;
+    over();  // less than one percent of the screen overlaps
+    slot.vp_x = 0.8f;
+    over();
+    slot.vp_x = 0.4f;
+    plate.half_w = plate.half_h = 1.f;
+    over();  // fullscreen dialog
+    plate.layer = frame.page_background_layer;
+    under(); // fullscreen page, regardless of lower text layers
+
+    plate.half_w = plate.half_h = 0.5f;
+    plate.layer = 18;
+    b.previews_.push_back(b.previews_.front());
+    b.previews_.back().viewport.vp_pri = 19;
+    under();  // one higher camera wins, in either order
+    std::swap(b.previews_.front(), b.previews_.back());
+    under();
+    b.previews_.clear();
+    over();
+    frame = {};
+  }
   static void gpu(LibBgfxBackend &b) {
     b.run_submission([&b] {
       check_scene_uvs(b);
@@ -496,6 +540,7 @@ struct SceneMeshCacheRegression {
                  bgfx::isValid(part.ibh));
     SLRR_REQUIRE(bgfx::getStats()->numVertexBuffers == base_vb + 2 &&
                  bgfx::getStats()->numIndexBuffers == base_ib + 1);
+    const auto revisions = b.residency_patches_;
     for (int i = 0; i < 16; ++i) {
       source->positions[0] = float(i);
       source->normals[0] = .25f;
@@ -513,7 +558,20 @@ struct SceneMeshCacheRegression {
       SLRR_REQUIRE(bgfx::getStats()->numVertexBuffers == base_vb + 2 &&
                    bgfx::getStats()->numIndexBuffers == base_ib + 1);
     }
+    SLRR_REQUIRE(b.residency_patches_ == revisions + 16);
     check_implicit_group(b, part);
+    // A CPU pose changes the vertex stream alone. Preserve the colour
+    // and depth index handles while invalidating any old skin stream.
+    const auto index = part.ibh, depth = part.depth_ibh;
+    const auto stream = part.vbh;
+    source->pose_only = true;
+    source->positions[0] += 1.f;
+    ++source->revision;
+    b.update_residency();
+    SLRR_REQUIRE(part.revision == source->revision && bgfx::isValid(part.vbh) &&
+                 part.vbh.idx != stream.idx && !bgfx::isValid(part.skin_vbh) &&
+                 part.ibh.idx == index.idx && part.depth_ibh.idx == depth.idx);
+    source->pose_only = false;
     // A shadow can outlive both placements. The sweep must then drop
     // the final reference as soon as the caster is gone.
     b.shadow_meshes_.insert(source.get());
@@ -528,6 +586,7 @@ struct SceneMeshCacheRegression {
     b.resident_props_ = {source};
     b.update_residency();
     SLRR_REQUIRE(part.revision == source->revision);
+    SLRR_REQUIRE(b.residency_patches_ == revisions + 17);
     b.resident_props_.clear();
     b.update_residency();
     SLRR_REQUIRE(!b.instance_meshes_.contains(source.get()));
@@ -567,6 +626,7 @@ int main(int argc, char** argv) {
     ground_visibility();
     ground_transforms();
     ground_depth_order();
+    SceneMeshCacheRegression::check_plate_views(backend);
     if (argc < 2 || std::string_view(argv[1]) != "--synthetic")
       real_asset_metadata();
     SLRR_REQUIRE(backend.open(640, 480, "Shared mesh cache regression"));

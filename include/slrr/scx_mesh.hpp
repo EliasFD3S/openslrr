@@ -142,6 +142,9 @@ struct ScxGeometry {
   // Bumped when skinned positions change so the GPU buffer can be replaced
   // without treating the mesh as a new object.
   uint32_t revision = 0;
+  // Set at creation on CPU pose copies. Only positions and normals change
+  // between revisions. Both index orders and all material ranges stay valid.
+  bool pose_only = false;
 };
 
 ScxMeshInfo parse_scx_file(const std::string& path);
