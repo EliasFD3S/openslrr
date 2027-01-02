@@ -602,6 +602,8 @@ bool Jvm::load_class_file(const std::string& input) {
     auto [entry, inserted] = by_name_.try_emplace(name, std::move(cls));
     if (inserted) {
       numeric_calls_.clear();  // a short class name may now resolve differently
+      typed_calls_.clear();
+      field_kinds_.clear();
       gc_finalizer_cache_.clear();
       seed_static_fields(entry->second);
       enrich_static_fields(entry->second);
@@ -675,18 +677,23 @@ Object* Jvm::new_object(const std::string& class_fqn) {
 int Jvm::tree_field_kind(const std::string& owner, const std::string& field) {
   // `[T.length` is stored on the array object, not on a class.
   if (owner.empty() || field.empty() || owner[0] == '[') return 0;
-  if (!find_class(owner)) load_class(owner);
-  std::string cur = owner;
-  for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
-    const TufaClass* c = find_class(cur);
-    if (!c) break;
+  const auto* root = find_class(owner);
+  if (!root) {
+    load_class(owner);
+    root = find_class(owner);
+  }
+  if (!root) return 0;
+  auto& kinds = field_kinds_[root];
+  if (const auto found = kinds.find(field); found != kinds.end()) return found->second;
+  const auto* c = root;
+  for (int depth = 0; depth < 48 && c; ++depth) {
     for (const auto& sf : c->static_fields)
-      if (c->utf8(sf.name) == field) return 1;
+      if (c->utf8(sf.name) == field) return kinds[field] = 1;
     for (const auto& inf : c->instance_fields)
-      if (c->utf8(inf.name) == field) return 2;
+      if (c->utf8(inf.name) == field) return kinds[field] = 2;
     const std::string next = c->super_name();
-    if (next.empty() || next == cur) break;
-    cur = next;
+    if (next.empty() || next == c->name()) break;
+    c = find_class(next);
   }
   return 0;
 }
@@ -996,11 +1003,7 @@ Value Jvm::tree_call(const std::string& class_fqn, const std::string& method,
                      const std::string& jni_sig, Object* self,
                      const std::vector<Value>& args, bool is_static) {
   if (is_static || !self) return invoke(class_fqn, method, jni_sig, args, is_static);
-  std::vector<Value> full;
-  full.reserve(args.size() + 1);
-  full.push_back(Value::make_obj(self));
-  full.insert(full.end(), args.begin(), args.end());
-  return invoke(class_fqn, method, jni_sig, full, is_static);
+  return invoke_typed(class_fqn, method, jni_sig, self, args, false);
 }
 
 Value Jvm::tree_call_by_name(const std::string& class_fqn,
@@ -1235,10 +1238,16 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
 Value Jvm::invoke(const std::string& class_fqn, const std::string& method,
                   const std::string& jni_sig, const std::vector<Value>& args,
                   bool is_static) {
-  GcCallScope gc_scope(gc_call_depth_);
   const bool has_self = !is_static && !args.empty() && args.front().tag == ValueTag::Obj;
   Object* self = has_self ? args.front().v.o : nullptr;
   const std::vector<Value> call_args(args.begin() + int(has_self), args.end());
+  return invoke_typed(class_fqn, method, jni_sig, self, call_args, is_static);
+}
+
+Value Jvm::invoke_typed(const std::string& class_fqn, const std::string& method,
+                        const std::string& jni_sig, Object* self,
+                        const std::vector<Value>& call_args, bool is_static) {
+  GcCallScope gc_scope(gc_call_depth_);
   std::optional<RootScope> roots;
   if(script_thread_active(*this))roots.emplace(*this,[&](const GcRootVisitor& visit){
     visit(self);for(const auto& v:call_args)if(v.tag==ValueTag::Obj)visit(v.v.o);
@@ -1263,14 +1272,28 @@ Value Jvm::invoke(const std::string& class_fqn, const std::string& method,
   // Soft PE: resolve most-specific method, then native vs TREE on that owner.
   // Never let a superclass host leaf (Dialog.show) shadow a subclass override.
   std::string owner;
-  const TufaMember* m =
-      find_method_inherited(class_fqn, method, jni_sig, is_static, &owner);
+  const TufaClass* owner_cls = nullptr;
+  const TufaMember* m = nullptr;
+  if (const auto it = typed_calls_.find(method);
+      it != typed_calls_.end() && it->second.receiver_class == class_fqn &&
+      it->second.descriptor == jni_sig && it->second.is_static == is_static) {
+    owner = it->second.owner;
+    owner_cls = it->second.declaring;
+    m = it->second.member;
+  } else {
+    const auto definitions = by_name_.size();
+    m = find_method_inherited(class_fqn, method, jni_sig, is_static, &owner);
+    if (m) {
+      owner_cls = find_class(owner);
+      if (owner_cls && by_name_.size() == definitions)
+        typed_calls_.insert_or_assign(method, TypedCall{class_fqn, owner, jni_sig, owner_cls, m, is_static});
+    }
+  }
   if (!m) {
     std::fprintf(stderr, "[jvm] invoke miss %s.%s %s\n", class_fqn.c_str(),
                  method.c_str(), jni_sig.c_str());
     return Value::make_void();
   }
-  const TufaClass* owner_cls = find_class(owner);
   if (!owner_cls) owner_cls = cls;
 
   const bool empty_tree =

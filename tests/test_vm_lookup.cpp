@@ -92,7 +92,19 @@ public class Lookup {
     return result.v.i;
   };
   const Value first = Value::make_obj(&a), second = Value::make_obj(&b);
+  const auto typed = [&](Object& receiver, const std::string& descriptor,
+                         const std::vector<Value>& args = {}) {
+    const auto result = f.vm.tree_call("probe.Lookup", "pick", descriptor, &receiver, args, false);
+    SLRR_REQUIRE(result.tag == ValueTag::Int);
+    return result.v.i;
+  };
   for (int pass = 0; pass < 2; ++pass) {
+    SLRR_REQUIRE(typed(a, "()I") == 5 && typed(b, "()I") == 6);
+    SLRR_REQUIRE(typed(b, "(I)I", {Value::make_int(8)}) == 18);
+    SLRR_REQUIRE(typed(a, "(F)I", {Value::make_float(1.f)}) == 20);
+    SLRR_REQUIRE(f.vm.tree_field_kind("probe.Lookup", "command") == 1);
+    SLRR_REQUIRE(f.vm.tree_field_kind("probe.Lookup", "base") == 2);
+    SLRR_REQUIRE(f.vm.tree_field_kind("probe.Lookup", "missing") == 0);
     SLRR_REQUIRE(pick({first}) == 5 && pick({second}) == 6);
     SLRR_REQUIRE(pick({first, Value::make_int(1)}) == 11);
     SLRR_REQUIRE(pick({first, Value::make_int(2)}) == 12);
@@ -101,8 +113,11 @@ public class Lookup {
     SLRR_REQUIRE(pick({first, Value::make_int(1), Value::make_int(2)}) == 30);
   }
   SLRR_REQUIRE(pick({first}) == 5);
+  SLRR_REQUIRE(typed(a, "()I") == 5);
   f.registry.register_method("probe.Lookup", "pick", "()I", returns(99));
   SLRR_REQUIRE(pick({second}) == 99);
+  SLRR_REQUIRE(typed(b, "()I") == 99);
+  SLRR_REQUIRE(typed(b, "(I)I", {Value::make_int(9)}) == 19);
   const auto dispatch_start = std::chrono::steady_clock::now();
   const std::vector<Value> receiver{first};
   for (int i = 0; i < 100000; ++i)

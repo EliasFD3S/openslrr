@@ -160,6 +160,9 @@ class Jvm : public TreeHost {
   void seed_static_fields(const TufaClass& cls);
   void enrich_static_fields(const TufaClass& cls);
   void apply_field_defaults(Object* obj);
+  Value invoke_typed(const std::string& class_fqn, const std::string& method,
+                     const std::string& jni_sig, Object* self,
+                     const std::vector<Value>& call_args, bool is_static);
   const TufaMember* find_method(const TufaClass& cls, const std::string& method,
                                 const std::string& jni_sig,
                                 bool prefer_static) const;
@@ -199,6 +202,16 @@ class Jvm : public TreeHost {
     uint32_t signature;
   };
   std::unordered_map<std::string, NumericCall> numeric_calls_;
+  // An explicit descriptor is independent of argument values. Reuse
+  // only the script declaration, even when it dispatches to a native.
+  struct TypedCall {
+    std::string receiver_class, owner, descriptor;
+    const TufaClass* declaring;
+    const TufaMember* member;
+    bool is_static;
+  };
+  std::unordered_map<std::string, TypedCall> typed_calls_;
+  std::unordered_map<const TufaClass*, std::unordered_map<std::string, int>> field_kinds_;
   // tree_instance_of results by class name, then type (#636). Classes are
   // only ever added, so a resolved superclass chain never changes; a result
   // that met a class that failed to load is not kept.

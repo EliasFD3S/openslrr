@@ -1052,3 +1052,22 @@ also varied, and the short windowed runs had no consistent all-core
 improvement. `gc_runtime` exercises finalization.
 See [the entry trace](../rendering/performance.md#entry-intervals) for
 real-time validation and the remaining variability.
+
+A separate trace of the warning-dialog interval counted 192,743 TREE
+instructions, 38,706 class lookups and 5,064 field-kind queries. For
+calls with explicit descriptors, keep the last successful declaration
+per method name keyed by receiver class, full descriptor and static
+preference. Pass a TREE receiver separately from its existing argument
+vector. The VM still roots the receiver and arguments across suspended
+calls and checks the live native registry each time. Field-kind entries
+cache successful declarations only. Loading a new definition invalidates
+both tables, including short-name matches.
+
+After actor preloading, the change took the median second city pump
+from 32.46 to 28.17 ms across six alternating headless runs each.
+In the three-second windowed replays (three per mode and CPU mask) the
+same interval took 33.29 → 32.85 ms on all cores and 55.26 → 56.92 ms
+on E4. The worst all-core sample was 34.38 ms. The earlier interval
+still includes traffic startup. These measurements do not establish
+a general improvement in windowed entry latency. A separate block-read
+trial changed the headless median by 0.12 ms and was removed.
