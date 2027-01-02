@@ -237,7 +237,7 @@ section[id], h2[id] { scroll-margin-top: calc(var(--header-h) + 16px); }
   position: absolute;
   inset: -2%;
   z-index: -2;
-  background: url("/shots/hero.jpg") center 35% / cover no-repeat;
+  background: url("/shots/wheel.webp") center 35% / cover no-repeat;
   filter: saturate(0.9) brightness(0.8);
   animation: hero-in 2.4s var(--ease-out) both;
 }
@@ -641,7 +641,7 @@ section[id], h2[id] { scroll-margin-top: calc(var(--header-h) + 16px); }
 
 .thumbs {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 10px;
   margin-top: 12px;
 }
@@ -660,7 +660,22 @@ section[id], h2[id] { scroll-margin-top: calc(var(--header-h) + 16px); }
 .thumb:hover { transform: translateY(-2px); }
 .thumb.is-active { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber), 0 10px 24px -8px rgba(232, 144, 15, 0.5); }
 .thumb.is-active img { opacity: 1; }
-.caption { color: var(--faint); font-size: 14px; margin: 14px 0 0; }
+.caption { color: var(--muted); font-size: 14px; margin: 14px 0 0; }
+
+/* ---------- gameplay ---------- */
+.section.trailer { padding-bottom: 0; }
+.trailer video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
+}
+.trailer + .screens { padding-bottom: 0; }
+
 
 /* ---------- download ---------- */
 
@@ -725,11 +740,11 @@ section[id], h2[id] { scroll-margin-top: calc(var(--header-h) + 16px); }
 
 /* ---------- small screens ---------- */
 
-@media (min-width: 861px) and (max-width: 1030px) {
+@media (min-width: 1001px) and (max-width: 1030px) {
   .nav a { padding-inline: 8px; }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 1000px) {
   .menu-toggle { display: inline-flex; align-items: center; }
   .nav {
     position: absolute;
@@ -757,7 +772,7 @@ section[id], h2[id] { scroll-margin-top: calc(var(--header-h) + 16px); }
   .download-grid { grid-template-columns: 1fr; }
   .plate-wide { grid-column: auto; }
   .readout-row { grid-template-columns: 1fr; }
-  .thumbs { grid-template-columns: repeat(5, minmax(64px, 1fr)); overflow-x: auto; }
+  .thumbs { grid-template-columns: repeat(6, minmax(64px, 1fr)); overflow-x: auto; }
   .section { padding: 72px 0; }
   .status-panel { padding: 24px 22px; }
   .stage-title { font-size: 18px; }

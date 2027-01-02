@@ -11,8 +11,11 @@ The [OpenSLRR site](https://eliasfd3s.github.io/openslrr/) uses React and Vite.
 - `docs/` at the branch root holds the documentation site (a separate,
   prebuilt app with hash routes such as `docs/#/build`). The home page links
   to it.
-- Screenshots in `public/shots/` are OpenSLRR captures at 2560×1440 using the
-  game data of SLRR 2.2.1 MWM.
+- Home page screenshots are 1920×1080 frames from the OpenSLRR trailer.
+  The MP4 and English WebVTT captions live in `public/media/`. Keep the
+  player click-to-play with `preload="none"` and the poster in `public/shots/`.
+  The footage includes the demo race and staged physics tests with edited
+  timing, voiceover and sound effects.
 
 ## Graphics comparison
 
@@ -36,20 +39,12 @@ the lighting changes.
 
 ## Launcher page
 
-The launcher page (`launcher/index.html`, `src/launcher.jsx`,
-`src/launcher.css`) uses the OpenSLRR Launcher's “Circuit Blacked Out” design,
-scoped to `html.circuit`; the engine home page keeps its own style. Its copy
-follows the launcher README. The launcher repository is private, so the page
-offers no launcher download.
+The launcher uses the same navigation, fonts, buttons, panels and colour
+variables as the engine home page. Keep its DX11 entry distinct from the
+public engine’s Vulkan and Metal builds. The launcher is private. Direct
+visitors to the public engine setup instructions instead of a private installer.
 
-Its assets are in `public/launcher/`, taken from the launcher repository
-(`ui/assets/`, `docs/images/`) and served locally, with no remote font or CDN
-requests:
-
-- `fonts/`: Barlow Condensed Bold and ExtraBold Italic and Inter Variable,
-  subset to Latin and converted to WOFF2 (see `fonts/README.txt`), with their
-  SIL Open Font License files.
-- `art/`: the launcher mark (`mark.svg`) and the fictional track diagram, both
-  under the launcher's MIT licence (notice in `track-LICENSE.txt`).
-- `shots/`: the four launcher captures (1120×720, sample data, not gameplay)
-  as lossless WebP plus 560 px WebP for `srcset`, and a JPEG for `og:image`.
+The four screenshots in `public/launcher/shots/` show sample data. Each
+has a 1120×720 version and a 560 px preview. The gallery links to the
+full-size images. Preserve the licence notices with the original artwork
+and fonts under `public/launcher/`.

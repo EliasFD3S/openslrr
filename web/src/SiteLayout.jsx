@@ -45,6 +45,7 @@ export function Header({ page = "home" }) {
           {open ? "Close" : "Menu"}
         </button>
         <nav id="site-nav" className={open ? "nav is-open" : "nav"} aria-label="Main">
+          <a href={`${section}trailer`} onClick={close}>Trailer</a>
           <a href={`${section}features`} onClick={close}>Features</a>
           <a href={`${section}screens`} onClick={close}>Screenshots</a>
           <a href={`${base}graphics/`} aria-current={page === "graphics" ? "page" : undefined} onClick={close}>Graphics</a>
