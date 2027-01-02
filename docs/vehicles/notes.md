@@ -6073,6 +6073,60 @@ Not in CI: `swaybars` and `nitrous` (they run scripts in the VM), `port_flow`
 does not compile), `physicsref`, `vehicle_contacts_runtime` and the other
 suites that link the full `slrr_host` objects.
 
+## CFG damage as part strength (#793, from #747)
+
+346 stock part CFGs carry `damage <strength>`: lights 0.10 (taillights of
+one car 0.15, rally lamps 0.33), mirrors, neons, number plates and
+speakers 0.20, rims and tyres 3.0, suspension and engine parts 10.0. The
+MWM EXE (StreetLegal_Redline.exe) stores it at part +0x11d8 (handler
+0x46CF50). Without the line the part constructor (0x46E320) gives 1.0. Each
+impact takes impact × `external_damage` / `damage` from the part's
+condition (0x474E09, 0x458AE4). The impact's unit is still unknown.
+
+The host keeps its own impact measures. `PartConfig::damage_scale` divides
+the reference strength by the part's positive CFG value. An absent, invalid
+or non-positive value leaves the original loss unchanged.
+
+- Lights and windows scale the loss from the hit's speed near them against
+  a reference of 0.10. A stock lens is unchanged and a rally
+  lamp takes 3.3 times the hit. Windows have no line and keep the host's
+  rate.
+- A small exterior part with `damage` below the exe's 1.0 is fragile: its
+  shell must reach within 8 cm of the body's bounds (mirrors, plates,
+  neons, work lights; a speaker or dice inside stay). It loses condition
+  like a lens, with no glass, and comes off at zero or when the body under
+  it is pushed in past 20 cm, as a light.
+- The suspension on chassis slot 121 + corner (as in
+  `Chassis.updatevariables`) and the engine block found by `chassis_engine`
+  scale the load reaching their mounts against 10.0. Stock parts keep the
+  SLRR_rev thresholds of 55 kJ and 240 kJ. A strength of 20 halves the loss
+  on that mount. The energy bending the arms and the displacement of the
+  chassis hardpoints stay independent of mount strength.
+
+Validation, Flat Test, Duhen, `--bench-crash tbone --crash-aside 1.2`
+(the new option moves the parked car along its length, so the bullet car
+strikes its side at the mirror, at z −0.65):
+
+- The mirrors are taken as fragile; nothing inside the car is.
+- 50 km/h: the hit is 7.8 m/s, 3.6 m/s at the mirror (it sits above the
+  load point), and the mirror drops to 0.80.
+- 80 km/h: the side is pushed in 23 cm, and the mirror drops to 0.49. Two
+  such hits take it off.
+- Head-on and offset runs are unchanged: lenses crack and shatter as before.
+
+Repeat on an isolated MWM install, Release, seed 3, 90 km/h head-on.
+`SLRR_CRASH_LOG=1` reports the energy before scaling and condition after
+each hit. On the first car the front struts took 79.1 kJ each and failed
+at stock strength. With `damage 20` on the installed McPherson struts they
+retained 0.281. The block took 95.9 kJ. Its mount retained 0.600 with
+the stock CFG (no line), 0.800 at 20 and 0.201 at 5. The 50 and 80 km/h
+side hits reproduced 0.80 and 0.49 on the mirror in the same build.
+
+Body contacts are boxes, so a mirror only feels hits on the body near it.
+Rim and tyre strength do not affect the suspension mount. The
+`external_damage` option is not mapped.
+The crash runs are automated and headless. Manual play is unverified.
+
 ## Loose bodies collide with each other (#336, from #747)
 
 Map props promoted to loose bodies, parts fallen off a car and free

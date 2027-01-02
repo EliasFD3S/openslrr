@@ -1,6 +1,7 @@
 #include "standalone_test.hpp"
 
 #include "slrr/part_config.hpp"
+#include "slrr/wheel_mount.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -160,6 +161,38 @@ SLRR_TEST(part_config_recovers_wing_faces_and_areas_like_the_calculator) {
   }
 }
 
+SLRR_TEST(part_config_reads_the_damage_strength) {
+  // #793: `damage <strength>` (EXE handler 0x46CF50); 0 when absent or not
+  // a positive number, and a bad value does not lose the part.
+  const auto mirror = slrr::parse_part_config("category 2\ndamage\t\t0.20\nrender 0x1\n");
+  SLRR_REQUIRE(mirror.errors.empty());
+  SLRR_REQUIRE(std::fabs(mirror.damage - .2f) < 1e-6f);
+  SLRR_REQUIRE(mirror.damage_scale(.1f) == .5);
+  SLRR_REQUIRE(slrr::parse_part_config("damage 0.10\n").damage_scale(.1f) == 1.);
+  for (const char* line : {"", "damage", "damage x", "damage 2x", "damage 0",
+                           "damage -1", "damage nan", "damage inf", "damage 1e60"}) {
+    const auto bad = slrr::parse_part_config(std::string("category 2\n") + line + "\nrender 0x1\n");
+    SLRR_REQUIRE(bad.valid && bad.errors.empty() && bad.category == 2);
+    SLRR_REQUIRE(bad.damage == 0.f && bad.damage_scale(10.f) == 1.);
+  }
+}
+
+SLRR_TEST(part_config_scales_mount_loss_relative_to_stock) {
+  const auto stock = slrr::parse_part_config("damage 10\n");
+  const auto weak = slrr::parse_part_config("damage 5\n");
+  const auto strong = slrr::parse_part_config("damage 20\n");
+  for (const auto& tuning : {slrr::physics::WheelMountTuning{}, slrr::physics::kEngineMountTuning}) {
+    const auto hit = [&](const slrr::PartConfig& part, float health = 1.f) {
+      return slrr::physics::wheel_mount_condition(
+          health, 0, tuning.energy * .5 * part.damage_scale(10.f), 0, tuning);
+    };
+    SLRR_REQUIRE(hit(weak) == 0.f);
+    SLRR_REQUIRE(hit(stock) == .5f);
+    SLRR_REQUIRE(hit(strong) == .75f);
+    SLRR_REQUIRE(hit(strong, hit(strong)) == hit(stock));
+  }
+}
+
 int main() {
   const slrr::standalone::Test tests[] = {
       part_matrix_rounds_products_before_adding_them,
@@ -168,6 +201,8 @@ int main() {
       part_config_keeps_unknown_body_shapes_compatible,
       part_config_reads_wing_panels_like_the_exe,
       part_config_recovers_wing_faces_and_areas_like_the_calculator,
+      part_config_reads_the_damage_strength,
+      part_config_scales_mount_loss_relative_to_stock,
   };
   return slrr::standalone::run("part_config", tests);
 }

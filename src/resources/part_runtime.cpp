@@ -7227,6 +7227,11 @@ PanelContact panel_contact(Record& rec, physics::Vec3 impact) {
   return result;
 }
 
+double mount_damage_scale(Object* part) {
+  const auto* installed = record(part);
+  return installed && installed->config ? installed->config->damage_scale(10.f) : 1.0;
+}
+
 // SLRR_rev 77b0fb6 wheel release (physics::wheel_mount_condition), impact
 // half: the impact energy reaching a corner's hardware adds up against 55 kJ.
 // The impulse is the one that stops the closing speed through the effective
@@ -7248,7 +7253,15 @@ void damage_wheel_mounts(Record& rec, const physics::RigidBody& body,
     if (!(at_wheel[corner] > 0)) continue;
     auto& condition = rec.wheel_strut[corner];
     const auto& center = rec.config->wheels[corner].position;
-    condition = physics::wheel_mount_condition(condition, 0, at_wheel[corner], 0);
+    // The strut is the installed suspension (Chassis.updatevariables),
+    // distinct from the wheel, spring and damper. Strength scales only its
+    // impact loss. Arm bending and cage travel still see the actual crash.
+    const auto suspension = rec.children.find(121 + static_cast<int>(corner));
+    const double scale = suspension == rec.children.end() ? 1.0 : mount_damage_scale(suspension->second);
+    condition = physics::wheel_mount_condition(condition, 0, at_wheel[corner] * scale, 0);
+    if (std::getenv("SLRR_CRASH_LOG"))
+      std::fprintf(stderr, "[crash-mount] strut %zu %.1f kJ x %.3f condition %.3f\n",
+                   corner, at_wheel[corner] / 1000, scale, condition);
     if (condition <= 0) corner_wheel_parts(rec, corner, released);
     if (at_wheel[corner] > 4000) {
       const double excess = (at_wheel[corner] - 4000) / 1000;
@@ -7386,10 +7399,14 @@ void damage_engine_mount(Object* chassis, Record& rec, const physics::RigidBody&
                          std::vector<Object*>& released) {
   Object* engine = chassis_engine(rec);
   if (!engine || rec.engine_release == engine || !(energy > 0)) return;
+  const double scale = mount_damage_scale(engine);
   const auto frame = part_matrix_multiply(part_matrix_inverse_rigid(world_matrix(chassis)),
                                           world_matrix(engine));
-  rec.engine_mount = physics::wheel_mount_condition(rec.engine_mount, 0, energy, 0,
+  rec.engine_mount = physics::wheel_mount_condition(rec.engine_mount, 0, energy * scale, 0,
                                                     physics::kEngineMountTuning);
+  if (std::getenv("SLRR_CRASH_LOG"))
+    std::fprintf(stderr, "[crash-mount] engine %.1f kJ x %.3f condition %.3f\n",
+                 energy / 1000, scale, rec.engine_mount);
   if (rec.engine_mount > 0) return;
   const physics::Vec3 at = body.position + body.orientation.rotate(
       physics::Vec3{frame[12], frame[13], frame[14]} - body.center);
@@ -7472,6 +7489,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     int own_slot;
     bool hood, door, rigid;
     bool radiator = false;
+    bool trinket = false;
   };
   std::vector<PanelPart> panels;
   std::vector<std::pair<Vec3, Vec3>> seats;
@@ -7525,8 +7543,25 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
                              file.find("taillight") != std::string::npos ||
                              file.find("window") != std::string::npos ||
                              file.find("windshield") != std::string::npos;
-    if (!panel && !rigid_shell) continue;
+    // A small exterior part its CFG makes fragile (#793: a mirror, a number
+    // plate, a neon, a work light; `damage` below the exe's default 1)
+    // breaks off as a light does. One inside the body (a speaker, dice)
+    // stays: its shell must reach within 8 cm of the body's bounds.
+    bool trinket = false;
+    if (!panel && !rigid_shell && part->config->damage > 0 && part->config->damage < 1) {
+      const auto shell = panel_contact(*part, {});
+      if (shell.maximum.x >= shell.minimum.x) {
+        Vec3 part_lo, part_hi;
+        box_of(m, shell.minimum, shell.maximum, part_lo, part_hi);
+        constexpr double edge = .08;
+        trinket = part_lo.x < body.minimum.x + edge || part_hi.x > body.maximum.x - edge ||
+                  part_lo.y < body.minimum.y + edge || part_hi.y > body.maximum.y - edge ||
+                  part_lo.z < body.minimum.z + edge || part_hi.z > body.maximum.z - edge;
+      }
+    }
+    if (!panel && !rigid_shell && !trinket) continue;
     panels.push_back({installed.object, part, m, installed.own_slot, hood, door, !panel});
+    panels.back().trinket = trinket;
     if (!panel) continue;
     const auto shell = panel_contact(*part, {});
     if (!(shell.maximum.x >= shell.minimum.x)) continue;
@@ -7691,7 +7726,12 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       // lens is gone past about 6 m/s, a window past 8; hits add up. A
       // windscreen is laminated: it crazes but never falls out.
       const double speed = hit.speed * std::clamp(1 - contact.distance / .65, 0., 1.);
-      double take = speed > 2 ? (speed - 2) / (lens ? 4.0 : 6.0) * internal : 0.0;
+      // Its CFG `damage` (#793) divides the loss, against a stock lens's
+      // 0.10: a rally lamp (0.33) takes 3.3 times the hit, a mirror (0.20)
+      // twice. Without the line (windows) the host's rate stands.
+      double take = speed > 2 ? (speed - 2) / (lens || p.trinket ? 4.0 : 6.0) * internal *
+                                    part->config->damage_scale(.10f) : 0.0;
+      const double struck = take;
       // A pane also breaks when the body round it is bent out of shape: the
       // dent's spread across its corners (its own move taken out), from 1.5
       // cm; 9 cm is all of it. The crack starts at the most bent corner.
@@ -7729,6 +7769,23 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       if (!lens) {
         const double cabin = std::clamp((path.cabin - 15e3) / 200e3, 0.0, 1.0) * internal * (windscreen ? 1.0 : .6);
         if (cabin > 1 - part->state.tear) take = std::max(take, cabin - (1 - part->state.tear));
+      }
+      // A fragile exterior part has no glass: the hit near it takes its
+      // condition, and it comes off at zero or with the body it sits on, as
+      // a light.
+      if (p.trinket) {
+        if (part->state.tear <= 0) continue;
+        part->state.tear = float(std::max(0.0, part->state.tear - struck));
+        if (part->state.tear <= 0 || pushed > .2) {
+          part->state.tear = 0;
+          released.push_back(p.object);
+        }
+        p.object->fields["tear"] = Value::make_float(part->state.tear);
+        if (std::getenv("SLRR_CRASH_LOG") && struck > 0)
+          std::fprintf(stderr, "[fragile] %s condition %.2f (damage %.2f, hit %.1f m/s)%s\n", file.c_str(),
+                       part->state.tear, part->config->damage, speed,
+                       part->state.tear <= 0 ? ", torn off" : "");
+        continue;
       }
       // A light comes off with the body it sits in: when that is pushed in
       // past 20 cm, or the light itself is struck past 14 m/s. Its glass
