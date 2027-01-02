@@ -14,6 +14,15 @@
 
 namespace slrr {
 
+// Negative frames settle the car. A realtime drive can repeat or skip
+// nominal frames. Report the first observation in each new interval
+// and never fill a missed interval with a later pose.
+constexpr int drive_sample_index(int previous, int frame, int interval) {
+  if (frame < 0 || interval <= 0) return -1;
+  const int index = frame / interval;
+  return previous < 0 || previous / interval < index ? index : -1;
+}
+
 struct DrivePathSample {
   double t = 0;                 // seconds since the first sample
   std::array<float, 16> local{};  // column-major chassis local matrix

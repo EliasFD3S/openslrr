@@ -1,4 +1,5 @@
 #include "slrr/frame_profiler.hpp"
+#include "slrr/drive_path.hpp"
 #include "standalone_test.hpp"
 using namespace slrr;
 void snapshot_contract() {
@@ -41,6 +42,19 @@ void drive_window() {
   }
   SLRR_REQUIRE(perf::snapshot().zones[size_t(perf::Zone::Physics)] == 0.);
 }
+void drive_reports() {
+  for (int period : {6, 60}) {
+    for (int frame = -120; frame <= 600; ++frame) {
+      const int expected = frame >= 0 && frame % period == 0 ? frame / period : -1;
+      SLRR_REQUIRE(drive_sample_index(frame - 1, frame, period) == expected);
+    }
+    SLRR_REQUIRE(drive_sample_index(-1, 1, period) == 0);
+    SLRR_REQUIRE(drive_sample_index(0, 0, period) == -1);
+    SLRR_REQUIRE(drive_sample_index(period - 1, period + 1, period) == 1);
+    SLRR_REQUIRE(drive_sample_index(period + 1, period + 2, period) == -1);
+    SLRR_REQUIRE(drive_sample_index(period + 2, 3 * period + 1, period) == 3);
+  }
+}
 void nested_frames() {
   dbg::reset();
   perf::enable("");
@@ -71,6 +85,6 @@ void nested_frames() {
 }
 
 int main() {
-  const standalone::Test tests[] = {snapshot_contract, drive_window, nested_frames};
+  const standalone::Test tests[] = {snapshot_contract, drive_window, drive_reports, nested_frames};
   return standalone::run("frame_profiler", tests);
 }

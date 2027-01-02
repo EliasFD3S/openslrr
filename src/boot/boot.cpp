@@ -777,6 +777,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       const double real_dt = elapsed();
       const double frame_dt = fixed_step ? 1.0 / kBenchRate : real_dt;
+      const int previous_bench_frame = bench_frames;
       if (bench_running) {
         if (opt.bench_realtime) {
           bench_wall += real_dt;
@@ -1138,18 +1139,18 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         // A 10 Hz trace, the interval of the original-game telemetry
         // (EXTERNAL_RESEARCH §4), to compare straight-line acceleration.
         PartPhysicsState trace;
-        if (bench_running && bench_frames >= 0 && bench_frames % (kBenchRate / 10) == 0 &&
-            bench_car && part_physics_state(bench_car, trace))
+        const int tenth = drive_sample_index(previous_bench_frame, bench_frames, kBenchRate / 10);
+        if (bench_running && tenth >= 0 && bench_car && part_physics_state(bench_car, trace))
           std::printf("[bench] t=%.1f speed=%.2f km/h rpm=%.0f gear=%d\n",
-                      bench_frames / double(kBenchRate), trace.speed_kph, trace.rpm,
-                      trace.gear);
+                      tenth / 10., trace.speed_kph, trace.rpm, trace.gear);
         // Once a second, the scene's fingerprint (#772): with --replay-path
         // the bench car is kinematic and its speed reads 0, so the [bench]
         // lines alone prove only the frame count.
-        if (bench_running && bench_frames >= 0 && bench_frames % kBenchRate == 0) {
+        const int second = drive_sample_index(previous_bench_frame, bench_frames, kBenchRate);
+        if (bench_running && second >= 0) {
           const auto print = part_scene_fingerprint();
           std::printf("[fingerprint] t=%.1f cars=%zu hidden=%zu impacts=%llu hash=%016llx\n",
-                      bench_frames / double(kBenchRate), print.cars, print.hidden,
+                      double(second), print.cars, print.hidden,
                       static_cast<unsigned long long>(print.impacts),
                       static_cast<unsigned long long>(print.hash));
         }

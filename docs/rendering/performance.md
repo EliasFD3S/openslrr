@@ -3624,6 +3624,31 @@ to 765 MHz during the wait. GPU frames 510–512 then took 50.07,
 completion. In the two instrumented DXGI runs the longest drive
 intervals were 42.09 and 42.50 ms.
 
+### Stationary city view (#746)
+
+To separate the change in GPU time from the route, hold the first
+matrix of `drive.path` at both 0 and 70 s in a separate replay file.
+Use the same career and hour, `--bench-realtime --bench-drive 42` and
+`--bench-traffic 0`. The game writes the traffic setting on exit, so use
+a disposable copy. All 17 cars kept the same fingerprint. Pedestrians,
+lighting and the simulation continued to advance.
+
+The two windows below cover drive seconds 3–9 and 22–28 inclusive.
+GPU times are means weighted by frame count. Both windows averaged
+358 world draws and about 3,610 instances in batches. The
+[sampling check](../world/notes.md#realtime-samples-746) covers both runs.
+
+| Presenter and CPU | GPU early | GPU late | Frames early | Frames late |
+|---|---:|---:|---:|---:|
+| Native, all cores | 25.21 ms | 7.70 ms | 278 | 888 |
+| DXGI, four E-cores | 26.26 ms | 8.10 ms | 269 | 845 |
+
+In separate sensor windows 8–14 and 30–36 s from launcher start, median
+GPU power went from 21.6 to 39.1 W and 22.3 to 39.9 W respectively.
+Reported graphics clocks went from 1,890 MHz to 1,785 and 1,800 MHz.
+The large timing change can occur at a fixed position. These readings
+do not explain the power change or the earlier fence stalls.
+
 ## Incremental residency (#746)
 
 Compare the ordered use list, including the deformation owner and whether
