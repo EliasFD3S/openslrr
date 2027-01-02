@@ -394,7 +394,7 @@ endif()
 # first FetchContent_Declare of a name wins, so bgfx.cmake's own bgfx pin is
 # not used. bx and bimg stay on bgfx.cmake's pins.
 set(SLRR_BGFX_REPOSITORY "https://github.com/EliasFD3S/bgfx.git")
-set(SLRR_BGFX_COMMIT "6c1255617f7b53b4a15c7ae8c838b51c6dc73401")
+set(SLRR_BGFX_COMMIT "d10a709dcc5ba48e7d1213a558bd4ba16214ced9")
 # The upstream commit the fork branches from. The shared shaderc is keyed by
 # it and by the fork's changes outside src/renderer_*, which shaderc does not
 # compile, so renderer patches reuse the cached shaderc.
@@ -409,7 +409,7 @@ if(SLRR_TOOLS_CACHE_DIR)
 else()
   FetchContent_Declare(bgfx
     URL "https://codeload.github.com/EliasFD3S/bgfx/tar.gz/${SLRR_BGFX_COMMIT}"
-    URL_HASH SHA256=eb2ea003af1b9e32fc1e8bf2bd4b9ea43066d224108dfd4480d309dd9dafc2f1)
+    URL_HASH SHA256=0b7165b9f1133ded4a664a6396d6e22b85e062b3afcf74361efedefdd4b7a725)
   FetchContent_Declare(bimg
     URL https://codeload.github.com/bkaradzic/bimg/tar.gz/9bfbd6493b48a15238f2d1374a718ec026524515
     URL_HASH SHA256=b531e97fa5db1060a11b9831dedc7c9a5190eab4fcf3b3c9553b64d0f66596b0)
@@ -894,11 +894,6 @@ if(BUILD_TESTING)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       # Mesa 23 software rendering can take over two minutes on a cold cache.
       set_tests_properties(scene_shadow_gpu PROPERTIES TIMEOUT 420)
-    elseif(WIN32)
-      # A hidden DXGI swap chain can stall Debug readbacks past the sun
-      # crossfade window. Only this test uses native Vulkan presentation.
-      set_tests_properties(scene_shadow_gpu PROPERTIES ENVIRONMENT
-        "$<$<CONFIG:Debug>:BGFX_VK_PRESENT=native>")
     endif()
   endif()
   add_executable(game_path_test tests/test_game_path.cpp src/platform/game_root.cpp)

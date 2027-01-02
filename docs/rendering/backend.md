@@ -1703,7 +1703,7 @@ no rendering issue seen. Not validated in game since those changes.
 ## Vulkan upload and recording workers (#746)
 
 The [OpenSLRR bgfx fork](https://github.com/EliasFD3S/bgfx/pull/1)
-at `6c1255617f7b53b4a15c7ae8c838b51c6dc73401`
+at `d10a709dcc5ba48e7d1213a558bd4ba16214ced9`
 groups up to 256 consecutive static buffer and texture creates. Other
 commands end the group. Below eight creates, or with uploads disabled,
 creation stays serial. The render thread reserves table entries first.
@@ -1785,9 +1785,20 @@ The hidden-window `scene_shadow_gpu` test timed out at 180 s with DXGI.
 A 1200 s diagnostic run reached the previous-atlas assertion after 789 s,
 past the test's five-second fade. The same executable passed twice in
 1.98 / 2.07 s with native presentation, including HBAO and GTAO.
-CTest sets `BGFX_VK_PRESENT=native` only for this Windows Debug test.
-Release, the game and the timeout are unchanged. This isolates the GPU
-readbacks. Stalls in DXGI presentation still need investigation.
+
+A Debug splash run also exited in the NVIDIA driver while releasing
+the D3D11 device. The render thread was replacing its presenter in
+`SwapChainVK::update`. A diagnostic build recorded the surface request
+byte as `0xcd` with no window, DPI or swap-chain change. Native Vulkan
+initialized the flag in `createSurface`. DXGI skips that function, so
+it could tear down and rebuild the presenter on every frame.
+
+Initialize both recreation flags and clear the surface request on
+successful DXGI creation, including reuse of an existing slot. With
+the fix, hidden Debug readbacks took 2.77 and 2.55 s on DXGI and 3.12 s
+on native Vulkan. Both 480-frame splash runs reached MainMenu. Windows
+CTest again uses the default presenter with the original 180 s timeout.
+This fix is independent of the GPU waits on a loaded city drive.
 
 `scenery_lights` cases 3 and 4 both need `game/objects.rpk` under the
 working directory. With the parent of two installations as `game/`,
