@@ -1,5 +1,32 @@
 # Performance baseline (#358)
 
+## Realtime career comparison (#746)
+
+On Windows with a prepared game and an active car in the named save,
+run from the repository root. Use `e4` only on a machine where mask
+`0xF0000` selects four efficiency cores.
+
+```powershell
+.\scripts\perf_baseline.ps1 -SourceRoot game -Out build\city `
+    -Scenes day -Cpus all,e4 -Presets saved -Career save/carrer/e-1 `
+    -ReplayPath assets/validation/perf-baseline/drive.path -Seed 3 `
+    -DriveSeconds 25 -Realtime -TraceFrames
+```
+
+The launcher uses a private copy. Change the save name to a career
+available there. See the [test setup](../../../docs/rendering/performance.md#reproduction)
+for the substitute used here. Omitting `-Career` spawns a stock Baiern.
+Omitting `-DriveSeconds` replays the full path. Omit `-Realtime` for
+frame-locked scene hashes and paired captures with `-Shots`.
+
+`-TraceFrames` writes the host interval and Vulkan recording CSVs under
+`traces/` with a separate name per run. Startup and loading frames are
+included. The drive summary uses complete drive windows only. Fixed
+windows contain 60 frames. Realtime windows cover at least one second,
+so the last partial second can be absent. FPS and mean frame costs use
+the frame counts. The p95 and maximum columns average the individual
+windows' values. Use the host trace for the largest single interval.
+
 ## Camera replay (#746)
 
 `camera.keys` exercises V, F1, F2, forward, lift and roll using the default

@@ -3194,6 +3194,12 @@ are independent. For the following fork comparisons the steady sample
 starts 2.2 s after the first sustained run above 950 draw items. Times
 include GPU back pressure. Use fixed time for image comparisons.
 
+The [Windows launcher](../../assets/validation/perf-baseline/README.md#realtime-career-comparison-746)
+accepts `-Career`, `-Realtime` and `-TraceFrames`. An explicit
+`-DriveSeconds` can shorten a replay. The fixed drive still requires
+60 frames per window. Realtime throughput and mean frame costs weight
+each complete window by its frame count.
+
 ### Worker and descriptor measurements
 
 The isolated fork control had the same counters. It predates the upload,
@@ -3327,22 +3333,43 @@ changing the presentation default. The fixed-step replay remained stable.
 ### Separating GPU waits and presentation
 
 Four additional 25 s drives instrumented the individual calls on the
-render thread. The table uses the Vulkan CSV from the third interval
-starting at the first frame with over 800 items. Each fence column is
+render thread. The table uses the Vulkan CSV from the first exposed city
+frame (14 in each run, 761 items) through the end. Each fence column is
 the p95 CPU wait in ms. `Present` times the call into DXGI or Vulkan.
 
 | Presentation and CPU | Interval median / p95 / max | Command slot | Back buffer | Present p95 |
 |---|---:|---:|---:|---:|
-| DXGI all | 7.34 / 40.12 / 45.35 | 37.11 | 0.01 | 0.16 |
-| Native all | 7.02 / 39.17 / 43.37 | 0.00 | 36.84 | 0.49 |
-| Native E4 | 7.47 / 38.88 / 88.71 | 0.00 | 34.81 | 0.66 |
-| DXGI E4 | 8.12 / 40.87 / 84.26 | 33.70 | 0.01 | 0.32 |
+| DXGI all | 7.35 / 40.12 / 45.35 | 37.11 | 0.01 | 0.16 |
+| Native all | 7.03 / 39.17 / 43.37 | 0.00 | 36.84 | 0.49 |
+| Native E4 | 7.48 / 38.91 / 184.15 | 0.00 | 34.83 | 0.66 |
+| DXGI E4 | 8.12 / 40.97 / 84.26 | 33.70 | 0.01 | 0.32 |
 
-In the 84.26 ms E4 interval, the slot fence took 70.14 ms, the D3D11
-copy calls 2.46 ms and Present 0.07 ms. Native Vulkan waited mainly at
-back-buffer reuse. The host's `present` counter can include both forms
-of back pressure. These runs did not reproduce the reported 140–250 ms
-spike or establish its cause.
+The original 140–250 ms spike occurred on native Vulkan E4. Host
+interval 11 took 154.91 ms including 141.13 ms waiting on submission.
+Vulkan frame 17 took 184.15 ms including 150.31 ms waiting for the back
+buffer, 0.12 ms acquiring it and 0.38 ms in presentation. In the 84.26 ms
+DXGI E4 interval the slot fence took 70.14 ms, the D3D11 copy calls 2.46 ms
+and Present 0.07 ms. The host's `present` counter can include both forms
+of back pressure. The fence records where the CPU waited. It does not
+identify which earlier GPU commands or scheduling delay held the frame.
+
+In those all-core runs, host intervals 7 / 8 took 20.53 / 30.83 ms (DXGI)
+and 18.67 / 27.13 ms (native). Their E4 counterparts were 30.51 / 54.23
+and 48.20 / 61.30 ms. The 33 ms target still fails later on both paths.
+
+Using the launcher on a freshly copied game exposed a second source of
+variation. All-core interval 7 took 385.36 ms. The preview draw (367.57 ms)
+opened 63 separate replacement DDSs for the navigator. Pedestrian area
+construction and spawning also took 90.15 ms on the game thread. Reusing
+the same copy brought interval 7 to 24.62 ms and interval 8 to 33.30 ms.
+The corresponding warm E4 times were 46.41 and 48.79 ms.
+
+The fresh run also had a 234.51 ms command-slot fence wait. Temporary
+per-view GPU counters showed 244.77 ms in GPU frame 15, including 131.74,
+52.56, 17.60 and 7.09 ms in opaque views 151–154. A repeat on E4 had
+29.50 ms GPU time on that frame. On six short repeats with the same
+replay the much larger delay was absent. Neither the worker queue nor
+the time inside DXGI Present alone accounts for this variation.
 
 ## Incremental residency (#746)
 
