@@ -158,8 +158,10 @@ The delivered increments of the overhaul (#201) follow as history.
   occasional 1.1-1.25 ms `Driver` frames (separate timers added in #746,
   spike not reproduced).
 - [City entry](performance.md#entry-intervals) still varies with GPU power
-  state, presentation and the first traffic tick. The P-core preference
-  stays opt-in because the tail latency results were mixed.
+  state, presentation and the first traffic tick. [Animated casters](performance.md#animated-casters-at-city-entry-746)
+  can reuse the scenery while driving. The first daylight draw after a
+  camera jump still needs all four cascades. The P-core preference stays
+  opt-in because the tail latency results were mixed.
 - [Off-camera walker palettes](shadows-ao.md#interior-and-off-camera-casters-746)
   are collected before the reflection and shadow passes.
 - [Shell placements](performance.md#moving-ground-shells-746) stay fixed

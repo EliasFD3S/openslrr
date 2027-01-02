@@ -2583,6 +2583,7 @@ void place_instance(SceneInstance& instance, const PosedNode& posed) {
 // of the script pose. Host timing/opacity defaults are documented in
 // docs/scripting/runtime.md; original per-bit semantics are not established.
 void animate_cue(SceneInstance& instance) {
+  instance.animated_cue = true;
   const float t = gameref_now();
   const float c = std::cos(t), s = std::sin(t);
   auto& m = instance.transform;

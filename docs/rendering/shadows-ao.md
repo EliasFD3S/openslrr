@@ -290,6 +290,33 @@ build without the AO fix showed the streaks again, which is a quick way to tell
 the two problems apart. The synthetic `sun_skin_overlay` case checks the
 depth of moving characters against uncached draws.
 
+### CPU poses and animated cues (#746)
+
+The [sun depth cache](performance.md#stationary-sun-depth-and-moving-characters-713)
+kept GPU walkers separate from the scenery. CPU-skinned characters still
+replaced a vertex buffer every frame. A rotating race marker changed its
+transform as well. Both changes forced a redraw of all four city tiles.
+
+The game thread now marks a cue when it animates it. Submission checks
+these cues and CPU pose buffers separately from the static casters. They
+keep their existing depth programs, alpha tests and cascade selection.
+When a clean backdrop is available, the same worker records the scenery
+and live draws for a tile. View order puts the scenery first, then the
+depth restore and finally the live casters. Direct draws still include
+every eligible caster on renderers without depth copies.
+
+The restore rectangle includes the current CPU vertices. The bind bounds
+alone can miss a moving limb. Reject a projected sphere that misses the
+tile before clamping the rectangle. Otherwise a distant actor extends a
+nearby silhouette to a tile edge.
+
+The Vulkan test moves a mesh past both sides
+of its bind box, adds a GPU walker and removes both. It compares each
+tile with a full redraw and checks that the backdrop remains unchanged.
+It also moves a flags-640 marker, checks the nearest restore rectangle
+with the marker 350 m away and checks the floor again after removal.
+See the [city drive comparison](performance.md#animated-casters-at-city-entry-746).
+
 ### Interior and off-camera casters (#746)
 
 The main camera used to decide which walkers got a palette. After light

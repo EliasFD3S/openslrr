@@ -3490,6 +3490,60 @@ board power. Shorter intervals had medians of 2.6–4.5 ms, 1,860–1,950 MHz
 and about 40 W. The sampling period spans several frames. This correlation
 cannot identify the cause of an individual stall.
 
+### Animated casters at city entry (#746)
+
+The substitute career opened on a night view from near
+(−273, 12, 1033). After the map notice the replay placed the camera near
+(−77, 15, −559) and set daylight. That move of about 1.6 km needs a fresh
+sun map. Even with the new projections held steady, 20 CPU poses changed
+their vertex buffers and one animated marker changed its transform. These
+[casters now draw over the retained scenery](shadows-ao.md#cpu-poses-and-animated-cues-746).
+
+Eight 25 s realtime drives compared `c7a2d5c5` with this change. Same
+game copy, settings and time windows as the preceding table. The order
+was DXGI all, native E4, DXGI E4, native all. The control ran first
+in each DXGI pair and second in each native pair. Each cell shows
+before → after. Times are in ms.
+
+| Presenter and CPU | Entry peak | Drive median | Drive p95 | Drive max | Drive intervals over 33 ms |
+|---|---:|---:|---:|---:|---:|
+| DXGI all | 43.50 → 22.21 | 7.70 → 5.64 | 40.72 → 27.27 | 43.84 → 44.19 | 339/1,481 → 18/2,121 |
+| Native E4 | 39.13 → 103.03 | 7.43 → 5.11 | 38.99 → 25.34 | 90.91 → 84.19 | 321/1,711 → 29/2,544 |
+| DXGI E4 | 59.18 → 46.89 | 7.39 → 5.27 | 39.88 → 26.22 | 45.76 → 44.24 | 330/1,579 → 23/2,826 |
+| Native all | 42.13 → 42.00 | 7.22 → 5.11 | 38.98 → 25.77 | 51.78 → 42.98 | 318/1,695 → 25/2,471 |
+
+Over the first six one-second drive windows, the frame-weighted mean
+fell from 464–470 to 38–46 cascade draws. GPU time attributed to those
+draws fell from 14.85–15.02 to 0.59–0.70 ms. The per-view timer excludes
+the restore copy. Mean frame time including the copy fell from 38.44–40.05
+to 24.87–26.38 ms. In the steady Vulkan sample, recording waits averaged
+0.002–0.019 ms and descriptor writes stayed at zero at p95.
+
+The drive p95 fell on both presenters and CPU masks. The slowest
+intervals did not consistently improve. In the 103.03 ms E4 entry the
+host waited 93.78 ms for submission. Vulkan frame 18 waited 87.38 ms
+for its back buffer and spent 0.40 ms in Present. These are single pairs
+on a laptop with variable GPU power. The four-E-core affinity mask cannot
+reproduce a physical four-core PC.
+
+The unusually fast 22.21 ms DXGI entry did not repeat. In eight more
+four-second all-core runs, the peaks over intervals 7–22 were 43.41,
+41.85, 41.30 and 41.37 ms on DXGI and 38.95, 39.73, 40.72 and 40.29 ms
+on native Vulkan. Seven peaked at interval 13 or 14 with 33.90–40.82 ms
+waiting for submission. The other peaked at interval 8 with no such
+wait. The 33 ms entry target remains open.
+
+A second measurement isolates the bounds check on the new live layer.
+In an eight-second fixed replay, 599 layered frames requested 14,211 MiB
+of depth copies before excluding casters entirely outside a tile.
+The same replay then requested 6,497 MiB. This counts the rectangles
+passed to the copy command. It does not measure driver bandwidth.
+All nine images and vehicle fingerprints matched.
+
+With the full change, a 25 s fixed drive on all cores with the default
+workers matched `c7a2d5c5` byte for byte on all 26 images and all 26
+vehicle fingerprints. Vulkan synchronization validation logged no messages.
+
 ## Incremental residency (#746)
 
 Compare the ordered use list, including the deformation owner and whether

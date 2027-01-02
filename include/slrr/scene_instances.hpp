@@ -57,6 +57,7 @@ struct SceneInstance {
   // the main colour or AO passes.
   bool gpu_skin = false;
   bool secondary_only = false;
+  bool animated_cue = false; // spins and bobs independently of its script transform
   std::vector<float> skin;
   // Screen-door LOD transition. Positive keeps samples below the cut,
   // negative keeps the complement. Zero is a complete placement.

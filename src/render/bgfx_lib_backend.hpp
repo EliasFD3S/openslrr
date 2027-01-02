@@ -1653,6 +1653,9 @@ class LibBgfxBackend final : public IRenderBackend {
     std::array<float, 48 * 16> bones;
   };
   std::vector<SunSkinStamp> shadow_cached_skins_;
+  // CPU-posed characters and animated markers use ordinary vertex
+  // buffers, but their silhouettes belong with the live skin draws.
+  std::vector<ShadowCasterStamp> shadow_cached_moving_;
   struct SunCasterSettings {
     float outer_radius;
     std::array<float, 4> travel; // conservative exclusion margins

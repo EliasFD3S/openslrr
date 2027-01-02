@@ -5889,6 +5889,81 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(capture(poses[3]) == reference[3]);
     no_backdrop_draws(empty_draws);
 
+    // A CPU pose changes the uploaded vertices, not the bind bounds or
+    // the world matrix. Move it beyond those bounds, add a GPU walker,
+    // then remove both. Every tile must recover the original floor.
+    Object performer;
+    auto* node = gameref_upsert(&performer, GameRefKind::RenderRef);
+    const auto posed = square(2.f);
+    posed->pose_only = true;
+    node->line_geometry = posed;
+    node->matrix_override = true;
+    bx::mtxIdentity(node->local_matrix);
+    node->local_matrix[13] = 4.f;
+    gameref_set_parent(&performer, &world);
+    const auto bend = [&](float x) {
+      for (size_t i = 0; i < 4; ++i) posed->positions[3 * i] = x + (i % 2 ? 2.f : -2.f);
+      ++posed->revision;
+    };
+    debug.shadow_caching = false;
+    bend(-12.f);
+    const auto left_pose = capture(poses[3]);
+    bend(12.f);
+    const auto right_pose = capture(poses[3]);
+    const auto both = capture(poses[1]);
+    SLRR_REQUIRE(left_pose != right_pose && right_pose != reference[3] && right_pose != both);
+    gameref_set_parent(&performer, nullptr);
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    debug.shadow_caching = true;
+    const auto before_pose = b.view_draws_;
+    gameref_set_parent(&performer, &world);
+    bend(-12.f);
+    SLRR_REQUIRE(capture(poses[3]) == left_pose);
+    SLRR_REQUIRE(b.sun_backdrop_valid_);
+    const auto unchanged_pose = b.shadow_atlas_revision_;
+    SLRR_REQUIRE(capture(poses[3]) == left_pose && b.shadow_atlas_revision_ == unchanged_pose);
+    bend(12.f);
+    SLRR_REQUIRE(capture(poses[3]) == right_pose);
+    SLRR_REQUIRE(capture(poses[1]) == both);
+    SLRR_REQUIRE(capture(poses[1], Layer::Backdrop) == reference[3]);
+    gameref_remove(&performer);
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    no_backdrop_draws(before_pose);
+
+    // The flags-640 resource cue rotates and bobs without changing its
+    // mesh. It casts into the live layer even with no walkers present.
+    write_pack(f.root / "cue.rpk", {}, {{0, 1, "flags 640\n", 14}});
+    const auto cue_pack = f.packs.open_lib("cue.rpk");
+    SLRR_REQUIRE(cue_pack > 0);
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    const auto walker_rect = b.sun_skin_rect_.front();
+    Object cue;
+    auto* marker = gameref_upsert(&cue, GameRefKind::RenderRef);
+    marker->type_id = RpkIndex::make_full_id(cue_pack, 1);
+    marker->line_geometry = square(2.f);
+    marker->matrix_override = true;
+    bx::mtxIdentity(marker->local_matrix);
+    marker->local_matrix[12] = -8.f;
+    marker->local_matrix[13] = 3.f;
+    gameref_set_parent(&cue, &world);
+    const auto before_marker = b.view_draws_;
+    const auto cue_left = capture(poses[3]);
+    SLRR_REQUIRE(cue_left != reference[3]);
+    marker->local_matrix[12] = 8.f;
+    SLRR_REQUIRE(capture(poses[3]) != cue_left);
+    SLRR_REQUIRE(capture(poses[3], Layer::Backdrop) == reference[3]);
+    // A marker beyond the nearest tile must not extend the walker's
+    // restore region to a tile edge.
+    marker->local_matrix[12] = 350.f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    const auto mixed = b.sun_skin_rect_.front();
+    SLRR_REQUIRE(mixed.x0 == walker_rect.x0 && mixed.x1 == walker_rect.x1 &&
+                 mixed.y0 == walker_rect.y0 && mixed.y1 == walker_rect.y1);
+    gameref_remove(&cue);
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    no_backdrop_draws(before_marker);
+
     // With a held sun and moving reuse, an isolated prop change
     // followed by a new pose should draw the scenery just once.
     debug.shadow_sun_step = .05f;
