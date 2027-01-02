@@ -1026,3 +1026,39 @@ camera's height above the marker, its field of view and the viewport aspect.
 Validation: night city entry from a career (23 h): the start trigger and its
 marker are created, far markers are scaled back (factors 0.06 to 0.26), and
 Elias saw the garage pins and the start flag on the GPS edge in game.
+
+## Race brain parameters (#748)
+
+`ROCTrack` asks `Roc.getCurrentAIParam()` for the opponent's pair before
+starting its spline. The values range from 4.0 to 8.1 and 0.36 to 0.42.
+`TestTrack` sends the police driver 50.0 and 50.35. The host previously
+logged the first command as unhandled. SLRR_rev v221 (b4d2b4e,
+`SLRR_rev:src/engine/race-driver.ts`) has no handler for this command.
+
+Static inspection of the supplied MWM executable identified the following
+uses. Addresses are virtual addresses in this build.
+
+- At 0x42EBFB–0x42EC69 the command reads two floats into base values at
+  brain offsets +0x2588 and +0x258C and working values at +0x2580 and
+  +0x2584. The original initialization at 0x4364E5 uses 6.0 and 0.4.
+- At 0x433C9A the first value divides speed squared in the braking-distance
+  calculation. At 0x433D92 the controller adds twice this deceleration
+  times the remaining distance to the target speed squared.
+- At 0x434CBB–0x434D95 the second multiplies a wheel term in the speed
+  calculation for a bend. The executable also adjusts for grade and
+  scales authored speeds at 0x434DC6.
+
+`race_brain_command` accepts a finite positive pair together, preserving
+the previous pair on a malformed command. It leaves the selected mode,
+route, countdown and ownership intact. The host uses the first value in
+m/s² and approximates lateral acceleration by 9.81 times the second,
+assuming level ground and unit tyre grip. Corner speed squared is that
+acceleration divided by curvature. The existing speed ceilings, signals,
+following rules and turn-around limits still apply. Drivers without a
+command retain the previous host tuning of 4.0 and 4.5 m/s². Grade,
+per-wheel grip and the original per-key speed adjustments remain unmodelled.
+
+The other two items were already live. Map `obs_add` and `obs_rem`
+choose the [population observer](../world/notes.md#map-observers-in-the-scripted-demo-55).
+They do not create collision obstacles. The controller has priority for
+`GII_OWNER`, then the car's bound brain, then its scene parent.

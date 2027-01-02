@@ -153,6 +153,11 @@ void physical_stock_opponent(const char *pack_name) {
   racer->fields["car"] = Value::make_obj(vehicle);
   // Exercise the original MWM ROC command builder, including argument ordering.
   constexpr auto roc_path = "cars/racers/ROC_cars/ROC_MC.spl";
+  // Roc.getCurrentAIParam() for the MC opponent, before the spline command.
+  f.registry.invoke("java.util.resource.GameRef", "queueEvent",
+                    "(Ljava.util.resource.ResourceRef;ILjava.lang.String;)V", &brain,
+                    {Value::make_obj(nullptr), Value::make_int(0x10),
+                     Value::make_obj(f.vm.new_string("AI_params 5.4 0.36"))});
   const auto spline_path = game_path(game / roc_path);
   std::ifstream spline_file(spline_path);
   RoadPoint roc;

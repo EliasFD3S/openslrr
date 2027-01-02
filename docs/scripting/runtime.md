@@ -584,13 +584,14 @@ to animate standalone trigger indicators.
 
 Spline races no longer inherit the generic 108 km/h curvature-floor ceiling on
 straight sections: their ceiling is 55 m/s times AI level, with curvature-limited
-corner speed and braking preview out to 192 m. This is host tuning; AI_params
-and per-key spline speed metadata are not yet interpreted. The unchanged ordered
-ROC gate test now finishes in 96/104 seconds with the same 1.8 m maximum sampled
-deviation, rather than the previous 122/126 seconds.
+corner speed and braking preview out to 192 m. A brain's
+[`AI_params`](notes.md#race-brain-parameters-748) supplies its braking
+deceleration and corner grip factor before or during the drive. The same
+limits apply to the local steering arc and to the bend preview. Unconfigured
+drivers retain the earlier host tuning.
 
 Limitations: behaviour flags are stored without tuning; trailing model
-parameters, spline width/speed metadata, AI_params and opponent IDs do not tune
+parameters, spline width/speed metadata and opponent IDs do not tune
 the controller. A police scout sent back with AI_GoToTraffic is never told
 `ai_info_entertraffic`, so City keeps it as returning until it is 600 m away and
 replaces it. Traffic lane changes,
