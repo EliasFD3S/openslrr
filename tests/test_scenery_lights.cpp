@@ -325,6 +325,31 @@ struct SceneFixture {
   }
 };
 
+SLRR_TEST(loading_plate_follows_incoming_shells) {
+  Object shell, actor, second, lamp, hidden, outgoing, unrelated;
+  SceneFixture s;
+  auto terrain = s.mesh(), car = s.mesh();
+  terrain->ground_polygons = true;
+  scene_instances_override_mesh(101, terrain);
+  scene_instances_override_mesh(102, car);
+  scene_instances_override_mesh(103, s.mesh());
+  s.add(shell, 101, 0);
+  s.add(actor, 102, 1);
+  s.add(second, 102, 2);
+  s.add(lamp, 103, 3)->light_flags = 4;
+  s.add(hidden, 103, 4)->streamed_hidden = true;
+  gameref_upsert(&outgoing);
+  s.add(unrelated, 103, 5, &outgoing);
+  scene_instances_select(&outgoing, nullptr, false);
+  scene_instances_note_ground_shell(101);
+  std::vector<std::shared_ptr<const ScxGeometry>> warm;
+  scene_instances_spawned_actor_resources(warm);
+  SLRR_REQUIRE(warm.size() == 1 && warm.front() == car);
+  gameref_remove(&shell);
+  scene_instances_spawned_actor_resources(warm);
+  SLRR_REQUIRE(warm.empty());
+}
+
 SLRR_TEST(frozen_passes_preserve_shadows_reflections_and_shells) {
   Object first, car, mounted, driver, seated, sky, last;
   SceneFixture s;

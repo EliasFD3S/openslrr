@@ -3532,6 +3532,35 @@ void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const Scx
         if (auto mesh = geometry(resource)) out.push_back(std::move(mesh));
 }
 
+void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out) {
+  out.clear();
+  if (!g_resources || g_spawned_maps.empty()) return;
+  // A section can still have the outgoing world's camera. Find the
+  // incoming roots from their actual shell parents on this frame.
+  std::unordered_set<void*> roots;
+  std::vector<GameRefState*> nodes;
+  for (const auto* shell : gameref_render_nodes()) {
+    if (!shell->parent || std::find(g_spawned_maps.begin(), g_spawned_maps.end(),
+                                    uint32_t(shell->type_id)) == g_spawned_maps.end())
+      continue;
+    if (roots.insert(shell->parent).second)
+      collect_render_nodes(gameref_get(shell->parent), nodes);
+  }
+  std::vector<uint32_t> ids;
+  for (const auto* node : nodes) {
+    if (node->light_flags || node->line_geometry || node->sky_render || node->osd_rect ||
+        node->deformed_geometry || node->occupant || node->alias == "driver")
+      continue;
+    ids.push_back(uint32_t(node->type_id));
+  }
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  preload_meshes(ids);
+  for (const auto id : ids)
+    if (auto mesh = geometry(id); mesh && !mesh->ground_polygons)
+      out.push_back(std::move(mesh));
+}
+
 void scene_instances_spawned_map_ids(std::vector<uint32_t>& out) {
   out.clear();
   for (const auto id : g_spawned_maps)

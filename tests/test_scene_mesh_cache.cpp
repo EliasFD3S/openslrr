@@ -526,6 +526,24 @@ struct SceneMeshCacheRegression {
     settle();
     const auto base_vb = bgfx::getStats()->numVertexBuffers;
     const auto base_ib = bgfx::getStats()->numIndexBuffers;
+    // Actors in an incoming world keep their material groups. Reuse
+    // the uploaded buffers on the first draw, then evict on cancellation.
+    auto actor = std::make_shared<ScxGeometry>(fixture());
+    actor->ground_polygons = false;
+    b.warm_actors_ = {actor};
+    b.warm_residency();
+    const auto warm = b.instance_meshes_.at(actor.get()).vbh.idx;
+    SLRR_REQUIRE(!b.instance_meshes_.at(actor.get()).merge_groups);
+    b.update_residency();
+    SLRR_REQUIRE(b.instance_meshes_.at(actor.get()).vbh.idx == warm);
+    b.warm_actors_.clear();
+    b.instances_.emplace_back().geometry = actor;
+    b.update_residency();
+    SLRR_REQUIRE(b.instance_meshes_.at(actor.get()).vbh.idx == warm);
+    b.instances_.clear();
+    b.update_residency();
+    SLRR_REQUIRE(!b.instance_meshes_.contains(actor.get()));
+    settle();
     // The same source can be visible while a second map still keeps it warm.
     b.resident_props_ = {source};
     b.warm_props_ = {source};

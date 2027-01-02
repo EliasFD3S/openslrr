@@ -260,6 +260,7 @@ class LibBgfxBackend final : public IRenderBackend {
   void warm_residency();
   std::vector<std::shared_ptr<const ScxGeometry>> resident_props_;
   std::vector<std::shared_ptr<const ScxGeometry>> warm_props_;
+  std::vector<std::shared_ptr<const ScxGeometry>> warm_actors_;
   std::vector<uint32_t> warm_maps_;  // their maps, sorted: the prop arrays' key
   std::vector<uint32_t> world_maps_scratch_;
   uint32_t warm_frames_ = 0;  // frames shown since warm_props_ filled

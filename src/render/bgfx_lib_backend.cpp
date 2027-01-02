@@ -1216,6 +1216,10 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // A map whose world is never shown is let go after kWarmFrames.
     scene_instances_spawned_map_resources(warm_props_);
     scene_instances_spawned_map_ids(warm_maps_);
+    if (covered)
+      scene_instances_spawned_actor_resources(warm_actors_);
+    else if (warm_props_.empty())
+      warm_actors_.clear();
     if (!covered && !warm_props_.empty()) {
       constexpr uint32_t kWarmFrames = 300;
       if (scene_instances_forget_shown_maps() || ++warm_frames_ > kWarmFrames) {
@@ -1971,6 +1975,7 @@ LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
     for (const auto& mesh : resident_props) note(mesh.get(), nullptr, false);
     // Maps warmed under the loading screen stay until their world is shown (#744).
     for (const auto& mesh : warm_props_) note(mesh.get(), nullptr, false);
+    for (const auto& mesh : warm_actors_) note(mesh.get(), nullptr, false);
     for (const auto& instance : instances_)
       if (!instance.sky) note(instance.geometry.get(), instance.key, instance.deformed);
     for (const auto& preview : previews_)
@@ -2068,6 +2073,7 @@ LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
     };
     for (const auto& mesh : resident_props) prefetch(mesh, nullptr, true);
     for (const auto& mesh : warm_props_) prefetch(mesh, nullptr, mesh && !mesh->ground_polygons);
+    for (const auto& mesh : warm_actors_) prefetch(mesh, nullptr);
     for (const auto& instance : instances_)
       if (!instance.sky) prefetch(instance.geometry, instance.key, false, instance.deformed);
     for (const auto& preview : previews_)
@@ -2145,27 +2151,32 @@ const LibBgfxBackend::ResidencyStats& LibBgfxBackend::residency_stats() {
   }
 
   void LibBgfxBackend::warm_residency() {
-    // A loading screen hides the world (#744): the map models the main view
-    // will keep resident are created now, so the first frame that shows the
-    // world only creates what depends on its camera. Nothing is released
-    // here; the next update_residency keeps or sweeps them.
+    // A loading screen hides the world (#744). Warm the terrain, map
+    // placements and actors together. The next update_residency keeps
+    // or sweeps them. No live script objects cross to this thread.
     std::vector<std::pair<const ScxGeometry*, bool>> fresh, to_prepare;
     std::unordered_set<const ScxGeometry*> queued;
-    for (const auto& mesh : warm_props_)
-      if (mesh && !instance_meshes_.contains(mesh.get()) && queued.insert(mesh.get()).second) {
-        fresh.emplace_back(mesh.get(), !mesh->ground_polygons);
-        to_prepare.emplace_back(mesh.get(), true);
-      }
+    auto queue = [&](const auto& meshes, bool map) {
+      for (const auto& mesh : meshes)
+        if (mesh && !instance_meshes_.contains(mesh.get()) && queued.insert(mesh.get()).second) {
+          fresh.emplace_back(mesh.get(), map && !mesh->ground_polygons);
+          to_prepare.emplace_back(mesh.get(), map);
+        }
+    };
+    queue(warm_props_, true);
+    queue(warm_actors_, false);
     if (fresh.empty()) return;
     perf::Scope residency_scope(perf::Zone::Residency);
     const auto& stats = residency_stats();
     stats.warmed.add(static_cast<double>(fresh.size()));
-    // Both kinds merge draw groups. Only props share their texture handles.
+    // Only the map merges draw groups. Only props share their textures.
     prepare_new_meshes(fresh, to_prepare);
     {
       dbg::Timer timer(stats.create);
       for (const auto& mesh : warm_props_)
         if (mesh && queued.erase(mesh.get())) cache_scene_mesh(mesh, nullptr, !mesh->ground_polygons);
+      for (const auto& mesh : warm_actors_)
+        if (mesh && queued.erase(mesh.get())) cache_scene_mesh(mesh, nullptr, false);
     }
     prefetched_textures_.clear();
     prepared_parts_.clear();

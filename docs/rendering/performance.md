@@ -3283,6 +3283,27 @@ Interval 8 reached 38.1 and 42.8 ms on two short all-core repeats. Later
 intervals also exceeded 33 ms waiting for presentation during the slow GPU
 stretch. The 33 ms target therefore remains open.
 
+The loading pass also collects actor meshes from the incoming shells'
+parents, even while the old camera remains selected. It skips hidden
+trees, lights, overlays, drivers and deformed copies. Actor uploads keep
+their section order and textures. The first world frame reuses the
+buffers, and a cancelled transition releases unused sources on the next
+residency sweep. This only helps actors already created under the plate.
+
+Twelve alternating three-second realtime entries on the same substitute
+career, native presentation, three runs per mode and affinity. Medians in
+ms, after the method lookup change. Interval 7 is the first city draw.
+The asynchronous counters can straddle host intervals.
+
+| CPU | Interval 7 | Decode | Prepare | Create | Interval 8 | Largest of 7 and 8 across runs |
+|---|---:|---:|---:|---:|---:|---:|
+| All | 26.36 → 20.76 | 8.42 → 0.82 | 0.17 → 0.13 | 4.95 → 0.84 | 34.12 → 33.16 | 38.83 → 34.13 |
+| E4 | 54.08 → 41.19 | 20.80 → 3.47 | 0.48 → 0.46 | 5.11 → 1.19 | 59.48 → 58.22 | 84.23 → 68.82 |
+
+The median time through interval 8 on all cores was 840 → 843 ms.
+The change moves work under the plate. It does not guarantee a shorter
+load or remove controller setup and the new traffic physics batch.
+
 After integrating the draw poses, one 25 s all-core run had a 120.77 ms
 median present wait in the drive (first 60 and last two host intervals
 excluded). A frame near t=20 s recorded a 119.20 ms render wait with

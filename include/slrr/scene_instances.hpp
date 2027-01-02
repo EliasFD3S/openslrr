@@ -126,6 +126,9 @@ void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
 // keep resident) while the screen is up. Game thread only.
 void scene_instances_note_ground_shell(uint32_t render_id);
 void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out);
+// Unposed render meshes already placed in an incoming world. These keep
+// their original draw groups, unlike map props. Loading plate only.
+void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out);
 // Their render ids, sorted (the prop arrays' key).
 void scene_instances_spawned_map_ids(std::vector<uint32_t>& out);
 // Drops the maps with a shell in the selected world; true when none is left.
