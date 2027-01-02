@@ -1,5 +1,6 @@
 #include "save_io_fixture.hpp"
 #include "slrr/script_compiler.hpp"
+#include <algorithm>
 #include <chrono>
 using namespace slrr;
 int main() {
@@ -22,6 +23,7 @@ int main() {
   try { r.invoke("A", "value", "()V", nullptr, {}); } catch (const std::runtime_error&) { missing = true; }
   try { r.register_method("A", "bare", "()", returns(5)); } catch (const std::runtime_error&) { duplicate = true; }
   SLRR_REQUIRE(missing && duplicate);
+  SLRR_REQUIRE(r.method_count() == 3);
   // Two exact registrations remain distinct, with exact lookup taking priority.
   r.register_method("A", "bare", "()V", returns(4));
   SLRR_REQUIRE(r.invoke("A", "bare", "()", nullptr, {}).v.i == 2);
@@ -32,6 +34,17 @@ int main() {
   r.register_method("Late", "method", "()V", returns(6));
   SLRR_REQUIRE(r.has("Late", "method", "()"));
   for (int i = 0; i < 4000; ++i) r.register_method("Bulk" + std::to_string(i), "m", "()V", returns(i));
+  r.register_method("A", "bare", "(F)I", returns(7));
+  r.register_method("B", "bare", "()", returns(8));
+  for (int i = 0; i < 64; ++i) r.register_method("A", "more" + std::to_string(i), "()", returns(i));
+  SLRR_REQUIRE(r.find("A", "bare", "()") == alias && (*alias)(nullptr, {}).v.i == 2);
+  SLRR_REQUIRE(r.invoke("A", "bare", "()V", nullptr, {}).v.i == 4);
+  SLRR_REQUIRE(r.invoke("B", "bare", "()V", nullptr, {}).v.i == 8);
+  SLRR_REQUIRE(r.invoke("A", "bare", "(F)I", nullptr, {}).v.i == 7);
+  SLRR_REQUIRE(!r.has("A", "bare", "(F)") && !r.has("B", "bare", "(F)I"));
+  const auto entries = r.signatures();
+  SLRR_REQUIRE(entries.size() == r.method_count() && r.method_count() == 4071);
+  SLRR_REQUIRE(std::count(entries.begin(), entries.end(), "A#bare#(F)I") == 1);
   auto start = std::chrono::steady_clock::now();
   for (int i = 0; i < 100000; ++i) SLRR_REQUIRE(!r.has("JavaBody", "method", "()I"));
   std::printf("PASS 100000 missing native lookups with 4000 registrations: %lld us (informational)\n",

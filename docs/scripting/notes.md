@@ -240,10 +240,10 @@ from gameplay validation. RPK TOC count validation remains a separate risk.
 
 ## VM lookup costs (#81, #111)
 
-`NativeRegistry::has` and `NativeRegistry::invoke` perform an exact hash lookup,
-then at most one alternate lookup for the omitted void return (`(...)` /
-`(...)V`). They no longer scan all registered natives on a miss. Exact
-registrations retain priority when both spellings are registered; duplicate
+`NativeRegistry::has` and `NativeRegistry::invoke` hash the class and then
+the method name. Only overloads on that class are compared, allowing the
+omitted void return (`(...)` / `(...)V`). Exact registrations retain
+priority when both spellings are registered. Duplicate
 exact signatures still throw. Return types and class aliases are not widened.
 Late registrations work without negative-cache invalidation.
 
@@ -1071,3 +1071,13 @@ on E4. The worst all-core sample was 34.38 ms. The earlier interval
 still includes traffic startup. These measurements do not establish
 a general improvement in windowed entry latency. A separate block-read
 trial changed the headless median by 0.12 ms and was removed.
+
+The same interval made 7,868 native lookups (10,649 signature probes)
+and no classpath searches across the 56 roots. Indexing bindings by class
+and method avoids building a composite key for every probe. The diagnostic
+signature list retains the original spelling. `vm_lookup` exercises both
+levels of rehashing while retaining a previously resolved function pointer.
+On six paired headless entries the median interval changed from 28.55
+to 27.86 ms. In three pairs of short windowed runs with native Vulkan,
+the all-core median changed from 32.70 to 25.39 ms and E4 from 49.76
+to 53.13 ms. Other frame costs varied across runs.
