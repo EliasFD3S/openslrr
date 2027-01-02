@@ -162,8 +162,10 @@ The delivered increments of the overhaul (#201) follow as history.
   4 ms in #707, its lazy collision prepare from 28 ms to none in #709). On four efficiency cores, a present-wait spike of 140-250 ms
   in the first second of driving, and the submission thread competes for
   cores (the frame gains 8-12 % only, against 23-29 % on all cores).
-- Walkers the main view does not see are missing from reflections (#689).
-- `refresh_world_cache` still moves placements in place when a shell moves.
+- [Off-camera walker palettes](shadows-ao.md#interior-and-off-camera-casters-746)
+  are collected before the reflection and shadow passes.
+- [Shell placements](performance.md#moving-ground-shells-746) stay fixed
+  for the lifetime of the submitted frame.
 - `clear_scene` and SCX garage parts upload or destroy on the game thread
   after waiting for the submission (only before the main loop).
 - [Garage and menu replay](performance.md#garage-dealer-and-menu-replay-746)

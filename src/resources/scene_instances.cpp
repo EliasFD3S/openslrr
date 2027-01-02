@@ -136,10 +136,7 @@ struct GroundProp {
   RoadPoint signal_position{};
   int8_t lod_min = -1, lod_max = -1;  // stock `lod first last`; -1 always drawn
   int32_t lod_index = -1;             // GroundPropMap::lods entry of its placement
-  // World cache (#260): script-space centre and render-space instance matrix
-  // (S*shell*pose*S) for GroundPropMap::cached_shell.
-  std::array<float, 3> world_center{};
-  PartMatrix render_matrix{};
+  uint32_t world_slot = 0;  // immutable index in each shell's placements
 };
 // One per placement with a LOD chain (#252): shell-local centre and radius
 // covering all its LOD renders, the type's thresholds and the level chosen
@@ -165,7 +162,24 @@ struct GroundPropCell {
   std::vector<uint32_t> unbatched;
   std::array<float, 3> center{};
   float radius = 0.f;
-  std::array<float, 3> world_center{};  // for GroundPropMap::cached_shell (#260)
+  uint32_t world_slot = 0;
+};
+// A frame may use a different transform of the same map, even while a
+// previous submission is reading it. Publish the whole placement cache
+// together. A stationary shell shares one copy across views and frames.
+struct PlacedProp {
+  std::array<float, 3> center;
+  PartMatrix render_matrix;  // S * shell * pose * S
+  uint32_t color;
+};
+struct ShellPlacements {
+  struct Cell {
+    std::array<float, 3> center;
+    float radius;
+  };
+  PartMatrix shell;
+  std::vector<Cell> cells;
+  std::vector<PlacedProp> props;
 };
 // A positive-mass placement stays an instanced render prop until a car comes
 // close. Only then does it become a live loose body, so a map with thousands of
@@ -203,10 +217,8 @@ struct GroundPropMap {
   // new shell of this map attaches the same list to the light registry.
   SceneryLightList lights;
   std::vector<PlacementLod> lods;
-  // Static prop world cache (#260): props keep their world centre and
-  // instance matrix for this shell matrix; recomputed only when it changes.
-  PartMatrix cached_shell{};
-  bool world_cache_valid = false;
+  size_t prop_count = 0;
+  std::shared_ptr<const ShellPlacements> placements;
   // Persistent batch layout (#260): one slot per batchable mesh of the map.
   std::vector<uint32_t> batch_ids;
   std::vector<std::shared_ptr<const ScxGeometry>> batch_geometry;
@@ -1294,6 +1306,9 @@ bool scene_instances_settle_dynamic(void* node, const float* world_frame) {
     }
   }
   if (moved) {
+    // Settlement changes both the pose and the enclosing cell's radius.
+    // Frames already holding the old placements may finish reading them.
+    map->placements.reset();
     for (const auto& [cell, prop_index] : entry.props) {
       if (prop_index >= cell->props.size()) continue;
       auto& prop = cell->props[prop_index];
@@ -3247,20 +3262,26 @@ bool night_props_visible() { return scene_sun_is_night(); }
 // Brings the map's world cache to `shell` (#260). Ground shells do not move,
 // so this runs once per shell instead of a matrix product per placement and
 // frame.
-void refresh_world_cache(GroundPropMap& map, const PartMatrix& shell) {
-  if (map.world_cache_valid && map.cached_shell == shell) return;
-  for (auto& [key, cell] : map.cells) {
-    cell.world_center = transform_point(shell, cell.center);
-    for (auto& prop : cell.props) {
-      prop.world_center = transform_point(shell, prop.center);
-      prop.render_matrix = part_matrix_multiply(shell, prop.pose);
+std::shared_ptr<const ShellPlacements> shell_placements(GroundPropMap& map, const PartMatrix& shell) {
+  if (map.placements && map.placements->shell == shell) return map.placements;
+  auto placed = std::make_shared<ShellPlacements>();
+  placed->shell = shell;
+  placed->cells.resize(map.cells.size());
+  placed->props.resize(map.prop_count);
+  for (const auto& [key, cell] : map.cells) {
+    placed->cells[cell.world_slot] = {transform_point(shell, cell.center), cell.radius};
+    for (const auto& prop : cell.props) {
+      auto& world = placed->props[prop.world_slot];
+      world.center = transform_point(shell, prop.center);
+      world.render_matrix = part_matrix_multiply(shell, prop.pose);
+      world.color = prop.color;
       for (int col = 0; col < 4; ++col)
         for (int row = 0; row < 4; ++row)
-          if ((col == 2) != (row == 2)) prop.render_matrix[col * 4 + row] *= -1.f;
+          if ((col == 2) != (row == 2)) world.render_matrix[col * 4 + row] *= -1.f;
     }
   }
-  map.cached_shell = shell;
-  map.world_cache_valid = true;
+  map.placements = std::move(placed);
+  return map.placements;
 }
 
 // Frustum test of a script-space sphere (planes are render space).
@@ -3351,6 +3372,7 @@ namespace {
 // submission read only this and the world list.
 struct WorldShell {
   GroundPropMap* map = nullptr;
+  std::shared_ptr<const ShellPlacements> placements;
   PartMatrix shell{};
   SceneSun lighting{};
   std::shared_ptr<const ScxGeometry> glow;
@@ -3388,7 +3410,7 @@ void build_world_frame(const std::vector<SceneInstance>& bases, WorldFrame& fram
     if (found == g_ground_props.end()) continue;
     WorldShell entry;
     if (!scene_instances_script_matrix(base.key, entry.shell.data())) continue;
-    refresh_world_cache(found->second, entry.shell);
+    entry.placements = shell_placements(found->second, entry.shell);
     entry.map = &found->second;
     entry.lighting = base.lighting;
     entry.glow = signal_geometry(found->second);
@@ -3728,21 +3750,23 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
     }
     for (const auto* cell_ptr : map.unbatched_cells) {
         const auto& cell = *cell_ptr;
-        if (!sphere_visible(frustum, cell.world_center, cell.radius)) continue;
+        const auto& bounds = entry.placements->cells[cell.world_slot];
+        if (!sphere_visible(frustum, bounds.center, bounds.radius)) continue;
         if (g_size_filter &&
-            !g_size_filter(cell.world_center.data(), cell.radius, g_size_filter_user)) continue;
+            !g_size_filter(bounds.center.data(), bounds.radius, g_size_filter_user)) continue;
         for (const auto index : cell.unbatched) {
           const auto& prop = cell.props[index];
           if (prop_hidden(prop) || (prop.night_only && !frame.night)) continue;
           float cut;
           if (!prop_lod_visible(map, prop, shell, active_lod_view(), cut)) continue;
-          if (!sphere_visible(frustum, prop.world_center, prop.radius)) continue;
+          const auto& world = entry.placements->props[prop.world_slot];
+          if (!sphere_visible(frustum, world.center, prop.radius)) continue;
           if (g_size_filter &&
-              !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) continue;
+              !g_size_filter(world.center.data(), prop.radius, g_size_filter_user)) continue;
           if (casters_only && prop.night_only) continue;  // emissive, never a caster
           if (night_batches && prop.night_only && prop.night_slot >= 0) {
             auto& batch = (*night_batches)[night_offset + static_cast<size_t>(prop.night_slot)];
-            if (batch.geometry) batch.instances.push_back({prop.render_matrix, prop.color, cut});
+            if (batch.geometry) batch.instances.push_back({world.render_matrix, prop.color, cut});
             continue;
           }
           auto mesh = geometry(prop.render_id);
@@ -3756,7 +3780,7 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
           instance.emissive_overlay = prop.night_only;
           instance.lighting = lighting;
           instance.geometry = std::move(mesh);
-          instance.transform = prop.render_matrix;
+          instance.transform = world.render_matrix;
           out.push_back(std::move(instance));
         }
       }
@@ -3825,6 +3849,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
     GroundPropMap* map;
     PartMatrix shell;
     const SceneSun* lighting;
+    const ShellPlacements* placements;
     size_t offset;
   };
   std::vector<Shell> shells;
@@ -3832,7 +3857,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
   WorldFrame local_frame;
   const auto& frame = world_frame(world_instances(local), local_frame);
   for (const auto& entry : frame.shells) {
-    shells.push_back({entry.map, entry.shell, &entry.lighting, total});
+    shells.push_back({entry.map, entry.shell, &entry.lighting, entry.placements.get(), total});
     total += entry.map->batch_ids.size();
   }
   const auto prepare = [&](std::vector<SceneBatch>& batches) {
@@ -3897,10 +3922,11 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
     for (const auto& [key, cell] : entry.map->cells) {
       (void)key;
       if (cell.batches.empty()) continue;
-      const uint32_t mask = visible_faces(all_faces, cell.world_center, cell.radius);
+      const auto& bounds = entry.placements->cells[cell.world_slot];
+      const uint32_t mask = visible_faces(all_faces, bounds.center, bounds.radius);
       if (!mask) continue;
       if (size_filter &&
-          !size_filter(cell.world_center.data(), cell.radius, size_filter_user)) continue;
+          !size_filter(bounds.center.data(), bounds.radius, size_filter_user)) continue;
       cells.push_back({&entry, &cell, mask});
     }
   if (cells.empty()) return;
@@ -3933,7 +3959,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
   struct Hit {
     uint32_t slot;
     uint32_t face_mask_or_pos;  // single views assign a batch index in the merge
-    const GroundProp* prop;
+    const PlacedProp* prop;
     float cut;
   };
   static thread_local std::vector<std::vector<Hit>> t_hit_runs;
@@ -3951,16 +3977,17 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
         // lookup instead of a frustum test.
         float cut;
         if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view, cut)) return;
-        const uint32_t mask = visible_faces(visible.face_mask, prop.world_center, prop.radius);
+        const auto& world = visible.shell->placements->props[prop.world_slot];
+        const uint32_t mask = visible_faces(visible.face_mask, world.center, prop.radius);
         if (!mask) return;
         if (size_filter &&
-            !size_filter(prop.world_center.data(), prop.radius, size_filter_user)) return;
+            !size_filter(world.center.data(), prop.radius, size_filter_user)) return;
         if (reflection_origin) {
-          const auto& c = prop.world_center;
-          if (!reflection_size_visible(*draw.geometry, prop.render_matrix, {c[0], c[1], -c[2]},
+          const auto& c = world.center;
+          if (!reflection_size_visible(*draw.geometry, world.render_matrix, {c[0], c[1], -c[2]},
                                        reflection_origin)) return;
         }
-        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), mask, &prop, cut});
+        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), mask, &world, cut});
       });
     }
   });
@@ -4829,9 +4856,16 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
         }
         prop.night_slot = static_cast<int32_t>(found->second);
       }
-    props_map.world_cache_valid = false;
   }
   std::erase_if(cells, [](const auto& entry) { return entry.second.props.empty(); });
+  props_map.placements.reset();
+  props_map.prop_count = 0;
+  uint32_t cell_slot = 0;
+  for (auto& [key, cell] : cells) {
+    cell.world_slot = cell_slot++;
+    for (auto& prop : cell.props)
+      prop.world_slot = static_cast<uint32_t>(props_map.prop_count++);
+  }
   merge_static_meshes(props_map.collision_meshes);
   ++props_map.collision_stamp;
   if (!props_map.collision_meshes.empty() || props_map.collision_shapes.size()) {

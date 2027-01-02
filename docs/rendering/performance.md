@@ -755,13 +755,10 @@ remaining ~2.8 ms (they are in the menu's "Session and host" section).
 
 ## Static prop world cache and persistent batches (#260)
 
-- `src/resources/scene_instances.cpp:refresh_world_cache` stores, per map
-  prop, its script-space world centre and its render-space instance matrix
-  (S·shell·pose·S), plus each cell's world centre, for
-  `GroundPropMap::cached_shell`. Both collection paths call it with the
-  shell's current matrix and it recomputes only when that matrix changes
-  (ground shells are static), instead of a matrix product, two
-  `transform_point` and a sign-flip loop per placement and frame.
+- `src/resources/scene_instances.cpp:shell_placements` stores each prop's
+  script-space world centre and render-space instance matrix (S·shell·pose·S)
+  and each cell's world bounds. Both collection paths use the same immutable
+  arrays. A stationary shell shares them across frames (#746).
 - `scene_instances_collect_batches` keeps a persistent layout: at load each
   map gets one slot per batchable mesh (`GroundPropMap::batch_ids`,
   `batch_geometry`, `GroundPropBatch::slot`); the output vector holds one
@@ -2513,8 +2510,8 @@ Validation:
 
 Not fixed (step 2b, part 2):
 
-- `refresh_world_cache` still moves a map's placements in place when its
-  shell moves (ground shells do not move in practice).
+- A moving shell overwrote the placements used by an older submission.
+  [The shell placement change](#moving-ground-shells-746) fixes that.
 - The rest of this list became part 2 below, after the step 2 design changed
   to variant B.
 
@@ -3403,3 +3400,19 @@ All 12 scene fingerprints matched. At ten seconds two repeats of the
 same build differed by up to 26/255, with 1,972 channels differing by
 more than 16. The first frames matched byte for byte. A separate 11 s
 night run with Vulkan synchronization validation reported no messages.
+
+## Moving ground shells (#746)
+
+The old cache wrote a map's active transform into each shared placement.
+Moving a shell 40 m between collection and submission moved the previous
+frame's props too. Each `WorldShell` now retains its placement arrays.
+The game thread builds a new set on a transform change or when a loose
+prop settles in a new location. The previous set stays alive until its
+last reader is done. This also separates two shells of one map in a frame.
+
+The 96-cell `prop_lod` regression failed before the change. It now finds
+the old filtered placements at x=24 and the live placements at 48 and 64.
+Two copies of the map in the same frame retain 192 placements apiece.
+Release `scene_shadow_gpu` and installed `map_props` passed, with optional
+Tsukuba absent. The fixed night replay kept all 12 fingerprints. The
+largest channel differences were 1/255 at entry and 6/255 at ten seconds.
