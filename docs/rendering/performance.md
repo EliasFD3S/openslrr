@@ -678,6 +678,14 @@ reflective panes. The fixed 11 s day replay matched the previous 12 scene
 fingerprints. Day and 23:00 Valo City captures showed intact facades and
 foliage. The night capture at 10 s also showed the oncoming taxi's lights.
 
+The visibility filter used to treat a solid face as an occluder even
+while its placement was fading. The other detail level can have a
+different outline, leaving a visible gap. Only placements with a zero
+cut now contribute occluding faces. The GPU test keeps all 4,097
+placements when a wall fades in or out. A solid
+wall reduces the same list to three. All three images match the
+corresponding unfiltered draws.
+
 ## Light data texture (#254)
 
 - The fixture, street lamp, lamp-tile and car-tile arrays moved out of the

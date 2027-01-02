@@ -644,8 +644,12 @@ void LibBgfxBackend::prepare_prop_stream(PropStream& stream, const std::vector<S
     for (size_t v = 0; v < used; ++v) {
       const auto& [mesh, list] = visible[v];
       if (list.size() >= 32 || mesh->faces.empty()) continue;
-      for (const auto* placement : list)
+      for (const auto* placement : list) {
+        // Either side of an LOD transition can discard pixels. The
+        // other level need not have the same silhouette.
+        if (placement->lod_cut != 0.f) continue;
         for (const auto& face : mesh->faces) walls.consider(face, placement->transform);
+      }
     }
     for (size_t v = 0; v < used; ++v) {
       if (!repeated(visible[v])) continue;

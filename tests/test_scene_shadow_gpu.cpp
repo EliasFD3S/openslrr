@@ -3727,6 +3727,20 @@ struct SceneShadowRegression {
     const auto sample = [&](int x, int c) { return int(filtered[4 * (width * (height / 2) + x) + c]); };
     SLRR_REQUIRE(sample(130,0) > 80 && sample(160,1) > 80 && sample(227,1) > 80);
     std::puts("PASS prop wall 4097 -> 3 placements, foreground and edge samples match");
+    // A solid triangle in a fading LOD leaves holes. The other level
+    // need not cover them. Put the green foreground prop behind the wall.
+    auto& behind = b.prop_batches_.front().instances.front().transform;
+    behind[0] = behind[5] = 16.f;
+    behind[14] = 40.f;
+    for (float cut : {.375f, -.375f}) {
+      b.prop_batches_.back().instances.front().lod_cut = cut;
+      const auto reference = capture(true, 0, 4097, projection);
+      bool visible = false;
+      for (int x = 155; x < 165; ++x)
+        visible |= reference[4 * (width * (height / 2) + x) + 1] > 80;
+      SLRR_REQUIRE(visible);
+      SLRR_REQUIRE(capture(true, 0, 4097, projection, true) == reference);
+    }
     bgfx::resetView(view);
     b.sequential_views_.reset(view);
     bgfx::setViewOrder();
