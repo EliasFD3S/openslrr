@@ -1629,7 +1629,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     bind_fog(bind().binding_view);
   }
   void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
-                                     const CarBatch* batch, const SceneFrustum* reflection)
+                                     const CarBatch* batch, const SceneFrustum* reflection,
+                                     const SkinDraw* skin_draw)
 {
     set_draw_kind(&instance);
     // The view of this draw: per-view light arrays (#246), uniform values
@@ -1953,7 +1954,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         scx_modulate_blend(part.geo.info.version, *group, tint, premultiplied);
       if (instance.emissive_overlay && group && group->emission_index == 0xffff)
         for (int c = 0; c < 3; ++c) tint[c] *= group->emission_color[c];
-      enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
+      enc()->setUniform(u_color_,tint);
       {
         const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain(view_id) : 1.f;
         const float emissive[4] = {gain, 0.f, 0.f, 0.f};
@@ -1961,7 +1962,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       }
       const bool skinned = instance.gpu_skin && !instance.sky && bgfx::isValid(part.skin_vbh) &&
           bgfx::isValid(skin_program_) && instance.skin.size() >= 48u * 16u;
-      if (skinned) enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
+      if (skinned) bind_skin(instance, matrix, skin_draw);
+      else enc()->setTransform(matrix);
       enc()->setVertexBuffer(0, skinned ? part.skin_vbh : part.vbh);
       enc()->setIndexBuffer(part.ibh,first,count);
       const bool pane = blend && !preview && instance.ground_prop && !instance.emissive_overlay &&
@@ -2024,6 +2026,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       }
       enc()->setState(state);
       const auto program = pane ? pane_program_ : procedural_sky ? sky_program_ :
+                           skin_draw ? skin_inst_program_ :
                            skinned ? skin_program_ : program_;
       submit_bound(view_id, program, count);
     };

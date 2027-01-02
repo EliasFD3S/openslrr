@@ -550,6 +550,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Far LOD meshes in the coarse cascades", &o.cascade_far_lod);
   ImGui::Checkbox("Map props from texture arrays (indirect)", &o.prop_arrays);
   ImGui::Checkbox("Car draw reduction (instanced parts, camera culling)", &o.car_instancing);
+  ImGui::Checkbox("Instance pedestrians", &o.walker_instancing);
   ImGui::Checkbox("Worker encoders (AO prepass, car tiles, sun cascades, reflections)", &o.worker_encoders);
   ImGui::Checkbox("Headlight shadows", &o.headlight_shadows);
   ImGui::Checkbox("Map shadows", &options.map_shadows);

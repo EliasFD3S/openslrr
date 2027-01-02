@@ -75,6 +75,7 @@
 #include "vs_mesh_inst_grid16.sc.bin.h"
 #endif
 #include "vs_skin.sc.bin.h"
+#include "vs_skin_inst.sc.bin.h"
 #include "fs_mesh.sc.bin.h"
 #include "fs_pane.sc.bin.h"
 #include "fs_sky.sc.bin.h"
@@ -122,6 +123,7 @@ static const bgfx::EmbeddedShader k_vs[] = {
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_skin[] = {
     BGFX_EMBEDDED_SHADER(vs_skin),
+    BGFX_EMBEDDED_SHADER(vs_skin_inst),
     BGFX_EMBEDDED_SHADER_END()};
 static const bgfx::EmbeddedShader k_probe[] = {
     BGFX_EMBEDDED_SHADER(cs_probe_filter), BGFX_EMBEDDED_SHADER_END()};
@@ -330,6 +332,12 @@ uint16_t requested_gpu_vendor() {
     skin_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_skin, rt, "vs_skin"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
+    skin_inst_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_skin, rt, "vs_skin_inst"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_mesh"));
+    skin_inst_depth_program_ = create_owned_program(
+        bgfx::createEmbeddedShader(k_skin, rt, "vs_skin_inst"),
+        bgfx::createEmbeddedShader(k_fs, rt, "fs_static_shadow"));
     ao_program_=create_owned_program(bgfx::createEmbeddedShader(k_ao,rt,"vs_ao"),bgfx::createEmbeddedShader(k_ao,rt,"fs_ao"));
     // The geometry pass writes two targets; its own program keeps the
     // single-target passes' pipelines at one output (#737).
@@ -366,6 +374,8 @@ uint16_t requested_gpu_vendor() {
     u_ao_sampling_=bgfx::createUniform("u_aoSampling",bgfx::UniformType::Vec4);
     u_ao_field_size_=bgfx::createUniform("u_aoFieldSize",bgfx::UniformType::Vec4);
     u_skin_bones_ = bgfx::createUniform("u_skinBones", bgfx::UniformType::Mat4, 48);
+    u_skin_palettes_ = bgfx::createUniform("u_skinPalettes", bgfx::UniformType::Mat4,
+                                          kSkinBatchSize * 48);
     static_shadow_program_ = create_owned_program(
         bgfx::createEmbeddedShader(k_vs, rt, "vs_shadow"),
         bgfx::createEmbeddedShader(k_fs, rt, "fs_static_shadow"));
@@ -493,6 +503,7 @@ uint16_t requested_gpu_vendor() {
     // behind these programs then switch themselves off silently.
     const std::pair<const char*, bgfx::ProgramHandle> programs[] = {
         {"cloud_grid", cloud_grid_program_}, {"mesh", program_}, {"sky", sky_program_}, {"osd_text", text_program_}, {"skin", skin_program_},
+        {"skin_inst", skin_inst_program_}, {"skin_inst_depth", skin_inst_depth_program_},
         {"ao",ao_program_},{"ao_geometry",ao_geometry_program_},{"ao_skin_depth",ao_skin_depth_program_},{"present",present_program_},{"bloom",bloom_program_},{"exposure",exposure_program_},
         {"static_shadow", static_shadow_program_}, {"inst", inst_program_},
         {"prop_shadow", prop_shadow_program_},
@@ -717,13 +728,13 @@ uint16_t requested_gpu_vendor() {
       bgfx::destroy(depth_program_);
       depth_program_ = BGFX_INVALID_HANDLE;
     }
-    if (bgfx::isValid(skin_program_)) {
-      bgfx::destroy(skin_program_);
-      skin_program_ = BGFX_INVALID_HANDLE;
+    for (auto* program : {&skin_program_, &skin_inst_program_, &skin_inst_depth_program_}) {
+      if (bgfx::isValid(*program)) bgfx::destroy(*program);
+      *program = BGFX_INVALID_HANDLE;
     }
-    if (bgfx::isValid(u_skin_bones_)) {
-      bgfx::destroy(u_skin_bones_);
-      u_skin_bones_ = BGFX_INVALID_HANDLE;
+    for (auto* bones : {&u_skin_bones_, &u_skin_palettes_}) {
+      if (bgfx::isValid(*bones)) bgfx::destroy(*bones);
+      *bones = BGFX_INVALID_HANDLE;
     }
     if (bgfx::isValid(vehicle_program_)) bgfx::destroy(vehicle_program_);
     if (bgfx::isValid(vehicle_inst_program_)) bgfx::destroy(vehicle_inst_program_);
@@ -3223,14 +3234,20 @@ void LibBgfxBackend::update_reflections(const float* eye) {
         // Gather its own visible window and signal masks for the additive
         // pass, after the day facades and the background have drawn.
         std::vector<const SceneInstance*> overlays;
+        std::vector<SkinBatch> skins;
         for (const auto& candidate : face_objects->candidates) {
           if (!candidate.bounds.visible(frustum)) continue;
           const auto& object = *candidate.object;
           if (object.emissive_overlay)
             overlays.push_back(&object);
+          else if (object.gpu_skin)
+            collect_skin(skins, object);
           else
             draw_instance(reflection_view, object, object.transform.data(), false, 0, nullptr, &frustum);
         }
+        draw_skin_batches(skins, nullptr, [&](const SceneInstance& skin, const SkinDraw* draw) {
+          draw_instance(reflection_view, skin, skin.transform.data(), false, 0, nullptr, &frustum, draw);
+        });
         draw_prop_batches(reflection_view, face_batches, false);
         if (face_sky && !early_sky) draw_sky(reflection_view, face_origin.data());
         for (const auto* overlay : overlays)
@@ -3910,6 +3927,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
     };
     {
       end = std::min(end, instances_.size());
+      std::vector<SkinBatch> skins;
       for (size_t index = begin; index < end; ++index) {
         const auto& instance = instances_[index];
         if (instance.sky || blended_prop_instance(instance)) continue;
@@ -3933,8 +3951,14 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
           continue;
         }
         if (car_culled(index)) continue;
-        draw_instance(view_id, instance, instance.transform.data(), false, pass);
+        if (pass == 0 && instance.gpu_skin)
+          collect_skin(skins, instance);
+        else
+          draw_instance(view_id, instance, instance.transform.data(), false, pass);
       }
+      draw_skin_batches(skins, nullptr, [&](const SceneInstance& skin, const SkinDraw* draw) {
+        draw_instance(view_id, skin, skin.transform.data(), false, 0, nullptr, nullptr, draw);
+      });
       if (pass == 1) {
         // Night overlays add light (ONE, ONE after alpha): their order among
         // themselves does not change an 8-bit target.

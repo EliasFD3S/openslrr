@@ -173,10 +173,10 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
   queue_or_run([this, ao_frustum] {
   enc()->touch(140);
   auto draw = [&](const ScenePart &part, const float *matrix,
-                  const SceneInstance *object) {
+                  const SceneInstance *object, const SkinDraw* skin_draw = nullptr) {
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
       return;
-    const bool skin = object && object->gpu_skin && !object->skin.empty() &&
+    const bool skin = object && object->gpu_skin && object->skin.size() >= 48u * 16u &&
                       bgfx::isValid(part.skin_vbh);
     if (object && object->gpu_skin && !skin)
       return;
@@ -191,9 +191,8 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       const float params[4] = {0, threshold, float(group.base_map.channel), 0};
       const auto submit_range = [&](uint32_t first, uint32_t count) {
         set_shadow_caster_params(params);
-        enc()->setTransform(matrix);
-        if (skin)
-          enc()->setUniform(u_skin_bones_, object->skin.data(), 48);
+        if (skin) bind_skin(*object, matrix, skin_draw);
+        else enc()->setTransform(matrix);
         enc()->setVertexBuffer(0, skin ? part.skin_vbh : part.vbh);
         enc()->setIndexBuffer(part.shadow_ibh(), first, count);
         const auto slot = group.texture_index;
@@ -203,7 +202,8 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
                              : white_tex_);
         enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GREATER);
         set_draw_kind(object);
-        submit_counted(140, skin ? ao_skin_depth_program_ : static_shadow_program_);
+        submit_counted(140, skin_draw ? skin_inst_depth_program_ :
+                            skin ? ao_skin_depth_program_ : static_shadow_program_);
       };
       if (ground) part.ground->depth.visible(group.index_start, group.index_count, local, 2048, submit_range);
       else submit_range(group.index_start, group.index_count);
@@ -243,6 +243,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
       submit_counted(140, inst_shadow_program_);
     }
   };
+  std::vector<SkinBatch> skins;
   for (size_t index = 0; index < instances_.size(); ++index) {
     const auto &object = instances_[index];
     if (!object.geometry || object.sky || object.emissive_overlay || object.secondary_only ||
@@ -259,8 +260,15 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
     // Car parts outside the camera cover no pixel of this prepass (#625).
     if (car_culled(index))
       continue;
-    draw(found->second, object.transform.data(), &object);
+    if (object.gpu_skin) {
+      if (!object.skin.empty()) collect_skin(skins, object);
+    } else {
+      draw(found->second, object.transform.data(), &object);
+    }
   }
+  draw_skin_batches(skins, nullptr, [&](const SceneInstance& skin, const SkinDraw* group) {
+    draw(instance_meshes_.at(skin.geometry.get()), skin.transform.data(), &skin, group);
+  });
   float identity[16];
   bx::mtxIdentity(identity);
   if (garage_)

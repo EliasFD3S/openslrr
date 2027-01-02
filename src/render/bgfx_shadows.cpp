@@ -1683,9 +1683,10 @@ void LibBgfxBackend::draw_depth_cells(uint16_t view_id, const SceneFrustum& frus
 
 void LibBgfxBackend::draw_sun_skins(uint16_t view, const std::vector<SunSkinCaster>& skins,
                                     size_t cascade, const std::array<float, 3>& origin, bool conservative) {
-  for (const auto& caster : skins) {
-    if (cascade < caster.first_cascade) continue;
-    const auto& instance = *caster.instance;
+  std::vector<SkinBatch> batches;
+  for (const auto& caster : skins)
+    if (cascade >= caster.first_cascade) collect_skin(batches, *caster.instance);
+  draw_skin_batches(batches, origin.data(), [&](const SceneInstance& instance, const SkinDraw* draw) {
     const auto& part = instance_meshes_.at(instance.geometry.get());
     auto relative = instance.transform;
     for (int axis = 0; axis < 3; ++axis) relative[12 + axis] -= origin[axis];
@@ -1699,16 +1700,15 @@ void LibBgfxBackend::draw_sun_skins(uint16_t view, const std::vector<SunSkinCast
       const auto slot = group.texture_index;
       enc()->setTexture(0, s_tex_, slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                                     ? part.tex[slot] : white_tex_);
-      enc()->setTransform(relative.data());
-      enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
+      bind_skin(instance, relative.data(), draw);
       enc()->setVertexBuffer(0, part.skin_vbh);
       enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                       (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
       set_draw_kind(DrawKind::Ped);
-      submit_counted(view, ao_skin_depth_program_);
+      submit_counted(view, draw ? skin_inst_depth_program_ : ao_skin_depth_program_);
     }
-  }
+  });
 }
 
 void LibBgfxBackend::update_static_shadow_inner(const float *eye,
@@ -1947,14 +1947,12 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     for(const auto& batch:*sun_casters->far_batches) if(batch.geometry) {
       shadow_meshes_.insert(batch.geometry.get());cache_scene_mesh(batch.geometry,nullptr,true);
     }
-  // Skinned pedestrians/drivers cast from the main-view records, whose bone
-  // palettes are already complete. The outer collection deliberately skips
-  // palette completion; recomputing it for off-camera characters would bring
-  // back that CPU cost, so off-screen characters do not cast.
+  // The frozen list also carries secondary poses outside the camera.
+  // The driver stays out of the sun atlas like the other cabin parts.
   auto& skinned_casters=sun_casters->skinned;
   if (bgfx::isValid(ao_skin_depth_program_) && frame_debug().skinned_casters) {
     for (const auto& instance : instances_) {
-      if (!instance.geometry || !instance.gpu_skin || instance.skin.size() < 48u * 16u ||
+      if (!instance.geometry || !instance.gpu_skin || instance.occupant || instance.skin.size() < 48u * 16u ||
           instance.light_flags || instance.emissive_overlay || instance.opacity < .99f) continue;
       const float dx = instance.transform[12] - focus[0], dy = instance.transform[13] - focus[1],
                   dz = instance.transform[14] - focus[2];

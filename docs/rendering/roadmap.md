@@ -98,9 +98,11 @@ The delivered increments of the overhaul (#201) follow as history.
 - [Main-view LOD crossfade](performance.md#map-detail-transitions-746)
   uses the 10 % band. The radius and distance reading is inferred. The
   collection keeps both chain meshes.
-- Pedestrians and lamps still draw separately. Fixture, point and
-  interior daylight shadows can instance car parts. Missing and placeholder
-  prop maps use the white array (#746).
+- [Pedestrians](performance.md#pedestrian-draws-746) share draws on the
+  opaque, probe, sun and AO paths. Local shadow tiles and transparent
+  sections draw them separately. Fixture, point and interior daylight
+  shadows can instance car parts. Missing and placeholder prop maps
+  use the white array (#746).
 - [Incremental residency](performance.md#incremental-residency-746) skips
   the sweep for pose-only changes. Changed membership still costs a sweep.
 - Valo City [depth cells](performance.md#entry-intervals) already use
@@ -193,7 +195,7 @@ The delivered increments of the overhaul (#201) follow as history.
 | No post-process volumes or per-camera settings; no HDR display output | Volumes judged overkill; no HDR monitor to test (#605, #606 parked) | Elias, 2026-12-02 |
 | Light budgets: 16 car lights (the street-lamp share shrinks so the array keeps 64), 12 garage fixtures, at most 6 shadowed lamps with 2 per object by default | The light array holds 64 entries and the lamp shadow atlas 8 slots; two shadows per object picked in game | Elias (#608); [lighting.md](lighting.md) |
 | City buildings cast no lamp shadow | It would cost the building's whole mesh per lamp | `bgfx_shadows.cpp` |
-| Pedestrians cast sun shadows from the main view's palettes only | Building palettes for off-screen walkers costs CPU | `bgfx_shadows.cpp` (#230) |
+| Nearby walkers cast from frozen poses, including secondary views | Avoid touching live actors on the render workers | [shadows-ao.md](shadows-ao.md#interior-and-off-camera-casters-746) |
 | Far cascades redraw on alternate frames while moving | Frame cost (#361); a far tile may hold casters one frame old | [shadows-ao.md](shadows-ao.md) |
 | 3 s sky crossfade that reads two shadow atlases | A sun step moves the shadows smoothly (#371) | [shadows-ao.md](shadows-ao.md) |
 | Facade lights switch on at 18:30 | User request | [lighting.md](lighting.md) |

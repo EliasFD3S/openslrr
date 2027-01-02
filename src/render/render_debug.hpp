@@ -135,6 +135,7 @@ struct RenderDebugOverrides {
   // (colour, car depth, AO prepass, car tiles); car parts culled to the
   // camera (colour, AO prepass) and to the car depth map's box (#625).
   bool car_instancing = true;
+  bool walker_instancing = true;
   float ao_resolution_scale = 1.f; // multiplies the half-res AO buffer (0.25-2, 2 = full)
   bool ao_reference = false;       // AO pass 1 samples the full-res depth (pre-#256)
   bool ao_temporal = true;         // High quality reprojects the filtered field
@@ -235,6 +236,7 @@ inline std::string render_debug_overrides_text(const RenderDebugOverrides &o) {
   flag("cascade far LOD", o.cascade_far_lod, d.cascade_far_lod);
   flag("prop texture arrays", o.prop_arrays, d.prop_arrays);
   flag("car instancing", o.car_instancing, d.car_instancing);
+  flag("walker instancing", o.walker_instancing, d.walker_instancing);
   flag("worker encoders", o.worker_encoders, d.worker_encoders);
   flag("character casters", o.skinned_casters, d.skinned_casters);
   flag("garage fixture shadows", o.fixture_shadows, d.fixture_shadows);

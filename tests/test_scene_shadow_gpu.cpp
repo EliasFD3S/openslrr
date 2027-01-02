@@ -5562,14 +5562,25 @@ struct SceneShadowRegression {
     VideoOptions video;
     video.shadows = 2;
     float eye[3] = {0, 5, 0};
-    struct Pose { float root_x, bone_x, floor_x; bool visible; float floor_z = 0.f; };
+    struct Pose {
+      float root_x, bone_x, floor_x;
+      bool visible;
+      float floor_z = 0.f;
+      unsigned copies = 1;
+    };
     enum class Layer { Live, Backdrop, Previous };
     const auto capture = [&](Pose pose, Layer layer = Layer::Live) {
       floor->local_matrix[12] = pose.floor_x;
       floor->local_matrix[14] = pose.floor_z;
       skin.transform[12] = pose.root_x;
       skin.skin[12] = pose.bone_x;
-      b.instances_.assign(pose.visible ? 1 : 0, skin);
+      b.instances_.assign(pose.visible ? pose.copies : 0, skin);
+      for (size_t i = 1; i < b.instances_.size(); ++i) {
+        auto& walker = b.instances_[i];
+        walker.secondary_only = true;
+        walker.transform[14] += i > 2 ? 6.f : 0.f;
+        walker.skin[12] += 6.f * float(i % 3);
+      }
       ++b.frames_;
       b.capture_frame_options();
       b.update_static_shadow(eye, video);
@@ -5601,6 +5612,14 @@ struct SceneShadowRegression {
     const Pose poses[] = {{-6, 0, 0, true}, {0, 0, 0, true}, {0, 12, 0, true},
                           {0, 12, 0, false}, {0, 12, 0, true}, {0, 12, 5, true}};
     debug.shadow_caching = false;
+    // Different palettes, including poses outside the main view. The four
+    // instanced silhouettes and one leftover must match all four splits.
+    const Pose crowd = {-6, 0, 0, true, 0, 5};
+    debug.walker_instancing = false;
+    const auto singles = capture(crowd);
+    debug.walker_instancing = true;
+    SLRR_REQUIRE(capture(crowd) == singles);
+    SLRR_REQUIRE(capture(poses[0]) != singles);
     std::vector<std::vector<uint32_t>> reference;
     for (const auto& pose : poses) {
       auto depth = capture(pose);
@@ -6307,6 +6326,54 @@ struct SceneShadowRegression {
       const auto pos = (size / 2 * size + size / 2) * 4;
       return int(bytes[pos]) + bytes[pos + 1] + bytes[pos + 2];
     };
+    // Five actors share one triangle. Only the last matrix of each pose
+    // moves it to the right screen position. This covers the upper index
+    // of the fourth palette as well as a single remaining actor.
+    {
+      auto actor = std::make_shared<ScxGeometry>(*geo);
+      actor->skin_bones.assign(12, 47);
+      actor->skin_weights.resize(12);
+      for (size_t i = 0; i < 3; ++i) actor->skin_weights[4*i] = 1.f;
+      b.upload_skin(b.cache_scene_mesh(actor, nullptr, false));
+      auto walker = instance;
+      walker.geometry = actor;
+      walker.gpu_skin = true;
+      walker.skin.resize(48 * 16);
+      for (size_t i = 0; i < 48; ++i) bx::mtxIdentity(walker.skin.data() + 16*i);
+      b.instances_.assign(5, walker);
+      for (int i = 0; i < 5; ++i) {
+        auto& member = b.instances_[i];
+        bx::mtxScale(member.transform.data(), .0625f, .125f, 1.f);
+        member.transform[13] = (i % 2 == 0 ? -.25f : .25f);
+        member.skin[47*16 + 12] = float(6*i - 12);
+      }
+      const bool saved = render_debug().walker_instancing;
+      auto crowd = [&](bool grouped, unsigned expected) {
+        render_debug().walker_instancing = grouped;
+        b.capture_frame_options();
+        constexpr uint16_t view = 2;
+        bgfx::setViewFrameBuffer(view, output);
+        bgfx::setViewRect(view, 0, 0, size, size);
+        bgfx::setViewClear(view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 0.f);
+        bgfx::setViewTransform(view, identity, identity);
+        const auto before = b.view_draws_[view];
+        b.draw_world_pass(view, 0, 0, b.instances_.size(), false);
+        SLRR_REQUIRE(b.view_draws_[view] - before == expected);
+        return read_image();
+      };
+      const auto singles = crowd(false, 5);
+      unsigned pixels = 0;
+      for (size_t i = 0; i < singles.size(); i += 4) pixels += singles[i] > 0;
+      SLRR_REQUIRE(pixels > 200 && crowd(true, 2) == singles);
+      // A changed material must split the group.
+      b.instances_.front().lighting.ambient[0] = .5f;
+      b.instances_.back().secondary_only = true;
+      SLRR_REQUIRE(crowd(true, 2) == crowd(false, 4));
+      std::printf("PASS walker colour: %u pixels, five poses in two draws\n", pixels);
+      b.instances_.clear();
+      render_debug().walker_instancing = saved;
+      b.capture_frame_options();
+    }
     uint32_t clear_colour = 0x000000ff;
     float receiver_x = 0.f;
     auto pixel = [&](bool vehicle, bool enabled, float shadowDepth,

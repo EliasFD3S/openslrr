@@ -545,8 +545,33 @@ class LibBgfxBackend final : public IRenderBackend {
   // vs_vehicle_inst; otherwise extra is (1, 1, 1, 1) for vs_mesh_inst.
   bool car_instance_data(bgfx::InstanceDataBuffer& idb, const SceneInstance* const* parts,
                          size_t count, const float* post, bool paint);
+  // Four complete poses fit in 12 KiB, leaving room for view uniforms
+  // in a 16 KiB block. Keep in sync with vs_skin_body.sh.
+  static constexpr uint16_t kSkinBatchSize = 4;
+  struct SkinBatch {
+    std::array<const SceneInstance*, kSkinBatchSize> members{};
+    uint16_t count = 0;
+  };
+  struct SkinDraw {
+    bgfx::InstanceDataBuffer data;
+    std::array<float, kSkinBatchSize * 48 * 16> palettes;
+  };
+  void collect_skin(std::vector<SkinBatch>& batches, const SceneInstance& skin);
+  bool prepare_skin_draw(SkinDraw& draw, const SkinBatch& batch, const float* origin);
+  void bind_skin(const SceneInstance& skin, const float* matrix, const SkinDraw* draw);
+  template<class Submit>
+  void draw_skin_batches(const std::vector<SkinBatch>& batches, const float* origin, Submit submit) {
+    SkinDraw draw;
+    for (const auto& batch : batches) {
+      if (batch.count > 1 && prepare_skin_draw(draw, batch, origin))
+        submit(*batch.members[0], &draw);
+      else
+        for (uint16_t i = 0; i < batch.count; ++i) submit(*batch.members[i], nullptr);
+    }
+  }
   void draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
-                     const CarBatch* batch = nullptr, const SceneFrustum* reflection = nullptr);
+                     const CarBatch* batch = nullptr, const SceneFrustum* reflection = nullptr,
+                     const SkinDraw* skin_draw = nullptr);
   std::optional<SceneFrustum> ground_camera_;  // only during submit_world
   bool ground_culling_ = true;  // full-range reference in GPU regression
   // `shadow_local` < 0 reads static_shadow_local_; 0 / 1 override it, so a
@@ -934,7 +959,10 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::ProgramHandle inst_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle skin_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle skin_inst_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle skin_inst_depth_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_skin_bones_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle u_skin_palettes_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle white_tex_ = BGFX_INVALID_HANDLE;
   // 1x1 far depth. The mesh shader's shadow sampler is a comparison
   // sampler, including the draws that do not receive a shadow.

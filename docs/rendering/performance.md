@@ -3489,3 +3489,29 @@ most 1/255 per channel. The unpowered 25 s drive has no headlight owner
 pass. Its last world snapshot fell from 0.046 to 0.023 ms on all cores
 and 0.053 to 0.015 ms on e4. These are local costs. Overall collection
 varied with the visible set and did not improve consistently.
+
+### Pedestrian draws (#746)
+
+The opaque world, reflection, sun cascade and AO depth passes group
+walkers after their own visibility tests. Four 48-matrix poses use
+12 KiB. Each instance supplies a model matrix and palette offset.
+The cascade uses the same relative origin as a single draw. Materials,
+lighting, fade and texture replacements must match. Blended sections
+keep their original order. A single actor or a failed instance buffer
+allocation uses the individual path. The debug menu's `Instance
+pedestrians` switch disables grouping for comparisons.
+
+In `scene_shadow_gpu`, five poses on the last bone rendered the same
+320 coloured pixels in two draws as in five. A changed light split the
+group. The four shadow tile readbacks also matched with secondary poses.
+Stock and synthetic Vulkan passes succeeded. Median pedestrian draws
+in the 11 one-second samples of the fixed Valo drive at 1080p were
+68 → 41 by day, 50 → 32 by night and 83 → 47 by day with High GTAO.
+These are draw counts. The GPU timings varied with clock speed.
+
+Each pair matched all 12 fingerprints. At t=0 the largest difference
+was 33/255 on a pedestrian edge (two channels above 16). At t=10 the
+day, night and GTAO maxima were 7, 20 and 6. The instanced shader
+applies the view projection after the world transform. Single draws
+use a combined matrix. An 11 s GTAO drive with Vulkan synchronization
+validation produced no warnings or errors.
