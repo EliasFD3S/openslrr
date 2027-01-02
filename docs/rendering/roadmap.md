@@ -90,8 +90,9 @@ The delivered increments of the overhaul (#201) follow as history.
   reprojects prior samples. The half-resolution fields need 8.79 MiB
   (14.94 MiB with history) at 2560×1440. Deinterleaving cost more in
   the city drive. Compute and Nsight profiling remain open.
-- Pole-shadow scintillation and the glitches on deformed bodies still need
-  an in-game check.
+- [Dawn and crash captures](../../assets/validation/issue746/README.md#other-scene-checks)
+  cover a low sun, foliage, poles, moving casters and a crushed car.
+  The sampled frames cannot exclude fine shimmer.
 
 ### LOD, draws and residency
 
@@ -179,8 +180,9 @@ The delivered increments of the overhaul (#201) follow as history.
   free flight, F1 views, blends, map insets and the bump envelope at speed.
   The [night captures](lighting.md#turn-and-reverse-lights-746) cover the
   stock test car. More road surfaces and vehicles remain to be checked.
-- No matched baseline scenes for dealer, garage and addon maps; cascade
-  motion not validated on alpha foliage, moving casters and low sun.
+- [Matched scenes](../../assets/validation/issue746/README.md) cover
+  the ROC garage, dealer, TestTrack, Valo City and three addon maps.
+  Drag and Dead Island show a GPS bezel without a navigator in both runs.
 
 ## Assumed choices
 
