@@ -53,6 +53,12 @@ int main() {
   fs::remove(map / "mixed.CLASS");
   SLRR_REQUIRE(f.vm.bootstrap_classpath());
 
+  // A missing superclass intentionally prevents caching the resolution.
+  const auto lang = f.root / "system/Scripts/lang";
+  fs::create_directories(lang / "src");
+  std::ofstream(lang / "src/Object.java") << "package java.lang; public class Object {}";
+  SLRR_REQUIRE(script_compile_all(f.root.string(), "system/Scripts/lang").failed == 0);
+  SLRR_REQUIRE(f.vm.load_class_file((lang / "Object.class").string()));
   fs::create_directories(f.root / "probe/src");
   // Pack existence preserves the Resource literal in the compiler output.
   std::ofstream(f.root / "frontend.rpk", std::ios::binary) << "RPAK";
@@ -62,6 +68,12 @@ int main() {
 public class Lookup {
  static int command = 123;
  static int resource = frontend:0x0095r;
+ int base;
+ public int pick() { return base; }
+ public int pick(int n) { return 10 + n; }
+ public int pick(float n) { return 20; }
+ public int pick(int n, int m) { return 30; }
+ public int pick(Lookup ref) { return 40; }
 }
 )JAVA";
   auto report = script_compile_all(f.root.string(), "probe");
@@ -70,6 +82,34 @@ public class Lookup {
   for (auto& entry : fs::recursive_directory_iterator(f.root / "probe"))
     if (entry.path().extension() == ".class") compiled = entry.path();
   SLRR_REQUIRE(!compiled.empty() && f.vm.load_class_file(compiled.string()));
+  Object a, b;
+  a.class_name = b.class_name = "probe.Lookup";
+  a.fields["base"] = Value::make_int(5);
+  b.fields["base"] = Value::make_int(6);
+  auto pick = [&](std::vector<Value> args) {
+    const auto result = f.vm.invoke_by_name("probe.Lookup", "pick", args, false);
+    SLRR_REQUIRE(result.tag == ValueTag::Int);
+    return result.v.i;
+  };
+  const Value first = Value::make_obj(&a), second = Value::make_obj(&b);
+  for (int pass = 0; pass < 2; ++pass) {
+    SLRR_REQUIRE(pick({first}) == 5 && pick({second}) == 6);
+    SLRR_REQUIRE(pick({first, Value::make_int(1)}) == 11);
+    SLRR_REQUIRE(pick({first, Value::make_int(2)}) == 12);
+    SLRR_REQUIRE(pick({first, Value::make_float(1.f)}) == 20);
+    SLRR_REQUIRE(pick({first, second}) == 40);
+    SLRR_REQUIRE(pick({first, Value::make_int(1), Value::make_int(2)}) == 30);
+  }
+  SLRR_REQUIRE(pick({first}) == 5);
+  f.registry.register_method("probe.Lookup", "pick", "()I", returns(99));
+  SLRR_REQUIRE(pick({second}) == 99);
+  const auto dispatch_start = std::chrono::steady_clock::now();
+  const std::vector<Value> receiver{first};
+  for (int i = 0; i < 100000; ++i)
+    SLRR_REQUIRE(f.vm.invoke_by_name("probe.Lookup", "pick", receiver, false).v.i == 99);
+  std::printf("PASS 100000 name-only native calls: %lld us (informational)\n",
+      (long long)std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now()-dispatch_start).count());
   for (int i = 0; i < 10000; ++i) SLRR_REQUIRE(f.vm.get_static("probe.Lookup", "command").v.i == 123);
   f.vm.set_static("probe.Lookup", "command", Value::make_int(321));
   SLRR_REQUIRE(f.vm.get_static("probe.Lookup", "command").v.i == 321);

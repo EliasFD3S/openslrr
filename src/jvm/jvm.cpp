@@ -601,6 +601,7 @@ bool Jvm::load_class_file(const std::string& input) {
     }
     auto [entry, inserted] = by_name_.try_emplace(name, std::move(cls));
     if (inserted) {
+      numeric_calls_.clear();  // a short class name may now resolve differently
       gc_finalizer_cache_.clear();
       seed_static_fields(entry->second);
       enrich_static_fields(entry->second);
@@ -1023,6 +1024,18 @@ Object* Jvm::tree_new_string(const std::string& utf8) {
   return new_string(utf8);
 }
 
+// With no reference arguments the overload score depends only on the
+// argument tags. The leading 1 preserves arity, even for all-int lists.
+static uint32_t numeric_signature(const std::vector<Value>& args, bool prefer_static) {
+  if (args.size() > 30) return 0;
+  uint32_t key = 2u | uint32_t(prefer_static);
+  for (const Value& v : args) {
+    if (v.tag != ValueTag::Int && v.tag != ValueTag::Float) return 0;
+    key = (key << 1) | uint32_t(v.tag == ValueTag::Float);
+  }
+  return key;
+}
+
 Value Jvm::invoke_by_name(const std::string& class_fqn,
                           const std::string& method,
                           const std::vector<Value>& args, bool prefer_static) {
@@ -1031,8 +1044,11 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
   if(script_thread_active(*this))roots.emplace(*this,[&](const GcRootVisitor& visit){
     for(const auto& v:args)if(v.tag==ValueTag::Obj)visit(v.v.o);
   });
-  if (!find_class(class_fqn)) load_class(class_fqn);
   const TufaClass* cls = find_class(class_fqn);
+  if (!cls) {
+    load_class(class_fqn);
+    cls = find_class(class_fqn);
+  }
   if (!cls) {
     if (!prefer_static && !args.empty() && args[0].tag == ValueTag::Obj &&
         args[0].v.o && args[0].v.o->is_array) {
@@ -1054,28 +1070,48 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
 
   // Soft: resolve most-specific method first. Superclass host leaves must not
   // shadow a subclass Java override (Dialog.show void0 ≠ MainMenuDialog.show).
-  std::string owner = class_fqn;
-  const TufaClass* owner_cls = cls;
-  int best_score=-100000;
-  const TufaMember* m =
-      find_method_by_name(*cls, method, argc, is_static, &call_args, &best_score);
-  if (method != "<init>" || !m) {
-    std::string cur = cls->super_name();
-    for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
-      const TufaClass* c = find_class(cur);
-      if (!c && load_class(cur)) c = find_class(cur);
-      if (!c) break;
-      int candidate_score=-100000;
-      const auto* candidate=find_method_by_name(*c,method,argc,is_static,&call_args,&candidate_score);
-      if (candidate && (!m||candidate_score>best_score)) {
-        m=candidate;best_score=candidate_score;
-        owner = cur;
-        owner_cls = c;
-        // Invictus inherits resource constructors; choose the nearest one.
-        if(method=="<init>")break;
-      }
-      cur = c->super_name();
+  std::string owner;
+  const TufaClass* owner_cls = nullptr;
+  const TufaMember* m = nullptr;
+  const uint32_t signature = numeric_signature(call_args, is_static);
+  if (signature) {
+    const auto it = numeric_calls_.find(method);
+    if (it != numeric_calls_.end() && it->second.signature == signature &&
+        it->second.receiver_class == class_fqn) {
+      // Copy the result out before any recursive invocation or class load.
+      owner = it->second.owner;
+      owner_cls = it->second.declaring;
+      m = it->second.member;
     }
+  }
+  if (!m) {
+    const auto definitions = by_name_.size();
+    bool complete = true;
+    owner = class_fqn;
+    owner_cls = cls;
+    int best_score = -100000;
+    m = find_method_by_name(*cls, method, argc, is_static, &call_args, &best_score);
+    if (method != "<init>" || !m) {
+      std::string cur = cls->super_name();
+      for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
+        const TufaClass* c = find_class(cur);
+        if (!c && load_class(cur)) c = find_class(cur);
+        if (!c) { complete = false; break; }
+        int score = -100000;
+        const auto* candidate = find_method_by_name(*c, method, argc, is_static, &call_args, &score);
+        if (candidate && (!m || score > best_score)) {
+          m = candidate;
+          best_score = score;
+          owner = cur;
+          owner_cls = c;
+          // Invictus inherits resource constructors. Choose the nearest one.
+          if (method == "<init>") break;
+        }
+        cur = c->super_name();
+      }
+    }
+    if (signature && m && complete && by_name_.size() == definitions)
+      numeric_calls_.insert_or_assign(method, NumericCall{class_fqn, owner, owner_cls, m, signature});
   }
   if (!m) {
     if (method == "<init>") return Value::make_void();
@@ -1121,7 +1157,7 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
                  class_fqn.c_str(), method.c_str(), argc);
     return Value::make_void();
   }
-  const std::string jni = owner_cls->utf8(m->descriptor);
+  const auto& jni = owner_cls->utf8(m->descriptor);
   const bool empty_tree =
       m->tree == kTufaNone || m->tree >= owner_cls->trees.size() ||
       owner_cls->trees[m->tree].empty();
@@ -1207,8 +1243,11 @@ Value Jvm::invoke(const std::string& class_fqn, const std::string& method,
   if(script_thread_active(*this))roots.emplace(*this,[&](const GcRootVisitor& visit){
     visit(self);for(const auto& v:call_args)if(v.tag==ValueTag::Obj)visit(v.v.o);
   });
-  if (!find_class(class_fqn)) load_class(class_fqn);
   const TufaClass* cls = find_class(class_fqn);
+  if (!cls) {
+    load_class(class_fqn);
+    cls = find_class(class_fqn);
+  }
   if (!cls) {
     if (self && self->is_array) {
       Value hit = array_call(self, method, call_args);

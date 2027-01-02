@@ -190,6 +190,15 @@ class Jvm : public TreeHost {
   std::string classpath_error_;
   std::vector<std::pair<std::string, std::string>> classpath_;
   std::unordered_map<std::string, TufaClass> by_name_;
+  // Last all-numeric overload per method name. Loaded members have
+  // stable addresses. Never retain a receiver or a native binding.
+  struct NumericCall {
+    std::string receiver_class, owner;
+    const TufaClass* declaring;
+    const TufaMember* member;
+    uint32_t signature;
+  };
+  std::unordered_map<std::string, NumericCall> numeric_calls_;
   // tree_instance_of results by class name, then type (#636). Classes are
   // only ever added, so a resolved superclass chain never changes; a result
   // that met a class that failed to load is not kept.

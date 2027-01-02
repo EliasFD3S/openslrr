@@ -1035,10 +1035,20 @@ before looking up Config. Otherwise use the same script fallback. The
 controller also rebuilds and loads its ControlSet several times during
 the transition. The VM now borrows the immutable TUFA reference strings,
 copies TREE arguments in stack order and looks up a native once per call.
-It still resolves the declaring class and overload every time, including
-registrations added after an earlier call. There is no cached receiver.
+For name-only calls the last successful numeric overload per method name
+can be reused for the same receiver class, static preference and sequence
+of integer and float arguments (including no arguments). Loading a class
+clears these entries. Do not keep an incomplete superclass search, an
+object argument, the receiver object, or a native binding. This keeps
+late registrations visible and reference overloads sensitive to live types.
 
 `vm_lookup` checks exact and omitted-void aliases, late registration,
-duplicates and missing natives. `gc_runtime` exercises finalization.
+two receivers, overloads, duplicates and missing natives. In four
+alternating Windows Release samples per build, the median for 100,000
+zero-argument native calls by name fell from 34.11 to 16.46 ms. In
+six headless validation-1 entries per build the second exposed pump
+interval took 35.08 / 32.10 ms at the median. Traffic and physics costs
+also varied, and the short windowed runs had no consistent all-core
+improvement. `gc_runtime` exercises finalization.
 See [the entry trace](../rendering/performance.md#entry-intervals) for
 real-time validation and the remaining variability.
