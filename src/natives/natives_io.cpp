@@ -847,7 +847,8 @@ void register_io_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
         if (!args.empty() && args[0].tag == ValueTag::Float) scale = args[0].v.f;
         if (!args.empty() && args[0].tag == ValueTag::Int) scale = static_cast<float>(args[0].v.i);
         const float previous = jvm.time_warp(scale);
-        if (std::isfinite(scale) && scale >= 0.f && (previous == 0.f) != (scale == 0.f)) {
+        if (!host_input().camera_audio_hold && std::isfinite(scale) && scale >= 0.f &&
+            (previous == 0.f) != (scale == 0.f)) {
           part_pause_engine_audio(scale == 0.f);
           scene_ambience_pause(scale == 0.f);
         }

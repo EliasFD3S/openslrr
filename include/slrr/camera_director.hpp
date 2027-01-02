@@ -49,5 +49,8 @@ bool camera_director_posing();
 bool camera_director_hides_head(const void* chassis);
 // The free camera has the keys: the car gets no driving input.
 bool camera_director_free_camera();
+// A local simulation hold. Script time-warp ownership stays with the VM.
+bool camera_director_pauses_simulation();
+const char* camera_director_view();
 
 }  // namespace slrr

@@ -3,6 +3,7 @@
 
 #include "slrr/camera_config.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/host_game_options.hpp"
 #include "slrr/host_input.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/scene_instances.hpp"
@@ -66,9 +67,6 @@ const V3 kStockExtMove{0.f, 1.8f, 0.f}, kStockExtLook{0.f, 1.f, -2.f};
 // Physical keys (DirectInput scan codes).
 enum Key : int {
   kF1 = 0x3B, kF2 = 0x3C, kF3 = 0x3D, kF4 = 0x3E, kF5 = 0x3F, kF9 = 0x43,
-  kW = 0x11, kS = 0x1F, kA = 0x1E, kD = 0x20, kQ = 0x10, kE = 0x12,
-  kSpace = 0x39, kLCtrl = 0x1D, kLShift = 0x2A, kRShift = 0x36, kLAlt = 0x38,
-  kBack = 0x0E, kUp = 0xC8, kDown = 0xD0, kLeft = 0xCB, kRight = 0xCD,
 };
 constexpr int kAxisSwitch = 12, kAxisLookBack = 13;  // Input.AXIS_LOOK_PREVNEXT / _REAR
 
@@ -116,6 +114,7 @@ struct Director {
   // Car motion, once per frame.
   float speed = 0, kmh = 0, accel = 0, heading = 0;
   float bump = 0, clock = 0, fov_add = 0;
+  float filtered_accel = 0, longitudinal_zoom = 0;
   V3 velocity;
   bool motion_init = false;
 
@@ -128,7 +127,7 @@ struct Director {
   bool have_last = false;
   bool posing = false;
   bool hide_head = false;
-  void* posed_cam = nullptr;
+  const GameRefState* posed_cam = nullptr;
   int posed_seq = 0;
   bool user_override = false;
 
@@ -236,7 +235,11 @@ V3 box_anchor(const Director& d, CameraAnchor anchor) {
     case CameraAnchor::Hood: return {0, hi.y - .06f * tall, lo.z + .35f * length};
     case CameraAnchor::Front: return {0, bumper, lo.z - .05f};
     case CameraAnchor::Rear: return {0, bumper, hi.z + .05f};
-    case CameraAnchor::Wheel: return {lo.x - .15f, lo.y + .3f, hi.z - .2f * length};
+    case CameraAnchor::Wheel: {
+      float anchor[3];
+      if (part_wheel_camera_anchor(d.car, anchor)) return from(anchor);
+      return {lo.x - .15f, lo.y + .3f, hi.z - .2f * length};
+    }
     case CameraAnchor::Top: return {0, hi.y, mid.z};
     case CameraAnchor::Seats:
       if (!s.cameras.empty()) return {0, s.cameras[0].position[1], s.cameras[0].position[2]};
@@ -279,10 +282,15 @@ void shake(const Director& d, const CameraView& view, Pose& pose) {
   pose.at = pose.eye + rotate_about(rotate_about(forward, up, yaw), right, pitch);
 }
 
-float base_fov(const Director& d, const CameraView& view) {
-  float fov = float(host_camera_tuning().fov) * view.fov;
-  if (view.dynamic && host_camera_tuning().dynamic_fov) fov += d.fov_add;
-  return std::clamp(fov, 10.f, 120.f);
+float base_fov(const Director& d, const CameraView& view, float lens) {
+  const float base = float(host_camera_tuning().fov) * view.fov * lens *
+                     host_game_options().camera_fov_scale;
+  float add = 0.f;
+  if (view.dynamic && host_camera_tuning().dynamic_fov && d.posed_cam->camera_dynamic)
+    add = view.speed_model == CameraSpeed::Longitudinal
+              ? std::clamp(base * d.longitudinal_zoom, -d.config.dynamic_max, d.config.dynamic_max)
+              : d.fov_add;
+  return std::clamp(base + add, 5.f, 120.f);
 }
 
 // The chase view follows the car the way the stock OpenSLRR follow camera
@@ -308,7 +316,8 @@ bool chase_pose(Director& d, ViewKey key, const Frame& car, float dt, Pose& pose
   shift.z *= mirror;
   aim.x *= mirror;
   aim.z *= mirror;
-  const float distance = 7.f * ext.distance / kStockExtDistance * view.distance * vs.zoom;
+  const float distance = std::clamp(7.f * ext.distance / kStockExtDistance * view.distance *
+                                        vs.zoom * host_game_options().camera_distance_scale, .5f, 80.f);
   const float reach = distance + std::clamp(d.accel * view.accel_reach, -.8f, 1.2f) * distance / 7.f;
   const float elevation =
       std::clamp(std::atan2(view.height, reach) + vs.orbit_pitch, -1.35f, 1.35f);
@@ -334,6 +343,10 @@ bool chase_pose(Director& d, ViewKey key, const Frame& car, float dt, Pose& pose
   }
   pose.at = focus + along(aim);
   pose.eye = cs.eye;
+  float spring_eye[] = {pose.eye.x, pose.eye.y, pose.eye.z};
+  const float target[] = {pose.at.x, pose.at.y, pose.at.z};
+  camera_math::apply_attach(spring_eye, target, ext.attach.data());
+  pose.eye = from(spring_eye);
   // Walls pull the eye in toward the followed point.
   float start[3] = {focus.x, focus.y, focus.z};
   float delta[3] = {pose.eye.x - focus.x, pose.eye.y - focus.y, pose.eye.z - focus.z};
@@ -344,7 +357,7 @@ bool chase_pose(Director& d, ViewKey key, const Frame& car, float dt, Pose& pose
   }
   pose.up = {0, 1, 0};
   // The car's ext_camera angle against the stock 120 (#529).
-  pose.fov = std::clamp(base_fov(d, view) * ext.fov / kStockExtFov, 10.f, 120.f);
+  pose.fov = base_fov(d, view, ext.fov / kStockExtFov);
   pose.znear = view.znear;
   shake(d, view, pose);
   return true;
@@ -355,11 +368,12 @@ bool mounted_pose(Director& d, ViewKey key, const Frame& car, Pose& pose) {
   const auto& vs = state_of(d, key);
   Frame frame = view.level ? level_frame(car) : car;
   V3 anchor;
+  float lens = 90.f;
   if (view.anchor == CameraAnchor::Seat || view.anchor == CameraAnchor::Camera) {
     // The cfg camera, with the driver's head lean on camera 0.
     float m[16];
     const int index = view.anchor == CameraAnchor::Seat ? 0 : view.camera_index;
-    if (part_camera_pose(d.car, index, m)) {
+    if (part_camera_pose(d.car, index, m, &lens)) {
       frame = Frame::of(m);
       if (view.level) frame = level_frame(frame);
     } else {
@@ -367,6 +381,8 @@ bool mounted_pose(Director& d, ViewKey key, const Frame& car, Pose& pose) {
     }
   } else if (view.anchor != CameraAnchor::Origin) {
     anchor = box_anchor(d, view.anchor);
+    if (view.anchor == CameraAnchor::Seats && !d.shape.cameras.empty())
+      lens = d.shape.cameras.front().fov;
   }
   V3 offset = from(view.offset), look = from(view.look);
   if (key.turn) {
@@ -380,7 +396,7 @@ bool mounted_pose(Director& d, ViewKey key, const Frame& car, Pose& pose) {
   pose.eye = frame.point(anchor + offset);
   pose.at = pose.eye + frame.dir(look);
   pose.up = lerp({0, 1, 0}, frame.y, std::clamp(view.roll, 0.f, 1.f)).normalized();
-  pose.fov = base_fov(d, view);
+  pose.fov = base_fov(d, view, lens / 90.f);
   pose.znear = view.znear;
   shake(d, view, pose);
   return true;
@@ -401,6 +417,8 @@ void step_motion(Director& d, const Frame& car, float dt) {
     d.velocity = velocity;
     d.heading = heading;
     d.speed = velocity.length();
+    d.fov_add = d.filtered_accel = 0.f;
+    d.longitudinal_zoom = camera_math::speed_zoom(-velocity.dot(car.z), 0.f);
     d.motion_init = true;
   }
   if (dt <= 0.f) return;
@@ -417,6 +435,12 @@ void step_motion(Director& d, const Frame& car, float dt) {
   const float over = jolt - d.config.shake_threshold;
   const float kick = over > 0.f ? d.config.shake_bump * std::min(1.f, over / 40.f) : 0.f;
   d.bump = std::max(d.bump * std::exp(-8.f * dt), kick);
+  // Project the acceleration before filtering. A turn at a constant speed
+  // must not turn the car's lateral acceleration into extra zoom.
+  const float longitudinal = -(velocity - d.velocity).dot(car.z) / dt;
+  d.filtered_accel += (longitudinal - d.filtered_accel) * std::min(5.f * dt, 1.f);
+  const float zoom = camera_math::speed_zoom(-velocity.dot(car.z), d.filtered_accel);
+  d.longitudinal_zoom += (zoom - d.longitudinal_zoom) * camera_math::approach(dt, d.config.dynamic_rate);
   d.velocity = velocity;
   d.heading = heading;
   const float prev = d.speed;
@@ -508,16 +532,22 @@ void step_free(Director& d, float dt) {
     const float axis = std::fabs(d.zoom) >= .5f ? std::copysign(1.f, d.zoom) : d.zoom * 10.f;
     f.fov = std::clamp(f.fov * std::exp(-axis * .1f), c.fov_min, c.fov_max);
   }
-  const float scale = (key(kLShift) || key(kRShift) ? c.fast : 1.f) * (key(kLAlt) ? c.slow : 1.f);
+  using Action = FreeCameraConfig::Action;
+  const auto down = [&](Action action) {
+    const auto [first, second] = c.keys[action];
+    return (first && key(first)) || (second && key(second));
+  };
+  const float scale = (down(Action::Fast) ? c.fast : 1.f) * (down(Action::Slow) ? c.slow : 1.f);
   const V3 forward{-std::sin(f.yaw) * std::cos(f.pitch), std::sin(f.pitch),
                    -std::cos(f.yaw) * std::cos(f.pitch)};
   const V3 right{std::cos(f.yaw), 0, -std::sin(f.yaw)};
-  const float ahead = float(key(kW) || key(kUp)) - float(key(kS) || key(kDown));
-  const float side = float(key(kD) || key(kRight)) - float(key(kA) || key(kLeft));
-  const float lift = float(key(kSpace)) - float(key(kLCtrl));
+  const float ahead = float(down(Action::Forward)) - float(down(Action::Backward));
+  const float side = float(down(Action::Right)) - float(down(Action::Left));
+  const float lift = float(down(Action::Up)) - float(down(Action::Down));
   f.pos = f.pos + (forward * ahead + right * side + V3{0, lift, 0}) * (c.speed * scale * dt);
-  f.roll = wrap(f.roll + (float(key(kE)) - float(key(kQ))) * c.roll_rate * kDeg * dt);
-  if (key(kBack)) {
+  f.roll = wrap(f.roll + (float(down(Action::RollRight)) - float(down(Action::RollLeft))) *
+                              c.roll_rate * kDeg * dt);
+  if (down(Action::Reset)) {
     f.roll = 0;
     f.fov = float(host_camera_tuning().fov);
   }
@@ -770,5 +800,17 @@ bool camera_director_hides_head(const void* chassis) {
 bool camera_director_posing() { return director().posing; }
 
 bool camera_director_free_camera() { return director().posing && director().free; }
+
+bool camera_director_pauses_simulation() {
+  return camera_director_free_camera() && director().config.free.pause && camera_director_engaged();
+}
+
+const char* camera_director_view() {
+  auto& d = director();
+  if (!d.posing) return "script";
+  if (d.free) return "free";
+  const auto key = current_key(d);
+  return key.view >= 0 ? view_of(d, key.view).name.c_str() : "none";
+}
 
 }  // namespace slrr

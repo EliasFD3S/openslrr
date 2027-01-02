@@ -1,5 +1,20 @@
 # Performance baseline (#358)
 
+## Camera replay (#746)
+
+`camera.keys` exercises V, F1, F2, forward, lift and roll using the default
+bindings. Add `--bench-drive 11 --bench-keys assets/validation/perf-baseline/camera.keys
+--bench-shot-every 1 --bench-shots <directory>` to a frame-locked career
+or car benchmark. A drive without a kinematic path also checks the physics
+hold. The camera log records the active view, simulation clock, position,
+field of view and hold state every 15 frames.
+
+Each row contains a nondecreasing drive frame at 60 Hz, decimal DirectInput
+scan code (1–255) and 1 for pressed or 0 for released. Lines beginning with
+`#` are comments. The benchmark keeps live player input disabled.
+
+## Drive
+
 - `drive.path`: a 135 s drive through Valo City recorded by Elias with
   `--record-path` (4.65 km: downtown with pedestrians, residential streets,
   the expressway and the underpass). It is replayed by `--replay-path`.

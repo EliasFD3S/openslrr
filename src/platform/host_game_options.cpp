@@ -273,6 +273,10 @@ GameOptions read_options(Jvm& jvm) {
     return value.tag == ValueTag::Int ? value.v.i : fallback;
   };
   GameOptions options;
+  const float distance_setting = read("camera_distance", 5.f);
+  const float fov_setting = read("camera_FOV", .625f);
+  if (distance_setting > 0.f) options.camera_distance_scale = distance_setting / 5.f;
+  if (fov_setting > 0.f) options.camera_fov_scale = fov_setting / .625f;
   auto& video = options.video;
   video.mode = {std::clamp(integer("video_x", 800), 320, 8192),
                 std::clamp(integer("video_y", 600), 240, 8192),

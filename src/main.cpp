@@ -38,7 +38,7 @@ void usage() {
       "           [--vehicle-osd PATH]\n"
       "           [--perf-log CSV|-] [--debug-report FILE] [--bench-map TRACK] [--bench-drive SECONDS]\n"
       "           [--bench-career SAVE_DIRECTORY] [--bench-realtime] [--bench-traffic 0..1]\n"
-      "           [--bench-time HOUR] [--bench-shots DIR]\n"
+      "           [--bench-time HOUR] [--bench-shots DIR] [--bench-keys FILE]\n"
       "           [--weather clear|few|scattered|broken|overcast|mist|fog]\n"
       "           [--record-path FILE] [--replay-path FILE]\n"
       "           [--wind M/S[,HEADING]]\n"
@@ -198,6 +198,10 @@ int main(int argc, char** argv) {
           known = true;
         }
       if (!known) std::fprintf(stderr, "Unknown --weather %s\n", name.c_str());
+      continue;
+    }
+    if (std::strcmp(a, "--bench-keys") == 0 && i + 1 < argc) {
+      opt.bench_keys = argv[++i];
       continue;
     }
     if (std::strcmp(a, "--bench-shots") == 0 && i + 1 < argc) {

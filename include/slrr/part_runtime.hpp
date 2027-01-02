@@ -158,7 +158,9 @@ Object *part_showing_texture(uint32_t texture);
 // World height of the tyre contact under a car. The camera's `move` spring
 // hangs on this point; `look` stays on the chassis origin.
 bool part_car_ground(void *key, float *y);
-bool part_camera_pose(void* car, int camera, float* matrix);
+bool part_camera_pose(void* car, int camera, float* matrix, float* fov = nullptr);
+// Left rear tyre sidewall, chassis-local. Includes suspension displacement.
+bool part_wheel_camera_anchor(void* car, float* position);
 // The car cfg's `ext_camera` (#529); false when the car has none.
 bool part_ext_camera(void* car, PartConfig::ExtCamera* camera);
 // What the driving camera (#561) places its views on: the bounding box of
@@ -167,7 +169,7 @@ bool part_ext_camera(void* car, PartConfig::ExtCamera* camera);
 struct PartCameraShape {
   bool has_box = false;
   float box_min[3] = {}, box_max[3] = {};
-  std::vector<PartPose> cameras;
+  std::vector<PartConfig::Camera> cameras;
 };
 bool part_car_camera_shape(void* car, PartCameraShape* shape);
 // World linear velocity of a car's chassis body, in m/s.

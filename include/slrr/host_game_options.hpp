@@ -115,6 +115,9 @@ struct GameOptions {
   float unit_meters = 1000.f;
   float deformation = 1.6f, internal_damage = 1.f, player_damage = .8f;
   float head_steer = 1.f, head_velocity = 1.f, head_acceleration = 1.f;
+  // Config multipliers relative to stock settings, separate from the
+  // host's vertical FOV in degrees.
+  float camera_distance_scale = 1.f, camera_fov_scale = 1.f;
   float traffic_density = .2f, pedestrian_density = .1f;
   // Stock Config.ForceFeedBack and FFB_strength (0..1).
   bool ffb = true;

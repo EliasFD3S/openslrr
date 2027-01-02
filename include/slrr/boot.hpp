@@ -61,6 +61,7 @@ struct BootOptions {
   // --bench-shots: directory for window captures (TGA) at the start of the
   // benchmark drive and every 10 seconds after it.
   std::string bench_shots;
+  std::string bench_keys;  // frame-locked scan-code events
   // --record-path: write the player car's pose every frame of normal play
   // (slrr/drive_path.hpp). --replay-path: during the benchmark drive, move
   // the car along such a recording instead of driving it; the drive lasts

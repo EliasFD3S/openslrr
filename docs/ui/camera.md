@@ -37,8 +37,11 @@ The free camera moves with W/S (forward), A/D (sideways), Space and Ctrl (up
 and down), and Q/E (tilt). These are QWERTY key positions: ZQSD on an AZERTY
 keyboard. The arrow keys also move it. Shift moves faster and Alt slower.
 The right mouse drag turns it and the wheel zooms. Backspace levels it and
-resets the zoom. While the free camera is on, the car gets no throttle,
-brake, steering, nitro, clutch or gear input, so it coasts.
+resets the zoom. The free camera holds physics, traffic and the engine
+and ambience loops by default (#746). It leaves the script time warp
+alone. Dialogs, input, menus and the camera continue to run. Use
+`free pause 0` for the live scene. The car then coasts without driving
+input, including handbrake, ignition and starter.
 
 ## Options
 
@@ -47,8 +50,10 @@ saved in `save/game/openslrr_options.json`, section `camera`:
 
 - **CAMERA FOV**, 30 to 90, default 42: the vertical angle of a view whose
   `fov` is 1. The chase view also scales by the car's `ext_camera` fov / 120.
-- **DYNAMIC FOV**, on by default: the view widens with speed. The widening is
-  at most `dynamic_max` degrees (8 by default). Before #561 it was up to +20.
+- **DYNAMIC FOV** enables the view's motion response. The default cap is
+  `dynamic_max 8`. Chase uses signed longitudinal velocity and acceleration.
+  Other exterior views use the smoothed speed curve. Seat and numbered
+  camera anchors keep a fixed lens unless their view specifies `dynamic 1`.
 
 SWITCH CAMERA is listed in Options > Controls (game keys) and in the classic
 controls screen. A controls file from before #561 is migrated on load:
@@ -96,6 +101,13 @@ right, y up, -z ahead.
 | `cycle <view>...` | SWITCH CAMERA order |
 | `special <view>...` | F1 order |
 | `free speed/fast/slow/mouse/roll_rate <v>`, `free fov <min> <max>` | free camera |
+| `free pause 0\|1` | hold world simulation, default 1 |
+| `free bind <action> <scan> [alternate]` | replace a key pair using decimal or 0x-prefixed DirectInput scan codes, 0 disables that key |
+
+The free-camera actions are `forward`, `backward`, `left`, `right`, `up`,
+`down`, `roll_left`, `roll_right`, `fast`, `slow` and `reset`. For example,
+`free bind up 0x39 0xC9` assigns Space and Page Up. These settings are
+optional and work with an unchanged distributed camera.cfg.
 
 ### Views
 
@@ -116,7 +128,8 @@ optional:
 | `offset x,y,z` | 0,0,0 | added to the anchor, in the anchor's frame |
 | `look x,y,z` | 0,0,-10 | mounted: aim, from the eye, in the anchor's frame |
 | `fov <k>` | 1 | times CAMERA FOV |
-| `dynamic 0\|1` | 1 | takes the speed widening |
+| `dynamic 0\|1` | 0 for seat, seats and numbered cameras, otherwise 1 | enable motion response |
+| `dynamic_model longitudinal\|curve` | longitudinal for chase, curve for mounted | signed speed and acceleration, or the global speed curve |
 | `roll <0..1>` | 0 | 1 rolls with the car, 0 keeps the horizon level |
 | `level 0\|1` | 0 | mounted: follow the heading only (no pitch or roll) |
 | `znear <m>` | 0.2 | near clip plane |
@@ -139,7 +152,8 @@ Anchors:
 - `seats`: camera 0 moved to the centre line, without its rotation.
 - `hood`: above the bonnet, 35 % of the length back from the nose.
 - `front`, `rear`: the nose and the tail at bumper height.
-- `wheel`: the left side, low, near the rear wheel.
+- `wheel`: the rear-left hub shifted out by the tyre half-width, including
+  suspension travel. Missing wheel data falls back to the body box.
 - `top`: the middle of the roof.
 
 The box anchors use the bounding box of the drawn chassis and body panels,
@@ -164,6 +178,24 @@ The chase view reads the car's `ext_camera` relative to the stock line
 
 A car with the stock line or none keeps the stock view. Walls pull the eye
 in toward the followed point.
+
+### Stock camera parameters (#746)
+
+The MWM configuration reader at 0x442732–0x44276e scales exterior distance
+by `Config.camera_distance / 5`. The `camera` and `ext_camera` handlers at
+0x443b00 and 0x443dc3 apply `Config.camera_FOV`. Keep the host's vertical
+angle as the baseline and scale it by the setting divided by 0.625. The
+seventh `camera` field scales a mounted lens relative to 90. The external
+lens stays relative to 120. Zero or missing settings use stock values.
+Script-staged lenses remain under script control.
+
+The move target is on the car and the optional attach vector is on the
+camera (0x43ab92, 0x439907–0x439cbf). At equilibrium the eye moves by
+minus the right and up components plus the forward component. Turning the
+camera turns this offset. A later `move` without an attach triple clears it.
+The chase response follows 0x4541e3 with forward speed in m/s and filtered
+forward acceleration in m/s². The relative change is 0.003 times speed
+plus 0.004 times acceleration. The host retains its angle cap and easing.
 
 ### Shake
 

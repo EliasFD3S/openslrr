@@ -512,12 +512,26 @@ Validation:
   more of the frame and its exhausts show above the HUD.
 - Not checked in game by Elias yet.
 
-Limitations:
-- `Config.camera_FOV` and `camera_distance` are not applied (only their
-  defaults are assumed).
-- The attach vector is read but not used.
-- The traffic, fake racer and police cfgs keep the stock line (they are not in
-  the patch).
+## Camera settings and validation (#746)
+
+The options reader now samples both Config multipliers. The parser keeps
+the lens on each numbered camera and the host uses the spring attachment
+in camera space. The wheel anchor reads the hub and tyre width on every
+query. Seat-mounted views default to a fixed lens. Configurable free-camera
+controls no longer actuate the handbrake, ignition or starter. See
+[the camera contract](camera.md#stock-camera-parameters-746) and
+[the input replay](../../assets/validation/perf-baseline/README.md#camera-replay-746).
+
+Release tests passed for camera config, part config, options, SDL input
+and race camera ownership. Two 11 s frame-locked career drives with the
+substitute save described in [performance.md](../rendering/performance.md#reproduction)
+captured chase, hood, bumper, interior, wheel, seats, top and free views in
+Valo City and TestTrack. At TestTrack the interior stayed at 48.30° at
+frames 180 and 195. The chase changed from 38.46° to 38.85° over frames
+600–660. Free flight moved the eye at simulation time 22.53333 s from
+frame 390 through 465. Driving resumed by frame 480 at 22.73333 s.
+Script timers and an externally replayed car path still run during a
+simulation hold. The traffic, fake racer and police cfg files stay stock.
 
 ## Driving camera director and camera.cfg (#561)
 

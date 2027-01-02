@@ -37,6 +37,8 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <memory>
 #include <system_error>
 #include <vector>
@@ -263,6 +265,36 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   // for writing. A failed load must never fall back to a straight drive.
   DrivePath replay;
   float bench_seconds = opt.bench_drive_seconds;
+  struct BenchKey { int frame, scan, down; };
+  std::vector<BenchKey> key_events;
+  size_t next_key = 0;
+  if (!opt.bench_keys.empty()) {
+    std::ifstream file(opt.bench_keys);
+    if (!file || opt.bench_realtime || bench_seconds <= 0.f) {
+      std::fprintf(stderr, "[bench] --bench-keys requires a readable file and a fixed --bench-drive\n");
+      return 13;
+    }
+    int line = 0;
+    for (std::string text; std::getline(file, text);) {
+      ++line;
+      std::istringstream fields(text.substr(0, text.find('#')));
+      fields >> std::ws;
+      if (fields.eof()) continue;
+      BenchKey event{};
+      std::string extra;
+      if (!(fields >> event.frame >> event.scan >> event.down) || fields >> extra ||
+          event.frame < 0 || (!key_events.empty() && event.frame < key_events.back().frame) ||
+          event.scan < 1 || event.scan > 255 || (event.down != 0 && event.down != 1)) {
+        std::fprintf(stderr, "[bench] invalid key event on line %d (frame scan down)\n", line);
+        return 13;
+      }
+      key_events.push_back(event);
+    }
+    if (file.bad() || key_events.empty()) {
+      std::fprintf(stderr, "[bench] missing or unreadable key events\n");
+      return 13;
+    }
+  }
   if (!opt.replay_path.empty()) {
     std::string error;
     if (!replay.load(opt.replay_path, &error)) {
@@ -344,6 +376,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   // These callbacks capture the current VM, renderer and section machine.
   // Disarm them on every return path, including an incomplete installation.
   const auto close_game = [&](bool save_options) {
+    host_input().bench_keys.reset();
     host_set_script_pump(nullptr);
     // Free-running physics continues after part_physics_end(), even in
     // an empty scene. Finish the active step before tearing down the VM,
@@ -685,6 +718,13 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     }
     intervals.begin();
     while (!exit_code && (until_quit || frames < opt.max_frames)) {
+      // The window pump latches the keyboard before the drive advances
+      // its frame number. Key replays run on the fixed clock only.
+      while (bench_running && next_key < key_events.size() &&
+             key_events[next_key].frame <= bench_frames + 1) {
+        const auto& event = key_events[next_key++];
+        host_input().bench_keys.set(size_t(event.scan), event.down != 0);
+      }
       // Soft PollWindowQuit adjacency — pump before Input/sim like stock
       // neighbors (Input_tick still inside mainloop_frame).
       {
@@ -729,6 +769,13 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       ++frames;
       MainLoopFrameResult fr = mainloop_frame(jvm, render, sections, frame_dt);
+      if (!key_events.empty() && bench_running && bench_frames >= 0 && bench_frames % 15 == 0) {
+        float eye[3], at[3], fov;
+        if (gameref_world_camera(eye, at, &fov, nullptr, nullptr))
+          std::printf("[camera] frame=%d view=%s sim=%.5f eye=%.3f,%.3f,%.3f fov=%.2f hold=%d\n",
+                      bench_frames, camera_director_view(), jvm.sim_time(), eye[0], eye[1], eye[2], fov,
+                      int(camera_director_pauses_simulation()));
+      }
       if (path_writer.is_open() && !bench_running) {
         float local[16];
         if (Object* car = part_controlled_chassis(); car && part_published_local(car, local))

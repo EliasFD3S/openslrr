@@ -131,6 +131,7 @@ struct GameRefState {
   int cockpit_index = -1;
   int follow_variant = 0;
   bool camera_free = false, camera_autozoom = false, camera_attached = false;
+  bool camera_dynamic = true;
   // `deactivate` (0x0043A91C) takes the camera from the mouse; the
   // MouseCursor's `activate <controller> <camera>` gives it back (#748).
   bool mouse_released = false;
@@ -159,6 +160,7 @@ struct GameRefState {
   int32_t move_id = 0;
   float look_off[3] = {};
   float move_off[3] = {};
+  float move_attach[3] = {};  // anchor on the camera in its own axes
   bool aim_look = false;
   bool aim_move = false;
   float move_dist = 0.f;

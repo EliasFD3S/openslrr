@@ -20,6 +20,13 @@ int main() {
  f.registry.register_method("java.util.Config","saveConfig","(Ljava.lang.String;)I",
    [&](Object*,const std::vector<Value>&){++attempts;return Value::make_int(succeed);});
  host_game_options_load(f.vm);
+ SLRR_REQUIRE(host_game_options().camera_fov_scale == 1.f);
+ SLRR_REQUIRE(host_game_options().camera_distance_scale == 1.f);
+ f.vm.set_static("java.util.Config","camera_FOV",Value::make_float(.9375f));
+ f.vm.set_static("java.util.Config","camera_distance",Value::make_float(10.f));
+ host_game_options_apply(f.vm);
+ SLRR_REQUIRE(host_game_options().camera_fov_scale == 1.5f);
+ SLRR_REQUIRE(host_game_options().camera_distance_scale == 2.f);
  host_game_options_dirty();
  host_game_options_update(f.vm);SLRR_REQUIRE(attempts==0);
  std::this_thread::sleep_for(std::chrono::milliseconds(550));

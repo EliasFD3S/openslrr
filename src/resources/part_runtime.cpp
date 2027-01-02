@@ -12834,7 +12834,24 @@ void part_vehicle_footprints(std::vector<VehicleFootprint>& out) {
   }
 }
 
-bool part_camera_pose(void* car, int camera, float* matrix) {
+bool part_wheel_camera_anchor(void* car, float* position) {
+  const auto* rec = record(as_part(static_cast<Object*>(car)));
+  constexpr size_t rear_left = 2;
+  if (!rec || !position || rec->config->wheels.size() <= rear_left) return false;
+  const auto& wheel = rec->dynamics.wheels[rear_left];
+  const auto& p = rec->config->wheels[rear_left].position;
+  float hub[3] = {p[0], p[1], p[2]};
+  if (rec->dynamic_frames && wheel.enabled && !wheel.metal_contact)
+    transform_point(rec->steered_frame[rear_left], p[0], p[1], p[2], hub);
+  else if (rec->dynamic_frames && !wheel.enabled) return false;
+  const float half_width = wheel.half_width > 0 ? float(wheel.half_width) : .1f;
+  hub[0] -= half_width;
+  if (!std::isfinite(hub[0]) || !std::isfinite(hub[1]) || !std::isfinite(hub[2])) return false;
+  std::copy_n(hub, 3, position);
+  return true;
+}
+
+bool part_camera_pose(void* car, int camera, float* matrix, float* fov) {
   auto* chassis = as_part(static_cast<Object*>(car));
   const auto* rec = record(chassis);
   PartMatrix frame;
@@ -12842,6 +12859,7 @@ bool part_camera_pose(void* car, int camera, float* matrix) {
   if (!rec || !scene_instances_render_matrix(chassis, frame.data())) return false;
   if (camera >= 0) {
     if (static_cast<size_t>(camera) >= rec->config->cameras.size()) return false;
+    if (fov) *fov = rec->config->cameras[camera].fov;
     const PartMatrix body = frame;
     frame = part_matrix_multiply(frame, part_pose_matrix(rec->config->cameras[camera]));
     const auto* controlled = gameref_find_live(controlled_vehicle);

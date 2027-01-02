@@ -137,12 +137,10 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Camera and drawn poses
 
-- `Config.camera_FOV`, `camera_distance` and the attach vector are not
-  applied; traffic, fake-racer and police cfgs keep the stock line; the wheel
-  view uses a bounding-box estimate; the free camera has fixed keys, leaves
-  the car coasting and does not pause the game.
-- One speed-camera FOV curve for every view; the interior view does not set
-  `dynamic 0`.
+- Traffic, fake-racer and police cfgs keep the stock line. The
+  [driving camera](../ui/camera.md) now applies the Config scales, attach
+  point and per-view lens behaviour (#746). Without a rear-left wheel it
+  estimates the anchor from the body box.
 - Only the chassis is blended between physics ticks: wheels, the steering
   wheel, loose bodies and pedestrians are drawn at the ticked pose.
 

@@ -373,7 +373,8 @@ PartConfig parse_part_config(const std::string &source,
         if (camera.set) out.ext_camera = camera;
       } else if (command == "camera" && t.size() >= 7) {
         open_wheel = -1;
-        out.cameras.push_back(pose(t));
+        const float fov = t.size() >= 8 ? number(t, 7) : 90.f;
+        out.cameras.push_back({pose(t), std::isfinite(fov) && fov > 0.f ? fov : 90.f});
       } else if (command == "steering") {
         open_wheel = -1;
         out.steering = pose(t);

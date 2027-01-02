@@ -14,6 +14,7 @@
 namespace slrr {
 
 enum class CameraRig { Chase, Mounted };
+enum class CameraSpeed { Automatic, Longitudinal, Curve };
 
 // Where a mounted view sits, in the chassis frame (x right, y up, -z ahead,
 // like car cfgs). Box anchors come from the drawn chassis and body panels.
@@ -38,7 +39,8 @@ struct CameraView {
   std::array<float, 3> offset{};           // metres, chassis frame
   std::array<float, 3> look{0, 0, -10};    // mounted aim, from the eye, view frame
   float fov = 1.f;                         // times the CAMERA FOV option
-  bool dynamic = true;                     // takes the speed widening
+  bool dynamic = true, dynamic_explicit = false;
+  CameraSpeed speed_model = CameraSpeed::Automatic;
   float roll = 0.f;                        // 0 level horizon .. 1 rolls with the car
   bool level = false;                      // mounted: heading only, no pitch or roll
   float znear = .2f;
@@ -63,10 +65,18 @@ struct CameraView {
 };
 
 struct FreeCameraConfig {
+  enum Action { Forward, Backward, Left, Right, Up, Down, RollLeft, RollRight,
+                Fast, Slow, Reset, Count };
+  struct Binding { int primary = 0, alternate = 0; };
+  // DirectInput scan codes. Entries in camera.cfg replace a whole pair.
+  std::array<Binding, Count> keys{{
+      {0x11, 0xC8}, {0x1F, 0xD0}, {0x1E, 0xCB}, {0x20, 0xCD}, {0x39}, {0x1D},
+      {0x10}, {0x12}, {0x2A, 0x36}, {0x38}, {0x0E}}};
   float speed = 12.f, fast = 4.f, slow = .25f;  // m/s, multipliers
   float mouse = .003f;                           // radians per pixel
   float roll_rate = 45.f;                        // degrees per second
   float fov_min = 10.f, fov_max = 100.f;
+  bool pause = true;  // hold simulation while the detached eye moves
 };
 
 struct CameraConfig {
@@ -94,6 +104,14 @@ CameraConfig parse_camera_config(const std::string& text);
 const std::string& camera_config_default_text();
 
 namespace camera_math {
+// Camera-local +Z points backwards. Keep the target fixed and move the
+// eye so its attachment point, rather than its origin, sits on the spring.
+void apply_attach(float* eye, const float* at, const float* attach, float roll = 0.f);
+// MWM 0x4541e3. Both quantities are signed along the car's forward (-Z)
+// direction. The host's dynamic_max option still caps the effect.
+inline float speed_zoom(float forward, float acceleration) {
+  return .003f * forward + .004f * acceleration;
+}
 // Frame-rate independent share of the way to the goal after dt.
 inline float approach(float dt, float rate) {
   return dt > 0.f && rate > 0.f ? 1.f - std::exp(-dt * rate) : 0.f;
