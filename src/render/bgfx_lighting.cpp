@@ -1252,14 +1252,24 @@ void LibBgfxBackend::upload_light_data() {
     put(120 + int(t), 2, rect[0], rect[1], rect[2], rect[3]);
   }
   const auto fixtures = std::min(fixture_lights_.size(), kFixtureLights);
+  static_assert(kFixtureLights == 12 && 216 + kLampSpecial <= 240 &&
+                240 + kFixtureLights <= kLightDataWidth);
   for (size_t i = 0; i < fixtures; ++i) {
     const auto& light = fixture_lights_[i];
     const int x = int(i);
     put(x, 2, light.position[0], light.position[1], light.position[2], light.range);
     put(12 + x, 2, light.color[0], light.color[1], light.color[2], light.intensity);
     put(24 + x, 2, light.direction[0], light.direction[1], light.direction[2], light.outer_cos);
-    put_matrix(36 + 4 * x, 2, fixture_shadow_matrices_[i].data());
+    const float shape = light.kind == FixtureLight::Kind::Point ? -1.f :
+                        light.kind == FixtureLight::Kind::Rect ? -2.f : light.inner_cos;
+    put(84 + x, 2, shape, light.width * .5f, light.height * .5f,
+        light.casts_shadows ? float(fixture_shadow_slots_[i] + 1) : 0.f);
+    if (light.kind == FixtureLight::Kind::Rect)
+      put(240 + x, 1, light.tangent[0], light.tangent[1], light.tangent[2], 0.f);
   }
+  if (fixtures && fixture_shadow_active_)
+    for (size_t i = 0; i < kFixtureLights; ++i)
+      put_matrix(36 + 4 * int(i), 2, fixture_shadow_matrices_[i].data());
   if (data == light_data_) return;
   light_data_ = std::move(data);
   bgfx::updateTexture2D(light_data_tex_, 0, 0, 0, 0, kLightDataWidth, rows,

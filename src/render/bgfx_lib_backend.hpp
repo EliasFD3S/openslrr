@@ -1331,7 +1331,9 @@ class LibBgfxBackend final : public IRenderBackend {
   bool scene_depth_active_=false;
 
   static constexpr size_t kFixtureLights=12;
-  std::vector<SpotLight> fixture_lights_;
+  std::vector<FixtureLight> fixture_lights_;
+  // Atlas tile per light, or the first of six consecutive point faces.
+  std::array<int, kFixtureLights> fixture_shadow_slots_{};
   void update_fixture_shadows(const VideoOptions& video);
   void update_lamp_shadows(const VideoOptions& video);
   bgfx::FrameBufferHandle fixture_shadow_fb_=BGFX_INVALID_HANDLE;

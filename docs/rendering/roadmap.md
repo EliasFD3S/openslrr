@@ -50,10 +50,9 @@ The delivered increments of the overhaul (#201) follow as history.
 - Scenery lights: no `lf_*` flares or glow, scenery spots are drawn as omni
   lights, lights do not follow a knocked-over lamp, traffic lamp 0x1D7 is not
   handled.
-- Garage script lights: one point light, `rect` drawn as a spot, fixture
-  shadows all or nothing, outer angle clamped to 65.5-89° because the
-  shader's inner cone is fixed at 65°. Garages other than g1/g3 need emitter
-  adapters.
+- [Garage emitters](lighting.md#script-fixtures-746) support narrow cones,
+  multiple points and per-light shadows. Rectangle shadows use one central
+  projection. Additional points need six free tiles per shadow.
 - Lamps, local lights and garage fixtures lack the sun's two-sided card
   treatment: an upright cutout (a fence) is lit like a road, and a canopy
   above a headlight gets no light.

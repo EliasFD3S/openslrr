@@ -330,9 +330,7 @@ inventing new Java classes.
     Brighter areas clip in the capture. The tube glow does not depend on
     these values.
 - Renderer: registry lights replace the adapter whenever one has a drawn parent,
-  even when disabled. Limits: one point light, 12 fixtures, inner cone fixed at
-  65° by `shaders/scene_shadow.sh`, fixture shadows all-or-nothing, rect drawn as
-  spot, garage only (`garage_`).
+  even when disabled. Updated [fixture limits](#script-fixtures-746) below.
 - Garage source: `sources/sl/Scripts/game/src/Garage.java` is the only copy on
   disk and is the MWM version (jack, `Mirans_Mod_protection`). Every
   non-comment string literal appears in the original MWM class; the known code
@@ -369,7 +367,35 @@ inventing new Java classes.
   validated in game by the user at `2f904ac` (20 November 2026): glowing tubes
   and intensity 30 / range 26 m accepted (24 was too dim, 48 and 36 too bright).
 - Phase 2: street lamps and scenery lights, see "Scenery lights and street
-  lamps (#237)" below. Still open: per-light spot shadows and inner cone.
+  lamps (#237)" below.
+
+## Script fixtures (#746)
+
+The original fixture shader fixed the inner cone at 65°, so the renderer
+also widened narrow outer cones. Rectangles used that same beam and the
+second point was dropped. The light texture now carries the inner cosine,
+dimensions and shadow tile at row 2, columns 84–95, plus the tangent at
+row 1, columns 240–251. These ranges leave scenery and car records intact.
+
+- Spots use both half-angles from the native. Equal angles use a step.
+- Rectangles sample four positions at ±1/√3 of each half-extent. Each
+  sample gets a quarter of the power, emits from the front and evaluates
+  its own diffuse and specular response. Width follows the parent X axis
+  projected into the emitting plane, falling back to Z and then Y.
+  A single 170° shadow projection at the centre approximates occlusion.
+  Contact hardening and a true penumbra remain open.
+- The first point keeps its separate cube. Up to 12 other emitters share
+  the 4×3 atlas. Shadow requests for spots and rectangles reserve one
+  tile each, then additional points take six tiles in axis order when
+  available. Disabling one shadow releases its tiles. A light that cannot
+  fit stays lit without sampling another light's depth.
+
+Windows Vulkan, `scene_shadow_gpu` with synthetic and MWM data. A vertical
+receiver distinguished soft and hard narrow cones, wide and tall rectangles,
+the unlit back face and an extra point casting a vehicle shadow. The test
+also disables just that point shadow and checks allocation for three extra
+points. The g1/g2/g3 tests retained 9/10/12 fittings. All three already
+have both script and legacy emitters. The open ROC has no ceiling fittings.
 
 ## Scenery lights and street lamps (#237)
 

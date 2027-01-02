@@ -441,11 +441,11 @@ takes a shadow tile. Fake spots remain optical only.
 | `LightSource.setColor` | `(I)V` | `0xRRGGBB`; alpha ignored. |
 | `LightSource.setIntensity` | `(F)V` | Engine units, clamped to 0–1000. |
 | `LightSource.setRange` | `(F)V` | Metres, clamped to 0.2–500. |
-| `LightSource.setShadows` | `(I)V` | Stored for every kind; only the point light honours it today. |
+| `LightSource.setShadows` | `(I)V` | Requests shadows for this emitter, subject to the atlas budget below. |
 | `LightSource.setEnabled` | `(I)V` | Enables or disables the light. |
 | `LightSource.destroy` | `()V` | Removes the light; later calls on the object are ignored. |
 | `SpotLight.setCone` | `(FF)V` | Inner/outer half-angles in degrees; outer clamped to 1–89, inner to 0–outer. |
-| `RectLight.setSize` | `(FF)V` | Width and height in metres, clamped to 0–100. Stored only. |
+| `RectLight.setSize` | `(FF)V` | Width and height in metres, clamped to 0–100. Width follows the parent's X axis projected into the emitting plane. |
 
 Every setter ignores non-finite or mistagged arguments and keeps the previous
 value. Defaults: position 0, direction (0,-1,0), white, intensity 24, range
@@ -461,12 +461,17 @@ Rendering. `LibBgfxBackend::update_local_light` reads the registry every frame,
 only in the garage with Local lights (option 4) on (scenery lights outside
 garages are described under "Scenery lights (#237)"). The parent's drawn
 script matrix M gives the render-space position S·M·p (S flips Z), the same
-convention as the instance transform S·M·S applied to mesh vertices. Spot and
-rect lights become fixture `SpotLight`s, at most 12, in creation order; the
-outer angle is clamped to 65.5–89° because the shader's inner edge is fixed at
-65°, and every fixture shares the fixture shadow atlas. A rect light is drawn as
-a spot. The first enabled point light becomes the point record and keeps the
-neon's ambient fill. Any registered light whose parent is in the drawn world,
+convention as the instance transform S·M·S applied to mesh vertices.
+The first enabled point uses the dedicated point record and keeps the
+neon's ambient fill. Up to 12 spots, rectangles and additional points in
+creation order share the [fixture path](lighting.md#script-fixtures-746).
+Spots use both angles. Equal angles give a hard edge. Rectangles are
+one-sided and their intensity is divided across the emitting surface.
+Of the 12 shadow tiles, enabled spot and rectangle shadows get one each.
+Additional point shadows need six free tiles apiece. A light with no
+available tile still illuminates the scene.
+
+Any registered light whose parent is in the drawn world,
 enabled or not, disables the stock g1 anchor adapter (`legacy_neon.hpp`), so a
 script can turn the garage dark. Without registry lights the adapter path is
 unchanged. While script lights own the scene, including when all of them are

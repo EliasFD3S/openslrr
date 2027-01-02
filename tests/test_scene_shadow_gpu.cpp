@@ -4297,6 +4297,80 @@ struct SceneShadowRegression {
     for(size_t i=0;i<bare_wall.size();i+=4)
       if(int(bare_wall[i])-int(cleared_wall[i])>8) ++remaining_wall;
     SLRR_REQUIRE(remaining_wall<wall_pixels/10);
+    // The same vertical wall sees the emitter head-on. Probe the light
+    // texture through the real receiver shader, including a hard-edged spot.
+    {
+      auto brighter = [](const auto& a, const auto& b) {
+        size_t pixels = 0;
+        for (size_t i = 0; i < a.size(); i += 4)
+          if (int(a[i]) > int(b[i]) + 5) ++pixels;
+        return pixels;
+      };
+      FixtureLight light;
+      light.position = {1,1.5f,0};
+      light.direction = {-1,0,0};
+      light.tangent = {0,0,1};
+      light.intensity = 2.f;
+      light.casts_shadows = false;
+      auto illuminate = [&](const FixtureLight& emitter) {
+        b.fixture_lights_ = {emitter};
+        b.update_fixture_shadows(video);
+        SLRR_REQUIRE(!b.fixture_shadow_active_);
+        return capture(false);
+      };
+      const auto broad = illuminate(light);
+      light.outer_cos = light.inner_cos = std::cos(.22f);
+      SLRR_REQUIRE(light.valid());
+      const auto hard = illuminate(light);
+      light.inner_cos = 1.f;
+      const auto soft = illuminate(light);
+      SLRR_REQUIRE(brighter(broad, hard) > 100 && brighter(hard, soft) > 10);
+      light.kind = FixtureLight::Kind::Rect;
+      light.width = 3.f;
+      light.height = .2f;
+      const auto wide = illuminate(light);
+      std::swap(light.width, light.height);
+      const auto tall = illuminate(light);
+      SLRR_REQUIRE(brighter(wide, tall) > 10 && brighter(tall, wide) > 10);
+      light.direction = {1,0,0};
+      const auto back = illuminate(light);
+      SLRR_REQUIRE(brighter(tall, back) > 100);
+
+      // An extra point radiates on both sides. Occupy its six tiles after
+      // a spot, skipping a non-shadowing fixture at the front of the list.
+      light.kind = FixtureLight::Kind::Point;
+      const auto omni = illuminate(light);
+      SLRR_REQUIRE(brighter(omni, back) > 100);
+      light.casts_shadows = true;
+      auto unshadowed = lamp;
+      unshadowed.casts_shadows = false;
+      unshadowed.intensity = 0.f;
+      auto spot = lamp;
+      spot.intensity = 0.f;
+      b.fixture_lights_ = {unshadowed, light, spot};
+      caster.transform[14] = 0;
+      b.instances_ = {receiver, caster};
+      b.update_fixture_shadows(video);
+      b.draw_previews();
+      bgfx::frame();
+      SLRR_REQUIRE(b.fixture_shadow_active_ && b.fixture_shadow_slots_[0] == -1 &&
+                   b.fixture_shadow_slots_[1] == 1 && b.fixture_shadow_slots_[2] == 0);
+      const auto shadowed = capture(false);
+      SLRR_REQUIRE(brighter(omni, shadowed) > 100);
+      b.fixture_lights_[1].casts_shadows = false;
+      b.update_fixture_shadows(video);
+      b.draw_previews();
+      bgfx::frame();
+      SLRR_REQUIRE(b.fixture_shadow_active_ && b.fixture_shadow_slots_[1] == -1);
+      SLRR_REQUIRE(brighter(capture(false), shadowed) > 100);
+      b.fixture_lights_ = {light, light, light};
+      b.update_fixture_shadows(video);
+      SLRR_REQUIRE(b.fixture_shadow_slots_[0] == 0 && b.fixture_shadow_slots_[1] == 6 &&
+                   b.fixture_shadow_slots_[2] == -1);
+      b.draw_previews();
+      bgfx::frame();
+      std::puts("PASS spot angles, rectangular extent, extra point faces and independent fixture shadows");
+    }
     b.fixture_lights_.clear();b.fixture_shadow_active_=false;b.garage_=false;
     b.point_light_.reset();
     b.point_shadow_active_ = false;
@@ -4625,6 +4699,31 @@ struct SceneShadowRegression {
       update_lights(b);
       SLRR_REQUIRE(b.point_light_ && b.point_light_->owner==&bulb && b.point_light_->intensity==24);
       SLRR_REQUIRE(std::abs(b.point_light_->position[1]-3)<1e-4f);
+      Object bulb2, area;
+      SLRR_REQUIRE(script_lights_create(&bulb2,&stuff,ScriptLightKind::Point));
+      SLRR_REQUIRE(script_lights_create(&area,&stuff,ScriptLightKind::Rect));
+      auto* rect = script_lights_get(&area);
+      rect->width = 4.f;
+      rect->height = .75f;
+      rect->direction = {1,0,0};
+      rect->shadows = false;
+      auto* cone = script_lights_get(&scripted[0]);
+      cone->enabled = true;
+      cone->inner_degrees = 10;
+      cone->outer_degrees = 25;
+      update_lights(b);
+      SLRR_REQUIRE(b.fixture_lights_.size() == 3 && b.point_light_->owner == &bulb);
+      const auto& narrow = b.fixture_lights_[0];
+      SLRR_REQUIRE(std::abs(narrow.inner_cos-.984808f)<1e-5f &&
+                   std::abs(narrow.outer_cos-.906308f)<1e-5f);
+      SLRR_REQUIRE(b.fixture_lights_[1].kind == FixtureLight::Kind::Point &&
+                   b.fixture_lights_[1].owner == &bulb2);
+      const auto& panel = b.fixture_lights_[2];
+      SLRR_REQUIRE(panel.kind == FixtureLight::Kind::Rect && !panel.casts_shadows &&
+                   panel.width == 4.f && panel.height == .75f &&
+                   std::abs(panel.tangent[2]) > .99f);
+      script_lights_destroy(&area);
+      script_lights_destroy(&bulb2);
       for(auto& light:scripted) script_lights_destroy(&light);
       script_lights_destroy(&bulb);
       update_lights(b);

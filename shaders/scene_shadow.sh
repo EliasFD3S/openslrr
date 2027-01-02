@@ -87,6 +87,23 @@ float fixtureReceiverTap(vec2 uv,vec3 receiver,vec2 receiverUv,vec2 gradient)
     float depth=receiver.z+dot(gradient,(uv-receiverUv)*vec2(4.0,3.0))-0.000005;
     return shadow2D(s_fixtureShadow,vec3(uv,depth));
 }
+// Row 2, 84..95 stores inner cosine (-1 point, -2 rectangle), half size
+// and one plus the shadow tile, or zero for an unshadowed fixture.
+void fixtureSample(vec3 n,vec3 viewDirection,vec3 toward,float facing,vec3 incident,
+                   float visibility,float power,bool specular,float coatAlpha,
+                   float d2,float weight,inout vec3 diffuse,inout vec3 highlight)
+{
+    vec3 radiance=incident*(visibility*weight);
+    diffuse+=radiance*facing;
+    if(coatAlpha>0.0) {
+        // Finite 32 cm diffuser. Decode before integrating the samples.
+        float width=min(0.5,sqrt(coatAlpha*coatAlpha+0.0256/d2));
+        highlight+=radiance*incident*(facing*coatResponse(n,viewDirection,toward,width));
+    } else if(specular) {
+        vec3 h=toward+viewDirection;h*=inversesqrt(max(dot(h,h),0.000001));
+        highlight+=radiance*facing*pow(max(dot(n,h),0.0),power);
+    }
+}
 void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specular,
                      float coatAlpha,out vec3 diffuse,out vec3 highlight)
 {
@@ -95,27 +112,39 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
         if(float(i)>=u_fixtureParams.x) break;
         vec4 position=lightData(i,2);
         vec4 direction=lightData(24+i,2);
+        vec4 shape=lightData(84+i,2);
+        bool rect=shape.x < -1.5;
         vec3 delta=position.xyz-world;
         float d2=max(dot(delta,delta),0.001);
         vec3 toward=delta*inversesqrt(d2);
-        float cone=smoothstep(direction.w,0.422618,dot(-toward,direction.xyz));
+        float angle=dot(-toward,direction.xyz);
+        float cone=1.0;
+        if(shape.x>=0.0)
+            cone=shape.x>direction.w ? smoothstep(direction.w,shape.x,angle) : step(direction.w,angle);
         float window=saturate(1.0-pow(d2/(position.w*position.w),2.0));
         float facing=max(dot(n,toward),0.0);
-        bool lit=facing>0.0 && cone>0.0 && window>0.0;
+        bool lit=rect ? angle>0.0 : facing>0.0 && cone>0.0 && window>0.0;
         float visibility=1.0;
-        if(u_fixtureParams.w>0.5) {
-            vec4 clip=mul(lightMatrix(36+4*i,2),vec4(world+toward*0.015,1.0));
+        if(u_fixtureParams.w>0.5 && shape.w>0.5) {
+            int slot=int(shape.w)-1;
+            if(shape.x<0.0 && !rect) {
+                // Dominant axis, faces +X, -X, +Y, -Y, +Z, -Z.
+                vec3 a=abs(delta);
+                slot+=a.x>=a.y && a.x>=a.z ? (delta.x<0.0 ? 0 : 1) :
+                      a.y>=a.z ? (delta.y<0.0 ? 2 : 3) : (delta.z<0.0 ? 4 : 5);
+            }
+            vec4 clip=mul(lightMatrix(36+4*slot,2),vec4(world+toward*0.015,1.0));
             vec3 p=clip.xyz/max(clip.w,0.0001);
             // Evaluate derivatives before the varying bounds branch. Compare
             // each depth texel against the receiver plane at that texel, not
             // one central depth for an entire grazing-angle PCF footprint.
             vec2 gradient=shadowReceiverGradient(p);
-            visibility=0.0;
+            visibility=rect ? 1.0 : 0.0;
             // Keep derivatives above every per-pixel light rejection.
             if(lit && clip.w>0.0 && all(greaterThan(p,vec3(0.0,0.0,0.0))) &&
                all(lessThan(p,vec3(1.0,1.0,1.0)))) {
-                float row=floor(float(i)*0.25);
-                vec2 tile=vec2((float(i)-row*4.0)*0.25,row/3.0);
+                float row=floor(float(slot)*0.25);
+                vec2 tile=vec2((float(slot)-row*4.0)*0.25,row/3.0);
                 vec2 uv=tile+p.xy*vec2(0.25,1.0/3.0);
                 vec2 texel=u_fixtureParams.yz;
                 uv=clamp(uv,tile+texel*1.5,tile+vec2(0.25,1.0/3.0)-texel*1.5);
@@ -157,19 +186,27 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
         }
         if(!lit || visibility<=0.0) continue;
         vec4 source=lightData(12+i,2);
-        vec3 incident=source.rgb*(source.w*window*window/max(d2,0.25))*cone;
-        vec3 radiance=incident*visibility;
-        diffuse+=radiance*facing;
-        if(coatAlpha>0.0) {
-            // Ceiling fittings are not infinitesimal. Broaden their
-            // reflection by the angular radius of a 32 cm diffuser.
-            float width=min(0.5,sqrt(coatAlpha*coatAlpha+0.0256/d2));
-            // The script radiance is tuned for the encoded diffuse path.
-            // Decode each lamp before summing and apply its visibility once.
-            highlight+=radiance*incident*(facing*coatResponse(n,viewDirection,toward,width));
-        } else if(specular) {
-            vec3 h=toward+viewDirection;h*=inversesqrt(max(dot(h,h),0.000001));
-            highlight+=radiance*facing*pow(max(dot(n,h),0.0),power);
+        if(rect) {
+            // Two Gauss samples per axis. Intensity is total lamp power,
+            // independent of area. Each sample is one-sided and uses its
+            // own incident vector, distance, range and specular direction.
+            vec3 tangent=lightData(240+i,1).xyz;
+            vec3 dx=tangent*(shape.y*0.57735027);
+            vec3 dy=cross(direction.xyz,tangent)*(shape.z*0.57735027);
+            for(int sy=-1;sy<=1;sy+=2) for(int sx=-1;sx<=1;sx+=2) {
+                vec3 offset=delta+float(sx)*dx+float(sy)*dy;
+                float r2=max(dot(offset,offset),0.001);
+                vec3 ray=offset*inversesqrt(r2);
+                float falloff=saturate(1.0-pow(r2/(position.w*position.w),2.0));
+                float emit=max(dot(-ray,direction.xyz),0.0);
+                vec3 incident=source.rgb*(source.w*emit*falloff*falloff/max(r2,0.25));
+                fixtureSample(n,viewDirection,ray,max(dot(n,ray),0.0),incident,
+                              visibility,power,specular,coatAlpha,r2,0.25,diffuse,highlight);
+            }
+        } else {
+            vec3 incident=source.rgb*(source.w*window*window/max(d2,0.25))*cone;
+            fixtureSample(n,viewDirection,toward,facing,incident,visibility,
+                          power,specular,coatAlpha,d2,1.0,diffuse,highlight);
         }
     }
 }

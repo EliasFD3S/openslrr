@@ -63,6 +63,27 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
     fixture_shadow_casters_.clear();
     return;
   }
+  // Reserve one tile per shadowed spot or rectangle. Additional points
+  // get either all six faces or none, never a partial cube. An unshadowed
+  // light still contributes its direct illumination.
+  fixture_shadow_slots_.fill(-1);
+  std::array<const FixtureLight*, kFixtureLights> sources{};
+  size_t tiles = 0;
+  for (bool points : {false, true}) {
+    const size_t faces = points ? 6 : 1;
+    for (size_t i = 0; i < fixture_lights_.size() && i < kFixtureLights; ++i) {
+      const auto& light = fixture_lights_[i];
+      if (!light.casts_shadows || (light.kind == FixtureLight::Kind::Point) != points ||
+          tiles + faces > kFixtureLights) continue;
+      fixture_shadow_slots_[i] = int(tiles);
+      for (size_t face = 0; face < faces; ++face)
+        sources[tiles++] = &light;
+    }
+  }
+  if (!tiles) {
+    fixture_shadow_casters_.clear();
+    return;
+  }
   const uint16_t tile=local_shadow_resolution(frame_debug(), frame_graphics()),width=tile*4,height=tile*3;
   if(bgfx::isValid(fixture_shadow_fb_) && fixture_shadow_tile_!=tile) {
     bgfx::destroy(fixture_shadow_fb_);fixture_shadow_fb_=BGFX_INVALID_HANDLE;
@@ -101,18 +122,22 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
                           .5f,
                           caps->homogeneousDepth ? .5f : 0.f,
                           1};
-  for (size_t i = 0; i < fixture_lights_.size(); ++i) {
-    const auto &light = fixture_lights_[i];
+  const bx::Vec3 axes[] = {{1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}};
+  size_t point_face = 0;
+  for (size_t i = 0; i < tiles; ++i) {
+    const auto &light = *sources[i];
     const bx::Vec3 position{light.position[0], light.position[1],
                             light.position[2]};
-    const bx::Vec3 direction{light.direction[0], light.direction[1],
-                             light.direction[2]};
+    const bool point = light.kind == FixtureLight::Kind::Point;
+    const auto direction = point ? axes[point_face++ % 6] :
+        bx::Vec3{light.direction[0], light.direction[1], light.direction[2]};
     const bx::Vec3 up =
         std::abs(direction.y) > .98f ? bx::Vec3{0, 0, 1} : bx::Vec3{0, 1, 0};
     bx::mtxLookAt(views[i].data(), position, bx::add(position, direction), up);
-    bx::mtxProj(projections[i].data(),
-                2.f * std::acos(light.outer_cos) * 57.2957795f, 1.f, .05f,
-                light.range, caps->homogeneousDepth);
+    // A rectangle uses a single perspective map at its centre.
+    const float fov = point ? 90.f : light.kind == FixtureLight::Kind::Rect ? 170.f :
+        2.f * std::acos(light.outer_cos) * 57.2957795f;
+    bx::mtxProj(projections[i].data(), fov, 1.f, .05f, light.range, caps->homogeneousDepth);
     float clip[16];
     bx::mtxMul(clip, views[i].data(), projections[i].data());
     bx::mtxMul(fixture_shadow_matrices_[i].data(), clip, crop);
@@ -133,7 +158,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
       fixture_cached_matrices_ == fixture_shadow_matrices_ &&
       stamps == fixture_shadow_casters_)
     return;
-  for (size_t i = 0; i < fixture_lights_.size(); ++i) {
+  for (size_t i = 0; i < tiles; ++i) {
     const uint16_t view = uint16_t(128 + i);
     bgfx::setViewFrameBuffer(view, fixture_shadow_fb_);
     bgfx::setViewRect(view, uint16_t(i % 4 * tile), uint16_t(i / 4 * tile),

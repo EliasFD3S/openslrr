@@ -2173,9 +2173,8 @@ void LibBgfxBackend::update_local_light() {
           matrix[0] * l[0] + matrix[4] * l[1] + matrix[8] * l[2] + matrix[12],
           matrix[1] * l[0] + matrix[5] * l[1] + matrix[9] * l[2] + matrix[13],
           -(matrix[2] * l[0] + matrix[6] * l[1] + matrix[10] * l[2] + matrix[14])};
-      if (source->kind == ScriptLightKind::Point) {
-        // One shadowed point source per interior: the first one wins.
-        if (script_point) continue;
+      if (source->kind == ScriptLightKind::Point && !script_point) {
+        // Keep the first point on the dedicated six-face path.
         PointLight point;
         point.owner = source->key;
         point.position = {world.x, world.y, world.z};
@@ -2187,22 +2186,45 @@ void LibBgfxBackend::update_local_light() {
         continue;
       }
       if (fixture_lights_.size() >= kFixtureLights) continue;
-      // Spot and rect lights share the fixture path. RectLight is drawn as a
-      // spot for now; its size is stored but not used. The shader's inner
-      // cone is fixed at 65 degrees, so the outer half-angle must lie above it.
-      const auto direction = bx::normalize(bx::Vec3{
+      const bx::Vec3 axis{
           matrix[0] * d[0] + matrix[4] * d[1] + matrix[8] * d[2],
           matrix[1] * d[0] + matrix[5] * d[1] + matrix[9] * d[2],
-          -(matrix[2] * d[0] + matrix[6] * d[1] + matrix[10] * d[2])});
-      SpotLight fixture;
+          -(matrix[2] * d[0] + matrix[6] * d[1] + matrix[10] * d[2])};
+      if (source->kind != ScriptLightKind::Point && bx::dot(axis, axis) < 1.e-10f) continue;
+      const auto direction = source->kind == ScriptLightKind::Point
+          ? bx::Vec3{0, -1, 0} : bx::normalize(axis);
+      FixtureLight fixture;
       fixture.owner = source->key;
       fixture.position = {world.x, world.y, world.z};
       fixture.direction = {direction.x, direction.y, direction.z};
       fixture.color = source->color;
       fixture.intensity = source->intensity;
       fixture.range = source->range;
-      fixture.outer_cos = std::cos(
-          std::clamp(source->outer_degrees, 65.5f, 89.f) * 3.14159265f / 180.f);
+      fixture.casts_shadows = source->shadows;
+      if (source->kind == ScriptLightKind::Point) {
+        fixture.kind = FixtureLight::Kind::Point;
+      } else if (source->kind == ScriptLightKind::Rect) {
+        fixture.kind = FixtureLight::Kind::Rect;
+        fixture.width = source->width;
+        fixture.height = source->height;
+        // Project a local basis vector onto the emitting plane. Fall back
+        // to the other parent axes for a fixture facing along local X.
+        bool have_tangent = false;
+        for (int i : {0, 8, 4}) {
+          const bx::Vec3 basis{matrix[i], matrix[i+1], -matrix[i+2]};
+          auto tangent = bx::sub(basis, bx::mul(direction, bx::dot(basis, direction)));
+          if (bx::dot(tangent, tangent) < 1.e-10f) continue;
+          tangent = bx::normalize(tangent);
+          fixture.tangent = {tangent.x, tangent.y, tangent.z};
+          have_tangent = true;
+          break;
+        }
+        if (!have_tangent) continue;
+      } else {
+        constexpr float radians = 3.14159265f / 180.f;
+        fixture.inner_cos = std::cos(source->inner_degrees * radians);
+        fixture.outer_cos = std::cos(source->outer_degrees * radians);
+      }
       if (fixture.valid()) fixture_lights_.push_back(fixture);
     }
     for (const auto* node : gameref_directional_lights()) {
@@ -2230,7 +2252,7 @@ void LibBgfxBackend::update_local_light() {
         if(!instance.geometry || instance.sky || instance.vehicle_material || instance.emissive_overlay) continue;
         for(const auto& anchor:instance.geometry->ceiling_light_anchors) {
           if(fixture_lights_.size()>=kFixtureLights) break;
-          SpotLight fixture;
+          FixtureLight fixture;
           fixture.owner=node->key;
           const auto p=bx::mul({anchor[0],anchor[1],-anchor[2]},instance.transform.data());
           const auto direction=bx::normalize(bx::Vec3{-instance.transform[4],-instance.transform[5],-instance.transform[6]});
