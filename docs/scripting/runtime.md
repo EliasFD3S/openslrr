@@ -590,14 +590,12 @@ deceleration and corner grip factor before or during the drive. The same
 limits apply to the local steering arc and to the bend preview. Unconfigured
 drivers retain the earlier host tuning.
 
-Limitations: behaviour flags are stored without tuning; trailing model
-parameters, spline width/speed metadata and opponent IDs do not tune
-the controller. A police scout sent back with AI_GoToTraffic is never told
-`ai_info_entertraffic`, so City keeps it as returning until it is 600 m away and
-replaces it. Traffic lane changes,
-the full traffic impact/recovery policy and opponent driver seating
-remain incomplete. Native/mechanical chassis now share 120 Hz contact substeps
-under the unchanged 60 Hz host/control tick. Each active-world OBB pair receives
+Behaviour flags, trailing model parameters, spline width and speed metadata
+and opponent IDs do not tune the controller. A returning bot that rejoins
+traffic via `AI_GoToTraffic` is registered and its listeners receive
+`ai_info_entertraffic`. The host still approximates lane changes, recovery
+and driver seating. Native and mechanical chassis share contact substeps
+at the active physics frequency. Each active-world OBB pair receives
 one finite-mass response, with a bounded translational sweep and all corrected
 body/wheel frames published together. Hidden ancestor chains, other worlds and
 stale incarnations are excluded. Parked bodies can wake on contact while Java
@@ -617,8 +615,9 @@ red-light stop/pause/green release, and cached signal emission meshes. The
 trigger_markers test retains marker animation and excludes vehicle animation.
 The race_vehicle integration executes original Bot methods on real City and ROC
 collision terrain with stock Baiern/Enula assemblies. From the scripted ROC grid,
-the per-car spline passes all three Round checkpoints in order and reaches its
-finish gate in 96–104 simulated seconds; maximum sampled deviation is 1.8 m.
+the per-car spline with ROC_MC parameters passes all three Round checkpoints
+in order and reaches its finish gate in 116.3 s (Baiern) and 111.4 s (Enula).
+Maximum sampled deviation is below 1.8 m in both runs.
 This is an automated physics integration, not a running career UI recording.
 Day challenge/finish dialogs, the full night meeting and result/garage transitions
 still need in-game validation. Evidence: assets/validation/shared-races.txt.

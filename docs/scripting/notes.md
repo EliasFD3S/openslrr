@@ -1062,3 +1062,15 @@ The other two items were already live. Map `obs_add` and `obs_rem`
 choose the [population observer](../world/notes.md#map-observers-in-the-scripted-demo-55).
 They do not create collision obstacles. The controller has priority for
 `GII_OWNER`, then the car's bound brain, then its scene parent.
+
+Validation on Windows x64 Release used the registered `queueEvent` native.
+The synthetic case varies braking at a fixed distance and grip at a fixed
+heading error. It checks a second brain, invalid inputs, the TestTrack pair
+and leaving and rejoining. The full `race_brain` suite passed 11/11,
+including observer and owner tests. With the ROC_MC pair (5.4, 0.36),
+the Baiern and Enula reached all three checkpoints and the finish in order
+in 116.3 s and 111.4 s. Their maximum deviations were 1.777 m and 1.774 m.
+Three consecutive runs of all 13 `traffic_runtime` cases passed. The
+placement failures reported on the older branch did not recur here.
+These are simulated laps on the game terrain. Manual tournament play
+remains unverified.
