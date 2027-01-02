@@ -11,50 +11,51 @@ const NB = " " // keeps a number and its unit together
 
 const FEATURES = [
   {
-    tag: "VM",
-    title: "The original scripts",
-    text: "A purpose-built virtual machine runs the game’s own Java classes: career, garage, dealers, races and menus behave as they were written.",
+    tag: "Garage",
+    title: "Build from the chassis up",
+    text: "Check the spec sheet, browse the parts catalog and fit assemblies. Hide the body to reach the engine or drag a worn part to Repair.",
   },
   {
-    tag: "bgfx",
-    title: "A modern renderer",
-    text: "Sunlight, passing clouds, street lamps and headlights change the reflections on paint, glass and asphalt. Compare the same drive before and after the renderer update.",
+    tag: "Driving",
+    title: "Take it to the track",
+    text: "Set your gearbox, ABS and traction settings. Switch between chase and cockpit cameras and drive with a keyboard or SDL3 wheel, pedals and shifter.",
   },
   {
-    tag: `1000${NB}Hz`,
-    title: "Vehicle dynamics",
-    text: "Tyres, suspension, sway bars, aerodynamics, nitrous and body damage, simulated at 1000 Hz on a physics thread of their own.",
+    tag: "Physics",
+    title: "Feel the consequences",
+    text: "Tyres and suspension react to the road at 1,000 steps per second. An impact can buckle a panel, tear off a wheel or send loose parts across the track.",
   },
   {
-    tag: "City",
-    title: "A living Valo City",
-    text: "Traffic, pedestrians and race opponents share the streets with you, from downtown to the expressway, by day and by night.",
+    tag: "Valo City",
+    title: "Line up at the lights",
+    text: "Follow traffic through downtown, watch the street race demo or drive after dark. Opponent behaviour, traffic and career progression are still in development.",
   },
   {
-    tag: "x64",
-    title: "Frame times on a city drive",
-    text: "The renderer spreads work across CPU cores. See where the update saved time and where frames took longer on a recorded drive through Valo City.",
+    tag: "Graphics",
+    title: "From sunlight to streetlights",
+    text: "Watch reflections move across the bodywork. The engine uses Vulkan on Windows and Linux and Metal on macOS, with worker threads recording offscreen views.",
   },
   {
-    tag: "Mods",
-    title: "Your game, your mods",
-    text: "Runs on your SLRR 2.2.1 MWM install, built for its add-on cars and maps. Saves are readable JSON; wheels and pads go through SDL3.",
+    tag: "Scripts",
+    title: "Run the original game logic",
+    text: "OpenSLRR runs the original scripts for menus, shops and races. It reads the game’s cars, maps and parts from your installation. Mod compatibility varies.",
   },
 ]
 
 const SHOTS = [
-  { src: "./shots/downtown.jpg", title: "Downtown", alt: "Downtown Valo City by day, pedestrians on the pavement" },
-  { src: "./shots/bridge.jpg", title: "The bridge", alt: "Driving towards the steel bridge downtown" },
-  { src: "./shots/suburb-turn.jpg", title: "Residential streets", alt: "Turning through a residential street, a house and trees behind" },
-  { src: "./shots/suburb.jpg", title: "Suburbs", alt: "The suburbs, traffic lights and houses along the road" },
-  { src: "./shots/night.jpg", title: "Night", alt: "Downtown at night under the street lamps" },
+  { src: "./shots/start.webp", title: "Valo City", alt: "Two cars lined up side by side at an intersection" },
+  { src: "./shots/dealer.webp", title: "Used car lot", alt: "A yellow coupe with a rear wing in the dealer’s yard" },
+  { src: "./shots/garage.webp", title: "Paint shop", alt: "A stripped car in the garage above the paint inventory" },
+  { src: "./shots/brakes.webp", title: "Parts catalog", alt: "Brake assemblies and prices in the running gear catalog" },
+  { src: "./shots/night-drive.webp", title: "Night drive", alt: "Following traffic under the lights of Valo City" },
+  { src: "./shots/impact.webp", title: "Collision test", alt: "Sparks and broken glass as two cars collide on the test grid" },
 ]
 
 const STATS = [
   { value: 370, suffix: "", label: "Native functions with code", decimals: 0 },
   { value: 1000, suffix: `${NB}Hz`, label: "Vehicle physics", decimals: 0 },
   { value: drive.after.whole.fps, suffix: `${NB}FPS`, label: "1080p replay · RTX 4060 Laptop", decimals: 2, href: "./graphics/#performance" },
-  { value: 64, suffix: "-bit", label: "Windows build", decimals: 0 },
+  { value: 64, suffix: "-bit", label: "x64 and ARM64", decimals: 0 },
 ]
 
 // Adds `is-visible` once the element scrolls into view; CSS does the motion.
@@ -72,7 +73,7 @@ function Reveal({ as: Tag = "div", className = "", index = 0, children, ...rest 
   )
 }
 
-function Hero() {
+function Hero({ player }) {
   return (
     <section className="hero" id="top" aria-labelledby="hero-title">
       <div className="hero-bg" aria-hidden="true" />
@@ -82,22 +83,36 @@ function Hero() {
           <img className="hero-logo" src="./img/logo.png" alt="OpenSLRR DX11" width="960" height="455" fetchpriority="high" />
         </h1>
         <p className="hero-line">
-          An open-source engine for <strong translate="no">Street Legal Racing: Redline</strong>. The original
-          scripts and cars, rendered with Vulkan on Windows and Linux or Metal on macOS.
+          Build a car, race through Valo City and find out what breaks. OpenSLRR is an open-source engine in development for <strong translate="no">Street Legal Racing: Redline</strong>.
         </p>
         <div className="actions">
-          <a className="pill pill-primary" href={DOWNLOAD}>
-            Download
-          </a>
+          <a className="pill pill-primary" href="#trailer" onClick={() => player.current?.play().catch(() => player.current?.focus())}>▶ Watch trailer · 0:41</a>
+          <a className="pill" href="#download">Get the engine</a>
           <a className="pill" href="./launcher/">Launcher</a>
-          <a className="pill" href={DOCS}>Read the docs</a>
-          <a className="pill pill-ghost" href={REPO} target="_blank" rel="noreferrer">Source on GitHub</a>
+          <a className="pill pill-ghost" href={DOCS}>Read the docs</a>
         </div>
         <p className="hero-note">Free &amp; open source (GPL-3.0-only). You need your own copy of SLRR{NB}2.2.1 MWM.</p>
       </div>
-      <a className="scroll-cue" href="#overview" aria-label="Scroll to the overview">
+      <a className="scroll-cue" href="#trailer" aria-label="Scroll to the trailer">
         <span aria-hidden="true" />
       </a>
+    </section>
+  )
+}
+
+function Trailer({ player }) {
+  return (
+    <section id="trailer" className="section wrap trailer" aria-labelledby="trailer-title">
+      <h2 className="section-title is-visible" id="trailer-title">One More Run</h2>
+      <video ref={player} controls playsInline preload="none" poster="./shots/breakaway.webp" width="1920" height="1080"
+        aria-label="OpenSLRR gameplay trailer" aria-describedby="trailer-caption">
+        <source src="./media/one-more-run.mp4" type="video/mp4" />
+        <track kind="captions" src="./media/one-more-run.vtt" srcLang="en" label="English" />
+      </video>
+      <p className="caption" id="trailer-caption">
+        Gameplay, race demos and collision tests captured in OpenSLRR. Edited for pace with added sound and narration.
+        {" "}<a href="./media/one-more-run.mp4">Open video (MP4, 28 MB)</a>
+      </p>
     </section>
   )
 }
@@ -136,8 +151,12 @@ function Status() {
         <Reveal className="status-panel">
           <h2 id="status-title" className="section-title">Under the hood</h2>
           <p>
-            The original game calls 376 native functions. OpenSLRR has code for 370, including some partial
-            implementations. Three calls deliberately do nothing and three are missing.
+            The native function audit found code for 370 of 376 calls, including partial implementations.
+            Three calls do nothing and three are missing. Handling, damage and full career saves still need testing.
+          </p>
+          <p>
+            Recent work covers <a href={`${REPO}/pull/794`}>part strength</a>, <a href={`${REPO}/pull/792`}>loose parts</a>,
+            {" "}<a href={`${REPO}/pull/799`}>race AI</a> and <a href={`${REPO}/pull/800`}>rendering and cameras</a>.
           </p>
           <dl className="readout">
             <div><dt>Renderer</dt><dd>Vulkan &amp; Metal · bgfx</dd></div>
@@ -224,8 +243,8 @@ function Screens() {
               alt={i === active ? s.alt : ""}
               aria-hidden={i !== active}
               className={i === active ? "slide is-active" : "slide"}
-              width="1600"
-              height="900"
+              width="1920"
+              height="1080"
               loading={i === 0 ? "eager" : "lazy"}
             />
           ))}
@@ -254,7 +273,7 @@ function Screens() {
             </button>
           ))}
         </div>
-        <p className="caption">Captured in OpenSLRR at 2560×1440 with the game data of SLRR{NB}2.2.1 MWM.</p>
+        <p className="caption">1920×1080 stills from the trailer, captured with SLRR{NB}2.2.1 MWM data.</p>
       </div>
     </section>
   )
@@ -267,11 +286,11 @@ function Download() {
         <Reveal as="h2" id="download-title" className="section-title">Download</Reveal>
         <div className="download-grid">
           <Reveal className="plate plate-primary" index={0}>
-            <h3>Play</h3>
+            <h3>Try a development build</h3>
             <ol>
-              <li>Install <b translate="no">Street Legal Racing: Redline 2.2.1 MWM</b>. OpenSLRR uses the data from your copy.</li>
-              <li>Download the engine for your platform from a successful GitHub Actions build.</li>
-              <li>Point it at your game folder and start it.</li>
+              <li>Back up your saves and keep your original SLRR{NB}2.2.1 MWM installation intact.</li>
+              <li>Sign in to GitHub and download your platform’s artifact from a successful <a href={`${REPO}/actions/workflows/ci.yml?query=branch%3Amain`}>main CI run</a>. Extract the package.</li>
+              <li>Use Python 3.9+ and the patch matching the package’s REVISION file to prepare a new writable game folder. Follow the quick start to launch it.</li>
             </ol>
             <a className="pill pill-primary" href={DOWNLOAD}>Open the quick start</a>
           </Reveal>
@@ -299,17 +318,19 @@ function Download() {
 }
 
 export default function App() {
+  const player = useRef(null)
   useInitialFragment()
   return (
     <>
       <a className="skip-link" href="#main">Skip to content</a>
       <Header />
       <main id="main">
-        <Hero />
+        <Hero player={player} />
+        <Trailer player={player} />
+        <Screens />
+        <Features />
         <Stats />
         <Status />
-        <Features />
-        <Screens />
         <Download />
       </main>
       <Footer />
