@@ -44,7 +44,8 @@ The delivered increments of the overhaul (#201) follow as history.
   use the `attH`/`attV` patterns with an estimated projection. The
   original angular mapping is still unknown. Streamed traffic
   has [headlamp and tail glows](lighting.md#traffic-headlamps-and-taillights-713)
-  without projected beams. Reverse and indicator lights remain open.
+  with short road pools. [Reverse and turn signals](lighting.md#turn-and-reverse-lights-746)
+  use the authored channels.
 - Lamp glass does not follow body dents (a side effect of the #284 lens
   snap).
 - Scenery lights: no `lf_*` flares or glow, scenery spots are drawn as omni
@@ -222,7 +223,8 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
    spike, the night chassis lookup, HUD and OSD sync, GC finalizers.
 2. Weather, second step: rain, snow and thunder, weather in the career save,
    a script that uses `Weather`.
-3. Reverse and indicator lights.
+3. Check [reverse and indicator lights](lighting.md#turn-and-reverse-lights-746)
+   on additional car packs.
 4. Check the CFG LOD radius convention against the original engine.
 5. Pedestrians in the lamp, fixture and reflection passes.
 6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory

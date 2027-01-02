@@ -271,6 +271,8 @@ struct Record {
   uint8_t ai_wait = 0;
   float ai_elapsed = 0;
   bool engine_running = false;
+  uint8_t signals = 0, signal_buttons = 0;
+  uint64_t signal_start = 0;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
   // Mass accumulation and shell sweeps walk the installed tree. The first
@@ -311,6 +313,8 @@ struct Record {
   std::vector<Lamp> lamps;
   // Native traffic CFGs put every lens directly on the chassis.
   std::vector<TrafficFlare> markers;
+  uint8_t traffic_side = 0;
+  double traffic_phase = 0, traffic_hold = 0;
   // Hinge of this part on its parent's CFG `flap` slot (flap_hinge.hpp).
   // The state belongs to one mount; a part moved or taken off starts latched.
   physics::FlapState flap;
@@ -939,7 +943,7 @@ void collect_lamps(Record &rec) {
     return;
   bool head = false, brake = false;
   for (const auto &r : rec.config->renders) {
-    if (r.wheel >= 0 || (r.flags & 0x40u) || !(r.flags & 0x105u) ||
+    if (r.wheel >= 0 || (r.flags & 0x40u) || !(r.flags & 0x137u) ||
         !is_light_resource(*index, r.resource))
       continue;
     const auto light = load_light_resource(*index, r.resource);
@@ -947,7 +951,7 @@ void collect_lamps(Record &rec) {
       continue;
     // Keep the distinct CITY anchors, including the paired CITY | BRAKE
     // rears. The two stock fronts share a Spot resource with no cone.
-    const bool marker = rec.native_vehicle && (r.flags & 4u) && !(r.flags & 256u) &&
+    const bool marker = rec.native_vehicle && (r.flags & 0x37u) && !(r.flags & 256u) &&
         (light->type == LightResourceType::Spot || light->type == LightResourceType::FakeSpot) &&
         light->has_flare && light->flare.texture && light->flare.max_size > 0 && light->range > 0;
     Record::Lamp lamp;
@@ -960,6 +964,10 @@ void collect_lamps(Record &rec) {
       } else if (!brake && (r.flags & 1u)) {
         lamp.kind = CarLightKind::Brake;
         brake = true;
+      } else if (r.flags & 2u) {
+        lamp.kind = CarLightKind::Reverse;
+      } else if (r.flags & 48u) {
+        lamp.kind = CarLightKind::Indicator;
       } else {
         continue;
       }
@@ -973,6 +981,7 @@ void collect_lamps(Record &rec) {
     }
     if (marker) {
       TrafficFlare lens;
+      lens.flags = r.flags;
       lens.position = lamp.position;
       lens.direction = lamp.direction;
       lens.texture = light->flare.texture;
@@ -986,7 +995,7 @@ void collect_lamps(Record &rec) {
       // CITY alone also occurs on rear markers, and the front spot
       // resource can be reused for reversing. Require a real spot facing
       // ahead in the mounted chassis frame (script -Z).
-      if (light->type == LightResourceType::Spot && lamp.direction[2] < 0.f) {
+      if ((r.flags & 4u) && light->type == LightResourceType::Spot && lamp.direction[2] < 0.f) {
         lens.diffuse = light->diffuse;
         lens.attenuation = light->attenuation;
       }
@@ -1004,6 +1013,44 @@ void collect_lamps(Record &rec) {
     lamp.flags = r.flags;
     lamp.light = *light;
     rec.lamps.push_back(lamp);
+  }
+  // SLRR_rev traffic-lamps.ts: a front-only indicator pair can use
+  // the corresponding reversing or tail lens for its rear flash.
+  for (const uint32_t side : {16u, 32u}) {
+    const auto rear = [&](uint32_t flag) {
+      return std::find_if(rec.markers.begin(), rec.markers.end(), [&](const auto &m) {
+        return m.position[2] > 0 && (m.flags & flag) &&
+               (flag == side || (m.position[0] < 0 ? 16u : 32u) == side);
+      });
+    };
+    if (rear(side) != rec.markers.end()) continue;
+    auto anchor = rear(2u);
+    if (anchor == rec.markers.end()) anchor = rear(4u);
+    if (anchor == rec.markers.end()) continue;
+    auto signal = *anchor;
+    signal.flags = side;
+    signal.color = 0xff990000u | (signal.color & 255u);
+    signal.diffuse = {};
+    rec.markers.push_back(signal);
+  }
+}
+
+// Positive wheel yaw is a left turn. Start with a visible pulse and
+// retain brief steering inputs across successive lane samples. Advance
+// in simulation time, independently of render passes and time of day.
+void traffic_turn(Record &rec, double steer, double speed, double seconds) {
+  if (rec.markers.empty() || !(seconds > 0)) return;
+  const uint8_t side = std::abs(steer) > 5. * std::numbers::pi / 180. ? (steer > 0 ? 16 : 32) : 0;
+  rec.traffic_hold -= seconds;
+  if (speed <= .05 || (!side && rec.traffic_hold <= 0)) {
+    rec.traffic_side = 0;
+    return;
+  }
+  rec.traffic_phase = std::fmod(rec.traffic_phase + seconds, 1.);
+  if (side) {
+    if (side != rec.traffic_side) rec.traffic_phase = 0;
+    rec.traffic_side = side;
+    rec.traffic_hold = .8;
   }
 }
 // Lamp glass (#284): the stock `_CITY`/`_BRAKE` meshes are authored about
@@ -2509,6 +2556,27 @@ std::vector<FlameJetView> part_flame_jets() {
 }
 
 namespace {
+bool city_lamps_on();
+
+// Sample once for all the light resources on the part. The lens meshes
+// use the same channels. Gear 7 is the engaged reverse ratio, including
+// during an automatic shift or an AI manoeuvre.
+uint32_t active_lamp_flags(const Record *chassis, bool city, uint32_t requested) {
+  if (!chassis || !chassis->engine_running) return 0;
+  const auto &dyn = chassis->dynamics;
+  uint32_t flags = city ? 4u : 0u;
+  if (dyn.drive.brake > kBrakeLampMin) flags |= 1u;
+  if (dyn.gear == 7) flags |= 2u;
+  if ((requested & chassis->signals) && dyn.ticks >= chassis->signal_start &&
+      (dyn.ticks - chassis->signal_start) % physics::VehicleDynamics::frequency <
+          physics::VehicleDynamics::frequency / 2)
+    flags |= chassis->signals;
+  if ((requested & 256u) && chassis->physics_released && !chassis->physics_suspended &&
+      chassis->nitro_flame && contact_visible(chassis->state.object))
+    flags |= 256u;
+  return flags;
+}
+
 // The same interpolated pose and script-to-render Z reflection for
 // road lights, nitrous and traffic lenses.
 template <typename Light>
@@ -2530,6 +2598,7 @@ void place_car_lamp(Light &light, const float *m, const std::array<float, 3> &p,
 
 std::vector<CarLight> part_car_lights(bool lit_only) {
   std::vector<CarLight> out;
+  const bool city = lit_only && runtime && city_lamps_on();
   if (light_list_dirty) {
     light_list.clear();
     for (auto &[part, rec] : records)
@@ -2563,18 +2632,15 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
       continue;
     // Which lamps are lit before the render matrix (#676): in daylight
     // most parts have none, and the matrix lookup was most of the cost.
-    uint32_t lit = 0;
-    for (size_t i = 0; i < rec.lamps.size() && i < 32; ++i)
-      if (!lit_only || part_lamp_lit(part, rec.lamps[i].flags, false)) lit |= 1u << i;
-    if (!lit)
+    const uint32_t active = lit_only ? active_lamp_flags(record(chassis), city, 0x137u) : ~0u;
+    if (!active || std::none_of(rec.lamps.begin(), rec.lamps.end(),
+                               [active](const auto &lamp) { return lamp.flags & active; }))
       continue;
     float m[16];
     if (!scene_instances_render_matrix(part, m))
       continue;
-    for (size_t i = 0; i < rec.lamps.size() && i < 32; ++i) {
-      if (!(lit & (1u << i)))
-        continue;
-      const auto &lamp = rec.lamps[i];
+    for (const auto &lamp : rec.lamps) {
+      if (!(lamp.flags & active)) continue;
       CarLight light;
       light.part = part;
       light.car = chassis;
@@ -2642,8 +2708,8 @@ bool city_lamps_on() {
 
 void part_traffic_flares(std::vector<TrafficFlare> &out) {
   out.clear();
-  if (!runtime || !city_lamps_on())
-    return;
+  if (!runtime) return;
+  const bool city = city_lamps_on();
   const auto *player = part_controlled_chassis();
   for (auto *chassis : race_visible_traffic()) {
     // Lane cars can be stopped or kinematic with engine_running cleared.
@@ -2652,6 +2718,13 @@ void part_traffic_flares(std::vector<TrafficFlare> &out) {
     if (chassis == player || !rec || rec->state.parent || rec->markers.empty() ||
         rec->renders.empty())
       continue;
+    uint32_t active = city ? 4u : 0u;
+    if (rec->traffic_phase < .5) active |= rec->traffic_side;
+    if (!rec->external_motion && rec->physics_released) {
+      if (rec->dynamics.drive.brake > kBrakeLampMin) active |= 1u;
+      if (rec->dynamics.drive.throttle < 0) active |= 2u;
+    }
+    if (!active) continue;
     auto *render = rec->renders.front();
     const auto *node = gameref_get(render);
     float power = part_lamp_power(rec->state.wear * rec->state.tear);
@@ -2662,6 +2735,7 @@ void part_traffic_flares(std::vector<TrafficFlare> &out) {
     if (!scene_instances_render_matrix(chassis, m))
       continue;
     for (const auto &local : rec->markers) {
+      if (!(local.flags & active)) continue;
       auto lens = local;
       lens.render = render;
       lens.power = std::min(power, 1.f);
@@ -2672,29 +2746,15 @@ void part_traffic_flares(std::vector<TrafficFlare> &out) {
 }
 
 bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
-  if (!(flags & 0x105u) || (flags & 0x40u) || !runtime)
+  if (!(flags & 0x137u) || (flags & 0x40u) || !runtime)
     return false;
-  const Record *chassis = nullptr;
-  if (!preview) {
-    chassis = record(car(static_cast<Object *>(part)));
-    if (!chassis || !chassis->engine_running) return false;
-    // A broken lamp (#279): its part worn or torn past the threshold.
-    if (const auto *own = record(static_cast<Object *>(part));
-        own && part_lamp_power(own->state.wear * own->state.tear) <= 0.f)
-      return false;
-  }
-  // Both authored NOS mesh and fake-light children use the same simulation
-  // sample. Never demonstrate nitrous in the showroom or on a loose exhaust.
-  if ((flags & 256u) && chassis && chassis->physics_released &&
-      !chassis->physics_suspended && chassis->nitro_flame &&
-      contact_visible(chassis->state.object))
-    return true;
-  // Brake lamps (#279): the pedal of the car the part is installed on.
-  if ((flags & 1u) && chassis && chassis->dynamics.drive.brake > kBrakeLampMin)
-    return true;
-  if (!(flags & 4u))
+  if (preview) return (flags & 4u) && city_lamps_on();
+  const auto *chassis = record(car(static_cast<Object *>(part)));
+  if (!chassis || !chassis->engine_running) return false;
+  if (const auto *own = record(static_cast<Object *>(part));
+      own && part_lamp_power(own->state.wear * own->state.tear) <= 0.f)
     return false;
-  return city_lamps_on();
+  return (active_lamp_flags(chassis, (flags & 4u) && city_lamps_on(), flags) & flags) != 0;
 }
 
 Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
@@ -2987,7 +3047,10 @@ bool part_command(Object *part, const std::string &command) {
       }
     } else if (controlled_vehicle == id) {
       if (auto *target = gameref_find_live(id))
-        if (auto *rec = record(as_part(static_cast<Object *>(target->key)))) stop_nitro(*rec);
+        if (auto *rec = record(as_part(static_cast<Object *>(target->key)))) {
+          stop_nitro(*rec);
+          rec->signals = rec->signal_buttons = 0;
+        }
       controlled_vehicle = 0;
     }
     return true;
@@ -5095,6 +5158,14 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     apply_driving_options(rec);
   const bool controls = autonomous || !osd_has_modal();
   refresh.controls = controls;
+  // Manual signals blink on the solver clock. A held key must not
+  // retrigger on each host tick. A different button switches sides.
+  const uint8_t buttons = controlled && controls ? host_input().drive_signals : 0;
+  if (buttons & ~rec.signal_buttons) {
+    rec.signals = buttons == rec.signals ? 0 : buttons;
+    rec.signal_start = rec.dynamics.ticks;
+  }
+  rec.signal_buttons = buttons;
   if (autonomous) {
     rec.steering_input = rec.steering_request = ai.steer;
     rec.steering_correction = 0;
@@ -5105,6 +5176,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   // wheel meshes. It has no Java ratios/engine and still uses TrafficVehicle.
   if (rec.native_vehicle) {
     drive.native_traffic = true;
+    traffic_turn(rec, chassis_steering_angle(rec), rec.dynamics.body.velocity.dot(forward),
+                 1. / physics::VehicleDynamics::update_frequency);
     drive.throttle = autonomous ? (ai.reverse ? -ai.throttle : ai.throttle)
                      : controls ? host_input().drive_throttle
                                 : 0;
@@ -13123,11 +13196,12 @@ bool part_vehicle_hud(VehicleHudState &state) {
   return true;
 }
 
-void part_animate_external_wheels(Object *car, float metres, float steer) {
+void part_animate_external_wheels(Object *car, float metres, float steer, double seconds) {
   auto *rec = record(as_part(car));
   if (!rec || !rec->external_motion || !std::isfinite(metres) ||
       !std::isfinite(steer))
     return;
+  if (seconds > 0 && std::isfinite(seconds)) traffic_turn(*rec, steer, metres / seconds, seconds);
   for (auto &wheel : rec->inline_wheels) {
     wheel.spin =
         std::remainder(wheel.spin - metres / wheel.radius, 6.283185307179586);
@@ -13202,6 +13276,7 @@ void part_set_external_motion(Object *car, bool external) {
   auto *rec = record(as_part(car));
   if (rec) {
     rec->external_motion = external;
+    rec->traffic_side = 0;
     rec->physics_ready = false;
     ++tree_revision;
     ++rec->tree_revision;

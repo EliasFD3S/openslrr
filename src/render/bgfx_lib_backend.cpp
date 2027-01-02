@@ -2416,7 +2416,13 @@ void LibBgfxBackend::update_car_lights() {
         lamp.cos_inner = -1.f;
         lamp.cos_outer = -2.f;
       } else {
-        lamp.color = hue(light.diffuse, {1.f, 0.f, 0.f});
+        // The reverse source keeps an unused red glow. Its diffuse
+        // colour is white. Blinkers use the authored amber instead.
+        const std::array<float, 3> fallback =
+            light.kind == CarLightKind::Reverse ? std::array<float, 3>{1.f, 1.f, 1.f} :
+            light.kind == CarLightKind::Indicator ? std::array<float, 3>{1.f, .55f, 0.f} :
+            std::array<float, 3>{1.f, 0.f, 0.f};
+        lamp.color = hue(light.diffuse, fallback);
         lamp.intensity = kBrakeLightIntensity;
         lamp.range = kBrakeLightRange;
         lamp.attenuation = {1.f, 0.f, kBrakeLightQuadratic};

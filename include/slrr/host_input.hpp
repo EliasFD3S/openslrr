@@ -98,6 +98,8 @@ struct HostInput {
   bool camera_audio_hold = false;
   float drive_nitro = 0.f;
   bool drive_reverse = false;
+  // Held turn-signal buttons (CFG channels 16/32, both for hazards).
+  uint8_t drive_signals = 0;
   // Handbrake pull, 0..1: a key or button gives 0 or 1, an analog lever or
   // axis anything between.
   float drive_handbrake = 0.f;

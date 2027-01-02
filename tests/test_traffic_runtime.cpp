@@ -908,6 +908,24 @@ void rails_contact_body() {
   SLRR_REQUIRE(lamps_at(22) == 0);
   n->streamed_hidden = false;
   SLRR_REQUIRE(lamps_at(22) == 4);
+  // Use the same axle angle and signed travel that the traffic lane sends.
+  // Signals are independent of CITY, including the off half of a flash.
+  const auto pulse = [&](float yaw, double seconds, float speed = 5.f) {
+    part_animate_external_wheels(car, float(speed * seconds), yaw, seconds);
+    return lamps_at(12);
+  };
+  SLRR_REQUIRE(pulse(.08f, .1) == 0);
+  SLRR_REQUIRE(pulse(.10f, .1) == 2 && lamps_at(22) == 6);
+  SLRR_REQUIRE(lamps_at(12) == 2);
+  for (const auto &lens : lenses)
+    SLRR_REQUIRE(lens.flags == 16 && lens.diffuse[0] == 0 && (lens.color >> 24) > 0);
+  SLRR_REQUIRE(pulse(0, .3) == 2 && pulse(0, .25) == 0);
+  SLRR_REQUIRE(pulse(-.10f, .02) == 2);
+  for (const auto &lens : lenses) SLRR_REQUIRE(lens.flags == 32);
+  SLRR_REQUIRE(pulse(-.10f, .6) == 0 && pulse(-.10f, .41) == 2);
+  SLRR_REQUIRE(pulse(0, 1.) == 0);
+  SLRR_REQUIRE(pulse(.10f, .1) == 2 && pulse(.10f, .1, 0) == 0);
+  SLRR_REQUIRE(lamps_at(22) == 4);
   const auto cfg = load_part_config(f.packs, uint32_t(n->type_id));
   SLRR_REQUIRE(cfg.wheels.size() >= 4 && cfg.wheel_springs.size() >= 4);
   for (size_t i = 0; i < 4; ++i) {

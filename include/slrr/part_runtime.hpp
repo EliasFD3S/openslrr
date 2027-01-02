@@ -76,8 +76,8 @@ void part_damage_load(Object *part, const std::string &text);
 bool part_car_script_pos(void *key, float *x, float *y, float *z);
 // City lamps require a running engine at night. The showroom preview can
 // demonstrate the lights with its own time-of-day toggle. Brake lamps (flag
-// 1, #279) are lit while the car they are installed on brakes with its
-// engine running; never in the preview. Outside the preview a lamp whose
+// 1, #279), reverse (2) and signals (16 left, 32 right) follow the pedal,
+// engaged gear and flasher with the engine running. Outside the preview a lamp whose
 // part condition (wear x tear) is at most kLampBrokenCondition is broken and
 // never lit.
 inline constexpr float kLampBrokenCondition = .25f, kLampFullCondition = .5f;
@@ -94,7 +94,7 @@ bool part_tear_off(Object *part);
 // `render <type-13 light>` child: a headlight is the part's first city-group
 // (`flags 4`) light of type `spot`; a brake light is its first brake-group
 // (`flags 1`) light of any type (stock brake lights are glow-only
-// `fakespot`). A part keeps at most one of each, plus every flag-256 NOS glow
+// `fakespot`). A part keeps at most one of each, plus reverse, indicator and NOS
 // placement. NOS follows the chassis injection/flicker sample, never preview.
 // A light is reported only
 // while its part is installed on a car (a detached, removed or destroyed
@@ -103,7 +103,9 @@ bool part_tear_off(Object *part);
 // of the scenery lamps; the light resource values are as authored.
 // Flame (#528): an exhaust backfire's light, omnidirectional (zero
 // direction), its `power` the flame's flicker 0..1.
-enum class CarLightKind : int32_t { Headlight = 0, Brake = 1, Nitro = 2, Flame = 3 };
+enum class CarLightKind : int32_t {
+  Headlight = 0, Brake = 1, Nitro = 2, Flame = 3, Reverse = 4, Indicator = 5
+};
 struct CarLight {
   Object *part = nullptr;  // owning part, the light's stable identity
   Object *car = nullptr;   // chassis it is installed on
@@ -132,6 +134,7 @@ struct TrafficFlare {
   // Authored RGB and D3D attenuation, independent of the optical halo.
   // Zero RGB keeps fake spots and rear markers purely optical.
   std::array<float, 3> diffuse{}, attenuation{1.f, 0.f, 0.f};
+  uint32_t flags = 0;  // CFG channels, including traffic indicators
 };
 void part_traffic_flares(std::vector<TrafficFlare> &out);
 // An exhaust backfire's jet of fire (#528), script world space: its root at
@@ -241,7 +244,7 @@ bool part_published_local(Object* car, float* local16);
 // the travel since the previous pose, dt seconds ago (#358 drive replay).
 bool part_set_external_pose(Object* car, const float* local16, double dt);
 // Metres travelled and road-wheel steering angle for externally driven traffic.
-void part_animate_external_wheels(Object*,float metres,float steer);
+void part_animate_external_wheels(Object*,float metres,float steer,double seconds = 0);
 // GroundRef pedestrian natives. Density is people per square metre after the
 // script's Config factor. Types are the GameRefs Valocity registers.
 void part_set_pedestrian_density(void* ground, float density);

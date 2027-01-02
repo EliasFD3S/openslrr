@@ -1730,7 +1730,7 @@ void race_traffic_tick(Jvm &vm, float seconds, double elapsed_seconds) {
         const float delta = std::remainder(node->ypr[0] - previous_yaw, 6.2831853f);
         part_animate_external_wheels(
             job.r->car, job.advance,
-            job.advance > .001f ? std::atan(2.5f * delta / job.advance) : 0);
+            job.advance > .001f ? std::atan(2.5f * delta / job.advance) : 0, seconds);
       }
       pending.clear();
     };

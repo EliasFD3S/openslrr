@@ -78,8 +78,8 @@ The sizing follows the metre-scale approximation in
 The stock traffic resources omit the spot cone. Fade by facing over
 the forward hemisphere in this case and over the last quarter of the
 authored range. The short vertical axis fits the glow to the housing.
-No indicator or reverse state is inferred and no extra mounts are
-synthesised.
+See [turn and reverse lights](#turn-and-reverse-lights-746) for the
+other channels, including the rear indicator fallback.
 
 The bright lenses previously left the road ahead dark. The stock
 front CITY mounts resolve to real spots. Rear CITY mounts can use
@@ -747,8 +747,43 @@ city at night.
   behind 500 → 2271 with green unchanged; toggle off or option 4 off equals
   the unlit image.
 - Headlight shadows came in #283 below and traffic lens sprites in #713
-  above. Individual installed-part flares, reverse and indicator lights
-  remain open.
+  above. Individual installed-part flares remain open.
+
+## Turn and reverse lights (#746)
+
+Use `[` and `]` to toggle the left and right indicators and `/` to
+toggle both. A binding in the current ControlSet takes priority.
+The stock music controls use comma and period. These three fallback
+keys are host additions. The stock Baiern left and right lamp CFGs
+name channels 16 and 32 on their overlays and type-13 sources. The
+selector used to skip both, as well as group 2 for reverse.
+
+The lenses and short-range illumination use the same active groups.
+Reverse follows engaged gear 7, so a rejected shift leaves the lights
+off. Use the diffuse white even when the resource retains red glow
+metadata. A signal starts lit, alternates every half second on the
+physics clock and stays selected until switched off or the driver
+leaves. The engine, installed part and wear gates still apply. The
+showroom demonstrates only CITY.
+
+Native traffic has no keyboard. Following
+[SLRR_rev](https://github.com/nedobylskiy/SLRR_rev/blob/b4d2b4e3995e369d6eda57fe95e9f7a46d1cea54/src/render/traffic-lamps.ts),
+wheel yaw over five degrees at forward speed above 0.05 m/s triggers a
+signal with a 0.8 s hold. If a rear indicator is missing, use the
+same side's reverse or tail anchor with an amber halo. Only forward
+CITY spots light the road. Physical traffic uses signed throttle for
+reverse and the brake input for BRAKE. Cars on rails have neither
+input and keep their direction indicators and CITY lights.
+
+Release tests with the supplied assets checked gear, per-side channels,
+flash timing, hazards and previews on a Baiern and steering, stop,
+daytime, fade and visibility on a Taxi. In fixed 60 Hz TestTrack
+drives with `cars/racers/Baiern.rpk:0x6`, use
+`--bench-keys assets/validation/perf-baseline/indicators.keys` and
+one-second captures. At both 13:00 and 23:00 the rear lamps showed
+left, right, both, then off at 4, 5, 6 and 7 s. The drive uses injected
+scan codes. A physical keyboard and every mod's lens alignment remain
+unchecked.
 
 ## Exhaust backfire flames and their light (#528)
 
