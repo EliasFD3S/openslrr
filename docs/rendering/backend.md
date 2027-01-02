@@ -1736,3 +1736,26 @@ Texture and buffer CPU times can overlap. `worker_uploads` excludes the
 render thread's ranges. `help_ms` and `wait_ms` distinguish useful work
 from blocking. See [measurements](performance.md#city-entry-and-vulkan-recording-746)
 for the control, validation and limits.
+
+### Windows Vulkan assertions and readbacks (#746)
+
+The MSVC x64 Debug build with bgfx checks enabled reached the title
+movie from the actual splash, ran 360 UI frames and exited cleanly.
+The Valo run reached 241 frames. Neither reproduced the `u_color`
+assertion. The active OSD and baked point-light paths already write the
+values once. The pane path now chooses one `u_alphaTest` write for its
+material and LOD cut.
+
+The hidden-window `scene_shadow_gpu` test timed out at 180 s with DXGI.
+A 1200 s diagnostic run reached the previous-atlas assertion after 789 s,
+past the test's five-second fade. The same executable passed twice in
+1.98 / 2.07 s with native presentation, including HBAO and GTAO.
+CTest sets `BGFX_VK_PRESENT=native` only for this Windows Debug test.
+Release, the game and the timeout are unchanged. This isolates the GPU
+readbacks. Stalls in DXGI presentation still need investigation.
+
+`scenery_lights` cases 3 and 4 both need `game/objects.rpk` under the
+working directory. With the parent of two installations as `game/`,
+the index opens the packs under nested paths and the lookup fails.
+The prepared MWM root passed all nine cases, and the asset-free mode
+passed seven. This reproduces one cause of the reported test 3 failure.

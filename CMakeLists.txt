@@ -891,6 +891,11 @@ if(BUILD_TESTING)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       # Mesa 23 software rendering can take over two minutes on a cold cache.
       set_tests_properties(scene_shadow_gpu PROPERTIES TIMEOUT 420)
+    elseif(WIN32)
+      # A hidden DXGI swap chain can stall Debug readbacks past the sun
+      # crossfade window. Only this test uses native Vulkan presentation.
+      set_tests_properties(scene_shadow_gpu PROPERTIES ENVIRONMENT
+        "$<$<CONFIG:Debug>:BGFX_VK_PRESENT=native>")
     endif()
   endif()
   add_executable(game_path_test tests/test_game_path.cpp src/platform/game_root.cpp)

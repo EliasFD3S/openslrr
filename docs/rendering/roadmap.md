@@ -168,8 +168,8 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Validation gaps
 
-- `scene_shadow_gpu` has not run since #676; `scenery_lights` test 3 failed
-  on the patched game folder when last recorded (#608).
+- [Vulkan readbacks and stock scenery](backend.md#windows-vulkan-assertions-and-readbacks-746)
+  pass on Windows. Hidden-window DXGI stalls remain under investigation.
 - The [preview priority test](../ui/notes.md#osd-plates-over-preview-cameras-348)
   covers the garage parts strip, catalog, inset, and dialog order (#746).
 - Not reported in game: free camera, F1 views and blends, shake at speed;
