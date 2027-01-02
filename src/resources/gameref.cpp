@@ -79,10 +79,24 @@ void clear_parent_pose(GameRefState& node) {
 float gameref_now() { return static_cast<float>(host_clock_seconds()); }
 
 const float* gameref_render_matrix(const GameRefState& node) {
-  return node.render_pose && node.matrix_override &&
-                 std::equal(node.local_matrix, node.local_matrix + 16, node.render_basis)
-             ? node.render_matrix
-             : nullptr;
+  if (!node.render_pose || node.render_euler == node.matrix_override) return nullptr;
+  const bool current = node.render_euler
+      ? !node.state_velocity && std::equal(node.pos, node.pos + 3, node.render_basis) &&
+                                    std::equal(node.ypr, node.ypr + 3, node.render_basis + 3)
+      : std::equal(node.local_matrix, node.local_matrix + 16, node.render_basis);
+  return current ? node.render_matrix : nullptr;
+}
+
+void gameref_publish_render_matrix(GameRefState& node, const float* matrix) {
+  std::copy_n(matrix, 16, node.render_matrix);
+  node.render_euler = !node.matrix_override;
+  if (node.render_euler) {
+    std::copy_n(node.pos, 3, node.render_basis);
+    std::copy_n(node.ypr, 3, node.render_basis + 3);
+  } else {
+    std::copy_n(node.local_matrix, 16, node.render_basis);
+  }
+  node.render_pose = true;
 }
 
 void gameref_clear() {
@@ -325,6 +339,7 @@ void gameref_set_matrix(void* key, float px, float py, float pz, float yaw,
   if(!n)n=gameref_upsert(key);
   if (!n) return;
   n->matrix_override=false;
+  n->render_pose = false;
   n->pos[0] = px;
   n->pos[1] = py;
   n->pos[2] = pz;
@@ -438,6 +453,7 @@ void gameref_set_physics_simulated(void* key, bool simulated) {
   GameRefState* st = gameref_get(key);
   if (!st) return;
   st->physics_simulated = simulated;
+  if (!simulated) st->render_pose = false;
   if (simulated) {
     gameref_make_live(st->key);
     g_simulated_refs.insert(st->key);

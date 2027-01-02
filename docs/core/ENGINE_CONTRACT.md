@@ -293,6 +293,11 @@ frame-locked mode: one batch per frame of the 60 Hz host ticks the frame
 owes, each as `VehicleDynamics::steps_in_host_tick` solver substeps (2 at
 120 Hz, 16 or 17 at 1000 Hz); `part_physics_begin` starts it before
 `render.flush()` and `part_physics_end` waits for it and publishes it.
+The unsimulated fraction of that last host tick drives draw-only poses for
+the chassis, running gear, steering column and loose bodies. The live
+script and collision poses stay at the published tick. Reparenting or
+setting a fresh state invalidates an old drawn pose. The free-running
+clock draws its latest step. See [drawing between ticks](../vehicles/physics-tick.md#drawing-between-ticks-746).
 
 A batch works on copies taken while the host owns everything: bodies, drive
 and steering inputs, options, nitrous capacity, crush-cage probe shifts, car

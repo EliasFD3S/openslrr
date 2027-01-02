@@ -84,8 +84,6 @@ The delivered increments of the overhaul (#201) follow as history.
   lights cast no shadow, tiles switch on and off without a fade.
 - The sun normal offset (one texel) reaches about 1 m in the farthest 2K
   cascade, so thin far shadows may detach (cost of the #595 acne fix).
-- `occupant` is set on a seated render and never cleared: a render reused
-  outside the car keeps it.
 - AO: one depth layer, no temporal accumulation or deinterleaving, half
   resolution targets of about 18 MB at 2560×1440; its GPU cost was never
   optimised (Nsight and compute versions untried).
@@ -141,8 +139,9 @@ The delivered increments of the overhaul (#201) follow as history.
   [driving camera](../ui/camera.md) now applies the Config scales, attach
   point and per-view lens behaviour (#746). Without a rear-left wheel it
   estimates the anchor from the body box.
-- Only the chassis is blended between physics ticks: wheels, the steering
-  wheel, loose bodies and pedestrians are drawn at the ticked pose.
+- [Drawn poses](../vehicles/physics-tick.md#drawing-between-ticks-746)
+  include the running gear, column and loose bodies. A delayed pedestrian
+  job blends on its own clock. The free-running solver draws the latest step.
 
 ### Main-thread frame cost
 
@@ -151,7 +150,8 @@ The delivered increments of the overhaul (#201) follow as history.
 - Left on the game thread: chassis lookup at night (about 0.35 ms),
   `part_vehicle_hud`, `osd_sync_button_pictures`, `part_lamp_lit`, loader
   slices, GC finalizers, occlusion and physics spikes, window pump spikes,
-  occasional 1.1-1.25 ms `Driver` frames (cause unknown).
+  occasional 1.1-1.25 ms `Driver` frames (separate timers added in #746,
+  spike not reproduced).
 - Entering the city: no frame of 100 ms or more on all cores; on four
   efficiency cores frames of 0.10-0.18 s (#699, #701, #703, #705: was
   0.4-0.5 s then two frames of 0.15-0.25 s, and 0.71 s then 0.41 s). Left:

@@ -235,9 +235,10 @@ struct GameRefState {
   bool glass_opaque = false;
   bool matrix_override = false;
   float local_matrix[16]{};
-  // Drawn pose of a simulated body between two fixed physics ticks. It holds
-  // only while local_matrix still equals render_basis, so a script move wins.
+  // Drawn pose between two ticks. The basis is the published local matrix,
+  // or pos and ypr on script bodies whose matrix is derived from those.
   bool render_pose = false;
+  bool render_euler = false;
   float render_matrix[16]{};
   float render_basis[16]{};
   ScxGeometry mesh;
@@ -255,6 +256,7 @@ float gameref_now();  // steady seconds since first call (timers / animate)
 
 // The interpolated parent-local matrix to draw, or null to draw local_matrix.
 const float* gameref_render_matrix(const GameRefState& node);
+void gameref_publish_render_matrix(GameRefState& node, const float* matrix);
 
 void gameref_clear();
 GameRefState* gameref_upsert(void* key, GameRefKind kind = GameRefKind::Generic);

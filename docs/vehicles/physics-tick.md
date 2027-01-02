@@ -13,6 +13,38 @@ physics now steps on its own thread ([§1](#physics-thread)). The compile-time
 rate override and [standalone experiment](../../tests/test_physics_tick_rate.cpp)
 support further work. New default controls are not part of this branch.
 
+## Drawing between ticks (#746)
+
+In the fixed-step mode, using the current wheel angle beside a chassis
+drawn a fraction of a tick earlier made a steering or suspension change
+step relative to the body. `publish_render_poses` now uses the same last
+host tick and remainder for the chassis, suspension arms, hubs, rolling
+wheels, column, released panels, map objects and script bodies. The
+free-running solver still publishes its latest step with no extra lag.
+
+- The worker snapshots only solver values. Wheel turns are unwrapped at
+  substep rate, so a rim can rotate more than half a turn between draws.
+  The host solves the interpolated suspension using the same geometry as
+  the current tick and preserves the slot transforms. The wheel camera,
+  contact patches and driver's grip follow the drawn frames.
+- Loose bodies blend centre of mass and orientation in world space before
+  conversion to the publication parent's frame. Map render offsets follow
+  the same body. The draw override validates the actual local matrix or
+  script position and angles. A relaunch, reparent or script placement
+  invalidates it. Scripts and contacts see the published tick throughout.
+- Walkers advance on their own worker clock. A delayed result blends from
+  the last shown point over the worker's elapsed interval, yaw through the
+  shorter arc. A reused walker starts at its new spawn. The animation
+  clock, traffic movement and physics rates are unchanged.
+
+Release `physics_recovery` covers forward and reverse wheel rotation across
+pi, travel and steering, delayed walkers, parent space, two ticks in a
+frame, a frame without a step, and identical-position restarts. In the
+11 s fixed Valo City career replay all 12 scene fingerprints matched the
+pre-change build. On TestTrack the stock Baiern showed both grips in the
+cockpit, the left rear hub view, and a wheel breaking free on impact.
+These captures check placement. They do not measure perceived smoothness.
+
 ## Update #380: 1000 Hz free-running solver and Physics Lab
 
 Issue [#380](https://github.com/EliasFD3S/openslrr/issues/380) (phase 1 of the

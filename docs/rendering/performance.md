@@ -3249,3 +3249,12 @@ in frames 10 / 14 was 25.24 / 2.85 ms on all cores, 71.92 / 8.38 ms on E4.
 Interval 8 reached 38.1 and 42.8 ms on two short all-core repeats. Later
 intervals also exceeded 33 ms waiting for presentation during the slow GPU
 stretch. The 33 ms target therefore remains open.
+
+After integrating the draw poses, one 25 s all-core run had a 120.77 ms
+median present wait in the drive (first 60 and last two host intervals
+excluded). A frame near t=20 s recorded a 119.20 ms render wait with
+7.28 ms of GPU time. Four 19 s repeats, in DXGI / native Vulkan / native
+Vulkan / DXGI order, did not reproduce it. Frame median / p95 in the same
+interval selection was 34.87 / 41.36, 28.29 / 39.68, 27.29 / 40.38 and
+33.72 / 41.20 ms. This sample cannot isolate the original stall or support
+changing the presentation default. The fixed-step replay remained stable.
