@@ -298,6 +298,59 @@ auto game_commands(RaceFixture &f) {
                        Value::make_obj(f.vm.new_string(line))});
   };
 }
+void race_parameters_control_braking_and_corner_speed() {
+  RaceFixture f(/*load_city=*/false);
+  const auto command = game_commands(f);
+  Object brain, other;
+  gameref_upsert(&brain);
+  gameref_upsert(&other);
+  auto *car = f.car(), *rival = f.car();
+  std::ofstream(f.root / "straight.spl") << "0 0 0 0 0 -1\n0 0 -40 0 0 -1\n";
+  const auto start = [&](Object &driver, Object *vehicle) {
+    command(driver, "controllable " + std::to_string(gameref_make_live(vehicle)));
+    command(driver, "AI_level 1");
+    command(driver, "AI_BeginRace 0.5");
+    command(driver, "AI_spline 5 straight.spl 0");
+  };
+  const auto drive = [](Object *vehicle, float yaw, float speed) {
+    RaceDriveInput input;
+    SLRR_REQUIRE(race_drive_input(vehicle, {}, yaw, speed, .02f, input) && input.start);
+    return input;
+  };
+  // ROC sets its pair before the countdown. At 20 m/s, 40 m remaining
+  // requires at least 5 m/s^2 to stop. Changing only the first value
+  // flips the pedal choice without discarding the current spline.
+  command(brain, "AI_params  8.1 0.36");
+  start(brain, car);
+  start(other, rival);
+  SLRR_REQUIRE(drive(car, 0, 20).throttle > .9f);
+  SLRR_REQUIRE(drive(rival, 0, 20).brake > .6f);
+  command(brain, "AI_params 4.0 0.36");
+  SLRR_REQUIRE(drive(car, 0, 20).brake > .6f);
+  // Same line at a heading error: the steering arc limits speed first.
+  const float low = drive(car, .45f, 8).brake;
+  command(brain, "AI_params 4.0 0.42");
+  const float high = drive(car, .45f, 8).brake;
+  SLRR_REQUIRE(high > .2f && high < low - .1f);
+  for (auto *bad : {"AI_params", "AI_params 8", "AI_params 8 bad", "AI_params 8 0",
+                    "AI_params -8 .5", "AI_params 8 nan", "AI_params 1e40 1",
+                    "AI_params 8 .5extra"}) {
+    command(brain, bad);
+    SLRR_REQUIRE(drive(car, 0, 20).brake > .6f);
+    SLRR_REQUIRE(drive(car, .45f, 8).brake == high);
+  }
+  // The police car in TestTrack uses a pair well outside the ROC range.
+  command(brain, "AI_params 50.0 50.35");
+  SLRR_REQUIRE(drive(car, .45f, 8).throttle > .9f);
+  command(brain, "leave");
+  SLRR_REQUIRE(!race_brain_car(&brain));
+  start(brain, car);
+  SLRR_REQUIRE(drive(car, 0, 20).brake > .6f);
+  gameref_remove(&brain);
+  gameref_remove(&other);
+  part_destroy(car);
+  part_destroy(rival);
+}
 void observers_focus_population() {
   RaceFixture f(/*load_city=*/false);
   f.ground.class_name = "java.util.resource.GroundRef";
@@ -479,13 +532,14 @@ void brain_follow_camera() {
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
     const standalone::Test tests[] = {preview_bend_brakes, steering_across_yaw_wrap,
+                                      race_parameters_control_braking_and_corner_speed,
                                       observers_focus_population, brain_follow_camera};
     return standalone::run("race_brain", tests);
   }
   const standalone::Test tests[] = {road_speed_zones,
       traffic_blocked_recovery, spline_wait_and_arbitration,
       city_route_drives_and_halts, preview_bend_brakes, steering_across_yaw_wrap,
-      night_finish_runout,
+      night_finish_runout, race_parameters_control_braking_and_corner_speed,
       traffic_follows_peer_and_bot_takes_over, observers_focus_population, brain_follow_camera};
   return standalone::run("race_brain", tests);
 }

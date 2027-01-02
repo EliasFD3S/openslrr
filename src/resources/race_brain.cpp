@@ -53,6 +53,10 @@ struct Brain {
   std::string mode;
   RoadRoute route;
   float progress = 0, steering = 0, level = 1, replan = 0;
+  // Preserve the host's existing limits for drivers without AI_params.
+  // Units are m/s^2. The parameters belong to the brain across route changes.
+  float deceleration = 4.f;
+  float lateral_acceleration = 4.5f;
   float blocked_for = 0, reverse_for = 0, reverse_steer = 0;
   float queued_for = 0, ignore_peers_for = 0;
   // Pedals a traffic driver last applied: they move at a bounded rate, so
@@ -732,7 +736,8 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   input >> verb;
   if (verb != "controllable" && verb != "renderinstance" && verb != "leave" &&
       verb != "camera" &&
-      verb != "AI_level" && verb != "AI_NightRace" && verb != "AI_BeginRace" &&
+      verb != "AI_level" && verb != "AI_params" && verb != "AI_NightRace" &&
+      verb != "AI_BeginRace" &&
       verb != "AI_stop" && verb != "AI_suspend" && verb != "AI_race" &&
       verb != "AI_spline" && verb != "AI_follow" && verb != "AI_GoToTraffic" &&
       verb != "AI_GoToTarget")
@@ -813,6 +818,19 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
     float level = 1;
     if (input >> level && std::isfinite(level))
       b.level = std::clamp(level, .1f, 2.f);
+    return true;
+  }
+  if (verb == "AI_params") {
+    // MWM 0x42ebfb, 0x433d92 and 0x434cbb (#748). The first value
+    // controls braking distance. The second scales grip in a bend. The
+    // host preview assumes a level road and unit tyre grip.
+    float braking, grip;
+    if (input >> braking >> grip && (input >> std::ws).eof() &&
+        braking > 0 && std::isfinite(braking) && grip > 0 &&
+        grip <= std::numeric_limits<float>::max() / 9.81f) {
+      b.deceleration = braking;
+      b.lateral_acceleration = 9.81f * grip;
+    }
     return true;
   }
   if (verb == "AI_NightRace") {
@@ -1115,17 +1133,25 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
   const bool spline_race = b->mode == "AI_spline";
   const float curvature_floor = (b->night || spline_race) ? 1.e-9f : .005f;
   const float remaining = b->route.length - b->progress;
+  // v^2 = a_lateral / curvature at the bend. At distance d before it
+  // the driver can still shed 2*a_brake*d in squared speed. Use double
+  // for the intermediate products, including very large script inputs.
+  const auto corner_squared = [&](float k) {
+    return double(b->lateral_acceleration) / std::max(curvature_floor, k);
+  };
+  const auto approach_speed = [&](double end_squared, float distance) {
+    return float(std::sqrt(end_squared + 2. * b->deceleration * std::max(0.f, distance)));
+  };
   // A pursuer (AI_level 0..0.75 for police) outruns the speed limit and
   // arrives at its target's speed.
   float desired = std::min(
       {b->night ? INFINITY
        : follow ? 28 + 12 * std::clamp(b->level, 0.f, 1.f)
                 : (spline_race ? 55.f : 32.f) * std::clamp(b->level, .5f, 1.5f),
-       std::sqrt(4.5f / std::max(curvature_floor, std::fabs(curvature))),
+       float(std::sqrt(corner_squared(std::fabs(curvature)))),
        b->night ? INFINITY
-       : follow ? target_speed + std::sqrt(8 * std::max(0.f, remaining))
-                : std::sqrt(8 * std::max(road_distance(position, finish),
-                                         remaining))});
+       : follow ? target_speed + approach_speed(0, remaining)
+                : approach_speed(0, std::max(road_distance(position, finish), remaining))});
   // Brake before a bend, rather than waiting for it to enter the short
   // steering lookahead. Distances and acceleration are host tuning in SI units.
   for (float ahead : {8.f, 16.f, 32.f, 48.f, 80.f, 128.f, 192.f}) {
@@ -1138,9 +1164,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
           chord = std::hypot(d[0] - a[0], d[2] - a[2]);
     if (l1 > .1f && l2 > .1f && chord > .1f) {
       float k = 2 * std::fabs(ux * vz - uz * vx) / (l1 * l2 * chord);
-      float corner = 4.5f / std::max(curvature_floor, k);
-      desired =
-          std::min(desired, std::sqrt(corner + 8 * std::max(0.f, ahead - 8)));
+      desired = std::min(desired, approach_speed(corner_squared(k), ahead - 8));
     }
   }
   if (behind)
