@@ -1,3 +1,4 @@
+#include "slrr/worker_thread.hpp"
 #include "slrr/job_system.hpp"
 
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <exception>
 #include <memory>
 #include <mutex>
-#include <stop_token>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -158,7 +158,7 @@ class Pool {
   }
 
   void stop() {
-    std::vector<std::jthread> workers;
+    std::vector<WorkerThread> workers;
     {
       std::lock_guard lock(mu_);
       workers.swap(workers_);
@@ -181,7 +181,7 @@ class Pool {
       if (stopped_) return;
       try {
         for (size_t i = 0; i < wanted; ++i)
-          workers_.emplace_back([this, i](std::stop_token stop) { work(stop, i + 1); });
+          workers_.emplace_back(mu_, wake_, [this, i](const WorkerStop& stop) { work(stop, i + 1); });
       } catch (const std::system_error&) {
         // Run with the workers that started; the caller always takes part.
       }
@@ -189,13 +189,13 @@ class Pool {
     });
   }
 
-  void work(std::stop_token stop, size_t index) {
+  void work(const WorkerStop& stop, size_t index) {
     name_worker(index);
     t_in_job = true;
     uint64_t seen = 0;
     std::unique_lock lock(mu_);
     while (true) {
-      wake_.wait(lock, stop, [&] { return generation_ != seen; });
+      stop.wait(lock, [&] { return generation_ != seen; });
       if (stop.stop_requested()) return;
       seen = generation_;
       // Every batch with an index left, oldest first. A batch started while
@@ -218,12 +218,12 @@ class Pool {
 
   std::once_flag started_;
   std::mutex mu_;
-  std::condition_variable_any wake_;
+  std::condition_variable wake_;
   std::condition_variable done_;
   std::vector<std::shared_ptr<Batch>> batches_;  // running, oldest first
   uint64_t generation_ = 0;
   bool stopped_ = false;
-  std::vector<std::jthread> workers_;
+  std::vector<WorkerThread> workers_;
 };
 
 Pool& pool() {

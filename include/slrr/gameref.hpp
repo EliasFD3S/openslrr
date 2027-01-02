@@ -128,6 +128,9 @@ struct GameRefState {
   bool cam_active = false;
   bool cam_collision = false;
   int32_t follow_vehicle = 0;
+  // A script brain may release only its own follow shot. A Controller or
+  // an explicit move/look command can take the same camera over.
+  uint64_t follow_brain = 0;  // brain incarnation, zero for other views
   int cockpit_index = -1;
   int follow_variant = 0;
   bool camera_free = false, camera_autozoom = false, camera_attached = false;
@@ -323,6 +326,7 @@ std::vector<void*> gameref_trigger_keys();
 // solver, which visits gameref_simulated_bodies() every physics tick.
 void gameref_set_physics_simulated(void* key, bool simulated);
 std::vector<GameRefState*> gameref_simulated_bodies();
+void gameref_follow_vehicle(GameRefState& camera, int32_t car_id, uint64_t brain = 0);
 // render/look/move/zoom/hide on the script camera. A move with no look
 // target slides the pose with Pori; a move plus look orbits. Returns true
 // when the camera handled the verb.

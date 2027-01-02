@@ -24,8 +24,10 @@ dbg::Timer timer(prepare);
 
 Keep the reference in a static or a struct of references: `dbg::stat` takes a
 lock. `add` and `set` are atomic and may run on any thread, a step team
-helper included. The host calls `dbg::end_frame(frame_ms)` once per frame
-(`src/boot/boot.cpp`). It rolls the one-second windows, keeps one history
+helper included. The host calls `dbg::end_frame(frame_ms)` at the end of
+each outer frame (`src/boot/boot.cpp`). It measures elapsed time at the
+same boundary where the counters roll over, independently of the clock
+that advances the simulation. It rolls the one-second windows, keeps one history
 point per second (60 points), the last 600 frame times, and logs spikes: a
 frame above 1.5 times the last window's median and at least 4 ms above it,
 with the ten Time stats that cost the most in that frame. A frame of 250 ms
@@ -184,10 +186,9 @@ example at the end of a bench, without opening the menu.
   inside its parent's).
 - A script that waits on the main thread (a modal dialog's `Object.wait`, a
   sleep outside a script thread) runs nested frames through the script pump.
-  Each nested frame is measured on its own, so neither the spike log nor
-  `[long frame]` reports the outer frame; the perf log's `frame_max_ms`
-  does. The loading screen's frames are such nested frames: at a city entry
-  their stats (the warm-up of #744 included) land in the first main-loop
-  frame after the screen.
+  The spike log and `[long frame]` include these nested frames in the
+  outer interval. Loading screen frames between outer ticks contribute
+  to the first main-loop frame after the screen, including warm-up (#744).
+  A long modal wait can therefore appear even when the display is smooth.
 - Profiler zones are off until the menu is opened or `--perf-log` is given;
   the registry's own stats always run (a few atomics per update).

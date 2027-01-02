@@ -2,7 +2,9 @@
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/scene_instances.hpp"
+#include <cstring>
 #include <limits>
+#include <vector>
 using namespace slrr;
 const float nan_value=std::numeric_limits<float>::quiet_NaN();
 
@@ -70,6 +72,87 @@ void degenerate_chassis_is_suspended(){
  auto ticks=good.ticks;part_physics_advance(1./60.);part_physics_state(f.good,good);SLRR_REQUIRE(good.ticks>ticks);
  std::puts("PASS degenerate chassis bounds suspended locally while a healthy chassis keeps ticking");
 }
+void traffic_motion_list_tracks_chassis_lifetime() {
+  CarFixture f;
+  part_destroy(f.bad);
+  f.bad = nullptr;
+  std::vector<PartMotion> cars;
+  part_physics_advance(1. / 60);
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 1 && cars[0].car == f.good);
+
+  const auto type = part_installed_tree(f.good).front().resource;
+  f.other = part_create(f.vm, f.packs, &f.world, type, "second car");
+  SLRR_REQUIRE(f.other);
+  gameref_set_matrix(f.other, 20, 10, 0, 0, 0, 0);
+  part_command(f.other, "start");
+  part_physics_advance(1. / 60);
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 2 && cars[0].car != cars[1].car);
+  const auto both = cars;
+  // Visibility changes without rebuilding the part registry.
+  gameref_get(f.good)->streamed_hidden = true;
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 1 && cars[0].car == f.other && cars[0].position[0] > 19);
+  gameref_get(f.good)->streamed_hidden = false;
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 2 && cars[0].car == both[0].car && cars[1].car == both[1].car);
+
+  part_set_external_motion(f.good, true);
+  part_physics_advance(1. / 60);
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.size() == 1 && cars[0].car == f.other);
+  part_destroy(f.other);
+  f.other = nullptr;
+  part_physical_cars(cars);
+  SLRR_REQUIRE(cars.empty());
+}
+void lane_contacts_keep_live_id_order() {
+  struct MixedCars : CarFixture {
+    std::vector<Object*> added;
+    ~MixedCars() {
+      for (auto* car : added) part_destroy(car);
+    }
+  } f;
+  part_destroy(f.bad);
+  f.bad = nullptr;
+  const auto type = part_installed_tree(f.good).front().resource;
+  const auto add = [&] {
+    auto* car = part_create(f.vm, f.packs, &f.world, type, "contact peer");
+    SLRR_REQUIRE(car);
+    f.added.push_back(car);
+    return car;
+  };
+  // Live IDs in creation order. In one row the lane car comes first, in
+  // the other the physical car does. Two intervening lane cars would hit
+  // one another if they took part in the solver as a pair.
+  auto* first = f.good;
+  auto* lane_a = add();
+  auto* lane_b = add();
+  auto* left = add();
+  auto* right = add();
+  auto* last = add();
+  const auto place = [](Object* car, float x, float z, float speed, bool lane) {
+    gameref_set_matrix(car, x, 10, z, 0, 0, 0);
+    const float velocity[3]{speed, 0, 0}, angular[3]{};
+    part_apply_state(car, velocity, angular);
+    part_command(car, "damage_multiplier 0");
+    if (lane) part_set_external_motion(car, true);
+  };
+  place(first, 3, -20, 0, true);
+  place(lane_a, 0, 0, 20, true);
+  place(lane_b, 2.1f, 0, 0, true);
+  place(left, 0, -20, 20, false);
+  place(right, 0, 20, 20, false);
+  place(last, 3, 20, 0, true);
+  for (int tick = 0; tick < 8; ++tick) part_physics_advance(1. / 60);
+  const auto hits = part_take_collisions();
+  SLRR_REQUIRE(hits.size() == 2);
+  SLRR_REQUIRE(hits[0].first == first && hits[0].second == left);
+  SLRR_REQUIRE(hits[1].first == right && hits[1].second == last);
+  SLRR_REQUIRE(part_take_lane_hit(first) && part_take_lane_hit(last));
+  SLRR_REQUIRE(!part_take_lane_hit(lane_a) && !part_take_lane_hit(lane_b));
+}
 void corrupt_chassis_restores_pose(){
  CarFixture f;part_destroy(f.bad);f.bad=nullptr;part_physics_advance(1./60.);auto* node=gameref_get(f.good);
  const float y=node->local_matrix[13];node->local_matrix[0]=nan_value;node->ypr[0]=nan_value;
@@ -135,7 +218,7 @@ void released_car_without_driver_hits_static_wall(){
   const auto* node=gameref_get(f.good);
   PartPhysicsState state;
   SLRR_REQUIRE(node && part_physics_state(f.good,state) && state.active);
-  std::printf("COASTING wall x=%.3f vx=%.3f ticks=%llu\n",node->pos[0],node->vel[0],state.ticks);
+  std::printf("COASTING wall x=%.3f vx=%.3f ticks=%llu\n",node->pos[0],node->vel[0],static_cast<unsigned long long>(state.ticks));
   SLRR_REQUIRE(node->pos[0]>2 && node->pos[0]<4 && std::fabs(node->vel[0])<2);
   gameref_remove(&wall);
   std::puts("PASS released driverless car keeps static wall response without engine torque");
@@ -167,4 +250,14 @@ void free_bodies_collide_and_set_state_gives_velocity(){
  SLRR_REQUIRE(hit->pos[0]<-1 && hit->vel[0]<-3);
  std::printf("PASS free bodies collide: thrown x %.2f, hit x %.2f vx %.2f\n",state->pos[0],hit->pos[0],hit->vel[0]);
 }
-int main(){const standalone::Test tests[]={free_bodies_collide_and_set_state_gives_velocity,matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}
+int main(){
+ const standalone::Test tests[]={
+  matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,
+  invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,
+  traffic_motion_list_tracks_chassis_lifetime,lane_contacts_keep_live_id_order,
+  corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,
+  numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,
+  malformed_dynamic_native_creation_is_transactional,free_bodies_collide_and_set_state_gives_velocity
+ };
+ return standalone::run("physics_recovery",tests);
+}

@@ -8,7 +8,7 @@ foreach(_var IN ITEMS SHADERC_DIR BGFX_CMAKE_DIR BGFX_DIR BIMG_DIR BX_DIR MINI_S
 endforeach()
 
 set(_bin "${SHADERC_DIR}/bin")
-if(EXISTS "${_bin}/shaderc.exe")
+if(EXISTS "${_bin}/shaderc${EXE_SUFFIX}")
   return()
 endif()
 
@@ -18,7 +18,7 @@ file(LOCK "${SHADERC_DIR}/.lock" TIMEOUT 7200 RESULT_VARIABLE _locked)
 if(NOT _locked EQUAL 0)
   message(FATAL_ERROR "Could not lock ${SHADERC_DIR}: ${_locked}")
 endif()
-if(EXISTS "${_bin}/shaderc.exe")
+if(EXISTS "${_bin}/shaderc${EXE_SUFFIX}")
   return()
 endif()
 
@@ -26,7 +26,7 @@ message(STATUS "Building the shared shaderc once (${SHADERC_DIR})")
 set(_build "${SHADERC_DIR}/build")
 file(REMOVE_RECURSE "${_build}" "${_bin}.tmp")
 set(_configure -S "${MINI_SOURCE_DIR}" -B "${_build}" -G "${GENERATOR}"
-  "-DSLRR_BGFX_CMAKE_DIR=${BGFX_CMAKE_DIR}" "-DBGFX_DIR=${BGFX_DIR}"
+  -DCMAKE_BUILD_TYPE=Release "-DSLRR_BGFX_CMAKE_DIR=${BGFX_CMAKE_DIR}" "-DBGFX_DIR=${BGFX_DIR}"
   "-DBIMG_DIR=${BIMG_DIR}" "-DBX_DIR=${BX_DIR}")
 if(PLATFORM)
   list(APPEND _configure -A "${PLATFORM}")
@@ -45,8 +45,8 @@ if(NOT _result EQUAL 0)
 endif()
 file(GLOB _outputs "${_build}/out/*")
 file(COPY ${_outputs} DESTINATION "${_bin}.tmp")
-if(NOT EXISTS "${_bin}.tmp/shaderc.exe")
-  message(FATAL_ERROR "The shared shaderc build produced no shaderc.exe in ${_build}/out")
+if(NOT EXISTS "${_bin}.tmp/shaderc${EXE_SUFFIX}")
+  message(FATAL_ERROR "The shared shaderc build produced no shaderc${EXE_SUFFIX} in ${_build}/out")
 endif()
 file(RENAME "${_bin}.tmp" "${_bin}")
 file(REMOVE_RECURSE "${_build}")

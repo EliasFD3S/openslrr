@@ -104,7 +104,7 @@ void multi_peripheral_input() {
   SLRR_REQUIRE(close_to(devices.pad()[9], 1) && devices.pad()[23] == 1);
   SLRR_REQUIRE(devices.active_axis(first) == -1); // No duplicate primary-pad capture.
   SLRR_REQUIRE(devices.active_axis(first + 1) >= 0);
-  SLRR_REQUIRE(devices.axis(first + 1, SDL_GAMEPAD_AXIS_COUNT + SDL_GAMEPAD_BUTTON_SOUTH) == 1);
+  SLRR_REQUIRE(devices.axis(first + 1, int(SDL_GAMEPAD_AXIS_COUNT) + SDL_GAMEPAD_BUTTON_SOUTH) == 1);
 
   Fixture f;
   Object controller;
@@ -162,6 +162,18 @@ void multi_peripheral_input() {
   host_input_update_controller(&controller, 1.f / 60);
   SLRR_REQUIRE(host_input().drive_steer_analog && host_input().drive_shift == 1);
   SLRR_REQUIRE(host_input().drive_steer_kind == InputKind::Wheel);
+  // The map entry can pump frames before the timed drive has a throttle.
+  auto& in = host_input();
+  in.bench_hold_brake = true;
+  host_input_update_controller(&controller, 1.f / 60);
+  SLRR_REQUIRE(in.drive_brake == 1 && in.drive_throttle == 0 && in.drive_steer == 0);
+  in.bench_hold_brake = false;
+  in.bench_throttle = 1.f;
+  host_input_update_controller(&controller, 1.f / 60);
+  SLRR_REQUIRE(in.drive_brake == 0 && in.drive_throttle == 1 && in.drive_steer == 0);
+  in.bench_throttle = -1.f;
+  host_input_update_controller(&controller, 1.f / 60);
+  SLRR_REQUIRE(close_to(in.drive_throttle, .75f) && in.drive_steer_analog);
   // Keyboard override stays digital while the wheel's physical channel is analog.
   host_input_key(30, true);
   add(1, 0, 30, 0, 1, 0, 1);
@@ -209,6 +221,37 @@ void multi_peripheral_input() {
     devices.poll(true);
   }
   SLRR_REQUIRE(!SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)); // Polling cannot fill SDL's unconsumed queue.
+  // A new profile may not have save/game until the first option is saved.
+  const auto calibration = f.root / "save/game/openslrr_axis_calibration";
+  devices.set_calibration_file(calibration.string());
+  const int wheel_index = w - 3;
+  devices.calibrate_begin(wheel_index);
+  wheel.axis(0, -16384);
+  devices.poll(true);
+  wheel.axis(0, 16384);
+  devices.poll(true);
+  SLRR_REQUIRE(devices.calibrate_end(wheel_index));
+  SLRR_REQUIRE(fs::is_regular_file(calibration));
+  devices.set_calibration_file(calibration.string());
+  wheel.axis(0, 8192);
+  devices.poll(true);
+  SLRR_REQUIRE(close_to(devices.axis(w, 0), .5f));
+  devices.calibrate_reset(wheel_index);
+  devices.set_calibration_file(calibration.string());
+  devices.poll(true);
+  SLRR_REQUIRE(close_to(devices.axis(w, 0), .25f));
+  // A directory cannot be replaced with a file. Do not report a
+  // successful disk save when only the running session got the range.
+  devices.set_calibration_file(calibration.parent_path().string());
+  devices.calibrate_begin(wheel_index);
+  wheel.axis(0, -16384);
+  devices.poll(true);
+  wheel.axis(0, 16384);
+  devices.poll(true);
+  SLRR_REQUIRE(!devices.calibrate_end(wheel_index));
+  SLRR_REQUIRE(fs::is_regular_file(calibration));
+  devices.set_calibration_file("");
+
   first_pad.detach();
   devices.poll(true);
   SLRR_REQUIRE(devices.pad()[20] == 1 && devices.pad()[23] == 0); // Alias can fail over; raw slots do not move.

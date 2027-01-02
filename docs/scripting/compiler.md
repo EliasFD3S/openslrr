@@ -55,7 +55,9 @@ validation; successful compilation does not establish runtime equivalence.
 - Compilation happens in memory before replacing an output file.
 - A syntax/code-generation/validation error preserves the previous output.
 - The first replaced original is retained as `Name.class.openslrr.bak`.
-- A temporary sibling file is published using a Windows atomic replacement.
+- The compiler writes a temporary sibling, then replaces the target with
+  `MoveFileExW` on Windows or `rename` on Linux and macOS. The original file
+  stays in place if publishing fails.
 - Script-thread checkpoints run between source units. A single compilation
   and initial declaration indexing remain synchronous C++ work.
 - Existing VM classes are not replaced or reinitialized while executing.

@@ -23,6 +23,7 @@
 #include "slrr/tire_model.hpp"
 
 #include <array>
+#include <cstddef>
 
 namespace slrr::physics {
 
@@ -100,7 +101,7 @@ class SteeringFeedback {
   std::array<PeakCache, 2> peaks_;
   double full_load_ = -1, full_caster_ = 0, full_ = 0;
   TireParameters full_tyre_;
-  double cached_peak(size_t wheel, double load, const TireParameters& tyre);
+  double cached_peak(std::size_t wheel, double load, const TireParameters& tyre);
 };
 
 }  // namespace slrr::physics

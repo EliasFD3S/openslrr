@@ -1,4 +1,5 @@
 #include "save_io_fixture.hpp"
+#include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 
 namespace {
@@ -25,13 +26,29 @@ int transfer(Fixture& f, const char* operation, const std::string& src, const st
       {slrr::Value::make_obj(&a),slrr::Value::make_obj(&b)}).v.i;
 }
 struct DenyReplacement {
+  fs::path original;
+#ifdef _WIN32
   HANDLE handle=INVALID_HANDLE_VALUE;
-  explicit DenyReplacement(const fs::path& path) {
+  explicit DenyReplacement(const fs::path& path) : original(path) {
     handle=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
         nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     SLRR_REQUIRE(handle!=INVALID_HANDLE_VALUE);
   }
   ~DenyReplacement() {if(handle!=INVALID_HANDLE_VALUE) CloseHandle(handle);}
+#else
+  // Unix allows replacing an open file. Temporarily reserve its name as
+  // a directory to force rename(2) to fail, even when running as root.
+  fs::path target;
+  explicit DenyReplacement(const fs::path& path) : original(path.string()+".original"), target(path) {
+    fs::rename(target,original);
+    SLRR_REQUIRE(fs::create_directory(target));
+  }
+  ~DenyReplacement() {
+    std::error_code ec;
+    fs::remove(target,ec);
+    fs::rename(original,target,ec);
+  }
+#endif
 };
 void make_pending(Fixture& f) {
   save_int(f,"save/pending",11);
@@ -47,7 +64,8 @@ struct PartFixture : Fixture {
   slrr::Object* part=nullptr;
   PartFixture() {
     {std::ofstream cfg(root/"part.cfg");
-      cfg<<"mass 1\nslot 0 0 0 0 0 0 10\nslot 0 0 0 0 0 0 20\n";}
+      cfg<<"mass 1\nslot 0 0 0 0 0 0 10\nattach 0x0006 10\n"
+          <<"slot 0 0 0 0 0 0 20\nattach 0x0006 10\n";}
     const std::string payload="native part part.cfg\r\n";
     std::vector<uint8_t> bytes(55,0);
     auto put=[&](size_t offset,uint32_t value){
@@ -83,7 +101,7 @@ SLRR_TEST(locked_replacement_preserves_disk_and_latest_in_memory_save) {
   {
     DenyReplacement lock(f.root/"save/main");
     save_int(f,"save/main",22);
-    SLRR_REQUIRE(disk_bytes(f.root/"save/main")==original);
+    SLRR_REQUIRE(disk_bytes(lock.original)==original);
     SLRR_REQUIRE(load_int(f,"save/main")==22);
     SLRR_REQUIRE(!has_staging_files(f));
   }
@@ -92,6 +110,42 @@ SLRR_TEST(locked_replacement_preserves_disk_and_latest_in_memory_save) {
   SLRR_REQUIRE(disk_bytes(f.root/"save/main")!=original);
   SLRR_REQUIRE(!has_staging_files(f));
 }
+SLRR_TEST(failed_save_keeps_damage_with_the_correct_version) {
+  Fixture f;
+  save_int(f, "save/car", 11);
+  const auto side = f.root/"save/car.damage";
+  std::ofstream(side, std::ios::binary) << "previous\n";
+  {
+    DenyReplacement lock(f.root/"save/car");
+    SLRR_REQUIRE(f.open("save/car", 1) == 1);
+    SLRR_REQUIRE(f.write_int(22) == 4);
+    slrr::g_host_files.at(&f.file).damage = {"", "new"};
+    f.close();
+    SLRR_REQUIRE(disk_bytes(side) == "previous\n");
+    SLRR_REQUIRE(!has_staging_files(f));
+  }
+  for (const auto op : {"copy", "move"}) {
+    SLRR_REQUIRE(f.open("Save/CAR", 0) == 1);
+    SLRR_REQUIRE(f.read_int() == 22);
+    SLRR_REQUIRE(slrr::g_host_files.at(&f.file).damage == std::vector<std::string>({"", "new"}));
+    f.close();
+    SLRR_REQUIRE(transfer(f, op, "save/car", "save/copied") == 0);
+    SLRR_REQUIRE(disk_bytes(f.root/"save/copied.damage") == "\nnew\n");
+  }
+  SLRR_REQUIRE(!fs::exists(side));
+}
+SLRR_TEST(repair_clears_an_existing_mixed_case_damage_file) {
+  Fixture f;
+  save_int(f, "save/car", 11);
+  const auto side = f.root/"save/Car.Damage";
+  std::ofstream(side, std::ios::binary) << "previous\n";
+  SLRR_REQUIRE(f.open("save/car", 0) == 1);
+  SLRR_REQUIRE(slrr::g_host_files.at(&f.file).damage == std::vector<std::string>{"previous"});
+  f.close();
+  save_int(f, "save/car", 22);
+  SLRR_REQUIRE(!fs::exists(side));
+}
+
 SLRR_TEST(pending_save_remains_visible_without_a_disk_file) {
   Fixture f;make_pending(f);
   fs::remove(f.root/"save/pending");
@@ -118,7 +172,7 @@ SLRR_TEST(failed_copy_preserves_pending_source_and_destination) {
   {
     DenyReplacement lock(f.root/"save/destination");
     SLRR_REQUIRE(transfer(f,"copy","save/pending","save/destination")==-1);
-    SLRR_REQUIRE(disk_bytes(f.root/"save/destination")==original);
+    SLRR_REQUIRE(disk_bytes(lock.original)==original);
     SLRR_REQUIRE(load_int(f,"save/pending")==22);
     SLRR_REQUIRE(!has_staging_files(f));
   }
@@ -167,9 +221,36 @@ SLRR_TEST(damage_roundtrips_and_clearing_restores_null) {
   f.set_damage(0,nullptr);
   SLRR_REQUIRE(f.damage(0).v.o==nullptr);
 }
+SLRR_TEST(installed_parts_keep_slot_order_after_reassembly) {
+  PartFixture f;
+  const auto root = slrr::part_installed_tree(f.part);
+  SLRR_REQUIRE(root.size() == 1);
+  const auto resource = root.front().resource;
+  auto* left = slrr::part_create(f.vm, f.packs, nullptr, resource, "left");
+  auto* right = slrr::part_create(f.vm, f.packs, nullptr, resource, "right");
+  SLRR_REQUIRE(left && right);
+  const auto check_order = [&] {
+    const auto tree = slrr::part_installed_tree(f.part);
+    SLRR_REQUIRE(tree.size() == 3 && tree[0].object == f.part);
+    SLRR_REQUIRE(tree[1].object == left && tree[1].parent_slot == 10);
+    SLRR_REQUIRE(tree[2].object == right && tree[2].parent_slot == 20);
+  };
+  SLRR_REQUIRE(slrr::part_install(right, f.part, 10, 20));
+  SLRR_REQUIRE(slrr::part_install(left, f.part, 10, 10));
+  check_order();
+  slrr::Object storage;
+  const auto remove = "remove 0 " + std::to_string(slrr::gameref_make_live(&storage));
+  SLRR_REQUIRE(slrr::part_command(right, remove));
+  SLRR_REQUIRE(slrr::part_installed_tree(f.part).size() == 2);
+  SLRR_REQUIRE(slrr::part_install(right, f.part, 10, 20));
+  slrr::gameref_remove(&storage);
+  check_order();
+}
 int main() {
   const slrr::standalone::Test tests[]={
     locked_replacement_preserves_disk_and_latest_in_memory_save,
+    failed_save_keeps_damage_with_the_correct_version,
+    repair_clears_an_existing_mixed_case_damage_file,
     pending_save_remains_visible_without_a_disk_file,
     copy_uses_pending_save_bytes_instead_of_stale_disk_bytes,
     move_uses_pending_save_bytes_instead_of_stale_disk_bytes,
@@ -179,6 +260,7 @@ int main() {
     empty_and_null_strings_keep_distinct_wire_lengths_and_roundtrip,
     undamaged_and_invalid_slots_return_null_without_allocating_strings,
     damage_roundtrips_and_clearing_restores_null,
+    installed_parts_keep_slot_order_after_reassembly,
   };
   return slrr::standalone::run("save_persistence",tests);
 }

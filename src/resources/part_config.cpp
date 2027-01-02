@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/part_config.hpp"
 #include "slrr/rpk_index.hpp"
 #include <algorithm>
@@ -61,25 +62,52 @@ PartMatrix part_matrix_multiply(const PartMatrix &a, const PartMatrix &b) {
   return out;
 }
 PartMatrix part_pose_matrix(const PartPose &p) {
-  auto y = identity(), x = identity(), z = identity();
-  float cy = std::cos(p.rotation[0]), sy = std::sin(p.rotation[0]);
-  float cp = std::cos(p.rotation[1]), sp = std::sin(p.rotation[1]);
-  float cr = std::cos(p.rotation[2]), sr = std::sin(p.rotation[2]);
-  y[0] = cy;
-  y[2] = -sy;
-  y[8] = sy;
-  y[10] = cy;
-  x[5] = cp;
-  x[6] = sp;
-  x[9] = -sp;
-  x[10] = cp;
-  z[0] = cr;
-  z[1] = sr;
-  z[4] = -sr;
-  z[5] = cr;
-  auto out = part_matrix_multiply(part_matrix_multiply(y, x), z);
-  for (int i = 0; i < 3; i++)
-    out[12 + i] = p.position[i];
+  const auto [yaw, pitch, roll] = p.rotation;
+  auto out = identity();
+  std::copy(p.position.begin(), p.position.end(), out.begin() + 12);
+  if (yaw == 0.f && pitch == 0.f && roll == 0.f) return out;
+
+  const float cy = std::cos(yaw), sy = std::sin(yaw);
+  if (pitch == 0.f && roll == 0.f && std::isfinite(yaw)) {
+    out[0] = out[10] = cy + 0.f;
+    out[2] = 0.f - sy;
+    out[8] = sy + 0.f;
+    return out;
+  }
+  const float cp = std::cos(pitch), sp = std::sin(pitch);
+  const float cr = std::cos(roll), sr = std::sin(roll);
+  if (!std::isfinite(yaw) || !std::isfinite(pitch) || !std::isfinite(roll)) {
+    // Preserve legacy propagation of non-finite script inputs, including
+    // products with zero in the homogeneous row.
+    auto y = identity(), x = identity(), z = identity();
+    y[0] = y[10] = cy;
+    y[2] = -sy;
+    y[8] = sy;
+    x[5] = x[10] = cp;
+    x[6] = sp;
+    x[9] = -sp;
+    z[0] = z[5] = cr;
+    z[1] = sr;
+    z[4] = -sr;
+    out = part_matrix_multiply(part_matrix_multiply(y, x), z);
+    std::copy(p.position.begin(), p.position.end(), out.begin() + 12);
+    return out;
+  }
+
+  // (Y * X) * Z in column order. Round the Y * X products before
+  // applying roll, as in part_matrix_multiply (#55).
+  const float sy_sp = sy * sp, cy_sp = cy * sp;
+  out[0] = cy * cr + sy_sp * sr;
+  out[1] = cp * sr;
+  out[2] = -sy * cr + cy_sp * sr;
+  out[4] = -cy * sr + sy_sp * cr;
+  out[5] = cp * cr;
+  out[6] = sy * sr + cy_sp * cr;
+  out[8] = sy * cp;
+  out[9] = -sp;
+  out[10] = cy * cp;
+  // Retain the sign of zero from the final sum in each dot product.
+  for (int i = 0; i < 11; ++i) out[i] += 0.f;
   return out;
 }
 PartMatrix part_matrix_inverse_rigid(const PartMatrix &m) {
@@ -568,7 +596,7 @@ PartConfig load_part_config(const RpkIndex &resources, uint32_t resource) {
   if (kind != "car" && kind != "part")
     return missing;
   std::replace(path.begin(), path.end(), '\\', '/');
-  std::ifstream input(std::filesystem::path(resources.game_root()) / path,
+  std::ifstream input(game_path(std::filesystem::path(resources.game_root()) / path),
                       std::ios::binary);
   if (!input) {
     missing.errors.push_back("missing CFG: " + path);

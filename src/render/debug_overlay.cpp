@@ -16,6 +16,9 @@
 #include "debug_menu_stats.hpp"
 
 #include <imgui/imgui.h>
+#ifndef _WIN32
+#include <SDL3/SDL.h>
+#endif
 
 #include <cfloat>
 #include <algorithm>
@@ -367,18 +370,32 @@ std::string render_timing_dump() {
   return out;
 }
 
+std::tm local_time(std::time_t now) {
+  std::tm local{};
+#ifdef _WIN32
+  localtime_s(&local, &now);
+#else
+  localtime_r(&now, &local);
+#endif
+  return local;
+}
+
 // Writes the snapshot next to the executable, in perf/ (#243). Returns the
 // path, or an error text.
 std::string write_render_dump(const std::string& text, const char* prefix = "renderer_debug") {
+  std::error_code error;
+#ifdef _WIN32
   wchar_t module[MAX_PATH] = {};
   const DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
-  std::error_code error;
   auto directory = length ? std::filesystem::path(module).parent_path() / "perf"
                           : std::filesystem::current_path(error) / "perf";
+#else
+  const auto* base = SDL_GetBasePath();
+  const auto directory = (base ? std::filesystem::path(base) : std::filesystem::current_path(error)) / "perf";
+#endif
   std::filesystem::create_directories(directory, error);
   const std::time_t now = std::time(nullptr);
-  std::tm local{};
-  localtime_s(&local, &now);
+  const auto local = local_time(now);
   char stamp[32], name[96];
   std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
   std::snprintf(name, sizeof(name), "%s_%s.txt", prefix, stamp);
@@ -669,8 +686,7 @@ std::string full_report(const SectionMachine* sections) {
   std::string out = "OpenSLRR debug report\n";
   {
     const std::time_t now = std::time(nullptr);
-    std::tm local{};
-    localtime_s(&local, &now);
+    const auto local = local_time(now);
     char line[256];
     std::strftime(line, sizeof line, "%Y-%m-%d %H:%M:%S", &local);
     out += std::string("time ") + line + " | section " +
@@ -1184,17 +1200,14 @@ void DebugOverlay::render() {
   imguiEndFrame();
 }
 
-void DebugOverlay::build(HWND hwnd, uint16_t width, uint16_t height,
+void DebugOverlay::build(int mouse_x, int mouse_y, uint16_t width, uint16_t height,
                          const std::function<std::vector<Object*>()>& vehicles) {
   built_ = false;
   if (!open_ && !telemetry_) return;
   if(!perf::enabled())perf::enable("");
   if (!initialized_) return;  // render creates ImGui first
-  POINT point{};
-  if (!GetCursorPos(&point) || !ScreenToClient(hwnd, &point))
-    point = {-1, -1};
   // NewFrame only: bgfx::getCaps is its one bgfx call.
-  imguiBeginFrame(point.x, point.y, mouse_buttons_, 0, width, height, -1, kDebugView);
+  imguiBeginFrame(mouse_x, mouse_y, mouse_buttons_, 0, width, height, -1, kDebugView);
   built_ = true;
   // ImGui::Render here, on the game thread that also feeds ImGui its input
   // (#676): render() then only hands the draw lists to bgfx, and
@@ -1272,6 +1285,7 @@ bool DebugOverlay::captures_mouse() const {
   return mouse_buttons_ || (initialized_ && open_ && ImGui::GetIO().WantCaptureMouse);
 }
 
+#ifdef _WIN32
 bool DebugOverlay::handle_message(HWND hwnd, UINT message, WPARAM key,
                                   LPARAM detail, bool game_dragging) {
   if (key == VK_F12) {
@@ -1328,6 +1342,43 @@ bool DebugOverlay::handle_message(HWND hwnd, UINT message, WPARAM key,
   }
   return true;
 }
+
+#else
+bool DebugOverlay::handle_event(const SDL_Event& event, int x, int y, bool game_dragging) {
+  if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
+      event.key.scancode == SDL_SCANCODE_F12 &&
+      (shortcut_down_ || (event.key.mod & SDL_KMOD_CTRL))) {
+    shortcut_down_ = event.key.down;
+    if (event.key.down && !event.key.repeat) open_ = !open_;
+    return true;
+  }
+  if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+    if (initialized_ && mouse_buttons_)
+      for (int i = 0; i < 3; ++i) ImGui::GetIO().AddMouseButtonEvent(i, false);
+    shortcut_down_ = false;
+    mouse_buttons_ = 0;
+    return false;
+  }
+  if (!initialized_ || game_dragging) return false;
+  if (event.type == SDL_EVENT_MOUSE_MOTION) return captures_mouse();
+  if (event.type == SDL_EVENT_MOUSE_WHEEL && captures_mouse()) {
+    ImGui::GetIO().AddMouseWheelEvent(event.wheel.x, event.wheel.y);
+    return true;
+  }
+  if (event.type != SDL_EVENT_MOUSE_BUTTON_DOWN && event.type != SDL_EVENT_MOUSE_BUTTON_UP) return false;
+  const int button = event.button.button == SDL_BUTTON_LEFT ? 0 :
+                     event.button.button == SDL_BUTTON_RIGHT ? 1 :
+                     event.button.button == SDL_BUTTON_MIDDLE ? 2 : -1;
+  if (button < 0) return false;
+  const auto mask = static_cast<uint8_t>(1u << button);
+  if (event.button.down ? !captures_mouse() : !(mouse_buttons_ & mask)) return false;
+  ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
+  ImGui::GetIO().AddMouseButtonEvent(button, event.button.down);
+  if (event.button.down) mouse_buttons_ |= mask;
+  else mouse_buttons_ &= ~mask;
+  return true;
+}
+#endif
 
 void DebugOverlay::shutdown() {
   if (initialized_) imguiDestroy();

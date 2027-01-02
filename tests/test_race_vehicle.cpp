@@ -1,9 +1,12 @@
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/scene_instances.hpp"
+#include <algorithm>
 #include <cmath>
+#include <sstream>
 namespace slrr {
 void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 }
@@ -12,12 +15,7 @@ void physical_stock_opponent(const char *pack_name) {
   Fixture f;
   const auto game = fs::absolute("game");
   // Copy bytecode only; file natives remain confined to the temporary root.
-  for (const auto &e : fs::recursive_directory_iterator(game))
-    if (e.is_regular_file() && e.path().extension() == ".class") {
-      auto out = f.root / fs::relative(e.path(), game);
-      fs::create_directories(out.parent_path());
-      fs::copy_file(e.path(), out);
-    }
+  f.copy_game_classes(game);
   f.packs.set_root(game.string());
   f.packs.open_all();
   rpk_set_active(&f.packs);
@@ -53,10 +51,25 @@ void physical_stock_opponent(const char *pack_name) {
     }
   }
   SLRR_REQUIRE(type);
-  auto *vehicle = vehicle_spawn_stock(f.vm, f.packs, &ground, type);
+  const auto colour = RpkIndex::make_full_id(f.packs.open_lib("cars.rpk"), 0x2a);
+  const auto *paint = f.packs.resolve(colour);
+  SLRR_REQUIRE(paint && paint->typeof_ == 7);
+  auto *vehicle = vehicle_spawn_stock(f.vm, f.packs, &ground, type, colour);
   SLRR_REQUIRE(vehicle);
   auto *car = part_chassis(vehicle);
   SLRR_REQUIRE(car);
+  bool painted = false, unpaintable = false;
+  for (const auto &part : part_installed_tree(car)) {
+    uint32_t current = 0, source = 0;
+    SLRR_REQUIRE(part_paint_textures(part.object, &current, &source));
+    if (!source) {
+      unpaintable = true;
+      SLRR_REQUIRE(!current);
+    } else if (current == colour) {
+      painted = true;
+    }
+  }
+  SLRR_REQUIRE(painted && unpaintable);
   auto graph = race_ground_roads(f.packs, &ground);
   SLRR_REQUIRE(graph);
   const auto &e = graph->edges().front();
@@ -101,7 +114,7 @@ void physical_stock_opponent(const char *pack_name) {
               "displacement=%.3f height=%.3f ticks=%llu\n",
               type, part_installed_tree(car).size(), state.speed_kph, state.rpm,
               state.gear, std::hypot(m[12] - start[0], m[14] - start[2]),
-              state.height, state.ticks);
+              state.height, static_cast<unsigned long long>(state.ticks));
   SceneFloorHit city_floor;
   SLRR_REQUIRE(
       scene_instances_sample_floor(m[12], m[14], m[13] + 4, car, city_floor) &&
@@ -139,11 +152,13 @@ void physical_stock_opponent(const char *pack_name) {
   bot->fields["car"] = Value::make_obj(vehicle);
   racer->fields["car"] = Value::make_obj(vehicle);
   // Exercise the original MWM ROC command builder, including argument ordering.
-  std::ifstream spline_file(game / "cars/racers/ROC_cars/ROC_MC.spl");
+  constexpr auto roc_path = "cars/racers/ROC_cars/ROC_MC.spl";
+  const auto spline_path = game_path(game / roc_path);
+  std::ifstream spline_file(spline_path);
   RoadPoint roc;
   SLRR_REQUIRE(bool(spline_file >> roc[0] >> roc[1] >> roc[2]));
   gameref_set_matrix(car, roc[0], roc[1], roc[2], 0, 0, 0);
-  auto *path = f.vm.new_string("cars/racers/ROC_cars/ROC_MC.spl");
+  auto *path = f.vm.new_string(roc_path);
   f.vm.invoke("java.game.Bot", "followSplineTrack", "(FLjava.lang.String;I)V",
               {Value::make_obj(bot), Value::make_float(.5f),
                Value::make_obj(path), Value::make_int(0)},
@@ -160,7 +175,7 @@ void physical_stock_opponent(const char *pack_name) {
     RoadPoint p, d;
   };
   std::vector<Key> spline_keys;
-  std::ifstream authored(game / "cars/racers/ROC_cars/ROC_MC.spl");
+  std::ifstream authored(spline_path);
   std::string row;
   while (std::getline(authored, row)) {
     std::istringstream line(row);

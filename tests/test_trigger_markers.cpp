@@ -8,6 +8,8 @@
 #include <thread>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <string_view>
 using namespace slrr;
 void check_trigger_events() {
   Fixture f;
@@ -153,8 +155,12 @@ int run_markers() {
   return failures ? 1 : 0;
 }
 
-int main() {
+int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
+    const standalone::Test tests[] = {check_trigger_events};
+    return standalone::run("trigger_events", tests);
+  }
   try { return run_markers(); }
   catch (const std::exception& e) { std::fprintf(stderr, "trigger_markers: %s\n", e.what()); return 1; }
 }

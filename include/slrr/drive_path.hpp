@@ -40,6 +40,8 @@ class DrivePathWriter {
  public:
   ~DrivePathWriter();
   bool open(const std::string& path);
+  // Reports both sample write errors and a failed final flush.
+  bool close();
   bool is_open() const { return file_ != nullptr; }
   // Appends a sample; time accumulates from the first call.
   void write(double dt, const float* local16);

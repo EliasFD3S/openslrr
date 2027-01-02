@@ -66,7 +66,7 @@ current gaps to SLRR_rev code are in
 ## 2. Project identity and game data
 
 - OpenSLRR is a C++20 reimplementation of the Street Legal Racing: Redline
-  engine for Windows x64, rendering through bgfx on Vulkan (the only backend since #714).
+  engine for Windows and Linux (Vulkan) and macOS (Metal) on x64 and ARM64.
   It runs the game's own TUFA script classes and resources.
 - The reference game is **SLRR 2.2.1 MWM** (build 606). OpenSLRR does not
   detect the installed build: `System.buildNumber` is a stock native whose
@@ -116,9 +116,9 @@ current gaps to SLRR_rev code are in
 ## 3. Build, run and diagnostics
 
 - Build requirements and commands are in [README.md](../../README.md#build).
-  The CMake guard rejects anything but Windows x64 (`CMakeLists.txt`).
-  `bgfx.cmake` is cloned manually into the gitignored `third_party`
-  folder at a pinned commit.
+  The CMake guard accepts MSVC x64 and ARM64 on Windows and 64-bit builds
+  on Linux and macOS. Clean builds download the pinned bgfx.cmake wrapper and dependencies.
+  An optional bgfx.cmake checkout under `third_party/` takes precedence.
 - `compile_game_sources` is built from the tracked
   `tools/compile_game_sources.cpp`, explicitly allowed by `.gitignore`.
   The target was added in `af0dc9c` without its source, not deleted later;
@@ -166,10 +166,11 @@ current gaps to SLRR_rev code are in
   the drive then lasts the recording. `--seed N` fixes the script RNG
   (`Math.randomize`, `src/natives/natives_lang.cpp:natives_fix_random_seed`)
   and the traffic RNG (`src/resources/traffic_runtime.cpp:seed_traffic_random`).
-  `--auto-cmd demo` runs the main menu's DEMO race (measured like the
-  benchmark with `--bench-drive`), but two runs diverge within 10 s, so it is
-  not an A/B scene. `scripts/perf_baseline.ps1` runs the replay over day and
-  night, CPU affinity profiles and graphics presets; the reference drive and
+  `--auto-cmd demo` runs the main menu's DEMO race. Use `--bench-drive` to
+  time it. The AI drives both cars, so small physics differences can change
+  the route. To compare rendering on one route, `scripts/perf_baseline.ps1`
+  replays a recording by day and night with different CPU affinity profiles
+  and graphics presets. The reference drive and
   numbers are in `assets/validation/perf-baseline/` and
   [rendering/performance.md](../rendering/performance.md#baseline-on-a-recorded-drive-358).
   With `--replay-path` the `[bench] t=` trace stays at speed 0, rpm 0 and
@@ -177,10 +178,11 @@ current gaps to SLRR_rev code are in
   external motion. Comparing those lines between builds therefore proves
   only the frame count, not the drive or the traffic (found in #711; every
   "frame-locked bench identical" result of the replay-path PRs is limited
-  to that). Since #772 the `[fingerprint]` lines cover the scene, and a
-  frame-locked bench replays the same scene with the same `--seed`: its
-  clock is locked to the frames (`include/slrr/host_clock.hpp`) and it takes
-  no player input ([world/notes.md](../world/notes.md#bench-fingerprint-772)).
+  to that). Since #772 the `[fingerprint]` lines cover the scene. A
+  frame-locked bench uses the frame clock (`include/slrr/host_clock.hpp`)
+  and ignores player input. Compare runs with the same `--seed` and check
+  the fingerprints before assuming the scenes agree across builds
+  ([world/notes.md](../world/notes.md#recorded-drives-55)).
 - Runtime environment variables: `SLRR_GAME_ROOT` (`src/main.cpp`),
   `SLRR_VLC_DIR` (`src/platform/video_fmv_vlc.cpp`) and `SLRR_AMBIENCE_LOG`
   (`src/resources/scene_ambience.cpp`, debug logging of random ambience
@@ -218,7 +220,7 @@ current gaps to SLRR_rev code are in
 | Script events | `src/boot/script_events.cpp:script_event_emit`, `src/boot/script_events.cpp:script_callbacks_tick` | GameType notifications and callback modes 8/9/28 |
 | Class files | `src/jvm/tufa.cpp:tufa_parse` | TUFA containers, constants, TREE node lists |
 | VM | `src/jvm/jvm.cpp:invoke`, `src/jvm/jvm.cpp:invoke_by_name`, `src/jvm/tree_eval.cpp:tree_eval` | Classes, statics, method lookup, TREE interpretation |
-| Threads | `src/jvm/script_threads.cpp:script_threads_tick` | Cooperative Windows fibers |
+| Threads | `src/jvm/script_threads.cpp:script_threads_tick` | Win32 or Boost.Context fibers on the host thread |
 | GC | `src/jvm/gc.cpp:collect_garbage`, `src/jvm/gc.cpp:gc_safe_point` | Mark/sweep heap, root providers, parallel marking (#740) |
 | Script compiler | `src/jvm/script_compiler.cpp:script_compile_all`, `third_party/slrrc` | `System.compileAll` |
 | Native registry | `src/natives/native_registry.cpp:alternate_descriptor`, `src/natives/natives_internal.hpp:native_noop` | `class#method#descriptor` table |

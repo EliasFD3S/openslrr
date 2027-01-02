@@ -1,4 +1,5 @@
 #include "save_io_fixture.hpp"
+#include "slrr/game_path.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/scene_instances.hpp"
 namespace slrr { void spawn_ground_shell(Jvm&,const RpkIndex&,Object*); }
@@ -6,7 +7,7 @@ int main(){
  using namespace slrr;
  Fixture f;
  const auto game=fs::absolute("game");
- if(!fs::exists(game/"misc/garage.rpk")){std::fprintf(stderr,"Requires local game/misc/garage.rpk (read-only asset test)\n");return 2;}
+ if(!fs::exists(game_path(game/"misc/garage.rpk"))){std::fprintf(stderr,"Requires local game/misc/garage.rpk (read-only asset test)\n");return 2;}
  f.vm.set_game_root(game.string());f.packs.set_root(game.string());
  const auto pack=f.packs.open_lib("misc/garage.rpk");scene_instances_set_resources(&f.packs);
  int failures=0;

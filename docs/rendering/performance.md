@@ -3,6 +3,589 @@
 Uniform and texture-stage costs, prop LOD and culling, world-list
 collection and batching, with in-game measurements.
 
+## Instanced prop shadows (#713)
+
+Repeated props used to run the colour vertex shader and the general
+shadow fragment shader for depth draws. These instances never carry
+the overlay depth flag or window apertures. The smaller pair transfers
+only the three texture coordinate sets. It uses the original matrix
+order and shares its cutout test with the general shadow shader.
+The original instanced program remains available for car shadows and
+as a fallback.
+
+The Vulkan GPU test compares the two depth buffers with two transformed
+placements. It checks ordinary and reversed depth, solid sections,
+UV0, UV1, UV2, a missing texture and an alpha equal to the reference.
+A six-run 1080p city comparison on the laptop RTX 4060 put shadow time
+at 25.1% and 25.0% of the remaining GPU time with the original pair,
+and 24.4% on both runs with the smaller pair. A separate program for
+solids changed this ratio to 24.4% and 24.3% and was left out.
+
+## Reflection visibility (#713)
+
+An SCX model can be far from its placement pivot. The four-pixel cutoff
+used to reject a nearby facade or retain a distant one based on that
+pivot. It also ignored scaling in the instance transform.
+
+Use the transformed box centre and the longest transformed edge. Batched
+props already store a world centre in script space, so reverse its Z once.
+Keep the 12 m exemption and use radial distance for all six 256-pixel
+faces. For ordinary objects, compute the bounds and size cutoff once per
+frame for all the faces sharing the same probe origin. Each worker still
+tests its own frustum and draws its own overlays in order.
+
+The LOD regression places a two-metre model 120 m from its pivot. The
+probe sits on one copy and on the other copy's pivot. The first must
+survive and the second must drop out. The shadow GPU suite also covers
+a rotated and nonuniformly scaled instance, an emissive overlay and both
+cutoff boundaries.
+
+A frame that captures several faces also used to visit the city's
+prop cells separately for every face. Prepare the requested frusta
+together. One walk records a bit for each face that intersects a cell,
+then tests each placement only against those faces. It evaluates LOD,
+the night flag and the radial cutoff once. Merging the worker results
+in their original order preserves every face at a cube seam. Main,
+shadow and single-face views keep the existing single-frustum merge.
+
+The LOD suite compares the ordered lists against independent collections
+with one, three and six faces, including a frozen world and two objects
+across a seam. Four 60-second daytime city drives on the same laptop
+measured the CPU time spent collecting the batches. After the first
+15 samples of 60 frames each, separate collections averaged 264 and
+194 microseconds per frame. The two shared runs in between averaged
+176 and 181. Counts and a checksum of placement order agreed in all
+62 samples in each run.
+
+## Prop instance uploads (#713)
+
+The world, shadow and reflection passes used to copy each zone's
+placements into a temporary vector per mesh and light before checking
+which ones needed an ordinary draw. The world repeated that work even
+when an indirect draw covered every section.
+
+Each worker now counts the placements for each ordinary draw and copies
+each participating zone directly to its final range in the transient
+buffer. Light changes still start a new range for that mesh, including
+when an intervening range goes entirely through texture arrays. A short
+allocation keeps the same ordered prefix, and an incomplete sun pass
+still invalidates its cached depth.
+
+The GPU readback test alternates two lights across five zones and places
+a visible instance just beyond the first 1,024 placements. It checks the
+draw count and compares the mixed indirect and ordinary paths at 1x and
+with MSAA. In the seed 3 daytime ValoCity replay on a laptop RTX 4060,
+the sampled world submission for 852 zones took about 70 microseconds
+after the change, down from about 150. This is one worker's CPU time.
+
+The indirect path also used to grow a list of instances and a list
+of commands for every material key, concatenate the commands, then
+copy everything to bgfx. Count the surviving instances and runs first.
+Give each key its own contiguous command range and fill both uploads
+directly. Recompute the key's shader choice every frame. When the
+ranges exceed the available command space the ordinary draws take over.
+
+A four-run comparison used the same 60-second seed 3 city drive with
+one CPU timing sample per 60 frames. After the first 15 samples, packing
+the uploads and dispatching their copy averaged 168 and 135 microseconds
+in the first and last runs, and 44 and 41 microseconds with direct writes
+in between. Each sample had the same incoming and surviving placement
+counts. The GPU regression also checks insufficient command space and
+two frames that use different vertex programs for the same key.
+
+## Drawing overlapping tree crowns (#713)
+
+When the camera sits beside a tree, shading other crowns behind it
+can cost more than the rest of the frame. In the main indirect pass,
+consider meshes of at least 120 triangles with a foliage run. Move a
+placement ahead of its neighbour only if its whole transformed box
+ends within 200 m and more than eight metres nearer than that neighbour
+starts. Use the reversed perspective projection limits described below.
+Intersecting boxes and depth ties retain their order. The list keeps
+every placement and has a budget of eight shifts per input instance.
+
+On a laptop RTX 4060 the seed 42 Baiern at full throttle in ValoCity
+hit a fence with overlapping trees in view. Four 1080p Vulkan runs
+used 13:00, scattered clouds and 0.6 traffic. From 24 to 42 seconds the
+median prop pass took 7.59 and 7.63 ms in the two original runs and
+6.68 and 6.74 ms in the ordered runs between them. Throughput rose
+from about 75 to 80 FPS. All 43 simulation checkpoints matched.
+These figures describe this particular view.
+
+## Distant prop visibility through the city (#713)
+
+A turn towards the trees at 57 seconds in the seed 3 ValoCity drive
+sent more than three million prop triangles through the main pass in
+one frame. Most of the trees already used their coarsest model. A few
+solid walls covered many of them.
+
+The main indirect draw now tests repeated meshes against at most three
+opaque triangles in views with at least 4,096 placements. At upload,
+each mesh retains up to 16 large faces without cutouts. A malformed
+index list disqualifies the mesh as a blocker. A mesh with 32 or more
+placements can be a target but can never block another placement.
+Only targets of at least 120 triangles go through the per-box test.
+
+Use the submitted camera and viewport. Cull only if one front-facing
+or two-sided triangle covers the entire transformed box, with two
+pixels of margin and more than eight metres between its farthest
+vertex and the nearest corner. Limit blockers to 200 m with a near
+plane of at least 25 mm for reversed-depth precision. Keep the full
+list for reflections, AO, shadows and ordinary draws. LOD choice and
+simulation stay unchanged.
+
+The GPU test draws 4,097 placements and compares their pixels with
+the three visible survivors, including one in front of the wall and
+one crossing an edge. The mesh test checks reflections, nonuniform
+scale, invalid transforms and a D24 depth tie. Four 35-second 1080p
+runs held the camera at 57.43 seconds with traffic off on a laptop
+RTX 4060. Over the last 1,200 frames the full lists averaged 7.68
+and 8.42 ms per frame. The filtered runs between them averaged 7.54
+and 8.09 ms. These timings apply to that dense view.
+
+## Mixed prop textures and fallback (#713)
+
+A section with a usable base texture could lose its second texture when
+the latter could not fit an array. Keep the whole section on the ordinary
+path in that case. Other sections of the same mesh can still use arrays.
+
+Check the material table dimensions against the device limit and the
+16-bit texture size before creating it. If the map has no usable array
+sections or allocation fails, release partial uploads and remember the
+map IDs until they change or the cache resets. An empty mesh list stays
+eligible for a retry because the loading screen can run before the
+placements arrive.
+
+The GPU regression supplies geometry late, adds a missing texture and
+checks the cache before and after unloading. On devices that support a
+4,097-pixel-wide texture it compares a mixed draw to ordinary draws at
+1x and with MSAA. The second texture exceeds the 4,096-pixel array cap.
+
+## Array material lookups (#713)
+
+The prop shader previously read six RGBA32F texels per fragment,
+including the mix map transform and tint on sections that used neither.
+The first texel now carries the base layer for a single map with an
+identity UV0 transform and no vertex mix. Its second component is
+`2 + layer` in this case. Values 0 and 1 still select the full UV
+path with the original shading mode. Other layers and UV sets share a
+texel. Only a mix map reads the mix transform and only ColorMixTex
+reads the tint. Traffic fades, the sun probe, the aperture pass and
+emission overlays use separate draws and stay out of this shader.
+
+The synthetic GPU test draws identical sections through the ordinary
+and indirect paths. It checks the command count, removes the ordinary
+GPU mesh for the second draw and compares every channel. The test
+includes a transformed UV1 base and UV2 mix, tinted and vertex-coloured
+walls, an ordinary texture and a cutout. The 320 by 64 readbacks matched
+on the laptop at 1x and 2x and on software Vulkan at 1x and 4x.
+In two passes per build on the 1080p Valo City route, warm GPU time
+for the batched prop view fell from 0.991 and 0.994 ms to 0.926 and
+0.918 ms. The busiest turn fell from 4.16 and 4.18 ms to 4.04 and
+3.94 ms. All 61 simulation checkpoints matched.
+
+## Single-texture prop draws (#713)
+
+A sharp turn in ValoCity sent over three million triangles per frame
+through the prop shader. Most belonged to distant trees with one base
+texture. Carrying two unused UV sets, vertex colour and a projected
+shadow coordinate through each triangle was expensive.
+
+The renderer now selects the smaller vertex and fragment pair only
+when every visible section of a draw uses UV0 without a mix map or
+colour operation. UV transforms, material rows, placement colour, leaf
+coverage, grid16 depth and the original indices are shared. Fitted
+shadow fields need the projected coordinate and use the full pair.
+A missing optional program also selects the full pair. No additional
+draws or changes to LOD switching are required.
+
+The GPU test compares a flipped leaf texture with the ordinary draw
+and checks that mixed keys retain the full layout. In a frozen daytime
+city frame on Vulkan, 16 of 20 indirect draws used the smaller pair.
+The readback was byte-identical to using the full pair throughout.
+
+Four 1080p Vulkan runs on a laptop RTX 4060 alternated full, smaller,
+smaller and full layouts. On the daytime seed 3 replay with scattered
+clouds and 0.6 traffic, the prop pass at seconds 57 and 58 averaged
+3.86 ms with the full pair and 3.14 ms with both available. The 99th
+percentile host frame interval after the first 900 frames was 11.53
+and 11.65 ms with the full pair and 10.84 ms on both comparison runs.
+The replay matched at all 61 simulation checkpoints in each run.
+
+## Transparent areas of foliage (#713)
+
+Foliage under MSAA has a continuous coverage ramp. The renderer shaded
+even the parts of cards that covered no samples. Compute the footprint
+and the coverage first, then discard exact zero before the lighting
+loops. Keep all positive values, including the transition on leaf edges.
+The fast street-lamp path reuses world derivatives from before the first
+discard, on vehicles as well as scenery.
+
+On the 1080p Valo City route the camera crosses a busy view of the city
+in drive windows 57 and 58. The batched prop view there averaged
+4.69 and 4.68 ms in two daylight runs before the change and 4.13 and
+4.16 ms after it on an RTX 4060 Laptop GPU. At night one pair measured
+4.25 and 3.58 ms. These are GPU times for that view, with identical
+2x MSAA and the same prop detail setting.
+
+## Stationary sun shadow records (#713)
+
+When a snapped sun projection stopped moving, the renderer copied every
+map placement matrix into a second caster list and looked up its buffers
+once per placement. This happened even on frames where the immutable
+batch lists were reused. A nearby walker could still require a redraw.
+
+The existing near and selected far lists supply the placement snapshots.
+On a collection refresh, compare geometry and ordered transforms before
+reusing an atlas. On other frames the shared list identifies the same
+placements. Check the mesh revision and each draw buffer once per
+nonempty batch on every stationary frame. Loose and animated casters
+still have individual records.
+
+In two pairs of fixed-camera Valo City runs at 1080p with walkers and
+zero traffic, the CPU sun pass fell from about 2 ms to 0.33–0.35 ms
+per frame after the first 1,200 frames. GPU shadow time stayed near
+4.2 ms and throughput near 92 fps on the RTX 4060 Laptop. The installation
+test forces a new batch list with identical placements, then changes
+a mesh revision while retaining the list.
+
+## Reusing sun depth while driving (#713)
+
+The four light projections snap to whole texels in a fixed basis. Moving
+the camera used to change their depth origin on every frame and forced
+the city to draw again. With all cascades enabled, a held sun, shadow
+caching and Vulkan depth copies up to 2048-pixel tiles, the renderer
+can retain each tile with its own matrix and the depth drawn through
+that matrix. The live camera controls the receiver splits, distance
+fade, floating origin and character visibility every frame.
+
+For a radius R and tile width N, the projection extends to 1.1R and
+one texel spans 2.2R/N. Limit camera travel from the retained centre
+to the smaller of 0.04R and 0.10R minus six texels. Each tile has its
+own limit. The stock radii of 64, 160, 400 and 1,000 m allow 2.56,
+6.4, 16 and 40 m of travel respectively. A world-space displacement
+bounds its projection along either light axis. Six texels allow for the
+half-texel snap, one-texel normal offset, filter taps and tile border.
+The light depth range already extends another 768 m in each direction.
+The coarse cascade may omit a caster only if its shadow fits inside
+85% of the finer radius **minus** the full travel allowance. This keeps
+the moving blend band covered.
+
+Short successive moves eventually cross a limit. Only the affected
+tile needs fresh scenery and a complete depth copy when characters
+are present. The other tiles can keep their clean depth. Collect the
+casters around the current outer projection. Even when neighbouring
+tiles move in opposite directions, the smaller light volume remains
+inside the larger one.
+
+Gaps, changes of world, radius, tile layout or origin and incomplete
+submissions disqualify the retained set. The same ordered mesh,
+placement and draw-setting checks as for a stopped camera run before
+reuse. Changing the radius also invalidates the outer prop collection.
+
+A single step beyond the near limit uses the direct path. With far
+tile alternation enabled, both far tiles reserve at least 4 m for the
+next frame. At stock scale the 400 m and 1,000 m tiles can skip casters
+inside 120 m and 300 m with moving reuse, or 132 m and 336 m with
+only alternation. A step over 4 m or a settings change forces both
+tiles to redraw. Alternation starts only from a tile centred on the
+preceding eye.
+
+A sun step keeps the previous depth and matrices for the normal
+crossfade. The camera can travel tens of metres during that fade.
+Selecting both sets of splits from the current eye could sample an
+empty part of a coarse tile in the previous atlas. The renderer freezes
+the last displayed eye with that atlas, preserving its blend weights
+even when the projections were centred elsewhere. See
+[sun steps](shadows-ao.md#sun-steps-crossfade-and-cascade-radii-371).
+
+A character record includes the first cascade in which the live eye
+places it. Crossing a cutoff therefore changes the live depth even
+with identical bones. Each tile restores its own previous silhouettes
+before drawing the current poses.
+
+The synthetic Vulkan overlay test compares depth with uncached draws
+at the same projection, changes character cutoffs and crosses the travel
+limit, a scale change and a frame gap. Two 20 m squares lie diagonally
+from the eye. The last interior texel of the first square moves from
+52.99 to 54.98 m across the 54.4 m blend threshold on a retained map.
+On a 3 m step the second moves from 133.17 to 136.17 m across the
+136 m threshold on the skipped 400 m tile. The test reads those exact
+texels, checks the second with caching on and off, and checks a full
+redraw after a 5 m jump. A 42 m walk in two-metre steps checks each
+tile's update schedule, depth and projection centre. A one-tile
+refresh also checks that no other tile submitted scenery draws.
+
+## Stationary sun depth and moving characters (#713)
+
+A changing bone palette forced all four sun cascades to redraw the whole
+city. Once the camera, projections and scenery are stable, Vulkan can
+keep clean scenery depth and draw only the current character poses.
+The first changed pose allocates a separate single-sample D32F atlas for
+1024 or 2048 pixel tiles (16 or 64 MiB). The atlas used for the previous
+sun angle stays intact. At the usual time scale successive three-second
+crossfades can overlap, leaving no spare atlas for scenery.
+
+Views 155–158 precede view 0 in the normal and inset view orders. They
+draw the clean depth when needed. A copy before the live cascade draws
+restores the previous silhouettes, including when the last walker leaves.
+An unchanged pose needs neither the copy nor the draws. A held sun step
+over a parked camera refreshes the backdrop in the same redraw. This
+avoids two extra full redraws after each step.
+
+When the first character arrives after a frame without a backdrop,
+the live atlas itself is clean if the last complete submission had no
+characters and its projections and scenery match. Make that atlas the
+backdrop and copy all four tiles into the new live target before drawing
+the character. The previous sun angle keeps its own atlas.
+
+An isolated change in the scenery used to force a full draw and another
+one on the next pose. A held sun with continuous camera tracking now
+refreshes an existing backdrop during that first draw. The preceding
+frame must have had stable scenery. Consecutive changes at a fixed
+projection return to direct rendering.
+
+In a local 60-second daytime Valo City replay plus its settling frames,
+the old schedule drew all four tiles again for 31 pose updates following
+a scenery change at fixed projections. Five entries from an empty frame
+also redrew the city. Neither case needed those extra scenery draws with
+the new schedule. All 61 simulation checkpoints matched. The Vulkan
+test checks both transitions, including first entry, a pose change and
+exit, against uncached D32F readbacks on hardware and software Vulkan.
+
+For each retained tile, restore the rectangle enclosing the previous
+character silhouettes. The upload records a cube containing all rest
+positions. Applying each bone to that cube bounds every normalized
+nonnegative blend in `vs_skin`, including unweighted vertices left at
+rest. Transform the bounds into a sphere around the character root.
+Project that sphere through each actual snapped matrix and expand it
+by four texels for rounding and conservative rasterization. Empty
+rectangles need no copy. Invalid weights and unbounded transforms
+use the full tile. The GPU fixture moves a caster into a single
+quadrant, through the opposite quadrant and back to the centre.
+It checks the bounds and compares the returned pose with a full draw.
+
+A counter compared the projected rectangles with the enclosing
+eye-centred squares for the same poses and redraw schedule in a
+3,600-frame Valo City replay. Counting each copied D32F texel once,
+2,544 layered frames requested 17,793 MiB of copies instead of 56,043
+MiB. The 1,977 frames with no scenery refresh accounted for 3,263 and
+37,780 MiB respectively. These totals measure requested copy area.
+Driver bandwidth and frame rate also depend on other passes.
+
+The cache compares the projection centres, matrices, origin, world, caster
+settings, depth cell readiness and draw records. Character records
+include the skin buffer, transform and the 48 bone matrices sent to
+the GPU. Incomplete transient allocations invalidate both layers. Other
+renderers and larger atlases retain direct rendering for moving characters.
+Resolution changes, interior maps and shutdown release the extra depth.
+
+The synthetic Vulkan test compares depth in all four tiles against
+uncached draws after moving the root, a bone and the floor, hiding and
+restoring the character, simulating a partial submission and changing
+the sun direction during animation. It separately reads the clean floor
+and the previous angle. Use total frame and GPU time to evaluate this
+path. Per-view shadow timers exclude the copy before the first draw.
+
+A stationary Valo City replay at 1080p with pedestrians, zero traffic,
+2K tiles and the normal sun crossfade measured 91–92 fps with full
+redraws, 133 fps with full copies and 139 fps with bounded copies.
+These are warmed rates from simulation frames 1,201–4,500 on an RTX
+4060 Laptop GPU. The 99th-percentile frame time with bounded copies
+was 8.3–8.4 ms. The test isolates a stopped camera. It does not predict
+the frame rate while driving.
+
+## Sun shadow placement filtering (#713)
+
+The static depth cells can cover all opaque groups of a prop. Previously
+each cascade still culled and copied the placements, only for the draw
+path to reject the batch. Mesh upload records whether the selected depth
+ranges contain a cutout. Once the cells are resident, a covered solid
+batch can stop before the placement loop. A mixed or cutout mesh keeps
+the old culling, texture selection and alpha test. The fallback while
+a cell is pending also keeps that work.
+
+On the same 1080p daytime city route, drive seconds 16 through 60, summed
+worker submission averaged 5.65 ms before early rejection and 3.15 ms
+with it. The submitting thread waited 1.54 and 0.58 ms respectively.
+These are concurrent times. Frame throughput changed from 123.8 to
+125.1 FPS with the GPU still taking about 7.9 ms.
+
+## Cloud density bounds (#713)
+
+The sky can skip a noise octave when the remaining weights cannot lift
+a cirrus sample above the sheet threshold or save a wisp from erosion.
+For detail in [0, 1], the erosion term interpolates between one minus
+the detail and the detail. The minimum lies at the larger remaining
+endpoint below halfway up that interpolation and the smaller endpoint
+above it. Fully covered samples survive any erosion. Ground and vehicle
+shading stop sampling when optical depth exceeds the 33% transmission
+floor. All paths keep the original noise, sample counts for unresolved
+rays and weather settings.
+
+On a 1080p Valo City replay in overcast weather, the final 1,200 frames
+of the first minute averaged 107.2, 113.9, 113.5 and 107.2 FPS in
+before, after, after, before order on an RTX 4060 Laptop GPU. The world
+pass averaged 5.52, 5.06, 5.04 and 5.53 ms. Clearer views spend less
+time in these branches. The same comparison in scattered weather was
+within run-to-run variation.
+
+## Reflection work per frame (#713)
+
+A capture stops at the sixth face. The old budget of four submitted
+four faces in one frame and the remaining two in the next. A budget of
+three now splits that work evenly over the same two frames. Publication
+still waits for a complete cube. All six faces keep their original
+orientation, resolution and shared origin. The renderer debug slider
+can still freeze the probe or request one through six faces per frame.
+
+## Garage probes and fixture shadows (#713)
+
+A garage probe used to shade the full sky before drawing the room over
+most of it. On zero-to-one depth backends the shell, cutouts and opaque
+scene geometry now fill reversed depth first. The sky tests for clear
+depth before additive overlays. The capture excludes the vehicle subtree,
+so the main view's early blend boundary does not apply. Homogeneous depth
+keeps the original garage order. A sky with no directional resource
+sets the diffuse colour for its fallback sun explicitly. The new probe
+test exposed that the disc and clouds could inherit the preceding mesh's
+diffuse colour when the order changed.
+
+Each ceiling light computes its receiver gradient before any pixel can
+reject that light. Receivers facing away, outside the cone or beyond range
+skip shadow lookups and lighting. The sixteen-tap filter no longer issues
+the four comparisons of the default filter before replacing the result.
+
+Two runs per variant in opposite order used a fixed Baiern in the first
+stock garage at 1920 × 1080 on an RTX 4060 Laptop GPU. A local harness
+started the existing benchmark in the garage and left the throttle idle.
+The table covers the last 2,400 of 3,600 frames in each run.
+
+| Build | Frames/s | 99th percentile frame (ms) |
+| --- | ---: | ---: |
+| Before these two changes | 136.1–136.2 | 8.62 |
+| Sky after room depth | 163.9–164.0 | 6.68–6.72 |
+| Both changes | 170.9–173.4 | 6.36–6.41 |
+
+Separate captures matched byte for byte on all six 256 × 256 probe
+faces and full frames at three and six seconds. These measurements
+isolate the two optimizations before the interior material changes.
+
+## Near cloud shadows (#713)
+
+Below the 650 m cloud base, two surfaces on one sun ray see the same
+three samples at heights of 730, 890 and 1050 m. Project each receiver
+along that ray onto the plane at zero elevation. A 256 by 256 R16F
+texture stores the transmitted share of sunlight there, at one metre
+per texel (128 KiB). Bilinear filtering approximates the original
+calculation between samples.
+
+View 192 follows the noise grid in both view orders. The centre moves
+in whole metres with the camera projected onto the same plane. Only
+the footprint snaps. Every eligible frame evaluates the live wind,
+cover and scene light before the reflection and world draws. The field
+uses stage 8 only outside the garage. Fog shafts and sky rays retain
+their own sampling.
+
+Keep the original three samples for a different sun, a normalized sun
+height of 0.15 or less, surfaces inside or above the cloud layer, or
+when the bilinear footprint leaves the map. Missing targets and short
+transient allocations also take this path. The GPU world timer includes
+the field draw.
+
+The synthetic scene shadow test compares analytic and filtered mesh
+and car images. It substitutes a white texture to detect a missing bind
+and checks the fallback, overhead sun and moving clouds. The backend
+switch `cloud_field_enabled_` disables the field for timing comparisons.
+
+On both the RTX 4060 Laptop GPU and SwiftShader, the filtered mesh and
+vehicle readbacks differed by at most one 8-bit level. The test moves
+the wind and jumps the camera 512 m. Out-of-bounds, higher surfaces
+and mismatched lights produced byte-identical results.
+
+Two 1920 × 1080 Valo City drives per version used the same 60-second
+scattered-weather path and 61 matching simulation samples. After the
+first 15 seconds the GPU world pass dropped from 3.10–3.12 ms to
+2.74–2.76 ms, including the new pass. Throughput rose from 142–143
+to 149–150 frames/s. The 99th percentile frame fell from
+10.52–10.68 ms to 9.89–10.00 ms. These compare the field with the
+three per-pixel samples on the same renderer.
+
+## Cloud noise shared by the sky and surfaces (#713)
+
+The sky, reflection captures, light shafts and outdoor sun shadows repeatedly
+evaluated the same eight lattice corner hashes for each octave of value
+noise. The layer spans heights 650–1,130 m. In the first octave the vertical
+coordinate ranges from 2.08 to 3.616, in the second from 5.616 to 9.7632.
+The two octaves therefore touch nine integer planes in total.
+
+View 191 runs before the scene and generates those planes in a 128 × 1,152
+RGBA32F target (2.25 MiB). Each texel holds the four corners in XZ at one
+integer height, computed with the same GPU hash as the procedural fallback.
+Two point reads supply all eight corners. Interpolation order, ray steps,
+wind, density, weather changes and the higher-frequency erosion stay live.
+The atlas moves only after about 4.7 km of relative motion between the
+camera and the cloud field. A ray beyond its bounds, an unavailable target
+or a failed allocation uses the original calculation. Vehicle shaders use
+stage 3, mesh and sky shaders stage 6.
+
+The synthetic GPU test compares a high-quality sky with analytic and
+cached noise, then moves the grid by 70 km and checks the fallback. The
+Windows Vulkan readback was identical. See [clouds.sh](../../shaders/clouds.sh)
+and [fs_cloud_grid.sc](../../shaders/fs_cloud_grid.sc).
+
+## Culling the city ground by index range (#713)
+
+Each of Valo City's two POLY shells covers a large area. A single
+intersection with the camera or a 150 m reflection face could submit all
+the shell's sections. Together the two shells contain 451,084 triangles.
+The prop depth cells have no effect on these meshes.
+
+For merged ground meshes of at least 4,096 triangles, `prepare_part`
+builds [local bounds](../../src/render/ground_clusters.hpp) for groups of
+64 triangles in each final material range. It builds separate bounds
+for the colour and depth index buffers. Colour, blend and cutout order
+stay intact. Only opaque triangles in a separate depth buffer are sorted
+spatially, by interleaving the bits of the X and Z centroid coordinates.
+The GPU still receives one index buffer of each kind. Only group offsets
+and bounds survive the upload, and a mesh revision rebuilds them.
+
+Each worker transforms its view planes to the mesh's local space. The sun
+uses the world transform before shifting the draw origin and includes a
+two-texel margin for conservative coverage. The camera, AO prepass and
+each reflection face use their own matrices. Consecutive visible ranges
+stay in one draw. To limit draw calls, the renderer bridges gaps shorter than 1,024
+triangles in colour or 2,048 in depth.
+Malformed or unmatched ranges use the full draw. If the dedicated depth
+buffer cannot be created, the original colour buffer and adjacent depth
+groups remain the fallback.
+
+`scene_mesh_cache --synthetic` checks transforms, crossings, gaps, winding,
+cutouts and fallback cases. With game data, `scene_shadow_gpu
+--skip-light-timings` also renders the same fixed 1280 × 720 city view
+with and without range culling, refreshing AO, sun shadows and the six
+reflection faces. On the Windows Vulkan run, draw calls fell from 3,564
+to 3,127 with zero differing bytes in the view and cubemap.
+
+## Street and vehicle lamp selection per pixel (#713)
+
+The fragment shader walked every local light, including lamps that could
+only reach the other end of a street. The host now fits 128 intervals per
+horizontal axis to the selected light spheres. Row 3 of `s_lightData`
+holds the two sets of intervals. Each texel stores four exact 16-bit
+masks as numbers in RGBA32F. The host packs after shadow selection and
+before worker submission, so every view reads the same indices.
+
+The shader intersects the X and Z masks and visits the remaining lights
+in their original order. It still checks the exact 3D radius, facing,
+cone, attenuation and both shadow maps. Short lists, out-of-range input
+coordinates and the reference shader path use the full list. The camera
+and cars can cross interval boundaries without changing the light set.
+
+The GPU regression compares the illuminated road byte for byte against
+the full unshadowed loop at 12 list sizes through 64 lamps. Other tests
+cover shadows, headlights, camera motion and fading.
+
 ## Per-view light uniforms (#246)
 
 - bgfx uniform semantics (checked in the vendored source,
@@ -75,11 +658,15 @@ collection and batching, with in-game measurements.
 ## Light data texture (#254)
 
 - The fixture, street lamp, lamp-tile and car-tile arrays moved out of the
-  fragment constants into a 256 × 3 RGBA32F texture (`s_lightData`, stage 11)
+  fragment constants into a 256 × 23 RGBA32F texture (`s_lightData`, stage 11)
   read with `texelFetch` (`shaders/scene_shadow.sh:lightData`,
   `shaders/scene_shadow.sh:lightMatrix`; layout documented there). Matrices
   are stored by column and rebuilt with `mtxFromCols`, which reproduces the
-  uniform `mat4` exactly.
+  uniform `mat4` exactly. Rows 4 to 6 hold the vehicle contact data and
+  masks (#713). Rows 7 to 22 reserve space for one projected beam per
+  admitted car lamp. Only rows in use are uploaded. A pair of lamps
+  sharing the same optics adds a single 4 KiB row. The shadow and
+  particle lamp indices are unchanged.
 - `src/render/bgfx_lighting.cpp:upload_light_data` builds the contents where
   the #246 per-view arrays were uploaded (first lit draw of a Sequential view
   and frame, every draw in other views) and calls `updateTexture2D` only when
@@ -172,6 +759,22 @@ remaining ~2.8 ms (they are in the menu's "Session and host" section).
   main-view collection 0.60–0.70 ms → 0.17–0.24 ms; identical output
   (same records and transform checksums with and without LOD).
 
+## Updating resident meshes (#713)
+
+Changes to a preview or passing vehicle can invalidate the exact list
+comparison below. Previously, each miss built a hash table of all meshes
+to keep, checked each source twice and looked up every entry again during
+release. Mark the resident entries during the first lookup instead. Only
+new and revised meshes enter the upload list, once each in first-use order.
+The sweep clears the marks and frees the unmarked meshes.
+
+A shadow-only use can keep an existing buffer but cannot request an
+upload. Track that distinction even when a visible mesh replaces a shadow
+at the same position in the list. Only deformed geometry needs its owner
+in the comparison for carrying textures across replacements. The mesh
+cache regression exercises one source shared by two maps, repeated
+revisions, a shadow outliving the placements and the final release.
+
 ## Per-view uniform values, kept texture stages and residency skip (#262)
 
 - Same bgfx rule as #246, extended to every single-value light uniform:
@@ -217,10 +820,10 @@ remaining ~2.8 ms (they are in the menu's "Session and host" section).
   covers all placements at once); the city capture is byte-identical.
 - `sync_instances` (`src/render/bgfx_lib_backend.cpp`) lists the meshes it
   keeps (shadow meshes, lamp casters, resident props, instances, previews)
-  with revision, owner and deformed flag. When that list and
+  with revision, deformation owner and shadow-only flag. When that list and
   `instance_meshes_.size()` match the previous frame, `cache_scene_mesh` and
-  the sweep would change nothing, so the used map, prefetch, cache loop and
-  sweep are skipped (`residency_skips_`); skin uploads still run.
+  the sweep would change nothing. The renderer skips marking, prefetch and
+  release (`residency_skips_`). Skin uploads still run.
   `clear_scene` resets the stored list.
 - Harness (`tests/test_scene_shadow_gpu.cpp` `city_submission`, Valo City at
   22 h, street view, 640×360, world view 5 Sequential, two runs): caches off
@@ -940,8 +1543,9 @@ set of maps since #744):
   23 arrays, 30 MB with the buffers below, built in about 40 ms.
 - **One shared vertex/index buffer**. Each section's vertices are copied,
   carrying the row of their material in a small RGBA32F table
-  (`s_propMaterials`, six rows: the `u_alphaTest` values, uv sets, base
-  and mix uv transforms, tint, layers). A mesh's sections are sorted into
+  (`s_propMaterials`, [five texels per section material](#array-material-lookups-713)
+  for shading, layers and UV sets, base and mix transforms and tint).
+  A mesh's sections are sorted into
   one run per key: base array, mix array, and state (two-sided, foliage
   coverage). Valo City: 535 meshes (every LOD level), 22 keys,
   161 materials.
@@ -2094,9 +2698,11 @@ Long frames:
 Diagnostics added:
 
 - A frame of 250 ms or more prints a `[long frame]` line with its ten
-  costliest Time stats (`dbg::kLongFrameMs`). Nested frames run by the
-  script pump are measured on their own, so the outer frame of a modal wait
-  is not reported; the perf log's `frame_max_ms` is.
+  costliest Time stats (`dbg::kLongFrameMs`). The old timer passed the
+  previous frame's simulation interval to this frame's counters. A nested
+  script pump could shorten that interval again. Since #713 the spike
+  log measures between consecutive outer frame ends. A modal wait now
+  includes its nested frames. See the [debug menu](../platform/debug-menu.md#limits).
 - `CPU/Main thread/Scripts/{Threads, Async messages, Callbacks, Timers}`
   split the script zone.
 

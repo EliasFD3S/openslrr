@@ -2,6 +2,7 @@
 #include "slrr/format/bon.hpp"
 #include "slrr/skeleton.hpp"
 
+#include "slrr/float_chars.hpp"
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -27,7 +28,7 @@ bool parse_numbers(std::string_view line, float* out, int count) {
     while (!token.empty() && (token.back() == ' ' || token.back() == '\t')) token.remove_suffix(1);
     if (token.empty()) return false;
     float value = 0.f;
-    const auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
+    const auto parsed = float_chars::from_chars(token.data(), token.data() + token.size(), value);
     if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() ||
         !std::isfinite(value))
       return false;

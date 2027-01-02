@@ -58,8 +58,8 @@ controls screen. A controls file from before #561 is migrated on load:
 
 ## When the host poses the camera
 
-The host poses the scene camera only when that camera is bound to the
-driven car (`part_controlled_vehicle`) and is one of these:
+The player camera director poses the scene camera when that camera is bound
+to the driven car (`part_controlled_vehicle`) and is one of these:
 - the follow camera (`camera <id>` on the controller);
 - the cockpit camera (car `render`).
 
@@ -69,6 +69,12 @@ chase variants (`follow_variant`), or any camera not bound to the car. When
 the script gives the camera back, the view blends in from the staged shot.
 After the player presses a camera key, the host also poses a staged camera
 bound to the car, until the script activates another camera.
+
+In a demo, `TrackScene.changeCamFollow` sends `camera <id>` to the
+script driver returned by `GII_OWNER`. The regular follow path tracks that
+driver's car without giving it player input. A later `move` or `look` takes
+over the same camera for a staged shot. A driver that has lost the camera
+cannot cancel its new owner's shot with `camera 0` or `leave`.
 
 ## File format
 

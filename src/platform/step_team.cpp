@@ -1,3 +1,4 @@
+#include "slrr/worker_thread.hpp"
 #include "slrr/step_team.hpp"
 
 #include "slrr/frame_profiler.hpp"
@@ -11,7 +12,6 @@
 #include <cstdlib>
 #include <exception>
 #include <mutex>
-#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -45,10 +45,10 @@ struct StepTeam::State {
   std::atomic<const std::function<void(size_t)>*> body{nullptr};
   uint64_t round = 0;  // the caller's
   std::mutex mu;
-  std::condition_variable_any wake;
+  std::condition_variable wake;
   std::mutex error_mu;
   std::exception_ptr error;
-  std::vector<std::jthread> helpers;
+  std::vector<WorkerThread> helpers;
 
   // Runs indices of `current` until none is left or the round has changed.
   // A claimed index keeps its round open (done stays below count), so the
@@ -70,7 +70,7 @@ struct StepTeam::State {
     }
   }
 
-  void work(std::stop_token stop) {
+  void work(const WorkerStop& stop) {
     perf::worker_thread() = true;
     uint64_t seen = 0;
     const auto ready = [&] {
@@ -82,7 +82,7 @@ struct StepTeam::State {
       while (!ready() && std::chrono::steady_clock::now() < until) SLRR_SPIN_PAUSE();
       if (!ready()) {
         std::unique_lock lock(mu);
-        wake.wait(lock, stop, ready);
+        stop.wait(lock, ready);
         if (stop.stop_requested()) return;
       }
       seen = round_of(ticket.load(std::memory_order_acquire));
@@ -94,7 +94,7 @@ struct StepTeam::State {
 StepTeam::StepTeam(size_t helpers) : state_(std::make_unique<State>()) {
   for (size_t i = 0; i < helpers; ++i) {
     try {
-      state_->helpers.emplace_back([state = state_.get()](std::stop_token stop) { state->work(stop); });
+      state_->helpers.emplace_back(state_->mu, state_->wake, [state = state_.get()](const WorkerStop& stop) { state->work(stop); });
     } catch (const std::system_error&) {
       break;  // run with the helpers that started
     }
@@ -103,7 +103,6 @@ StepTeam::StepTeam(size_t helpers) : state_(std::make_unique<State>()) {
 
 StepTeam::~StepTeam() {
   for (auto& helper : state_->helpers) helper.request_stop();
-  state_->wake.notify_all();
   state_->helpers.clear();  // joins
 }
 

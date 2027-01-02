@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/scx_mesh.hpp"
 #include "slrr/job_system.hpp"
 
@@ -506,7 +507,7 @@ bool parse_v4(const std::vector<uint8_t>& buf, ScxGeometry& geo, bool want_geo,
 bool load_bytes(const std::string& path, std::vector<uint8_t>& buf,
                 ScxMeshInfo& info) {
   info.path = path;
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  std::ifstream in(game_path(path), std::ios::binary | std::ios::ate);
   if (!in) {
     info.error = "open failed";
     return false;
@@ -560,11 +561,11 @@ void apply_material_overrides(const std::string& path, ScxGeometry& geo) {
   const auto dot = path.find_last_of('.');
   const auto slash = path.find_last_of("\\/");
   if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return;
-  std::ifstream overrides(path.substr(0, dot) + ".materials");
+  std::ifstream overrides(game_path(path.substr(0, dot) + ".materials"));
   if (!overrides) return;
   std::vector<std::string> names = geo.textures;
   if (names.empty()) {
-    std::ifstream list(path.substr(0, dot) + ".tex");
+    std::ifstream list(game_path(path.substr(0, dot) + ".tex"));
     for (std::string line; std::getline(list, line);) {
       while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
       names.push_back(line);

@@ -9,6 +9,20 @@ existing distance accumulation and controlled-car cockpit response.
 Complete traffic behavior, audio parity, driver seating and day/night/ROC
 acceptance remain outstanding. Keep #197 open.
 
+## Repeated spawn searches (#713)
+
+When the nearby roads were full, each attempted placement reread the
+same world transforms and vehicle lengths. The street search now saves
+the visible positions and model reaches until a placement succeeds or
+the excluded car changes. Each candidate still tests its own reach
+against every peer, with at least 12 m of clearance. A new tick, a
+different ground or the far search after patrol updates starts fresh.
+This keeps the existing random draws, retries and visibility checks.
+
+The pooled-car fixture checks spacing and registration IDs on a single
+refill. The stock ValoCity daylight and night replays kept every recorded
+simulation fingerprint over 60 seconds, including the initial state.
+
 ## Reference and evidence boundaries
 
 Refreshed through GitHub on 19 November 2026 (UTC):
@@ -316,8 +330,10 @@ cost (docs/scripting/vm-gc.md), not traffic.
 every triangle of the ground (about 450,000 over city and city2): about 6 ms
 a ray. The spawn search and the recycle view test cast some most frames. Two
 changes fix it:
-- Picks over meshes past 4,096 triangles walk a grid over the mesh's local
-  X/Z, built on the first pick (`pick_grid`).
+- Picks over meshes with at least 4,096 triangles walk a grid over the
+  mesh's local X/Z. Most build on the first pick (`pick_grid`).
+  [Large populated grounds](notes.md#traffic-visibility-on-a-new-ground-713)
+  prepare their grids while loading.
 - Traffic occlusion rays use `scene_instances_pick_static`, which keeps the
   static world list until the world or its collision changes.
 
@@ -412,7 +428,10 @@ to 1 (tick 0.71 to 0.67 ms); the frame-locked bench is identical.
 
 The tick is timed by phase under `Traffic/Tick/...`: setup and rejoins,
 visibility and caps, lane cars (following and stops, speed and lanes,
-poses), spawns, police, script events.
+poses), spawns, police, far spawns and script events. The first spawn
+timer covers seeds and cars added out of sight. `Traffic/Tick/Far spawns`
+measures street cars that fade into view ahead of the player. Before
+#713 this work was included in the police patrol timer.
 
 Cause, from the real-time career bench (Valo City, about 85 lane cars):
 the tick cost 0.90 ms, of which 0.47 ms went to the lane cars' poses and

@@ -3,6 +3,168 @@
 Mesh ownership and skinning, shader varyings, removed passes and
 fallbacks, review findings and the debug menu.
 
+## Native desktop windows and shaders (#55)
+
+The shader and mesh cache regressions must call `bgfx::frame` from the
+submission thread that initialized bgfx. Both previously advanced frames on
+the window thread. Debug Vulkan builds stopped with a thread assertion.
+Their GPU checks now use the backend's synchronous submission queue, while
+the host retains window creation and teardown. `desktop_smoke` checks a
+triangle and two layered plates by reading back pixels across a resize.
+The text test uses a generated striped glyph, verifies 20 batches for
+1,000 glyphs and compares the frame before and after the text is hidden.
+
+The timed drive queued screenshots after the main loop had already
+posted its frame. The submission thread could pick up a request for
+another frame or miss the last request on shutdown. On a four-second
+Test Track drive with a two-second interval, only two images arrived.
+The benchmark now requests each shot before the frame and `flush` moves
+the requests into the same `FrameCollect` as the scene. The desktop test
+captures red and blue plates in successive frames, closes the renderer
+immediately and checks both files. Before this change Linux lost the
+blue frame. Afterward the test passed five times each on Windows, X11
+and Wayland. The Windows Test Track and Valo City drives saved all ten
+requested images between them, including each drive's final sample.
+
+bgfx drops duplicate readbacks for the same framebuffer in a frame.
+Two paths for the same frame could therefore produce only one file,
+and the benchmark reported success even when a file could not be
+written. The callback now receives a unique key for the frame, encodes
+the TGA once and records each destination's result after closing it.
+The desktop test writes the red frame to two files and one invalid
+path, then captures the blue frame. Both red files and the blue file
+must contain the requested colours. With a directory named `t00.tga`
+in a writable capture folder, a Windows drive now returns 13 instead
+of 0 and reports the failed file.
+
+The optional [desktop game test](../platform/build-and-run.md#private-game-tests)
+also blocks `t001.tga` on the night drive. The first image must still
+arrive in full. This exercises shutdown after a successful readback and
+a failed write in the same drive. Neither the source installation nor
+its screenshot folder is used for output.
+
+The old desktop path required Win32. Linux now supplies the X11 display
+and XID or the Wayland display and surface from SDL3 to bgfx. Wayland
+maps the window before presentation so the compositor configures it.
+On macOS the host thread creates an SDL Metal view and passes its
+`CAMetalLayer` to bgfx. SDL normally changes the drawable size on a window
+pixel-size event, which can arrive while bgfx is drawing with the previous
+depth and multisample targets. `DesktopWindow::open` disables that callback
+before creating the view. After creation, bgfx owns the drawable size and
+updates all three together on reset. Keep the view and layer alive until
+renderer shutdown. Resets use framebuffer pixel sizes. Shader compilation selects
+`spirv` for Vulkan and `metal` for Metal, including the offscreen passes.
+
+The opt-in `desktop_smoke` test opens the real backend, resizes the window,
+renders a triangle and draws two independently colored widgets. It checks
+the pixels in readbacks before and after the resize. SDL tests cover focus,
+text, physical keys, clicks, gesture cancellation, scrolling and quit.
+The separate `engine_boot` test compiles generated script classes and, with
+`SLRR_GPU_TESTS=ON`, checks that the game loop advances and exits by script.
+
+## Uniform ownership per draw (#728)
+
+With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
+write. The OSD now binds the plate's tint and alpha once. The lighting
+pass chooses the sun or point light before writing direction and ambient.
+
+Valo City, the garage and the mesh cache test exposed five more cases.
+
+- An empty depth pass could leave `u_apertureParams` on the encoder.
+  Bind it with the shadow parameters of each submitted caster. The AO
+  depth pass has no alpha uniform to reset.
+- The array pass replaced a white 2D `s_meshMix` with the prop array.
+  It now passes the final array, including the white array fallback, to
+  the lighting pass. That fallback survives map changes and is released
+  when the renderer closes.
+- Night overlays replaced `s_lightmap` and its UVs after lighting had
+  bound the defaults. Both individual and instanced draws now supply the
+  emission mask to lighting. A missing mask skips the overlay before
+  any draw state is written.
+- The garage flare overwrote `u_interiorSunDir` and the other interior
+  sun bindings. Lighting now takes the flare camera position and enables
+  the aperture when it first binds the sun. The scene and car shadow
+  receivers stay disabled for this draw. With the clock at 16:00, a
+  focused Vulkan readback through a stock garage window showed the flare.
+  The same test through the roof and the window frame returned black.
+- A mesh without material groups set the identity UV transform twice.
+  bgfx stopped on `u_meshBaseUv` when uniform caching was disabled.
+  The garage shell had the opposite problem. Explicit groups could
+  inherit another draw's transforms. Lighting now binds both UVs once
+  for each mesh draw, using the group's scale and offset or the identity
+  transform. This also covers the garage window mask. `scene_mesh_cache`
+  checks the actual base and mix values of a garage draw and compares
+  the uncached uniform counts of implicit and explicit identity groups.
+
+The Vulkan readback test also covers text requests during font loading.
+The shadow test switches from interior to exterior on bgfx's API thread.
+It refreshes the same frame settings, lighting and environment data used
+during collection. A synthetic green emission mask verifies the lightmap
+binding in a pixel readback. Removing the mask hides the overlay and
+switching back to an unmasked material restores the original pixels.
+
+Closing during an intro can stop the game before `Init` runs. The splash
+test checks that `GameLogic` is already loaded before reading its fields.
+Otherwise its initializers could run with a destroyed RPK index. On
+Windows an early close returned 0 from the game and 1 from the test.
+
+On Windows x64 with `BX_CONFIG_DEBUG=ON`, a patched 2.2.1 MWM copy
+reached a visible menu and completed three-second hardware Vulkan drives
+at 13:00 and 23:00 without an assertion or a leaked bgfx handle. The
+windowed test samples the installed intros, advances the splash at
+60 Hz and checks the menu's active textured background and absence of
+loading overlays. Run from the checkout with a writable game copy in
+`game/`.
+
+The 240-frame windowed check locks the host clock directly (#55).
+Requesting a one-second drive just to set the clock made the host report
+an incomplete benchmark when the test reached the menu. A timed drive
+still has to finish, even when a window closes early. On Windows Vulkan
+and Linux Wayland the bounded check reached the visible menu in 240
+frames and exited successfully.
+
+```powershell
+cmake --build build --config Release --target splash_boot_test slrr_host
+build\Release\splash_boot_test.exe
+build\Release\splash_boot_test.exe --window
+foreach ($hour in 13, 23) {
+  build\Release\slrr_host.exe --game --window --root game --seed 42 --spawn-car cars/racers/Baiern.rpk:0x6 --bench-map ValoCity --bench-time $hour --bench-drive 3
+}
+```
+
+## The camera used by batch workers (#55, #266, #676)
+
+On the Valo City map the serial and pooled collectors produced different
+placement lists for the same camera. The cell test used the caller's
+projected-size filter. The placement jobs looked up the filter and bound
+world on their own thread, so they could skip the cutoff or select LOD
+from the host's next camera.
+
+`scene_instances_collect_batches` now reads the filter, its context and
+the active LOD view once before dispatch. The same inputs apply to every
+run of cells, and the existing merge keeps placement order. The serial
+comparison sets the same filter inside its own job.
+
+The synthetic `prop_lod` test builds 96 cells with two placements each,
+freezes the high-detail view, and switches the live camera to a distant
+view. The frozen pass keeps one high-detail mesh per cell. The unfiltered
+live pass draws both low-detail meshes. On Windows and Linux x64 with
+20 logical processors the test reproduced the failure before the fix
+and passed afterward.
+
+The full `scene_shadow_gpu` test now captures the host's frame options,
+environment and textures when exercising individual passes. On Windows
+Vulkan, the six Valo City cases matched the serial transforms, colours
+and order at 640×360, 1280×720 and 2560×1440. Switching the caches on
+and off left the captured pixels identical.
+
+The crowded variants load five pedestrian definitions from `humans.rpk`.
+The test passed their backslash paths directly to a file stream and found
+no pedestrians on Linux. It now uses `game_path`, as the runtime does, and
+checks each file when opening it. The populated 2560×1440 scene with 80
+walkers then passed on Windows Vulkan and Linux software Vulkan. Both
+hosts matched their own serial placement lists and cache-off captures.
+
 ## GPU mesh source ownership (#83)
 
 `ScenePart` stores `SceneMeshData` (mesh info, groups, texture paths, scale and
@@ -76,12 +238,11 @@ hiding leaked references. See assets/validation/render-pass-cleanup.txt.
 
 ## Removed inactive renderer/video fallbacks (#113)
 
-The supported Windows x64 build always uses libbgfx for game rendering.
+Desktop builds use libbgfx for game rendering.
 The obsolete, non-compiling WGL branch has been removed from the renderer
 factory. The implemented NullBackend remains in bgfx_backend.cpp for headless
 probes/tests and the existing unwired D3D9 selection; only the unused three-line
-null_backend.cpp stub was removed. This does not remove bgfx's own renderer
-backends or add cross-platform support.
+null_backend.cpp stub was removed.
 
 SLRR_HAS_LIBBGFX no longer gates the factory or PNG/PTX decoders, and CMake
 no longer defines it. Font PNG and PTX/JPEG/PNG decoding always use the same
@@ -264,6 +425,23 @@ re-implemented here rather than merged; that fork has no bloom.
   `render_programs_gpu` pass (they do not go through `flush`); a Tsukuba
   noon bench capture with and without the target differs only at those edge
   pixels. Next steps: bloom on this target, then linear lighting and ACES.
+
+## Diagonal coverage at 2x MSAA (#713)
+
+Both samples can fall on the same side of a diagonal. The present
+pass uses the resolved outdoor scene to find these steps before
+adding bloom and tonemapping. Two neighbours across a corner must
+have similar contrast and direction, the other two must be close to
+the centre, and the far corner must agree. The correction blends up
+to 13% of the mean across that corner. It fades out at high brightness
+to retain small light sources.
+
+This runs only with actual 2x MSAA on the outdoor scene target. Higher
+sample counts, single sampling, garage views and movies bypass it.
+The window UI and previews draw later. The GPU test supplies synthetic
+resolved pixels and checks a diagonal, a one-pixel checker, a dim edge,
+a bright lens, a UI panel and the bypass paths. On the 1080p city drive
+the present view went from about 0.25 to 0.265 ms on the laptop 4060.
 
 ## Bloom (#599)
 
@@ -692,6 +870,9 @@ the uniform blocks before reconsidering Vulkan.
 
 ## Vulkan only (#714)
 
+The following describes the Windows change. Since #55 the same Vulkan path
+also runs on Linux. The macOS build selects Metal.
+
 Direct3D 11 is gone: it cannot create resources or record commands on
 several threads, which is where the renderer goes next. Vulkan is the only
 backend; Direct3D 12 was measured again and lost (below).
@@ -723,8 +904,9 @@ What changed:
   leaves no torn blob; the driver checks the blob's header and ignores one
   from another driver or GPU. The callback keeps bgfx's default TGA writer,
   which `--bench-shots` uses. A Valo City drive leaves 52 files, 7.8 MB.
-  Since #737 the blobs are read into memory and written by the cache's own
-  thread, and a blob no run used for 30 days is deleted (below).
+  The cache thread preloads the newest 64 MiB, handles writes and removes
+  files unused for 30 days. Other entries can load on demand. See the
+  [cache preload measurements](#vulkan-pipeline-cache-preload-713).
 
 Measurements: i7-13700KF, RTX 4080 (`10de:2704`), 2560x1440, Valo City career
 drive (`--bench-career save/carrer/e-1 --bench-map ValoCity --bench-time 13
@@ -823,6 +1005,47 @@ and `scene_environment` (`static_shadow_active_`) and then crashes in the
 garage case, with `[jvm] load_class: classpath not ready` before each; `main`
 does the same on Direct3D 11 and on Vulkan, so this change does not cause
 it. Not validated in game by a player yet.
+
+## Vulkan pipeline cache preload (#713)
+
+The old preload took the same mutex as `cacheReadSize` while computing
+digests for the entire folder. A renderer looking up even a resident
+pipeline could block for the duration of that pass.
+
+The worker now sorts files by last use and reads up to 64 MiB ahead.
+It publishes each entry separately, without holding the mutex during
+file reads or hashing. An early pipeline or one outside that budget can
+still request its file. After a read the caller looks up the id again
+so a concurrent replacement wins. A size of zero records a deferred
+entry. The limit covers speculative reads only.
+
+The I/O thread writes an immutable snapshot beside the destination,
+with a process id in the temporary name. Only a successful rename of
+the current snapshot releases its bytes. A newer replacement stays
+queued. An unchanged write can retry after failure, and a missing
+released file can be rebuilt. Reopening the cache starts with an empty
+index. The format of the pipeline files stays the same.
+
+In a local Windows test a helper polled the size of one resident entry
+while the worker scanned 1,104 synthetic 192 KiB files. A queued marker
+file signalled that the scan had finished. Across four runs per build
+in alternating order the median time to the marker fell from 387 to
+150 ms. The median of each run's longest sampled lookup fell from 160 ms
+to under 2 microseconds. Windows timer granularity limited sampling to
+9–16 lookups per run. This test isolates contention in a large cache
+and does not predict a particular game's time to first frame.
+
+A second test launched Valo City four times using separate copies of
+the same warm 1,312-file cache. Each drive used 58 pipelines and all
+four simulation traces matched. The preload fell from 245.7 MiB to
+64.0 MiB. Pipeline creation during draws fell from 62–63 ms to
+1–12 ms in total. First-frame times overlapped (895–999 ms before,
+675–915 ms after), so the test does not establish an equal improvement
+in total launch time.
+
+The headless `pipeline_cache` test covers deferred reads, sizes followed
+by release, expiry, same-id replacements, failed rename and retry,
+a deleted file, reopening a different folder and disabling the cache.
 
 ## bgfx fork (#717)
 

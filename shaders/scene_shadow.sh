@@ -1,3 +1,21 @@
+#include "clouds.sh"
+#include "coat.sh"
+
+// Below the layer, two points on the same sun ray see the same cloud
+// samples. Stage 8 holds this frame's field outdoors and the aperture
+// indoors. Keep all four bilinear taps in bounds and reject other suns.
+float surfaceCloudShadow(vec3 world, vec3 sun)
+{
+    if (u_cloudShadow.w <= 0.0 || sun.y < 0.05) return 1.0;
+    vec2 error = sun.xz - u_cloudField.zw * sun.y;
+    if (world.y < 650.0 && dot(error, error) < 1e-12) {
+        vec2 delta = (world.xz - u_cloudField.xy) - world.y * u_cloudField.zw;
+        if (max(abs(delta.x), abs(delta.y)) <= 127.5)
+            return texture2DLod(s_sunAperture, delta / 256.0 + vec2(0.5, 0.5), 0.0).r;
+    }
+    return cloudShadow(world, sun);
+}
+
 uniform vec4 u_shadowFilter; // 0 sharp, 1 soft, 2 very soft
 // Projected depth slope on the actual receiver surface. Keep derivatives
 // outside varying bounds branches (uniform light enable/count branches are OK).
@@ -11,12 +29,7 @@ vec2 receiverGradientFrom(vec3 dx,vec3 dy)
 }
 vec2 shadowReceiverGradient(vec3 p)
 {
-    vec3 dx=dFdx(p),dy=dFdy(p);
-    float determinant=dx.x*dy.y-dx.y*dy.x;
-    float scale=max(dot(dx.xy,dx.xy),dot(dy.xy,dy.xy));
-    if(abs(determinant)>max(scale*0.00001,1e-18))
-        return vec2(dy.y*dx.z-dx.y*dy.z,dx.x*dy.z-dy.x*dx.z)/determinant;
-    return vec2(0.0,0.0);
+    return receiverGradientFrom(dFdx(p), dFdy(p));
 }
 vec2 clampReceiverGradient(vec2 gradient,float limit)
 {
@@ -26,13 +39,22 @@ vec2 clampReceiverGradient(vec2 gradient,float limit)
 // Bounded ceiling emitters share one downward projection each, not six cube
 // faces per tube. The housing limits the direct source to its lower hemisphere.
 uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
-// Per-frame light data (#254): a 256 x 3 RGBA32F texture read with texelFetch
+// Per-frame light data (#254): a 256 x 23 RGBA32F texture read with texelFetch
 // instead of ~550 vec4 of fragment constants re-uploaded with every draw.
 // Row 0: lamp position+range [0,64), colour*intensity [64,128), attenuation
-// [128,192). Row 1: per shadowed lamp s, scenery tile matrix [4s,4s+4) and
+// [128,192), direction + outer cone [192,256).
+// Row 1: per shadowed lamp s, scenery tile matrix [4s,4s+4) and
 // tile [96+s], car tile matrix [120+4s,124+4s) and tile [216+s]. Row 2:
 // fixture position+range [0,12), colour+intensity [12,24), direction+outer
-// cosine [24,36), shadow matrix [36+4i,40+4i). Matrices are stored by column.
+// cosine [24,36), shadow matrix [36+4i,40+4i). Headlight shadow matrices
+// [96,120), tiles [120,126), cutoff + profile row [128,192), horizontal
+// axis [192,256). Matrices are stored by column.
+// Row 3: 128 X and 128 Z intervals, each holding four 16-bit lamp masks.
+// Rows 4 and 5: per vehicle, centre/fade, right/half-width, forward/
+// half-length, projected sun (chassis XZ slope, half height, tyre
+// margin), then four chassis-relative tyre contact points.
+// Row 6: 128 X and 128 Z intervals for vehicle contacts (2 m, wrapped).
+// Rows 7 to 22 as needed: packed headlight responses, one profile per row.
 SAMPLER2D(s_lightData, 11);
 // Headlight shadow atlas (#283): 3 x 2 tiles, standard depth.
 SAMPLER2DSHADOW(s_headlightShadow, 12);
@@ -42,24 +64,44 @@ mat4 lightMatrix(int x,int y)
 {
     return mtxFromCols(lightData(x,y),lightData(x+1,y),lightData(x+2,y),lightData(x+3,y));
 }
+// Dielectric clear coat. The lamp loop already includes N.L and uses
+// irradiance scaled for Lambert diffuse, so the GGX distribution omits pi.
+float coatResponse(vec3 n, vec3 view, vec3 light, float alpha)
+{
+    vec3 h = light + view;
+    h *= inversesqrt(max(dot(h, h), 1e-6));
+    float nh = saturate(dot(n, h));
+    float nv = saturate(dot(n, view));
+    float nl = saturate(dot(n, light));
+    float a2 = alpha * alpha;
+    float d = 1.0 - nh * nh * (1.0 - a2);
+    float distribution = a2 / max(d * d, 1e-6);
+    // Correlated Smith visibility. Bound glints at silhouettes to prevent
+    // a single sample from overwhelming bloom and auto exposure.
+    float masking = 0.5 / max(mix(2.0 * nv * nl, nv + nl, alpha), 1e-3);
+    return min(8.0, distribution * masking * coatFresnel(dot(view, h)));
+}
+
 float fixtureReceiverTap(vec2 uv,vec3 receiver,vec2 receiverUv,vec2 gradient)
 {
     float depth=receiver.z+dot(gradient,(uv-receiverUv)*vec2(4.0,3.0))-0.000005;
     return shadow2D(s_fixtureShadow,vec3(uv,depth));
 }
 void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specular,
-                     out vec3 diffuse,out vec3 highlight)
+                     float coatAlpha,out vec3 diffuse,out vec3 highlight)
 {
     diffuse=vec3(0.0,0.0,0.0);highlight=vec3(0.0,0.0,0.0);
     for(int i=0;i<12;++i) {
         if(float(i)>=u_fixtureParams.x) break;
-        vec3 delta=lightData(i,2).xyz-world;
+        vec4 position=lightData(i,2);
+        vec4 direction=lightData(24+i,2);
+        vec3 delta=position.xyz-world;
         float d2=max(dot(delta,delta),0.001);
         vec3 toward=delta*inversesqrt(d2);
-        float cone=smoothstep(lightData(24+i,2).w,0.422618,
-                             dot(-toward,lightData(24+i,2).xyz));
-        float range=lightData(i,2).w;
-        float window=saturate(1.0-pow(d2/(range*range),2.0));
+        float cone=smoothstep(direction.w,0.422618,dot(-toward,direction.xyz));
+        float window=saturate(1.0-pow(d2/(position.w*position.w),2.0));
+        float facing=max(dot(n,toward),0.0);
+        bool lit=facing>0.0 && cone>0.0 && window>0.0;
         float visibility=1.0;
         if(u_fixtureParams.w>0.5) {
             vec4 clip=mul(lightMatrix(36+4*i,2),vec4(world+toward*0.015,1.0));
@@ -69,7 +111,8 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
             // one central depth for an entire grazing-angle PCF footprint.
             vec2 gradient=shadowReceiverGradient(p);
             visibility=0.0;
-            if(clip.w>0.0 && all(greaterThan(p,vec3(0.0,0.0,0.0))) &&
+            // Keep derivatives above every per-pixel light rejection.
+            if(lit && clip.w>0.0 && all(greaterThan(p,vec3(0.0,0.0,0.0))) &&
                all(lessThan(p,vec3(1.0,1.0,1.0)))) {
                 float row=floor(float(i)*0.25);
                 vec2 tile=vec2((float(i)-row*4.0)*0.25,row/3.0);
@@ -83,19 +126,7 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
                 vec2 weight=fract(grid);
                 // Sharp retains a narrow, continuous anti-aliased edge.
                 if(u_shadowFilter.x<0.5) weight=smoothstep(vec2(0.15,0.15),vec2(0.85,0.85),weight);
-                vec2 a=base,b=base+vec2(texel.x,0.0);
-                vec2 c=base+vec2(0.0,texel.y),d=base+texel;
-                vec2 atlasToLocal=vec2(4.0,3.0);
                 vec2 receiverUv=tile+p.xy*vec2(0.25,1.0/3.0);
-                float bias=0.000005;
-                float da=p.z+dot(gradient,(a-receiverUv)*atlasToLocal)-bias;
-                float db=p.z+dot(gradient,(b-receiverUv)*atlasToLocal)-bias;
-                float dc=p.z+dot(gradient,(c-receiverUv)*atlasToLocal)-bias;
-                float dd=p.z+dot(gradient,(d-receiverUv)*atlasToLocal)-bias;
-                visibility=mix(mix(shadow2D(s_fixtureShadow,vec3(a,da)),
-                                   shadow2D(s_fixtureShadow,vec3(b,db)),weight.x),
-                               mix(shadow2D(s_fixtureShadow,vec3(c,dc)),
-                                   shadow2D(s_fixtureShadow,vec3(d,dd)),weight.x),weight.y);
                 if(u_shadowFilter.x>1.5) {
                     visibility=0.0;
                     // Fractional tent weights move continuously across texels.
@@ -108,14 +139,35 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
                         visibility+=w*fixtureReceiverTap(tap,p,receiverUv,gradient);
                     }
                     visibility*=0.0625;
+                } else {
+                    vec2 a=base,b=base+vec2(texel.x,0.0);
+                    vec2 c=base+vec2(0.0,texel.y),d=base+texel;
+                    vec2 atlasToLocal=vec2(4.0,3.0);
+                    float bias=0.000005;
+                    float da=p.z+dot(gradient,(a-receiverUv)*atlasToLocal)-bias;
+                    float db=p.z+dot(gradient,(b-receiverUv)*atlasToLocal)-bias;
+                    float dc=p.z+dot(gradient,(c-receiverUv)*atlasToLocal)-bias;
+                    float dd=p.z+dot(gradient,(d-receiverUv)*atlasToLocal)-bias;
+                    visibility=mix(mix(shadow2D(s_fixtureShadow,vec3(a,da)),
+                                       shadow2D(s_fixtureShadow,vec3(b,db)),weight.x),
+                                   mix(shadow2D(s_fixtureShadow,vec3(c,dc)),
+                                       shadow2D(s_fixtureShadow,vec3(d,dd)),weight.x),weight.y);
                 }
             }
         }
-        vec3 radiance=lightData(12+i,2).rgb*(lightData(12+i,2).w*window*window/
-                        max(d2,0.25))*cone*visibility;
-        float facing=max(dot(n,toward),0.0);
+        if(!lit || visibility<=0.0) continue;
+        vec4 source=lightData(12+i,2);
+        vec3 incident=source.rgb*(source.w*window*window/max(d2,0.25))*cone;
+        vec3 radiance=incident*visibility;
         diffuse+=radiance*facing;
-        if(specular) {
+        if(coatAlpha>0.0) {
+            // Ceiling fittings are not infinitesimal. Broaden their
+            // reflection by the angular radius of a 32 cm diffuser.
+            float width=min(0.5,sqrt(coatAlpha*coatAlpha+0.0256/d2));
+            // The script radiance is tuned for the encoded diffuse path.
+            // Decode each lamp before summing and apply its visibility once.
+            highlight+=radiance*incident*(facing*coatResponse(n,viewDirection,toward,width));
+        } else if(specular) {
             vec3 h=toward+viewDirection;h*=inversesqrt(max(dot(h,h),0.000001));
             highlight+=radiance*facing*pow(max(dot(n,h),0.0),power);
         }
@@ -123,7 +175,8 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
 }
 
 // Scenery lamps (#237): street lamps outside garages, unshadowed and
-// omnidirectional, separate from the 12 garage fixtures. Count in x.
+// omnidirectional, separate from the 12 garage fixtures. Count in x,
+// grid origin in yz, cells per metre in w (zero for a short list).
 uniform vec4 u_lampParams;
 // Lamp data in s_lightData row 0 (#254): position+range, rgb*intensity,
 // D3D attenuation c, l, q for 1/(c + l*d + q*d*d).
@@ -242,13 +295,38 @@ float lampTileVisibilityFast(mat4 sampleMatrix,vec4 tileInfo,vec2 size,vec3 worl
 // lightData(128+i,2).x is the low-beam cutoff: that share of the light goes
 // above the beam axis (+1 to +3.4 degrees), so trees and walls ahead are not
 // lit like the road the beam is aimed at.
-float lampCone(int i,vec3 toward)
+float lampCone(int i, vec3 toward, inout float facing)
 {
     vec4 spot=lightData(192+i,0);
     if(spot.w<-1.5) return 1.0;
-    float cone=smoothstep(spot.w,lightData(128+i,0).w,dot(-toward,spot.xyz));
-    float above=-toward.y-spot.y;
-    return cone*(1.0-lightData(128+i,2).x*smoothstep(0.02,0.06,above));
+    float axial = dot(-toward, spot.xyz);
+    float cone = smoothstep(spot.w, lightData(128+i,0).w, axial);
+    if (cone <= 0.0) return 0.0;
+    vec3 beam = lightData(128+i,2).xyz;
+    float above = -toward.y - spot.y;
+    if (beam.y > 0.0) {
+        // Project the authored low-beam pattern with the actual mount.
+        // The horizontal field spans 60 degrees. Place the lower hotspot
+        // about five degrees down and retain some spill near the edges.
+        vec3 right = lightData(192+i,2).xyz;
+        above = dot(-toward, cross(spot.xyz, right));
+        vec2 uv = 0.5 + vec2(dot(-toward, right) * 0.8660254, -above * 1.75) / max(axial, 0.001);
+        vec2 grid = clamp(uv, vec2(0.0,0.0), vec2(1.0,1.0)) * 16.0;
+        vec2 cell = min(floor(grid), vec2(15.0,15.0));
+        vec2 f = grid - cell;
+        vec4 h = lightData(int(cell.x + cell.y * 16.0), int(beam.y));
+        vec2 pair = mix(h.xz, h.yw, f.x);
+        cone *= mix(0.50, 1.15, mix(pair.x, pair.y, f.y));
+        // This path accumulates gamma-encoded radiance. A linear cosine
+        // here effectively squared the grazing-angle loss on the road.
+        // Roll off high incidence to keep kerbs and walls readable.
+        facing = sqrt(facing) / (1.0 + facing);
+    } else if (beam.z > 0.5) {
+        // Traffic lamps have no shadow tiles. Keep the grazing response
+        // on the road but limit the two overlapping spots on a bumper.
+        facing = sqrt(facing) / (1.0 + 2.5 * facing);
+    }
+    return cone * (1.0 - beam.x * smoothstep(0.02, 0.06, above));
 }
 vec3 lampRadiance(int i,vec3 n,vec3 delta,float d2)
 {
@@ -259,7 +337,8 @@ vec3 lampRadiance(int i,vec3 n,vec3 delta,float d2)
     float facing=max(dot(n,delta*inv),0.0);
     float window=saturate(1.0-(d2/r2)*(d2/r2));
     vec3 a=lightData(128+i,0).xyz;
-    return lightData(64+i,0).rgb*(facing*window*window*lampCone(i,delta*inv)/max(a.x+a.y*d2*inv+a.z*d2,0.25));
+    float cone=lampCone(i,delta*inv,facing);
+    return lightData(64+i,0).rgb*(facing*window*window*cone/max(a.x+a.y*d2*inv+a.z*d2,0.25));
 }
 // Headlight shadow (#283): tile t of the headlight atlas, 2 x 2 compare taps,
 // 3 cm normal offset toward the lamp. No derivatives: it runs after the
@@ -283,24 +362,90 @@ float headlightVisibility(int t,vec3 world,vec3 toward)
     sum+=shadow2D(s_headlightShadow,vec3(clamp(uv+vec2( 0.5, 0.5)*texel,lo,hi),depth));
     return sum*0.25;
 }
-vec3 lampLighting(vec3 n,vec3 world)
+// Cull conservatively against the two horizontal intervals containing
+// this point. Bits follow the uploaded lamp order, including shadow tiles.
+uint lowLampBits(int count)
+{
+    // Keep all shift amounts in [0,31] even on predicated shader paths.
+    return count >= 32 ? 0xffffffffu : (1u << uint(clamp(count, 0, 31))) - 1u;
+}
+
+uvec2 lampCandidates(vec3 world)
+{
+    if (u_lampParams.w <= 0.0 || u_lampShadowParams.w > 0.5) {
+        int count = int(u_lampParams.x);
+        return uvec2(lowLampBits(count), lowLampBits(count - 32));
+    }
+    vec2 cell = floor((world.xz - u_lampParams.yz) * u_lampParams.w);
+    if (any(lessThan(cell, vec2(0.0, 0.0))) || any(greaterThan(cell, vec2(127.0, 127.0))))
+        return uvec2(0u, 0u);
+    uvec4 bits = uvec4(lightData(int(cell.x), 3)) & uvec4(lightData(128 + int(cell.y), 3));
+    return uvec2(bits.x | (bits.y << 16u), bits.z | (bits.w << 16u));
+}
+
+int firstLamp(uint bits)
+{
+#if BGFX_SHADER_LANGUAGE_GLSL
+    return findLSB(bits);
+#else
+    return int(firstbitlow(bits));
+#endif
+}
+
+// Use the authored ambient colour as the common light level. The upward
+// hemisphere sees cool open sky. Downward surfaces receive a weaker,
+// warmer bounce. The host fades this to neutral in closed weather.
+vec3 outdoorAmbient(vec4 ambient, float up)
+{
+    vec3 sky = vec3(-0.05, 0.05, 0.17);
+    vec3 ground = vec3(-0.18, -0.24, -0.29);
+    vec3 scale = vec3(0.025, 0.025, 0.025) + max(up, 0.0) * sky + max(-up, 0.0) * ground;
+    return ambient.rgb * (1.0 + ambient.w * scale);
+}
+
+// Outdoor lights are authored for additive, gamma-encoded shading.
+// Roll off the combined diffuse intensity above the midtones so white
+// materials have room for reflections. One scale preserves the light's
+// tint. Keep emissive surfaces and individual highlights outside this.
+vec3 daylightDiffuse(vec3 ambient, vec3 sun, float direct, float weight)
+{
+    vec3 light = ambient + sun * direct;
+    float peak = max(light.r, max(light.g, light.b));
+    // At full strength each additional 0.75 above the knee contributes
+    // progressively less. The slope matches the midtones at the knee.
+    float excess = max(peak - 0.8, 0.0);
+    return light * (1.0 - weight * excess * excess / (max(peak, 0.8) * (excess + 0.75)));
+}
+
+// The ground combines reflected light with squared diffuse colour.
+// Decode each source before summing so a second lamp cannot brighten
+// another lamp's glint. Car clear coat uses its own calibrated gain.
+vec3 lampLighting(vec3 n, vec3 world, vec3 dwx, vec3 dwy, vec3 view,
+                  float coatAlpha, bool squareIncident, out vec3 highlight)
 {
     vec3 sum=vec3(0.0,0.0,0.0);
-    // Derivatives once, in uniform control flow, before any per-lamp branch.
-    vec3 dwx=dFdx(world),dwy=dFdy(world);
+    highlight = sum;
+    if (u_lampParams.x < 0.5) return sum;
+    // Derivatives come from before the material's fade or cutout discard.
     // Face normal on the lit side, for the tiles' normal offset (#595).
     vec3 face=cross(dwx,dwy);
     float faceLength=length(face);
     face=faceLength>1e-12?face/faceLength:n;
     if(dot(face,n)<0.0) face=-face;
+    uvec2 candidates = lampCandidates(world);
+    uint shadowed = lowLampBits(int(u_lampShadowParams.x));
+    uint tiles = candidates.x & shadowed;
+    candidates.x &= ~shadowed;
     if(u_lampShadowParams.w<0.5) {
     // Shadowed lamps (#250): out of range or facing away gives no light, so
     // they are skipped before the projection and the shadow lookup.
-    for(int s=0;s<24;++s) {
-        if(float(s)>=u_lampShadowParams.x) break;
-        vec3 delta=lightData(s,0).xyz-world;
+    for (int k = 0; k < 24 && tiles != 0u; ++k) {
+        int s = firstLamp(tiles);
+        tiles &= tiles - 1u;
+        vec4 lamp = lightData(s, 0);
+        vec3 delta = lamp.xyz - world;
         float d2=dot(delta,delta);
-        float r2=lightData(s,0).w*lightData(s,0).w;
+        float r2=lamp.w*lamp.w;
         if(d2>=r2 || dot(n,delta)<=0.0) continue;
         vec3 toward=delta*inversesqrt(max(d2,0.001));
         float visibility=1.0;
@@ -310,7 +455,12 @@ vec3 lampLighting(vec3 n,vec3 world)
         if(lightData(216+s,1).z>0.0)
             visibility*=lampTileVisibilityFast(lightMatrix(120+4*s,1),lightData(216+s,1),
                                                vec2(0.125,1.0/6.0),world,toward,false,dwx,dwy,face);
-        sum+=lampRadiance(s,n,delta,d2)*visibility;
+        vec3 incident = lampRadiance(s,n,delta,d2) * visibility;
+        sum += incident * (incident + 0.2);
+        if (coatAlpha > 0.0) {
+            float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
+            highlight += (squareIncident ? incident * incident : incident) * coatResponse(n, view, toward, alpha);
+        }
     }
     } else {
     // Reference path (render_debug lamp_shadow_reference): the #237 loop,
@@ -327,14 +477,28 @@ vec3 lampLighting(vec3 n,vec3 world)
         if(lightData(216+s,1).z>0.0)
             visibility*=lampTileVisibility(lightMatrix(120+4*s,1),lightData(216+s,1),
                                            vec2(0.125,1.0/6.0),world,toward,false,face);
-        sum+=lampRadiance(s,n,delta,d2)*visibility;
+        vec3 incident = lampRadiance(s,n,delta,d2) * visibility;
+        sum += incident * (incident + 0.2);
+        if (coatAlpha > 0.0) {
+            float alpha = min(0.5, coatAlpha + 0.16 * inversesqrt(max(d2, 0.001)));
+            highlight += (squareIncident ? incident * incident : incident) * coatResponse(n, view, toward, alpha);
+        }
     }
     }
-    for(int i=0;i<64;++i) {
-        if(float(i)>=u_lampParams.x) break;
-        if(float(i)<u_lampShadowParams.x) continue;
-        vec3 delta=lightData(i,0).xyz-world;
-        float r2=lightData(i,0).w*lightData(i,0).w;
+    for (int k = 0; k < 64; ++k) {
+        int i;
+        if (candidates.x != 0u) {
+            i = firstLamp(candidates.x);
+            candidates.x &= candidates.x - 1u;
+        } else if (candidates.y != 0u) {
+            i = 32 + firstLamp(candidates.y);
+            candidates.y &= candidates.y - 1u;
+        } else {
+            break;
+        }
+        vec4 lamp = lightData(i, 0);
+        vec3 delta = lamp.xyz - world;
+        float r2 = lamp.w * lamp.w;
         float d2=dot(delta,delta);
         // Most lamps are far from a given pixel: skip them before any
         // transcendental work.
@@ -343,15 +507,23 @@ vec3 lampLighting(vec3 n,vec3 world)
         float inv=inversesqrt(d2);
         float facing=max(dot(n,delta*inv),0.0);
         if(facing<=0.0) continue;
-        float cone=lampCone(i,delta*inv);
+        float cone=lampCone(i,delta*inv,facing);
         if(cone<=0.0) continue;
         float window=saturate(1.0-(d2/r2)*(d2/r2));
         vec3 a=lightData(128+i,0).xyz;
         vec4 colour=lightData(64+i,0);
         float visibility=colour.w>0.5?headlightVisibility(int(colour.w-0.5),world,delta*inv):1.0;
-        sum+=colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
+        vec3 incident = colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
+        sum += incident * (incident + 0.2);
+        if (coatAlpha > 0.0)
+            highlight += (squareIncident ? incident * incident : incident) *
+                         coatResponse(n, view, delta * inv, min(0.5, coatAlpha + 0.16 * inv));
     }
-    return sum;
+    // Approximate linear light for overlapping lamps in a gamma-encoded
+    // scene. Decode as (x + 0.1)^2 - 0.01, then invert after summation.
+    // One lamp is unchanged. The linear term preserves dim beam edges
+    // and keeps a fading lamp responsive all the way to zero.
+    return max(sqrt(sum + 0.01) - 0.1, vec3(0.0, 0.0, 0.0));
 }
 
 // Independent interior daylight field; ambient is never multiplied by it.
@@ -450,15 +622,22 @@ float pointShadowVisibility(vec3 world)
             shadow2D(s_staticShadow,vec3(uv+vec2(offset.x,-offset.y),p.z))+
             shadow2D(s_staticShadow,vec3(uv+vec2(-offset.x,offset.y),p.z)))*0.25;
 }
-float shadowCubicWeight(float distance) {
-    float x=abs(distance);
-    return x<1.0?(4.0-6.0*x*x+3.0*x*x*x)/6.0:
-           x<2.0?pow(2.0-x,3.0)/6.0:0.0;
+// The four samples span offsets -1, 0, 1 and 2 from the base texel.
+// Their distances depend only on the fractional phase along this axis.
+vec4 shadowAxisWeights(float t, bool wide)
+{
+    float r = 1.0 - t;
+    vec4 tent = vec4(r, 2.0 - t, 1.0 + t, t) * 0.25;
+    if (wide) return tent;
+    float r3 = r * r * r, t3 = t * t * t;
+    vec4 cubic = vec4(r3, 4.0 - 6.0 * t * t + 3.0 * t3,
+                      4.0 - 6.0 * r * r + 3.0 * r3, t3) / 6.0;
+    return mix(cubic, tent, 0.25);
 }
 SAMPLER2DSHADOW(s_staticShadowPrev, 13);
 uniform mat4 u_shadowCascadesPrev[4];
-// x: weight of the previous sun direction's atlas while the shadows
-// crossfade after a sun step (#371); 0 outside a crossfade.
+// X weights the previous sun atlas during a step (#371). YZW holds
+// its last displayed eye in the same render space as u_staticShadowEye.
 uniform vec4 u_shadowBlend;
 // Receiver offset along its face normal, in cascade texels at a grazing sun.
 #define SHADOW_NORMAL_OFFSET 1.0
@@ -466,6 +645,7 @@ uniform vec4 u_shadowBlend;
 #define SHADOW_CASCADES u_shadowCascades
 #define SHADOW_FIELD_TAP fieldReceiverTap
 #define SHADOW_TAP_FIELD shadowTapField
+#define SHADOW_SAMPLE_LEVEL shadowSampleLevel
 #define SHADOW_CASCADE_VISIBILITY cascadeVisibility
 #define SHADOW_COVERAGE 0
 #include "scene_shadow_cascade.sh"
@@ -473,12 +653,14 @@ uniform vec4 u_shadowBlend;
 #undef SHADOW_CASCADES
 #undef SHADOW_FIELD_TAP
 #undef SHADOW_TAP_FIELD
+#undef SHADOW_SAMPLE_LEVEL
 #undef SHADOW_CASCADE_VISIBILITY
 #undef SHADOW_COVERAGE
 #define SHADOW_ATLAS s_staticShadowPrev
 #define SHADOW_CASCADES u_shadowCascadesPrev
 #define SHADOW_FIELD_TAP fieldReceiverTapPrev
 #define SHADOW_TAP_FIELD shadowTapFieldPrev
+#define SHADOW_SAMPLE_LEVEL shadowSampleLevelPrev
 #define SHADOW_CASCADE_VISIBILITY cascadeVisibilityPrev
 #define SHADOW_COVERAGE 1
 #include "scene_shadow_cascade.sh"
@@ -486,6 +668,7 @@ uniform vec4 u_shadowBlend;
 #undef SHADOW_CASCADES
 #undef SHADOW_FIELD_TAP
 #undef SHADOW_TAP_FIELD
+#undef SHADOW_SAMPLE_LEVEL
 #undef SHADOW_CASCADE_VISIBILITY
 #undef SHADOW_COVERAGE
 // Tyre smoke's shadow (#454): an orthographic map from the sun fitted to the
@@ -504,26 +687,33 @@ float smokeShadowTransmit(vec3 world)
     // light down as it stops.
     return mix(1.0,max(smoke.r,0.6),smoothstep(smoke.a-u_smokeShadowParams.y,smoke.a+u_smokeShadowParams.y,p.z));
 }
-float sceneShadowVisibility(vec3 p,vec3 world)
+float sceneShadowVisibility(vec3 p, vec3 world, vec3 dx, vec3 dy, bool receiveSun, bool twoSided)
 {
-    if(u_staticShadowParams.x<=0.0) return 1.0;
-    if(u_pointShadowParams.x>0.5) return pointShadowVisibility(world);
-    float distanceToEye=length(world-u_staticShadowEye.xyz);
-    // Face normal of the visible side (interpolated normals bend at smoothed
-    // edges); derivatives stay in uniform control flow.
-    vec3 face=cross(dFdx(world),dFdy(world));
-    float faceLength=length(face);
-    face=faceLength>1e-12?face/faceLength:vec3(0.0,0.0,0.0);
-    if(dot(face,u_staticShadowEye.xyz-world)<0.0) face=-face;
-    if(u_shadowRanges.x>0.0) {
-        float visible=cascadeVisibility(world,face,distanceToEye);
-        // Crossfade from the previous sun direction (#371). A uniform branch:
-        // the derivatives inside stay in uniform control flow.
-        if(u_shadowBlend.x>0.0) {
-            float previous=cascadeVisibilityPrev(world,face,distanceToEye);
-            if(previous>=0.0) visible=mix(visible,previous,u_shadowBlend.x);
+    if (u_staticShadowParams.x <= 0.0) return 1.0;
+    if (u_pointShadowParams.x > 0.5) return pointShadowVisibility(world);
+    float distanceToEye = length(world - u_staticShadowEye.xyz);
+    if (u_shadowRanges.x > 0.0) {
+        if ((!receiveSun && u_staticShadowParams.w <= 0.5) || distanceToEye >= u_shadowRanges.w)
+            return 1.0;
+        // The visible geometric face stays flat across smoothed edges.
+        vec3 face = cross(dx, dy);
+        float faceLength = length(face);
+        face = faceLength > 1e-12 ? face / faceLength : vec3(0.0,0.0,0.0);
+        // All views select the camera's cascades, but the probe can see
+        // the other side of a wall. Orient the bias for the current eye.
+        vec3 viewEye = mul(u_invView, vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        if (dot(face, viewEye - world) < 0.0) face = -face;
+        vec3 relative = world - u_shadowOrigin.xyz;
+        float visible = cascadeVisibility(relative, face, dx, dy, distanceToEye, twoSided);
+        if (u_shadowBlend.x > 0.0) {
+            // Coarse tiles omit casters inside the finer radius. During
+            // a fade the live eye can travel well beyond that allowance.
+            float oldDistance = length(world - u_shadowBlend.yzw);
+            float previous = cascadeVisibilityPrev(relative, face, dx, dy, oldDistance, twoSided);
+            if (previous >= 0.0) visible = mix(visible, previous, u_shadowBlend.x);
         }
-        return mix(1.0,visible,u_staticShadowParams.x);
+        float fade = smoothstep(u_shadowRanges.w * 0.9, u_shadowRanges.w, distanceToEye);
+        return mix(1.0, mix(visible, 1.0, fade), u_staticShadowParams.x);
     }
     float edge=min(min(p.x,1.0-p.x),min(p.y,1.0-p.y));
     // A fitted interior field (w=0) covers its complete footprint. The

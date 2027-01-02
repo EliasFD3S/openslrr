@@ -44,7 +44,7 @@ struct ControllerInput {
   std::unordered_map<int, AxisForce> axis_forces;
 };
 
-// Shared Win32 keyboard/mouse and SDL3 peripherals → script and camera orbit input.
+// Desktop keyboard/mouse and SDL3 peripherals → script and camera orbit input.
 struct HostInput {
   // Instantaneous look axes (consumed / decayed each tick).
   float look_yaw = 0.f;    // AXIS_LOOK_LEFTRIGHT (7)
@@ -101,6 +101,8 @@ struct HostInput {
   float drive_handbrake = 0.f;
   // --bench-drive: >= 0 replaces throttle, brake and steering.
   float bench_throttle = -1.f;
+  // A map's scripted entry may advance physics before the drive starts.
+  bool bench_hold_brake = false;
 };
 
 HostInput& host_input();

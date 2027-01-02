@@ -65,12 +65,7 @@ struct ContactFixture : Fixture {
     // Match test_race_vehicle's original TUFA bootstrap/factory. Only classes
     // are copied: all VM file natives still write below Fixture::root, never
     // into the supplied installation. RPK/CFG/SCX reads use the actual game.
-    for (const auto &entry : fs::recursive_directory_iterator(game))
-      if (entry.is_regular_file() && entry.path().extension() == ".class") {
-        const auto out = root / fs::relative(entry.path(), game);
-        fs::create_directories(out.parent_path());
-        fs::copy_file(entry.path(), out);
-      }
+    copy_game_classes(game);
     packs.set_root(game.string());
     packs.open_all();
     rpk_set_active(&packs);
@@ -518,6 +513,14 @@ void fresh_dealer_car_keeps_loaded_wheels(const char *pack, bool mechanical) {
   part_physics_advance(0);
   const auto parked = dealer_poses(car);
   SLRR_REQUIRE(parked.size() == straight.size() && parked.size() > 4);
+  // Both the fitted Baiern tyres and the Wagon's inline wheels are already
+  // posed before the dealer's first physics batch configures a body.
+  std::vector<VehicleFootprint> footprints;
+  part_vehicle_footprints(footprints);
+  SLRR_REQUIRE(footprints.size() == 1 && footprints[0].frame == parked.front().world);
+  const auto initial = footprints.front();
+  for (const auto& tyre : initial.wheels)
+    SLRR_REQUIRE(tyre[3] > 0 && std::isfinite(tyre[1]));
   // All mounted/inline wheel nodes and their render children are captured,
   // not just the chassis. Stock dealers deliberately leave the front wheels
   // turned: correcting their loaded pose must not erase that styling.
@@ -543,6 +546,11 @@ void fresh_dealer_car_keeps_loaded_wheels(const char *pack, bool mechanical) {
               first.physics.length[2], first.physics.length[3],
               first.physics.steering_angle, parked.size());
   SLRR_REQUIRE(!first.physics.active && first.physics.ticks == 0);
+  part_vehicle_footprints(footprints);
+  SLRR_REQUIRE(footprints.size() == 1 && footprints[0].render == initial.render &&
+               footprints[0].wheels == initial.wheels);
+  for (int axis = 0; axis < 3; ++axis)
+    SLRR_REQUIRE(footprints[0].box_max[axis] > footprints[0].box_min[axis]);
   for (double length : first.physics.length) SLRR_REQUIRE(length > .05);
   SLRR_REQUIRE(std::fabs(first.physics.steering_angle - steering) < .0001);
   SLRR_REQUIRE(std::fabs(first.physics.steering_request - steering) < .0001);
@@ -637,7 +645,33 @@ void inactive_hidden_and_overpass_chassis_are_not_peers() {
   gameref_set_parent(inactive, &f.other_map);
   gameref_set_parent(hidden, &hidden_group);
   gameref_get(&hidden_group)->streamed_hidden = true;
-  f.advance(48);
+  f.advance(47);
+  // A collector running between begin and end must use the drawn pose of
+  // the last publication and leave the moving bodies and their clock alone.
+  auto* moving_node = gameref_get(moving);
+  SLRR_REQUIRE(moving_node && moving_node->matrix_override);
+  moving_node->fade = .5f;
+  gameref_get(&f.map)->fade = .25f;
+  moving_node->render_pose = true;
+  std::copy_n(moving_node->local_matrix, 16, moving_node->render_basis);
+  std::copy_n(moving_node->local_matrix, 16, moving_node->render_matrix);
+  moving_node->render_matrix[12] += .125f;
+  const float drawn_x = moving_node->render_matrix[12];
+  std::vector<VehicleFootprint> footprints;
+  part_physics_begin(kStep);
+  part_vehicle_footprints(footprints);
+  part_physics_end();
+  gameref_get(moving)->fade = 1;
+  gameref_get(&f.map)->fade = 1;
+  SLRR_REQUIRE(footprints.size() == 3);
+  std::set<void*> expected{moving, baseline, overpass};
+  for (const auto& entry : footprints) {
+    const auto* body = gameref_get(entry.render);
+    SLRR_REQUIRE(body && expected.erase(body->parent) == 1);
+    if (body->parent == moving)
+      SLRR_REQUIRE(entry.frame[12] == drawn_x && entry.fade == .125f);
+    if (body->parent == overpass) SLRR_REQUIRE(entry.frame[13] > 7.5f);
+  }
   const auto inactive_pose = gameref_get(inactive)->pos[0];
   const auto hidden_pose = gameref_get(hidden)->pos[0];
   PartPhysicsState inactive_before, hidden_before;
@@ -844,7 +878,7 @@ void damage_on_pair_affects_both_and_detached_parts_keep_finite_motion() {
   f.damage(true);
   f.velocity(a, 45);
   f.velocity(b, -45);
-  bool damaged_a = false, damaged_b = false, loose_moved = false;
+  bool damaged_a = false, damaged_b = false, loose_moved = false, panel_published = false;
   std::map<Object *, PartMatrix> previous_loose;
   for (unsigned i = 0; i < 90; ++i) {
     f.advance();
@@ -857,6 +891,20 @@ void damage_on_pair_affects_both_and_detached_parts_keep_finite_motion() {
     damaged_b = damaged_b || now_b.front().tear < condition_b - .001f;
     for (const auto &part : original) {
       if (part.object == a || part.object == b) continue;
+      // The first hit after undamaged frames must also wake the panel
+      // cages. Chassis wear and torn-off parts alone do not exercise them.
+      if (!panel_published) {
+        if (const auto *node = gameref_get(part.object))
+          for (auto *child : node->children) {
+            const auto *render = gameref_get(child);
+            // Lamp glass has its own deformed mesh even on a new car.
+            if (render && !render->light_flags && render->deformed_geometry &&
+                part_damage_save(part.object).starts_with("cage ")) {
+              panel_published = true;
+              break;
+            }
+          }
+      }
       const auto tree = part_installed_tree(part.object);
       if (tree.empty() || tree.front().parent) continue;
       const auto *node = gameref_get(part.object);
@@ -879,6 +927,7 @@ void damage_on_pair_affects_both_and_detached_parts_keep_finite_motion() {
   std::printf("DAMAGE both=%d/%d detached=%zu moving=%d\n", damaged_a,
               damaged_b, previous_loose.size(), loose_moved);
   SLRR_REQUIRE(damaged_a && damaged_b);
+  SLRR_REQUIRE(panel_published);
   SLRR_REQUIRE(!previous_loose.empty() && loose_moved);
   for (const auto &[part, frame] : previous_loose) f.destroy(part);
   std::puts("PASS damage-enabled real mechanical pair damages both chassis; "
