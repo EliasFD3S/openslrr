@@ -113,7 +113,7 @@ class LibBgfxBackend final : public IRenderBackend {
     return view < 72 || (view >= kWorldOpaqueView && view < kWorldOpaqueView + kWorldOpaqueViews);
   }
   // Reflection faces collect within this many metres of their origin.
-  static constexpr float kReflectionFar = 150.f;
+  static constexpr float kReflectionFar = 300.f;
   // Past this range a walker covers about one texel of the far sun cascade.
   static constexpr float kSkinnedShadowRange = 100.f;
 
@@ -630,6 +630,24 @@ class LibBgfxBackend final : public IRenderBackend {
     float base_layer = 0.f, mix_layer = 0.f;
   };
   static constexpr uint16_t kPropComputeView = 190;
+  struct PropArrayDraw {
+    uint16_t key = 0;
+    uint32_t first = 0, count = 0;
+    bool base_only = false;
+  };
+  // One stream per simultaneously submitted view. A probe face must
+  // not overwrite the commands of the world or of another face.
+  struct PropStream {
+    bgfx::DynamicVertexBufferHandle instances = BGFX_INVALID_HANDLE;
+    bgfx::DynamicIndexBufferHandle commands = BGFX_INVALID_HANDLE;
+    bgfx::IndirectBufferHandle indirect = BGFX_INVALID_HANDLE;
+    std::vector<PropArrayDraw> draws;
+    SceneSun light{};
+    uint32_t instance_count = 0, command_count = 0;
+    int64_t frame = -1;
+    bool ensure(const bgfx::VertexLayout& layout, uint32_t capacity);
+    void release();
+  };
   // Only the selected world and one incoming world can own arrays.
   // The submission thread releases the handles before discarding a set.
   struct PropArraySet {
@@ -638,11 +656,11 @@ class LibBgfxBackend final : public IRenderBackend {
     std::vector<PropMaterialSource> materials;
     std::unordered_map<const ScxGeometry*, PropArrayMesh> meshes;
     bgfx::TextureHandle material_tex = BGFX_INVALID_HANDLE;
+    bgfx::TextureHandle probe_material_tex = BGFX_INVALID_HANDLE;
     bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
-    bgfx::DynamicVertexBufferHandle instances = BGFX_INVALID_HANDLE;
-    bgfx::DynamicIndexBufferHandle commands = BGFX_INVALID_HANDLE;
-    bgfx::IndirectBufferHandle indirect = BGFX_INVALID_HANDLE;
+    PropStream main;
+    std::array<PropStream, 6> faces;
     uint32_t capacity = 0;
     std::vector<uint32_t> maps;  // the maps they were built for, sorted
     bool msaa = false;
@@ -657,16 +675,6 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle s_prop_materials_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_prop_command_count_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout prop_array_layout_, prop_instance_layout_;
-  // This frame's draws, prepared on the host before the worker passes.
-  struct PropArrayDraw {
-    uint16_t key = 0;
-    uint32_t first = 0, count = 0;  // commands in prop_indirect_
-    bool base_only = false;
-  };
-  std::vector<PropArrayDraw> prop_array_draws_;
-  SceneSun prop_array_light_{};
-  uint32_t prop_array_instances_ = 0, prop_array_commands_ = 0;
-  int64_t prop_array_frame_ = -1;
   static std::vector<MeshVertex> build_mesh_vertices(const ScxGeometry& source);
   void create_prop_array_programs(bgfx::RendererType::Enum renderer);
   // For these maps (render ids, sorted); empty releases them.
@@ -674,17 +682,21 @@ class LibBgfxBackend final : public IRenderBackend {
   void destroy_prop_arrays();
   void sync_prop_arrays(const std::vector<uint32_t>* visible, const std::vector<uint32_t>& warm);
   void build_prop_arrays(PropArraySet& set, const std::vector<uint32_t>& maps);
-  void upload_prop_materials(const PropArraySet& set);
+  void upload_prop_materials(const PropArraySet& set, bool probe = false);
   void prepare_prop_arrays(const float* view = nullptr, const float* proj = nullptr,
                            unsigned width = 0, unsigned height = 0);
-  bool prop_arrays_this_frame() const { return prop_array_frame_ == int64_t(frames_); }
-  void draw_prop_arrays(uint16_t view_id);
+  void prepare_prop_stream(PropStream& stream, const std::vector<SceneBatch>& batches,
+                           const float* view = nullptr, const float* proj = nullptr,
+                           unsigned width = 0, unsigned height = 0);
+  bool prop_arrays_this_frame() const { return props_.main.frame == int64_t(frames_); }
+  void draw_prop_arrays(uint16_t view_id, const PropStream& stream);
   // submit_bound for an indirect draw: the same texture-stage bookkeeping.
   void submit_bound_indirect(uint16_t view, bgfx::ProgramHandle program, bgfx::IndirectBufferHandle indirect,
                              uint32_t first, uint32_t count);
   // Whether a batch of this mesh under `light` is drawn by draw_prop_arrays
   // this frame, and which of its sections (part.geo groups) are not.
-  const PropArrayMesh* prop_array_mesh(const ScxGeometry* geometry, const SceneSun& light) const;
+  const PropArrayMesh* prop_array_mesh(const ScxGeometry* geometry, const SceneSun& light,
+                                      const PropStream& stream) const;
   // Map props that draw_prop_batches cannot take, instanced per mesh in the
   // world view (#264): night overlays (`emissive`, from night_batches_) and
   // props with a blended section (grouped from instances_). Same material

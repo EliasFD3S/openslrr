@@ -71,8 +71,8 @@ The delivered increments of the overhaul (#201) follow as history.
   diffuse textures; no area lights.
 - No generic emitter authoring (SCX has no light format); outdoor punctual
   sources come from adapters only.
-- Reflection faces stop at 150 m; the cube faces are not checked for every
-  probe, material and interior.
+- [Reflection faces](performance.md#reflection-draw-lists-746) reach 300 m.
+  The full probe, material and interior matrix still needs visual checks.
 
 ### Shadows and AO
 

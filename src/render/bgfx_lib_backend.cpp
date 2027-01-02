@@ -3085,6 +3085,8 @@ void LibBgfxBackend::update_reflections(const float* eye) {
       set_view_sequential(reflection_view);
     }
     scene_instances_collect_reflection_batches(*faces, reflection_origin_);
+    for (size_t capture = 0; capture < count; ++capture)
+      prepare_prop_stream(props_.faces[capture], (*faces)[capture].batches);
     // Each queued job owns the same frozen scene, with one draw list for
     // its face. View setup, collection and blits stay on the host thread.
     const std::shared_ptr<const ReflectionObjects> face_objects = std::move(objects);

@@ -3161,12 +3161,12 @@ struct SceneShadowRegression {
       else b.prepare_prop_arrays();
       SLRR_REQUIRE(b.prop_arrays_this_frame() == arrays);
       if (arrays) {
-        SLRR_REQUIRE(b.prop_array_commands_ > 0 && b.prop_array_instances_ == indirect);
-        const auto* entry = b.prop_array_mesh(mesh.get(), batch.lighting);
+        SLRR_REQUIRE(b.props_.main.command_count > 0 && b.props_.main.instance_count == indirect);
+        const auto* entry = b.prop_array_mesh(mesh.get(), batch.lighting, b.props_.main);
         SLRR_REQUIRE(entry && !entry->any_legacy);
         // Only the leaf has its own key with a single base map. The
         // plain strip shares a key with two material colour operations.
-        const auto& keys = b.prop_array_draws_;
+        const auto& keys = b.props_.main.draws;
         const auto base_count = std::count_if(keys.begin(), keys.end(),
             [](const auto& draw) { return draw.base_only; });
         if (!projection && b.prop_batches_.front().geometry == mesh)
@@ -3184,7 +3184,7 @@ struct SceneShadowRegression {
         b.draw_prop_batches(view, b.prop_batches_, false);
       }
       const auto draws = b.view_draws_[view] - before;
-      const size_t expected = direct + (arrays ? b.prop_array_draws_.size() : 0);
+      const size_t expected = direct + (arrays ? b.props_.main.draws.size() : 0);
       SLRR_REQUIRE(draws > 0 && draws == expected);
       bgfx::TextureRegion dst, src;
       dst.init(readback);
@@ -3197,6 +3197,57 @@ struct SceneShadowRegression {
       throw std::runtime_error("prop array readback timeout");
     };
     const auto plain = capture(false, mesh->groups.size(), 0);
+    // Independent probe streams. Overwrite the second face and the main
+    // list with off-screen placements before either face is submitted.
+    // Even with MSAA on the window the cube must use alpha cutouts.
+    auto probe = [&](bool arrays, size_t face) {
+      ++b.frames_;
+      b.frame_debug_.prop_arrays = arrays;
+      b.apply_base_view_order();
+      const auto id = uint16_t(72 + 2 * face);
+      b.set_view_sequential(id);
+      bgfx::setViewFrameBuffer(id, fb);
+      bgfx::setViewRect(id, 0, 0, width, height);
+      bgfx::setViewClear(id, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0xff, 0.f);
+      float identity[16];
+      bx::mtxIdentity(identity);
+      bgfx::setViewTransform(id, identity, identity);
+      std::vector<SceneBatch> lists[] = {{batch}, {batch}};
+      lists[1][0].instances[0].transform[12] = 5.f;
+      auto& first = b.props_.faces[0];
+      auto& second = b.props_.faces[1];
+      b.prepare_prop_stream(first, lists[0]);
+      b.prepare_prop_stream(second, lists[1]);
+      b.prepare_prop_stream(b.props_.main, lists[1]);
+      if (arrays) {
+        SLRR_REQUIRE(first.command_count && second.command_count && b.props_.main.command_count);
+        SLRR_REQUIRE(first.indirect.idx != second.indirect.idx &&
+                     first.instances.idx != b.props_.main.instances.idx &&
+                     first.commands.idx != second.commands.idx);
+        if (msaa) SLRR_REQUIRE(bgfx::isValid(b.props_.probe_material_tex));
+      }
+      const auto before = b.view_draws_[id];
+      b.draw_prop_batches(id, lists[face], false);
+      const auto expected = arrays ? b.props_.faces[face].draws.size() : mesh->groups.size();
+      SLRR_REQUIRE(b.view_draws_[id] - before == expected);
+      bgfx::TextureRegion dst, src;
+      dst.init(readback);
+      src.init(color);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::vector<uint8_t> image(width * height * 4);
+      const auto ready = bgfx::read(dst, image.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return image;
+      throw std::runtime_error("probe readback timeout");
+    };
+    const auto direct_face = probe(false, 0);
+    const auto array_face = probe(true, 0);
+    const auto blank_face = probe(true, 1);
+    SLRR_REQUIRE(array_face != blank_face);
+    for (size_t i = 0; i < direct_face.size(); ++i)
+      SLRR_REQUIRE(std::abs(int(array_face[i]) - int(direct_face[i])) <= 1);
+    bgfx::resetView(72);
+    bgfx::resetView(74);
     // The two chain members may take entirely different shader paths.
     // Every covered pixel must belong to exactly one of them, also when
     // an alpha-tested group uses MSAA coverage.
@@ -3278,7 +3329,7 @@ struct SceneShadowRegression {
     b.props_.capacity = 0;
     b.frame_debug_.prop_arrays = true;
     b.prepare_prop_arrays();
-    SLRR_REQUIRE(!b.prop_arrays_this_frame() && b.prop_array_draws_.empty());
+    SLRR_REQUIRE(!b.prop_arrays_this_frame() && b.props_.main.draws.empty());
     b.props_.capacity = capacity;
 
     // The same keys can require different programs in consecutive
@@ -3745,7 +3796,7 @@ struct SceneShadowRegression {
           const auto full = compare(true);
           b.prop_base_program_ = base;
           const auto minimal = compare(true);
-          const auto& draws = b.prop_array_draws_;
+          const auto& draws = b.props_.main.draws;
           const auto simple = std::count_if(draws.begin(), draws.end(),
               [](const auto& draw) { return draw.base_only; });
           const auto [changed, maximum] = error(full.image, minimal.image);
@@ -4005,6 +4056,20 @@ struct SceneShadowRegression {
     m[12] = 13.f;
     SLRR_REQUIRE(!reflection_bounds(object, origin, bounds));
     m[12] = 12.f;
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    // A 10 m sign just qualifies at 200 m, with the same radial
+    // cutoff on both sides of a cube seam. A 20 m wall reaches 300 m.
+    bx::mtxIdentity(m.data());
+    m[0] = 5.f;
+    m[12] = 200.f;
+    m[14] = origin[2];
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    m[12] = 160.f;
+    m[14] = origin[2] + 160.f;
+    SLRR_REQUIRE(!reflection_bounds(object, origin, bounds));
+    m[0] = 10.f;
+    m[12] = 0.f;
+    m[14] = origin[2] - LibBgfxBackend::kReflectionFar;
     SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
     std::puts("PASS probe size follows the transformed mesh across offset pivots, Z and scaling");
   }

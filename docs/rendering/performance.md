@@ -2645,7 +2645,7 @@ a pool worker in an `update_reflections` face job:
 `gameref_get`, while the game thread's `tick_pedestrians` called
 `gameref_upsert` and rehashed the map. The filter now reads
 `SceneInstance::vehicle_subtree`, set by `scene_instances_freeze_world`
-for the instances within reach of the reflection focus (150 m far plane +
+for the instances within reach of the reflection focus (300 m far plane +
 50 m) when dynamic reflections are on: the part owner, then the ancestors
 for a vehicle material, with a memo per node. Its cost is
 `Render flush/World snapshot/Vehicle subtrees` (about 0.07 ms).
@@ -3382,3 +3382,24 @@ sample after reveal was visible, unminimized and in the background. From
 host interval 161 through the third from last, medians were 3.15–4.06 ms,
 maxima 4.40–9.46 ms. This does not isolate the stall or establish that
 switching presentation paths fixes it.
+
+## Reflection draw lists (#746)
+
+The six 256 px faces and the main camera share prop geometry, materials
+and texture arrays. Each has its own compacted instance list, indirect
+commands and frame stamp. The probe renders single-sampled cutouts even
+when the main view uses MSAA. Unsupported sections still use the ordinary
+batch path. The face far plane is 300 m. The minimum projected span rises
+from four pixels at 150 m to eight at 300 m, using radial distance on both
+sides of a cube edge. The frozen world includes the extra 50 m margin.
+
+The GPU test covers separate streams, cutouts, MSAA, skipped faces,
+scaled and off-centre meshes, and the far cutoff. In the fixed 11 s
+Valo City night replay (validation-1, seed 3, native Vulkan), mean
+reflection draws per sample were 326 at 150 m, 579 at 300 m, 256 after
+sharing the arrays and 255 in both runs with the size filter. Mean CPU
+reflection time went from 0.385 ms at 300 m to 0.437 and 0.433 ms.
+All 12 scene fingerprints matched. At ten seconds two repeats of the
+same build differed by up to 26/255, with 1,972 channels differing by
+more than 16. The first frames matched byte for byte. A separate 11 s
+night run with Vulkan synchronization validation reported no messages.

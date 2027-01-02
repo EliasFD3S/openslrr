@@ -2226,9 +2226,15 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   const auto program = shadow ? caster : inst_program_;
   if (!bgfx::isValid(program) || zone_batches.empty()) return;
   // Submit the array runs even when they leave no ordinary draws (#619).
-  const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();
+  const PropStream* arrays = nullptr;
+  if (!shadow) {
+    if (&zone_batches == &prop_batches_) arrays = &props_.main;
+    else if (view_id >= 72 && view_id < 84 && !(view_id & 1))
+      arrays = &props_.faces[(view_id - 72) / 2];
+    if (arrays && arrays->frame != int64_t(frames_)) arrays = nullptr;
+  }
   const bool camera_depth = shadow && &zone_batches == &prop_batches_;
-  if (arrays) draw_prop_arrays(view_id);
+  if (arrays) draw_prop_arrays(view_id, *arrays);
 
   // A placement belongs to one list zone (#264), but each mesh and light
   // needs one contiguous range in the instance buffer (#613). Count the
@@ -2261,7 +2267,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
       // Keep a light change as a boundary even when the array or a depth
       // cell covers this entire range. Later zones may use a different light.
       slot->second = ranges.size();
-      const auto* array = arrays ? prop_array_mesh(mesh, batch.lighting) : nullptr;
+      const auto* array = arrays ? prop_array_mesh(mesh, batch.lighting, *arrays) : nullptr;
       auto& range = ranges.emplace_back(Range{&batch, nullptr, array, false});
       if (array && !array->any_legacy) continue;
       const auto found = instance_meshes_.find(mesh);

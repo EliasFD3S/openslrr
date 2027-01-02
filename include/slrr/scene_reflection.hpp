@@ -9,7 +9,8 @@
 
 namespace slrr {
 // For a 90 degree, 256 pixel probe face, a four pixel span corresponds
-// to distance / 32. Use one radial cutoff across faces so seams agree.
+// to distance / 32. Beyond 150 m raise the minimum span continuously
+// to eight pixels at 300 m. Use one radial cutoff so cube edges agree.
 // The pivot need not lie within the mesh. Both points are render metres.
 inline bool reflection_size_visible(const ScxGeometry& mesh, const std::array<float, 16>& matrix,
                                     const std::array<float, 3>& centre, const float* origin) {
@@ -25,7 +26,8 @@ inline bool reflection_size_visible(const ScxGeometry& mesh, const std::array<fl
     const float scale2 = column[0] * column[0] + column[1] * column[1] + column[2] * column[2];
     longest2 = std::max(longest2, span * span * scale2);
   }
-  return !(longest2 > 0.f && distance2 > 1024.f * longest2);
+  const float far_scale2 = std::max(1.f, distance2 / (150.f * 150.f));
+  return !(longest2 > 0.f && distance2 * far_scale2 > 1024.f * longest2);
 }
 
 struct SceneReflectionFace {
