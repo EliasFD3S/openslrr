@@ -193,7 +193,7 @@ The delivered increments of the overhaul (#201) follow as history.
 | The interface gets no post-process: the under-world UI, and the 3D previews and world inset drawn over it, go to the window raw | The interface must look as authored | Elias, 2026-12-04 (#697); [backend.md](backend.md) |
 | Auto exposure off by default | Elias wants it off (at night it sits on its 1.8 limit) | Elias, 2026-12-04; [backend.md](backend.md) #605 |
 | No post-process volumes or per-camera settings; no HDR display output | Volumes judged overkill; no HDR monitor to test (#605, #606 parked) | Elias, 2026-12-02 |
-| Light budgets: 16 car lights (the street-lamp share shrinks so the array keeps 64), 12 garage fixtures, at most 6 shadowed lamps with 2 per object by default | The light array holds 64 entries and the lamp shadow atlas 8 slots; two shadows per object picked in game | Elias (#608); [lighting.md](lighting.md) |
+| 16 car lights, 16 garage fixtures with 12 shadow tiles, at most 6 shadowed street lamps with 2 per object by default | The shared array holds 64 lights. The street lamp atlas has 8 slots. Garage tiles have a separate budget. | [Street lighting](lighting.md) and [interior fixtures](lighting.md#script-fixtures-746) |
 | City buildings cast no lamp shadow | It would cost the building's whole mesh per lamp | `bgfx_shadows.cpp` |
 | Nearby walkers cast from frozen poses, including secondary views | Avoid touching live actors on the render workers | [shadows-ao.md](shadows-ao.md#interior-and-off-camera-casters-746) |
 | Far cascades redraw on alternate frames while moving | Frame cost (#361); a far tile may hold casters one frame old | [shadows-ao.md](shadows-ao.md) |

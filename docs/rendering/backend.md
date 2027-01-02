@@ -1700,7 +1700,7 @@ no rendering issue seen. Not validated in game since those changes.
 ## Vulkan upload and recording workers (#746)
 
 The [OpenSLRR bgfx fork](https://github.com/EliasFD3S/bgfx/pull/1)
-at `ca6274bd909d4f29def3a59eb15f863cc8bb61ac`
+at `9d8dcb6ccac1e9889d157a6cdf25af14ee090cd4`
 groups up to 256 consecutive static buffer and texture creates. Other
 commands end the group. Below eight creates, or with uploads disabled,
 creation stays serial. The render thread reserves table entries first.
@@ -1714,6 +1714,15 @@ the render thread joins every range. The join also publishes final image
 layouts. Secondary buffers execute in range order on the same graphics
 primary before the transfer barrier. The existing slot fence protects the
 staging and pool reset. This ordering needs no cross-queue semaphore.
+
+The TestTrack round trip exposed a staging flush that ended at byte
+3,277,800 of a reused 4,625,192-byte allocation. Align mapped chunks to
+both the copy alignment and the non-coherent atom size, allocate within
+the requested buffer size and skip empty flushes. This keeps the
+[flush range](https://docs.vulkan.org/refpages/latest/refpages/source/VkMappedMemoryRange.html)
+inside the mapping, including when the memory cache supplies a larger
+allocation. The repeated round trip and 25 s Valo City drives on both CPU
+masks produced no Khronos synchronization validation messages.
 
 The render thread takes pending draw chunks while waiting. Ready flags
 publish the completed buffers to the ordered executor. The default on
@@ -1734,7 +1743,13 @@ stride while declaring only attributes consumed by that shader.
 `BGFX_VK_FRAME_LOG` names a CSV file. `create_ms` is elapsed time.
 Texture and buffer CPU times can overlap. `worker_uploads` excludes the
 render thread's ranges. `help_ms` and `wait_ms` distinguish useful work
-from blocking. See [measurements](performance.md#city-entry-and-vulkan-recording-746)
+from blocking. `slot_ms` and `image_ms` measure CPU waits on command-slot
+and back-buffer fences. `sync_ms` measures an explicit wait for submission
+completion. `submit_ms`, `acquire_ms`, `dxgi_copy_ms` and `present_ms` time
+the corresponding host calls. Copy includes queuing the D3D11 wait, copy
+and signal. Counters cover the interval between two ends of recording.
+The submit and presentation can belong to the preceding frame.
+See [measurements](performance.md#city-entry-and-vulkan-recording-746)
 for the control, validation and limits.
 
 ### Windows Vulkan assertions and readbacks (#746)

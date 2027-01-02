@@ -3324,6 +3324,26 @@ interval selection was 34.87 / 41.36, 28.29 / 39.68, 27.29 / 40.38 and
 33.72 / 41.20 ms. This sample cannot isolate the original stall or support
 changing the presentation default. The fixed-step replay remained stable.
 
+### Separating GPU waits and presentation
+
+Four additional 25 s drives instrumented the individual calls on the
+render thread. The table uses the Vulkan CSV from the third interval
+starting at the first frame with over 800 items. Each fence column is
+the p95 CPU wait in ms. `Present` times the call into DXGI or Vulkan.
+
+| Presentation and CPU | Interval median / p95 / max | Command slot | Back buffer | Present p95 |
+|---|---:|---:|---:|---:|
+| DXGI all | 7.34 / 40.12 / 45.35 | 37.11 | 0.01 | 0.16 |
+| Native all | 7.02 / 39.17 / 43.37 | 0.00 | 36.84 | 0.49 |
+| Native E4 | 7.47 / 38.88 / 88.71 | 0.00 | 34.81 | 0.66 |
+| DXGI E4 | 8.12 / 40.87 / 84.26 | 33.70 | 0.01 | 0.32 |
+
+In the 84.26 ms E4 interval, the slot fence took 70.14 ms, the D3D11
+copy calls 2.46 ms and Present 0.07 ms. Native Vulkan waited mainly at
+back-buffer reuse. The host's `present` counter can include both forms
+of back pressure. These runs did not reproduce the reported 140–250 ms
+spike or establish its cause.
+
 ## Incremental residency (#746)
 
 Compare the ordered use list, including the deformation owner and whether
