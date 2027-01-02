@@ -179,6 +179,14 @@ struct WheelDraw {
 struct Record {
   // This car's own tree revision (#658), on a chassis record.
   uint64_t tree_revision = 1;
+  // The gauge uses the closed, installed layout. Only the monitored
+  // chassis builds it. Conditions are sampled live, never cached.
+  struct HudLocation {
+    Object *key;
+    VehicleHudPart part;
+  };
+  uint64_t hud_revision = 0;
+  std::vector<HudLocation> hud_locations;
   // Creation order (#772): lists built from the records keep it, so the
   // physics batch and the AI's peers do not follow the heap's addresses.
   uint64_t created = 0;
@@ -912,20 +920,23 @@ Selection select(Object *child, Object *root, int own, int target,
   visit(visit, canonical(root));
   return best;
 }
-Object *car(Object *self) {
+Record *installed_chassis(Record *part) {
   // A part tree is a few levels deep; a longer walk is a cycle (#666: the
   // set that caught one cost a heap allocation per call, and the world list
   // asks for the car of every lamp mesh each frame).
-  self = canonical(self);
   int depth = 0;
-  while (auto *part = record(self)) {
+  while (part) {
     if (++depth > 256)
       return nullptr;
     if (!part->state.parent)
-      return part->config->native_kind == "car" ? self : nullptr;
-    self = part->state.parent;
+      return part->config->native_kind == "car" ? part : nullptr;
+    part = record(part->state.parent);
   }
   return nullptr;
+}
+Object *car(Object *self) {
+  const auto *root = installed_chassis(record(self));
+  return root ? root->state.object : nullptr;
 }
 // The part tree changed at `part` (#658): the global revision and that of
 // the car holding it. Call it while `part` is still linked to its car.
@@ -1491,6 +1502,7 @@ void retarget(Record &rec, uint32_t id) {
     return;
   gameref_set_type(*n, static_cast<int32_t>(id));
   n->empty = id == 0;
+  if (auto *vehicle = record(car(rec.state.object))) vehicle->hud_revision = 0;
 }
 PartSlot posed_slot(const Record &rec, const PartSlot &slot) {
   PartSlot copy = slot;
@@ -2624,15 +2636,15 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
     }
     if (rec.lamps.empty())
       continue;
-    Object *chassis = car(part);
-    if (!chassis || chassis == part)
-      continue;
+    const auto *vehicle = installed_chassis(&rec);
+    if (!vehicle || vehicle == &rec) continue;
+    Object *chassis = vehicle->state.object;
     const float power = part_lamp_power(rec.state.wear * rec.state.tear);
     if (lit_only && power <= 0.f)
       continue;
     // Which lamps are lit before the render matrix (#676): in daylight
     // most parts have none, and the matrix lookup was most of the cost.
-    const uint32_t active = lit_only ? active_lamp_flags(record(chassis), city, 0x137u) : ~0u;
+    const uint32_t active = lit_only ? active_lamp_flags(vehicle, city, 0x137u) : ~0u;
     if (!active || std::none_of(rec.lamps.begin(), rec.lamps.end(),
                                [active](const auto &lamp) { return lamp.flags & active; }))
       continue;
@@ -2749,11 +2761,10 @@ bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
   if (!(flags & 0x137u) || (flags & 0x40u) || !runtime)
     return false;
   if (preview) return (flags & 4u) && city_lamps_on();
-  const auto *chassis = record(car(static_cast<Object *>(part)));
+  auto *own = record(static_cast<Object *>(part));
+  if (!own || part_lamp_power(own->state.wear * own->state.tear) <= 0.f) return false;
+  const auto *chassis = installed_chassis(own);
   if (!chassis || !chassis->engine_running) return false;
-  if (const auto *own = record(static_cast<Object *>(part));
-      own && part_lamp_power(own->state.wear * own->state.tear) <= 0.f)
-    return false;
   return (active_lamp_flags(chassis, (flags & 4u) && city_lamps_on(), flags) & flags) != 0;
 }
 
@@ -3409,9 +3420,9 @@ bool part_command(Object *part, const std::string &command) {
 }
 Object *part_render_owner(void *key) {
   for (int depth = 0; key && depth < 32; ++depth) {
-    if (record(static_cast<Object *>(key)))
-      return canonical(static_cast<Object *>(key));
     auto *node = gameref_get(key);
+    auto *owner = static_cast<Object *>(node ? node->key : key);
+    if (records.contains(owner)) return owner;
     if (!node)
       return nullptr;
     key = node->parent;
@@ -3540,7 +3551,10 @@ bool initialize_loose_body(physics::RigidBody& body,double mass,
 
 void invalidate_body_support(Object* part) {
   if (auto* chassis = car(part))
-    if (auto* rec = record(chassis)) rec->body_support_dirty = true;
+    if (auto* rec = record(chassis)) {
+      rec->body_support_dirty = true;
+      rec->hud_revision = 0;
+    }
 }
 
 void lift_scrape_points(Object* chassis, Record& rec);
@@ -13054,11 +13068,26 @@ PartMatrix hud_installed_frame(const Record& parent, int slot_id, Object* part) 
 // Engine, body and wheel parts in the rest chassis frame. Prefer chassis-only
 // bounds so removing a panel cannot rescale/reassign the surviving indicators.
 // Wheels keep their corner from the chassis slot (type 101 + corner).
-void hud_damage_parts(const Record &rec, VehicleHudState &state) {
+void hud_damage_parts(Record &rec, VehicleHudState &state) {
   state.part_count = 0;
   state.chassis_condition = std::clamp(rec.state.wear * rec.state.tear, 0.f, 1.f);
+  if (rec.hud_revision == rec.tree_revision) {
+    for (const auto &location : rec.hud_locations) {
+      const auto child = records.find(location.key);
+      if (child == records.end()) break;
+      const auto &live = child->second.state;
+      auto &part = state.parts[state.part_count++];
+      part = location.part;
+      part.condition = std::clamp(live.wear * live.tear, 0.f, 1.f);
+    }
+    if (state.part_count == rec.hud_locations.size()) return;
+    state.part_count = 0;
+  }
+  rec.hud_revision = 0;
+  rec.hud_locations.clear();
   struct Placed {
     VehicleHudPart part;
+    Object *key;
     float x, z;
   };
   std::array<Placed, std::tuple_size_v<decltype(state.parts)>> placed;
@@ -13076,7 +13105,8 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
     const auto kind = corner >= 0 ? VehicleHudPart::Kind::Wheel
         : category == 1 ? VehicleHudPart::Kind::Engine : VehicleHudPart::Kind::Body;
     TopBox box;
-    for (Object *render : child->renders) add_render_box(frame, render, box);
+    if (shown)
+      for (Object *render : child->renders) add_render_box(frame, render, box);
     if (!chassis_bounds && category == 2 && corner < 0 && box.any()) {
       car.x0 = std::min(car.x0, box.x0);
       car.x1 = std::max(car.x1, box.x1);
@@ -13085,6 +13115,7 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
     }
     if (shown && box.any() && count < placed.size()) {
       auto &entry = placed[count++];
+      entry.key = child->state.object;
       entry.part.kind = kind;
       entry.part.quarterpanel = kind == VehicleHudPart::Kind::Body &&
           runtime->tree_instance_of(part, "java.game.parts.bodypart.Quarterpanel");
@@ -13119,7 +13150,9 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
     part.x = 2.f * (placed[i].x - car.x0) / (car.x1 - car.x0) - 1.f;
     part.z = 2.f * (placed[i].z - car.z0) / (car.z1 - car.z0) - 1.f;
     state.parts[state.part_count++] = part;
+    rec.hud_locations.push_back({placed[i].key, part});
   }
+  rec.hud_revision = rec.tree_revision;
 }
 }  // namespace
 
@@ -13140,7 +13173,7 @@ bool part_vehicle_hud(VehicleHudState &state) {
   const auto *target = gameref_find_live(controlled_vehicle);
   if (Object *watched = hud_sender ? race_brain_car(hud_sender) : nullptr)
     target = gameref_get(watched);
-  const auto *rec = target ? record(as_part(static_cast<Object *>(target->key))) : nullptr;
+  auto *rec = target ? record(as_part(static_cast<Object *>(target->key))) : nullptr;
   if (!rec) return true; // The GPS frame also belongs to the empty HUD.
   state.layout = hud_preview_directory.empty() ? &rec->config->hud : &hud_preview;
   state.preview_directory = hud_preview_directory.empty() ? nullptr : &hud_preview_directory;

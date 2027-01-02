@@ -127,4 +127,41 @@ void camera_look_axes(){
  std::puts("PASS look keys follow controller bindings");
 }
 
-int main(){const standalone::Test tests[]={debounce,pointer_gestures,camera_look_axes,drive_notices};return standalone::run("menu_debounce",tests);}
+void button_pictures() {
+  osd_clear_widgets();
+  Object button, rect, first, second;
+  OsdWidget hit;
+  hit.button = &button;
+  hit.hit_only = true;
+  const int button_id = osd_add_widget(hit);
+  const auto picture = [](Object &render, uint32_t icon) {
+    OsdWidget image;
+    image.picture_source = &render;
+    image.icon_id = icon;
+    image.background = true;
+    const int id = osd_add_widget(image);
+    render.fields["_osd_wi"] = Value::make_int(id);
+    return id;
+  };
+  const auto old = picture(first, 11);
+  const auto replacement = picture(second, 22);
+  button.fields["rect"] = Value::make_obj(&rect);
+  rect.fields["ins"] = Value::make_obj(&first);
+  osd_sync_button_pictures();
+  SLRR_REQUIRE(osd_widget_mut(button_id)->icon_id == 11);
+  osd_sync_button_pictures();
+  osd_set_widget_icon(old, 33, "updated");
+  osd_sync_button_pictures();
+  SLRR_REQUIRE(osd_widget_mut(button_id)->icon_path == "updated");
+  rect.fields["ins"] = Value::make_obj(&second);
+  osd_on_field_write(&rect, "ins");
+  osd_sync_button_pictures();
+  SLRR_REQUIRE(!osd_widget_mut(old) && osd_widget_mut(button_id)->icon_id == 22);
+  SLRR_REQUIRE(!osd_widget_mut(replacement)->background && osd_widget_mut(replacement)->no_hit);
+  osd_compact_widgets();
+  osd_set_widget_icon(replacement, 44, "after compaction");
+  osd_sync_button_pictures();
+  SLRR_REQUIRE(osd_widget_mut(button_id)->icon_id == 44);
+  osd_clear_widgets();
+}
+int main(){const standalone::Test tests[]={debounce,pointer_gestures,camera_look_axes,drive_notices,button_pictures};return standalone::run("menu_debounce",tests);}

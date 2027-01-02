@@ -356,13 +356,37 @@ void stock_baiern_lights() {
   SLRR_REQUIRE(turn(0, 1) == 4 && turn(48, 1) == 0);
   input.drive_signals = 0;
   input.drive_clutch = input.drive_brake = 0;
+  Object player, hud;
+  player.fields["_hostVehicleHud"] = Value::make_int(1);
+  player.fields["osd"] = Value::make_obj(&hud);
+  f.vm.set_static("java.game.GameLogic", "player", Value::make_obj(&player));
+  VehicleHudState before, after;
+  SLRR_REQUIRE(part_vehicle_hud(before) && before.part_count > 0);
+  const auto wear = [&](Object *part, float value) {
+    f.vm.natives().invoke("java.game.parts.Part", "setWear", "(F)V", part,
+                          {Value::make_float(value)});
+  };
+  wear(left.part, .73f);
+  SLRR_REQUIRE(part_vehicle_hud(after) && after.part_count == before.part_count);
+  size_t changes = 0;
+  for (size_t i = 0; i < before.part_count; ++i) {
+    const auto &a = before.parts[i], &b = after.parts[i];
+    SLRR_REQUIRE(a.x == b.x && a.z == b.z && a.kind == b.kind);
+    if (a.condition != b.condition) {
+      SLRR_REQUIRE(std::abs(b.condition - .73f * a.condition) < .001f);
+      ++changes;
+    }
+  }
+  SLRR_REQUIRE(changes == 1);
+  SLRR_REQUIRE(part_destroy(left.part));
+  after = {};
+  SLRR_REQUIRE(part_vehicle_hud(after) && after.part_count + 1 == before.part_count);
   SLRR_REQUIRE(part_command(&controller, "leave " + vehicle_id));
   part_physics_advance(1. / 60.);
   std::puts("PASS reverse, independent blinkers, hazard toggles and preview gates");
   set_time(f.vm, 23 * 3600.f);
 
   // A lost headlight takes only its own beam away.
-  SLRR_REQUIRE(part_destroy(left.part));
   all = part_car_lights(false);
   lit = part_car_lights(true);
   std::printf("CAR LIGHTS one headlight removed: %zu headlights (%zu lit), %zu brake lights\n",
@@ -375,10 +399,6 @@ void stock_baiern_lights() {
   // Wear: condition = wear x tear. Past kLampBrokenCondition the lamp is
   // broken (no beam, no lit glass); between it and kLampFullCondition it
   // dims from 40 %; a repaired lamp is at full power again.
-  const auto wear = [&](Object *part, float value) {
-    f.vm.natives().invoke("java.game.parts.Part", "setWear", "(F)V", part,
-                          {Value::make_float(value)});
-  };
   const auto beam = [&]() -> float {
     const auto visible = part_car_lights(true);
     const auto *head = find(visible, CarLightKind::Headlight);

@@ -18,6 +18,10 @@ namespace slrr {
 namespace {
 
 std::vector<OsdWidget> g_widgets;
+// Each hit box follows button.rect.ins. Only binding, picture identity
+// and icon changes can invalidate that link. A clean frame has no reason
+// to traverse the script fields of every (including hidden) button.
+bool g_button_pictures_dirty = false;
 std::unordered_map<int32_t, size_t> g_widget_ids;
 uint64_t g_next_widget_id = 0;
 std::unordered_set<const void*> g_widget_gc_refs;
@@ -152,6 +156,7 @@ OsdWidget* osd_widget_mut(int32_t id) {
 }
 void osd_hide_widget(int32_t id) {
   if (auto* w = osd_widget_mut(id)) {
+    if (w->hit_only || w->picture_source) g_button_pictures_dirty = true;
     // Release every script pointer immediately; stale handles never revive it.
     *w = OsdWidget{};
     w->id = id;
@@ -188,6 +193,7 @@ void osd_compact_widgets() {
 
 void osd_clear_widgets() {
   g_widgets.clear();
+  g_button_pictures_dirty = false;
   g_widget_ids.clear();
   g_widget_gc_refs.clear();
   g_group_count = 1;
@@ -244,6 +250,7 @@ int32_t osd_add_widget(OsdWidget w) {
   if (owner_suppressed(w)) w.hidden = true;
   w.plain = osd_cursor_osd(w.owner);
   g_widget_ids[id] = g_widgets.size();
+  g_button_pictures_dirty = true;
   g_widgets.push_back(std::move(w));
   return id;
 }
@@ -257,7 +264,11 @@ void osd_set_widget_cmd(int32_t id, int32_t cmd) {
   if (auto* w=osd_widget_mut(id)) w->cmd=cmd;
 }
 void osd_set_widget_icon(int32_t id, uint32_t icon_id, std::string path) {
-  if (auto* w=osd_widget_mut(id)) {w->icon_id=icon_id;w->icon_path=std::move(path);}
+  if (auto* w = osd_widget_mut(id); w && (w->icon_id != icon_id || w->icon_path != path)) {
+    w->icon_id = icon_id;
+    w->icon_path = std::move(path);
+    g_button_pictures_dirty = true;
+  }
 }
 
 void osd_sync_button_label(Object* osd, void* text, float y,
@@ -864,6 +875,7 @@ void bind_gadget(Object* g) {
   if (wit == phy->fields.end() || wit->second.tag != ValueTag::Int) return;
   OsdWidget* w = osd_widget_mut(wit->second.v.i);
   if (!w) return;
+  g_button_pictures_dirty = true;
   w->button = g;
   w->hit_only = true;
   if (Object* label = field_o(g, "label")) {
@@ -910,6 +922,7 @@ void bind_input(Object* g) {
   Object* val = field_o(g, "inputString");
   w->string_input = true;
   w->gadget = g;
+  g_button_pictures_dirty = true;
   w->button = g;
   w->hit_only = true;
   w->text_key = text;
@@ -950,6 +963,7 @@ bool osd_claim_button_icon(Object* render, float x, float y, uint32_t icon_id,
 
 void osd_attach_button_picture(Object* render) {
   if (!render) return;
+  g_button_pictures_dirty = true;
   auto wit = render->fields.find("_osd_wi");
   if (wit == render->fields.end() || wit->second.tag != ValueTag::Int) return;
   OsdWidget* vis = osd_widget_mut(wit->second.v.i);
@@ -982,6 +996,7 @@ void osd_attach_button_picture(Object* render) {
 }
 
 void osd_sync_button_pictures() {
+  if (!g_button_pictures_dirty) return;
   std::unordered_set<Object*> seen;
   for(OsdWidget& hit:g_widgets) {
     if(!hit.hit_only || hit.dead || !hit.button || !seen.insert(hit.button).second)continue;
@@ -999,10 +1014,13 @@ void osd_sync_button_pictures() {
     current->background=false;current->no_hit=true;
     hit.icon_id=current->icon_id;hit.icon_path=current->icon_path;
   }
+  g_button_pictures_dirty = false;
 }
 
 void osd_on_field_write(Object* recv, const std::string& field) {
   if (!recv || field.empty()) return;
+  if (field == "rect" || field == "ins" || field == "_osd_wi")
+    g_button_pictures_dirty = true;
   // A group is any GameRef whose `osd` field is set to an Osd (stock
   // java.render.Group, java.render.osdx.Group, a new container).
   if (field == "osd" && gameref_get(recv)) {

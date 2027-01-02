@@ -3355,7 +3355,12 @@ void LibBgfxBackend::capture_frame_osd(bool draw) {
   o.draw = draw;
   if (!draw) return;
   // Scripts' button pictures onto their hit boxes, before the copy.
-  osd_sync_button_pictures();
+  {
+    static auto& sync = dbg::stat("CPU/Main thread/Render flush/OSD snapshot/Button pictures",
+                                  dbg::Kind::Time);
+    dbg::Timer timer(sync);
+    osd_sync_button_pictures();
+  }
   o.widgets = osd_widgets();
   o.texts = slrr_osd_texts();
   o.flags.assign(o.widgets.size(), 0);
@@ -3373,7 +3378,11 @@ void LibBgfxBackend::capture_frame_osd(bool draw) {
   o.loading = osd_loading_overlay();
   o.loading_dialog = osd_loading_dialog();
   o.hud = {};
-  o.have_hud = part_vehicle_hud(o.hud);
+  {
+    static auto& hud = dbg::stat("CPU/Main thread/Render flush/OSD snapshot/Vehicle HUD", dbg::Kind::Time);
+    dbg::Timer timer(hud);
+    o.have_hud = part_vehicle_hud(o.hud);
+  }
   if (o.have_hud) {
     o.gps_id = rpk_resolve_resource("frontend.rpk", 0x83);
     if (gps_hud_path_.empty()) gps_hud_path_ = scene_instances_texture(o.gps_id);
@@ -3526,6 +3535,8 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
                   [](const CarLight& light) {
                     return light.kind == CarLightKind::Headlight || light.kind == CarLightKind::Brake;
                   })) {
+    static auto& owners = dbg::stat("CPU/Main thread/Render flush/Car shadow owners", dbg::Kind::Time);
+    dbg::Timer timer(owners);
     s.chassis.assign(instances_.size(), nullptr);
     for (size_t i = 0; i < instances_.size(); ++i)
       if (instances_[i].vehicle_material && instances_[i].key)

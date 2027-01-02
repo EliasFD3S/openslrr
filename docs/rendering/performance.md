@@ -3416,3 +3416,33 @@ Two copies of the map in the same frame retain 192 placements apiece.
 Release `scene_shadow_gpu` and installed `map_props` passed, with optional
 Tsukuba absent. The fixed night replay kept all 12 fingerprints. The
 largest channel differences were 1/255 at entry and 6/255 at ten seconds.
+
+## HUD and button updates (#746)
+
+The host repeatedly walked the mounted parts, solved their closed CFG
+frames and projected their mesh bounds to lay out the damage gauge.
+The watched chassis now keeps that layout by tree revision. Scripted
+mount changes, render retargeting and body support invalidation discard
+it. A cache hit reads live wear and tear from each installed part.
+The button registry likewise revisits `button.rect.ins` on widget,
+binding, icon or rectangle changes. A clean frame skips the scan.
+Both changes stay on the game thread before the OSD snapshot is copied.
+
+Release, 1920×1080, native Vulkan, seed 3, 23:00. These are the **last
+debug report interval** in ms/frame, one run before and after per cell.
+The 25 s realtime drive uses validation-1 and the recorded city path.
+That path holds the engine off, so the 5 s fixed comparison uses a
+powered stock Baiern in Valo City and stops before its first impact.
+
+| Drive | CPU | Button pictures | Vehicle HUD | Whole OSD snapshot |
+|---|---|---|---|---|
+| 25 s | all | 0.101 → <0.001 | 0.078 → 0.007 | 0.205 → 0.034 |
+| 25 s | e4 | 0.134 → <0.001 | 0.111 → 0.008 | 0.286 → 0.048 |
+| 5 s | all | 0.110 → <0.001 | 0.168 → 0.015 | 0.307 → 0.043 |
+| 5 s | e4 | 0.129 → <0.001 | 0.165 → 0.020 | 0.333 → 0.063 |
+
+All six fixed fingerprints matched. Release tests checked wear, removal,
+the replacement rectangle and a later icon edit after widget compaction.
+The installed catalog matched the earlier captures byte for byte at
+seconds 1–4. The five cans remained visible in the paint strip. The
+garage images differed in the 3D scene after the lighting changes.
