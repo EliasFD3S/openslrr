@@ -308,11 +308,11 @@ inventing new Java classes.
   - g3 (`misc/garage/g3/garazs3targyak.scx`, stuff 0x3c): group
     `Material #11345` (texture `g3cucc.dds`, emissive colour 0.82), 24 tubes →
     12 fittings, three along Z and nine along X, at y 5.52–6.43 (stepped
-    ceiling up to 8.80 m). Exactly the 12-fixture budget.
+    ceiling up to 8.80 m). Exactly the 12-tile shadow budget.
   - ROC (`misc/garage/g4`, ground 0x2f, stuff 0x51): an open-air scene
     (sand ground, tents, containers, stands); no ceiling fittings and no
-    emissive lamp group. No lights are created there; since #330 the sun
-    lights it (see "ROC garage: tent canvas and sunlight").
+    emissive lamp group. The sun lights it by day (#330). The service
+    canopy has a [night adapter](#work-bay-and-dealer-746).
   - Dark tubes in g2/g3 (user test at `bc2f8aa`): only
     `include/slrr/legacy_neon.hpp:adapt_legacy_neon_fixtures` turns tube faces
     into `self_illuminated` groups, and it matched only g1's `garazs1.dds`
@@ -384,7 +384,7 @@ row 1, columns 240–251. These ranges leave scenery and car records intact.
   projected into the emitting plane, falling back to Z and then Y.
   A single 170° shadow projection at the centre approximates occlusion.
   Contact hardening and a true penumbra remain open.
-- The first point keeps its separate cube. Up to 12 other emitters share
+- The first point keeps its separate cube. Up to 16 other emitters share
   the 4×3 atlas. Shadow requests for spots and rectangles reserve one
   tile each, then additional points take six tiles in axis order when
   available. Disabling one shadow releases its tiles. A light that cannot
@@ -395,7 +395,59 @@ receiver distinguished soft and hard narrow cones, wide and tall rectangles,
 the unlit back face and an extra point casting a vehicle shadow. The test
 also disables just that point shadow and checks allocation for three extra
 points. The g1/g2/g3 tests retained 9/10/12 fittings. All three already
-have both script and legacy emitters. The open ROC has no ceiling fittings.
+have both script and legacy emitters.
+
+## Work bay and dealer (#746)
+
+The ROC paddock is outdoors. Its script deliberately omits the neon
+point source, which would replace the day cycle. The car sits under
+the only double canopy centred on the work origin. The night capture
+showed a nearly black car. The source meshes and script have no lamp
+below the floor. The source of the previously reported lower-body
+highlight remains unconfirmed.
+
+Two adapters in `legacy_neon.hpp` use connected components in local
+metres. Both require matching material and texture names as well as the
+shape, and both obey the Local lights setting.
+
+- The `satorteto` / `satortetoanyag.dds` work canopy spans 3.12 × 6.24 m.
+  Four 1.8 × 0.08 m rectangular work lights hang 4 cm below the eaves.
+  They are an approximation. Their intensity follows the night factor
+  and reaches zero in daylight. A registered garage script light,
+  including a disabled one, takes priority. The single tents, spectator
+  row and fabric emit no light. For the colour mix see
+  [materials](materials.md#opaque-canvas-746).
+- The dealer's `spot` / `plafonlampa.dds` section has 15 square fittings
+  30 cm across. Six sources sit at 4.292 m, nine at 5.592 m. The
+  downlights stay on indoors. The highest fittings get first choice of
+  the 12 shadow tiles, independently of camera direction. The remaining
+  three still light the room. The showroom uses the outdoor pass and can
+  use this atlas only when the scenery-light registry is empty.
+
+Release `map_alpha` checked the stock geometry, including the negative
+case of a standalone tent. `scene_shadow_gpu` checked an active sixteenth
+source with a full atlas and its release for scenery lamps. The UI replay
+used garage command 128 at 13:00 and 20:00 on validation-1. The tent
+lettering remained visible in the red fabric. At night the engine bay,
+door and tyres were visible. A fresh career and command 112 at 13:00
+showed the yellow dealer car under the ceiling lights with a shadow
+across the tiled floor.
+
+The dealer also exposed the cost of running the receiver-plane calculation
+for every light. The shader now rejects spot and point lights beyond their
+range or facing away before projecting the surface. It transforms the
+world derivatives taken before the first discard through the chosen light
+matrix. Both slopes therefore stay on the same cube face.
+
+Matched Release dealer runs, native Vulkan at 1920×1080, command 112
+on frame 60 of a fresh career, 13:00. The same 15 fixtures and 12 tiles
+were active in both builds. Median GPU time across samples 3–9 (after
+entry) in run order was 35.47 ms before rejection, 25.84 and 25.81 ms
+after, then 35.45 ms before. The last sample of the fourth run dropped
+to 15.11 ms, so the last sample alone is a poor guide here. The first
+pair of captures differed by at most 6/255 per channel at seconds 1–4
+and 29/255 at the transition. The earlier room with no ceiling lights
+was cheaper, at 18.78 ms in its last sample.
 
 ## Scenery lights and street lamps (#237)
 
@@ -1008,9 +1060,7 @@ in game, including noon, late afternoon, sunset, night and car reflections.
   G2 club garage, ROC, city) found 38 sections; only two have texels under
   half alpha: the canvas, and a plain Tex brace in the ROC (`1 - Default`,
   `tabmatte1_alphas.dds`, 70 % transparent, a diagonal strip) that needs the
-  cutout. ColorMixTex colour mixing (diffuse red under the canvas alpha) is
-  not applied to script RenderRefs or to type 7 map sections; the stock look of
-  that red is unverified.
+  cutout. #746 added the colour mix for script and type 7 map sections.
 - Sunlight. Stock `Garage` sets `internalScene = 1` in its constructor, so
   `Scene.addSceneElements` creates no sun, and it instances the
   `misc.garage:0x001D` neon, which the host turns into a point light 3.3 m above
@@ -1023,7 +1073,8 @@ in game, including noon, late afternoon, sunset, night and car reflections.
   reuse the value set by `enter`. Effects in the ROC: the day-cycle sun,
   procedural sky, sun shadows and the time-of-day fog and envmap of
   `Scene.addSceneElements` (the envmap replaces `garageEnvMaps[3]` at the first
-  refresh). At night it is as dark as an outdoor map, with no lamp.
+  refresh). The original change left the bay dark at night, addressed by
+  [the work lights](#work-bay-and-dealer-746).
 - Validation: `map_alpha` 5/5 (new `roc_tent_canvas_is_not_cut`),
   `inventory_transition` 6/6 and `script_lights` 5/5 with the shipped class.
   In game (`--bench-career ... --auto-cmd 128`, a temporary env hook setting

@@ -302,6 +302,19 @@ Backface-cull-off bit. User validation is required separately for the MC
 roof/cabin, Enula trunk, and the #116 under-car spike, plus glass opacity
 and reflections. Do not claim #116 confirmed from the trunk diagnostic.
 
+## Opaque canvas (#746)
+
+The ROC canopy stayed grey after #330 restored its coverage. The renderer
+only mixed plain type 3 on map placements. A script render can also use
+the colour operation, and specular type 7 uses the same diffuse base.
+On opaque type 7, interpolate from the diffuse colour to the sampled RGB
+with texture alpha. Keep grey details in this mix. The type 3 storefront
+atlas still has its seam correction. Authored blend and cutout flags take
+precedence. Individual, batched and texture-array draws share the mode.
+The GPU test covers a black texel with alpha 64 over white. The opaque
+script and placed mesh both returned a summed RGB of 402 against the
+lit white reference of 534.
+
 ## Authored map alpha versus colour mixing (#50)
 
 The opaque bridge and construction openings are not missing texture alpha:

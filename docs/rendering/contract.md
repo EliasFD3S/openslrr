@@ -141,15 +141,16 @@ vehicle programs use fixture sampler 7. Unchanged projection/caster state reuses
 all tiles; position, direction, range or caster changes refresh depth, while
 colour/intensity updates only affect shading. Fixture PCF aligns four comparisons
 with depth texel centres and evaluates each reference depth on the local receiver
-plane (derivatives taken before bounds branches). This avoids grazing-angle
+plane (world derivatives taken before discard and projected through the
+light matrix after range rejection). This avoids grazing-angle
 self-shadow stripes without a large constant bias, disabling vehicle occlusion,
 or increasing atlas resolution/tap count. Bilinear weights reconstruct visibility;
 the small residual depth bias is .000005. The fallback cube atlas is inactive
 when the paired fixtures are active. Close destroys the extra atlas/uniforms.
 
-Generic fixture authoring, adapters for other garages, outdoor punctual sources,
-projector headlights, PBR, HDR/tonemapping, area lights and removal of baked
-detail in diffuse textures are still separate work.
+The [work bay and dealer](lighting.md#work-bay-and-dealer-746) use stock
+mesh adapters. The showroom can use the fixture atlas when there are no
+registered scenery lamps. Keep the two sets of shadow writes exclusive.
 
 Interior daylight uses a separate 1024-square D32F directional shadow map
 (4 MiB), on reserved view 65 ordered before world 5/6, alongside the point atlas.
@@ -187,8 +188,8 @@ Interior flare artwork resolves through the active root's skydome resource; all
 rays/ghosts use camera-to-sun shadow visibility, including window alpha and frames.
 It draws as a lens overlay only when that visibility permits it. Preview/emission
 passes disable daylight reception, and backend close destroys the extra resources.
-Stock g1 fixture placement and white tube emission are implemented above;
-other interiors retain the point fallback until they have fixture metadata.
+Stock g1, g2 and g3 have script lights and white tube emission. A neon
+point remains the fallback for rooms without fixture metadata.
 
 Outdoor receivers now use four camera-centred distance cascades (32/100/320/
 1,000 m) in a 4096-square depth atlas, with 2048-square tiles. Projection
@@ -463,7 +464,7 @@ garages are described under "Scenery lights (#237)"). The parent's drawn
 script matrix M gives the render-space position S·M·p (S flips Z), the same
 convention as the instance transform S·M·S applied to mesh vertices.
 The first enabled point uses the dedicated point record and keeps the
-neon's ambient fill. Up to 12 spots, rectangles and additional points in
+neon's ambient fill. Up to 16 spots, rectangles and additional points in
 creation order share the [fixture path](lighting.md#script-fixtures-746).
 Spots use both angles. Equal angles give a hard edge. Rectangles are
 one-sided and their intensity is divided across the emitting surface.
@@ -500,7 +501,7 @@ Outside garages, with Local lights (option 4) on, lights of the city group
 off. The renderer keeps lamps whose capped light sphere meets the view
 frustum, the nearest 64 within 500 m, and fades each to zero before the cut,
 so no lamp appears or disappears with power. They have their own unshadowed
-lamp array (64 entries, separate from the 12 garage fixtures) with the stock
+lamp array (64 entries, separate from the 16 garage fixtures) with the stock
 D3D attenuation 1/(c + l·d + q·d²), range capped at 45 m and intensity 0.8 ×
 diffuse, evaluated in the mesh and vehicle shaders. Scenery spots are drawn as
 omni lights, and flares are not drawn. Garages keep the fixture path of #235

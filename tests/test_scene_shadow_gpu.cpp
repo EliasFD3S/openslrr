@@ -4678,6 +4678,24 @@ struct SceneShadowRegression {
                    b.fixture_shadow_slots_[2] == -1);
       b.draw_previews();
       bgfx::frame();
+      // The last source must still illuminate the receiver after the
+      // 4x3 atlas is full. An outdoor showroom must yield the atlas
+      // when a scenery-light map takes its place.
+      const auto registered = b.scene_.scenery_registered;
+      b.scene_.scenery_registered = false;
+      b.garage_ = false;
+      b.fixture_lights_.assign(15, spot);
+      b.fixture_lights_.push_back(light);
+      b.update_fixture_shadows(video);
+      b.draw_previews();
+      bgfx::frame();
+      SLRR_REQUIRE(b.fixture_shadow_active_ && b.fixture_shadow_slots_[11] == 11 &&
+                   b.fixture_shadow_slots_[12] == -1 && b.fixture_shadow_slots_[15] == -1);
+      SLRR_REQUIRE(brighter(capture(false), back) > 100);
+      b.scene_.scenery_registered = true;
+      b.update_fixture_shadows(video);
+      SLRR_REQUIRE(!b.fixture_shadow_active_);
+      b.scene_.scenery_registered = registered;
       std::puts("PASS spot angles, rectangular extent, extra point faces and independent fixture shadows");
     }
     b.fixture_lights_.clear();b.fixture_shadow_active_=false;b.garage_=false;
@@ -6592,6 +6610,33 @@ struct SceneShadowRegression {
     bgfx::setViewFrameBuffer(b.kPreview0, BGFX_INVALID_HANDLE);
     bgfx::setViewFrameBuffer(b.kWorldOpaqueView, BGFX_INVALID_HANDLE);
     std::puts("PASS vehicle, glass and wall fog follows the world view and both fog toggles");
+    {
+      // Opaque specular ColorMixTex on a script render and a placed
+      // mesh. Even a grey texel keeps its RGB. Alpha controls the
+      // colour mix, independently of coverage and backface culling.
+      auto& part = b.instance_meshes_.at(geo.get());
+      const auto saved = surface;
+      const auto cull = instance.cull_backfaces;
+      const int white = pixel(false, false, .9f, b.kWorldView);
+      const uint8_t ink[] = {0, 0, 0, 64};
+      surface.texture_index = uint16_t(part.tex.size());
+      surface.material_type = 7;
+      part.geo.textures.emplace_back("fabric.dds");
+      part.tex.push_back(bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, 0,
+                                               bgfx::copy(ink, sizeof(ink))));
+      SLRR_REQUIRE(bgfx::isValid(part.tex.back()));
+      instance.cull_backfaces = false;
+      const int script = pixel(false, false, .9f, b.kWorldView);
+      instance.cull_backfaces = true;
+      const int placed = pixel(false, false, .9f, b.kWorldView);
+      bgfx::destroy(part.tex.back());
+      part.tex.pop_back();
+      part.geo.textures.pop_back();
+      surface = saved;
+      instance.cull_backfaces = cull;
+      std::printf("FABRIC white %d script %d map %d\n", white, script, placed);
+      SLRR_REQUIRE(white > 100 && std::abs(script - white * (191.f / 255.f)) < 4 && placed == script);
+    }
     {
       // Compare the light transmitted through a pane over a grey backdrop.
       // With the emitter off, absorption should not brighten the tint.

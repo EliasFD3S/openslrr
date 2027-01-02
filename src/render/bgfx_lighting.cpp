@@ -1186,6 +1186,8 @@ void LibBgfxBackend::upload_light_data() {
   // Only upload rows in use. A stale extra row is never referenced.
   static_assert(HeadlightProfile::cells * HeadlightProfile::cells == kLightDataWidth);
   const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
+  const auto fixtures = std::min(fixture_lights_.size(), kFixtureLights);
+  const uint16_t profiles = kLightDataRows + (fixtures ? 1 : 0);
   std::array<const HeadlightProfile*, kCarLights> patterns{};
   std::array<uint16_t, kSceneryLamps> beam_row{};
   uint16_t count = 0;
@@ -1196,9 +1198,9 @@ void LibBgfxBackend::upload_light_data() {
     while (row < count && patterns[row] != pattern) ++row;
     if (row == kCarLights) continue;
     if (row == count) patterns[count++] = pattern;
-    beam_row[i] = kLightDataRows + row;
+    beam_row[i] = profiles + row;
   }
-  const uint16_t rows = kLightDataRows + count;
+  const uint16_t rows = profiles + count;
   std::vector<float> data(size_t(kLightDataWidth) * rows * 4, 0.f);
   const auto texel = [&](int x, int y) { return data.data() + (size_t(y) * kLightDataWidth + x) * 4; };
   const auto put = [&](int x, int y, float a, float b, float c, float d) {
@@ -1215,7 +1217,7 @@ void LibBgfxBackend::upload_light_data() {
     pack_vehicle_contact(scene_.footprints[i], i, travel, texel(int(i)*4, 4), texel(int(i)*4, 5), texel(0, 6));
   for (int i = 0; i < count; ++i) {
     const auto& values = patterns[i]->corners;
-    std::copy(values.begin(), values.end(), texel(0, kLightDataRows + i));
+    std::copy(values.begin(), values.end(), texel(0, profiles + i));
   }
   static_assert(kSceneryLamps == 64 && kLightDataWidth == 256);
   lamp_grid_ = pack_lamp_grid(scenery_lamps_.data(), lamps, texel(0, 3));
@@ -1246,31 +1248,32 @@ void LibBgfxBackend::upload_light_data() {
     const auto& car = lamp_car_tiles_[s];
     put(216 + x, 1, car[0], car[1], car[2], car[3]);
   }
-  // Headlight shadow tiles (#283), row 2 after the fixtures.
+  // Headlight shadow tiles (#283), row 2.
   for (size_t t = 0; t < std::min(headlight_shadow_count_, kHeadlightShadows); ++t) {
     put_matrix(96 + 4 * int(t), 2, headlight_shadow_matrices_[t].data());
     const auto& rect = headlight_shadow_rects_[t];
     put(120 + int(t), 2, rect[0], rect[1], rect[2], rect[3]);
   }
-  const auto fixtures = std::min(fixture_lights_.size(), kFixtureLights);
-  static_assert(kFixtureLights == 12 && 216 + kLampSpecial <= 240 &&
-                240 + kFixtureLights <= kLightDataWidth);
+  // Only a frame with fixtures needs their row. Extra lights share
+  // the same shading even when all twelve shadow tiles are in use.
+  constexpr int row = kLightDataRows;
+  static_assert(row == 7 && kFixtureLights == 16 && 80 + 4 * kFixtureTiles <= kLightDataWidth);
   for (size_t i = 0; i < fixtures; ++i) {
     const auto& light = fixture_lights_[i];
     const int x = int(i);
-    put(x, 2, light.position[0], light.position[1], light.position[2], light.range);
-    put(12 + x, 2, light.color[0], light.color[1], light.color[2], light.intensity);
-    put(24 + x, 2, light.direction[0], light.direction[1], light.direction[2], light.outer_cos);
+    put(x, row, light.position[0], light.position[1], light.position[2], light.range);
+    put(16 + x, row, light.color[0], light.color[1], light.color[2], light.intensity);
+    put(32 + x, row, light.direction[0], light.direction[1], light.direction[2], light.outer_cos);
     const float shape = light.kind == FixtureLight::Kind::Point ? -1.f :
                         light.kind == FixtureLight::Kind::Rect ? -2.f : light.inner_cos;
-    put(84 + x, 2, shape, light.width * .5f, light.height * .5f,
-        light.casts_shadows ? float(fixture_shadow_slots_[i] + 1) : 0.f);
+    put(48 + x, row, shape, light.width * .5f, light.height * .5f,
+        fixture_shadow_active_ && light.casts_shadows ? float(fixture_shadow_slots_[i] + 1) : 0.f);
     if (light.kind == FixtureLight::Kind::Rect)
-      put(240 + x, 1, light.tangent[0], light.tangent[1], light.tangent[2], 0.f);
+      put(64 + x, row, light.tangent[0], light.tangent[1], light.tangent[2], 0.f);
   }
   if (fixtures && fixture_shadow_active_)
-    for (size_t i = 0; i < kFixtureLights; ++i)
-      put_matrix(36 + 4 * int(i), 2, fixture_shadow_matrices_[i].data());
+    for (size_t i = 0; i < kFixtureTiles; ++i)
+      put_matrix(80 + 4 * int(i), row, fixture_shadow_matrices_[i].data());
   if (data == light_data_) return;
   light_data_ = std::move(data);
   bgfx::updateTexture2D(light_data_tex_, 0, 0, 0, 0, kLightDataWidth, rows,
@@ -1914,8 +1917,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       const bool premultiplied = texture_index != 0xffff && extension != ".dds";
       // SCX4 storefronts use texture alpha to mix their paint colour with
       // the detail texture. Low-alpha texels are solid wall, not holes.
-      const bool material_mix = group && instance.cull_backfaces &&
-          part.geo.info.version == 4 && surface.color_mix;
+      const bool material_mix = group && !preview && !instance.sky && !instance.emissive_overlay &&
+                                part.geo.info.version == 4 && surface.color_mix;
       const bool authored_alpha = instance.cull_backfaces && part.geo.info.version == 4;
       // Script RenderRefs (garage stuff) keep the legacy half-alpha cutout,
       // except on ColorMixTex sections (the ROC tent canvas, #330).
@@ -1934,7 +1937,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       // fs_mesh lets the sun light either face of an authored two-sided card.
       const float two_sided = authored_alpha && (flags & 0x02000000u) ? 4.f : 0.f;
       float settings[4] = {alpha_test, instance.emissive_overlay ? 2.f : fixture_emitter ? 1.25f : instance.sky || blend || vertex_mix ? 1.f : preview ? .5f : 0.f,
-                                 two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f), material_mix ? -2.f : vertex_mix ? -1.f :
+                                 two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f), material_mix ? mesh_mix_mode(*group) : vertex_mix ? -1.f :
                                  baked_vertex_light(part.geo.ground_polygons && !preview) ? -3.f :
                                  !blend && preview && tex.idx != white_tex_.idx ? 1.f : 0.f};
       const uint32_t color = preview || instance.cull_backfaces ? instance.color : 0xffffffu;
@@ -2109,7 +2112,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
     const float settings[4] = {alpha_test,
                                emissive ? 2.f : fixture_emitter ? 1.25f : blend || vertex_mix ? 1.f : 0.f,
                                two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f),
-                               material_mix ? -2.f : vertex_mix ? -1.f :
+                               material_mix ? mesh_mix_mode(*group) : vertex_mix ? -1.f :
                                baked_vertex_light(part.geo.ground_polygons) ? -3.f : 0.f};
     // The tint draw_instance builds from the placement colour, computed in
     // the same order. Its RGB rides per instance (v_tint, with u_color.rgb
@@ -2391,7 +2394,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
           const float two_sided = v4 && (flags & 0x02000000u) ? 4.f : 0.f;
           const float settings[4] = {alpha_test, vertex_mix ? 1.f : 0.f,
                                      two_sided + (foliage_coverage ? 2.f : 0.f),
-                                     material_mix ? -2.f : vertex_mix ? -1.f : 0.f};
+                                     material_mix ? mesh_mix_mode(*group) : vertex_mix ? -1.f : 0.f};
           bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
           if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff &&
               group->mix_index < part.tex.size() && bgfx::isValid(part.tex[group->mix_index]) &&

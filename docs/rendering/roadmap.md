@@ -57,8 +57,8 @@ The delivered increments of the overhaul (#201) follow as history.
 - Lamps, local lights and garage fixtures lack the sun's two-sided card
   treatment: an upright cutout (a fence) is lit like a road, and a canopy
   above a headlight gets no light.
-- ROC garage: no lamp at night (at 20:00 the lower body looks lit from below,
-  not investigated); the canvas ignores ColorMixTex mixing.
+- [ROC night lighting](lighting.md#work-bay-and-dealer-746) uses inferred
+  work strips. The dealer has 15 active fittings and 12 shadow tiles.
 - `GroundRef.setFog` near and far are not read; the weather fog density
   replaces them (the colour is used since #612).
 - No HDR display output (HDR10, Jzazbz) and no lens dirt.

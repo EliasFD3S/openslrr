@@ -440,7 +440,7 @@ void LibBgfxBackend::build_prop_arrays(PropArraySet& set, const std::vector<uint
       material.vertex_mix = group.mix_vertex_color ? 1.f : 0.f;
       material.two_sided = v4 && (flags & 0x02000000u) ? 4.f : 0.f;
       material.foliage = cut && v4 && (flags & 0x02000000u) != 0;
-      material.material_mix = surface.color_mix ? -2.f : group.mix_vertex_color ? -1.f : 0.f;
+      material.material_mix = surface.color_mix ? mesh_mix_mode(group) : group.mix_vertex_color ? -1.f : 0.f;
       material.base_channel = float(group.base_map.channel);
       material.mix_channel = mix.bucket >= 0 ? 1.f + float(group.mix_map.channel) : 0.f;
       const float base_uv[4] = {group.base_map.scale_u, group.base_map.scale_v, group.base_map.offset_u,

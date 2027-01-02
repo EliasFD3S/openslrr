@@ -478,7 +478,7 @@ uint16_t requested_gpu_vendor() {
     s_headlight_shadow_=bgfx::createUniform("s_headlightShadow",bgfx::UniformType::Sampler);
     u_headlight_shadow_=bgfx::createUniform("u_headlightShadow",bgfx::UniformType::Vec4);
     s_light_data_=bgfx::createUniform("s_lightData",bgfx::UniformType::Sampler);
-    light_data_tex_=bgfx::createTexture2D(kLightDataWidth,kLightDataRows + kCarLights,false,1,
+    light_data_tex_=bgfx::createTexture2D(kLightDataWidth,kLightDataRows + 1 + kCarLights,false,1,
         bgfx::TextureFormat::RGBA32F,BGFX_SAMPLER_POINT|BGFX_SAMPLER_U_CLAMP|BGFX_SAMPLER_V_CLAMP);
     light_data_.clear();
     u_fixture_params_=bgfx::createUniform("u_fixtureParams",bgfx::UniformType::Vec4);
@@ -2170,6 +2170,44 @@ const LibBgfxBackend::ResidencyStats& LibBgfxBackend::residency_stats() {
     residency_uses_.clear();
   }
 
+void LibBgfxBackend::collect_room_fixtures(ScxGeometry::Fitting fitting, float strength) {
+  if (!(strength > 0.f)) return;
+  const bool canopy = fitting == ScxGeometry::Fitting::Canopy;
+  for (const auto& instance : instances_) {
+    if (!instance.geometry || instance.geometry->fitting != fitting ||
+        instance.sky || instance.vehicle_material || instance.emissive_overlay) continue;
+    const auto& m = instance.transform;
+    const bx::Vec3 down{-m[4], -m[5], -m[6]};
+    if (bx::dot(down, down) < 1.e-8f) continue;
+    const auto direction = bx::normalize(down);
+    for (const auto& anchor : instance.geometry->ceiling_light_anchors) {
+      if (fixture_lights_.size() >= kFixtureLights) return;
+      const auto p = bx::mul({anchor[0], anchor[1], -anchor[2]}, m.data());
+      FixtureLight fixture;
+      fixture.owner = instance.key;
+      fixture.position = {p.x, p.y, p.z};
+      fixture.direction = {direction.x, direction.y, direction.z};
+      fixture.intensity = strength * (canopy ? 2.4f : 12.f);
+      fixture.range = canopy ? 4.5f : 9.f;
+      if (canopy) {
+        // A work strip along each eave spreads the highlight over the
+        // panel, even when the car sits directly underneath the frame.
+        const bx::Vec3 edge{m[8], m[9], m[10]};
+        if (bx::dot(edge, edge) < 1.e-8f) continue;
+        const auto tangent = bx::normalize(edge);
+        fixture.kind = FixtureLight::Kind::Rect;
+        fixture.tangent = {tangent.x, tangent.y, tangent.z};
+        fixture.width = 1.8f;
+        fixture.height = .08f;
+      } else {
+        fixture.inner_cos = .75f;
+        fixture.outer_cos = .38f;
+      }
+      if (fixture.valid()) fixture_lights_.push_back(fixture);
+    }
+  }
+}
+
 void LibBgfxBackend::update_local_light() {
     ++light_uniform_revision_;
     local_light_ = {};
@@ -2185,6 +2223,15 @@ void LibBgfxBackend::update_local_light() {
       update_car_lights();
       update_scenery_lights();
       update_traffic_lights();
+      // The showroom is an open map and has no followed vehicle.
+      if (!scene_.follow && !scene_.scenery_registered) {
+        collect_room_fixtures(ScxGeometry::Fitting::Recessed, 1.f);
+        // Prefer the large overhead pools. Keep the order independent
+        // of the camera so a turn cannot exchange lit and shadowed bays.
+        if (fixture_lights_.size() > kFixtureTiles)
+          std::stable_sort(fixture_lights_.begin(), fixture_lights_.end(),
+              [](const FixtureLight& a, const FixtureLight& b) { return a.position[1] > b.position[1]; });
+      }
       return;
     }
     // Script lights (java.render.LightSource, #235) come first. Position and
@@ -2281,7 +2328,8 @@ void LibBgfxBackend::update_local_light() {
         continue;
       for(const auto& instance:instances_) {
         if(scripted) break;
-        if(!instance.geometry || instance.sky || instance.vehicle_material || instance.emissive_overlay) continue;
+        if(!instance.geometry || instance.geometry->fitting != ScxGeometry::Fitting::Tubes ||
+           instance.sky || instance.vehicle_material || instance.emissive_overlay) continue;
         for(const auto& anchor:instance.geometry->ceiling_light_anchors) {
           if(fixture_lights_.size()>=kFixtureLights) break;
           FixtureLight fixture;
@@ -2314,6 +2362,10 @@ void LibBgfxBackend::update_local_light() {
       local_light_ = {script_point->position[0], script_point->position[1],
                       script_point->position[2], script_point->range};
     }
+    // A canopy is open to the sky. Add the work lights as daylight
+    // recedes, without replacing the sun with a neon point record.
+    if (!scripted && !point_light_ && outdoor_lighting_)
+      collect_room_fixtures(ScxGeometry::Fitting::Canopy, env_.sun_state.night);
 }
 
 // Street lamps and other scenery lights (#237) outside garages. The city

@@ -140,7 +140,9 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
   ++light_uniform_revision_;
   bool was_active = fixture_shadow_active_;
   fixture_shadow_active_ = false;
-  if (fixture_lights_.empty() || !garage_ || video.shadows == 0 ||
+  // The open showroom has fixtures but no registered scenery lights.
+  // Never borrow their atlas on a map where they can use it.
+  if (fixture_lights_.empty() || (!garage_ && scene_.scenery_registered) || video.shadows == 0 ||
       !frame_debug().fixture_shadows ||
       !debug_overlay_.render_options().map_shadows) {
     fixture_shadow_casters_.clear();
@@ -150,14 +152,14 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
   // get either all six faces or none, never a partial cube. An unshadowed
   // light still contributes its direct illumination.
   fixture_shadow_slots_.fill(-1);
-  std::array<const FixtureLight*, kFixtureLights> sources{};
+  std::array<const FixtureLight*, kFixtureTiles> sources{};
   size_t tiles = 0;
   for (bool points : {false, true}) {
     const size_t faces = points ? 6 : 1;
     for (size_t i = 0; i < fixture_lights_.size() && i < kFixtureLights; ++i) {
       const auto& light = fixture_lights_[i];
       if (!light.casts_shadows || (light.kind == FixtureLight::Kind::Point) != points ||
-          tiles + faces > kFixtureLights) continue;
+          tiles + faces > kFixtureTiles) continue;
       fixture_shadow_slots_[i] = int(tiles);
       for (size_t face = 0; face < faces; ++face)
         sources[tiles++] = &light;
@@ -186,7 +188,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
     }
     fixture_shadow_tex_ = depth;
   }
-  std::array<std::array<float, 16>, kFixtureLights> views{}, projections{};
+  std::array<std::array<float, 16>, kFixtureTiles> views{}, projections{};
   fixture_shadow_matrices_ = {};
   const auto *caps = bgfx::getCaps();
   const float crop[16] = {.5f,

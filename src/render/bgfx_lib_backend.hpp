@@ -1270,6 +1270,12 @@ class LibBgfxBackend final : public IRenderBackend {
   void ensure_glass_crack_texture();
   std::array<float, 4> local_light_{};
   void update_local_light();
+  void collect_room_fixtures(ScxGeometry::Fitting fitting, float strength);
+  // An opaque SCX4 wall atlas uses its alpha relief. A specular
+  // ColorMixTex keeps the texture's RGB including achromatic detail.
+  static float mesh_mix_mode(const ScxGroup& group) {
+    return group.material_type == 7 ? -5.f : -2.f;
+  }
   void update_scenery_lights();
   void update_ambient_occlusion(const float* view,const float* projection,uint16_t width,uint16_t height,uint16_t world_view);
   void bind_ambient_occlusion(bool enabled);
@@ -1347,7 +1353,8 @@ class LibBgfxBackend final : public IRenderBackend {
   // The AO depth prepass ran this frame, with or without AO (#454).
   bool scene_depth_active_=false;
 
-  static constexpr size_t kFixtureLights=12;
+  // Source count and 4x3 atlas capacity are independent (#746).
+  static constexpr size_t kFixtureLights = 16, kFixtureTiles = 12;
   std::vector<FixtureLight> fixture_lights_;
   // Atlas tile per light, or the first of six consecutive point faces.
   std::array<int, kFixtureLights> fixture_shadow_slots_{};
@@ -1396,7 +1403,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // Harness hook: when set, used instead of part_car_lights().
   std::optional<std::vector<CarLight>> car_lights_override_;
   bgfx::UniformHandle u_lamp_params_=BGFX_INVALID_HANDLE;
-  std::array<std::array<float,16>,kFixtureLights> fixture_shadow_matrices_{},fixture_cached_matrices_{};
+  std::array<std::array<float,16>,kFixtureTiles> fixture_shadow_matrices_{},fixture_cached_matrices_{};
   bool fixture_shadow_active_=false;
   uint16_t fixture_shadow_tile_=512;
   uint64_t fixture_shadow_revision_=0;

@@ -263,7 +263,12 @@ void main()
 	// The instanced prop path carries the placement colour here (1 elsewhere).
 	vec3 placement = v_tint.rgb;
 #ifndef PROP_ARRAY_BASE_ONLY
-	if (alphaTest.w < -2.5) {
+	if (alphaTest.w < -4.5) {
+		// Specular ColorMixTex, including an opaque fabric with lettering.
+		tex.rgb = mix(tint * placement, tex.rgb, tex.a);
+		tint = vec3(1.0, 1.0, 1.0);
+		placement = vec3(1.0, 1.0, 1.0);
+	} else if (alphaTest.w < -2.5) {
 		tex.rgb *= v_color0.rgb;
 	} else if (alphaTest.w < -1.5) {
 		// ColorMixTex. A wall atlas is a flat field plus the courses in alpha.
@@ -400,7 +405,7 @@ void main()
 		illumination += localLightRadiance(delta,u_localLight.w,u_sunDir.w < -0.5)*facing*localVisibility;
 	}
     vec3 fixtureDiffuse,fixtureHighlight;
-    fixtureLighting(n,vec3(0.0,1.0,0.0),v_worldPos,1.0,false,0.0,fixtureDiffuse,fixtureHighlight);
+    fixtureLighting(n,vec3(0.0,1.0,0.0),v_worldPos,worldDx,worldDy,1.0,false,0.0,fixtureDiffuse,fixtureHighlight);
     illumination+=fixtureDiffuse;
     // Cutout cards (grass, bushes, leaves) have normals that face a side of
     // the card, not the plant: a headlight at bumper height lit them like a
@@ -424,7 +429,7 @@ void main()
 		shaded = sqrt(energy + 0.24 * paving * highlights);
 	}
 	shaded *= footprint.x;
-	if (alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
+	if (abs(alphaTest.w + 4.0) < 0.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
 	// Self-lit fixtures use their authored HDR gain.
 	if (abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
 #endif
