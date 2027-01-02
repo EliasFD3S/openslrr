@@ -435,9 +435,9 @@ struct SceneShadowRegression {
         return std::pair{pass1/std::max(samples,1),all/std::max(samples,1)};
       };
       for(int method=1;method<=2;++method) {
-        const auto medium=ao_ms(method,1,1.f),high=ao_ms(method,2,1.f),old_high=ao_ms(method,2,2.f);
-        std::printf("AO 2560x1440 %s pass1/all ms: Medium %.3f/%.3f, High (half) %.3f/%.3f, "
-                    "High full-res (old) %.3f/%.3f\n",method==1?"HBAO":"GTAO",medium.first,medium.second,
+        const auto low=ao_ms(method,0,1.f),medium=ao_ms(method,1,1.f),high=ao_ms(method,2,1.f),old_high=ao_ms(method,2,2.f);
+        std::printf("AO 2560x1440 %s pass1/all ms: Low %.3f/%.3f, Medium %.3f/%.3f, High (half) %.3f/%.3f, "
+                    "High full-res (old) %.3f/%.3f\n",method==1?"HBAO":"GTAO",low.first,low.second,medium.first,medium.second,
                     high.first,high.second,old_high.first,old_high.second);
         SLRR_REQUIRE(high.first<old_high.first);
       }
@@ -7483,8 +7483,9 @@ struct SceneShadowRegression {
 int main(int argc, char** argv) {
   const std::string_view mode = argc > 1 ? argv[1] : "";
   const bool synthetic = mode == "--synthetic";
-  if (argc > 2 || (argc == 2 && !synthetic && mode != "--skip-light-timings")) {
-    std::fputs("usage: scene_shadow_gpu [--synthetic | --skip-light-timings]\n", stderr);
+  const bool ao_timing = mode == "--ao-timing";
+  if (argc > 2 || (argc == 2 && !synthetic && !ao_timing && mode != "--skip-light-timings")) {
+    std::fputs("usage: scene_shadow_gpu [--synthetic | --skip-light-timings | --ao-timing]\n", stderr);
     return 2;
   }
   const bool time_lights = argc == 1;
@@ -7519,6 +7520,11 @@ int main(int argc, char** argv) {
       }
     };
 #define SLRR_CASE(call) run_case(#call, [&] { SceneShadowRegression::call; })
+    if (ao_timing) {
+      SLRR_CASE(ambient_occlusion(backend, true));
+      backend.close();
+      return failed ? 1 : 0;
+    }
     SLRR_CASE(present_diagonals(backend));
     SLRR_CASE(prop_shadow_depth(backend));
     SLRR_CASE(prop_array_materials(backend, false));

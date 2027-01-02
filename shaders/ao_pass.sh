@@ -5,8 +5,8 @@
 SAMPLER2D(s_aoDepth,0);
 SAMPLER2D(s_aoInput,1);
 // AO geometry (#256), written once per frame at AO resolution by pass 3:
-// linear view depth (0 = no surface) and the reconstructed normal (w = 1 when
-// valid). Every AO texel stands for the full-resolution depth texel under its
+// linear view depth (0 = no surface) and an octahedral normal (0,0 invalid).
+// Every AO texel stands for the full-resolution depth texel under its
 // centre, so positions rebuilt from it match positionAt exactly.
 SAMPLER2D(s_aoLinear,2);
 SAMPLER2D(s_aoNormal,3);
@@ -15,6 +15,21 @@ uniform vec4 u_aoProjection; // projection A/B, homogeneous depth, bottom-left t
 uniform vec4 u_aoConfig; // method, quality, world radius, reference sampling (#256)
 uniform vec4 u_aoParams; // pass (0 AO, 1/2 filters, 3 geometry), inverse AO size
 const float PI=3.14159265359;
+// Reserve code zero on each axis for the unsupported-surface sentinel.
+const float normalScale=0.5-1.0/65535.0;
+vec2 encodeNormal(vec3 n) {
+    if(dot(n,n)<0.5) return vec2(0.0,0.0);
+    n/=dot(abs(n),vec3(1.0,1.0,1.0));
+    vec2 signs=step(vec2(0.0,0.0),n.xy)*2.0-1.0;
+    vec2 p=n.z<0.0?(1.0-abs(n.yx))*signs:n.xy;
+    return p*normalScale+0.5;
+}
+vec3 decodeNormal(vec2 packedNormal) {
+    vec2 p=(packedNormal-0.5)/normalScale;
+    vec3 n=vec3(p,1.0-abs(p.x)-abs(p.y));
+    n.xy-=(step(vec2(0.0,0.0),p)*2.0-1.0)*max(-n.z,0.0);
+    return normalize(n);
+}
 float depthAt(vec2 uv) {return texture2DLod(s_aoDepth,uv,0.0).r;}
 float linearDepth(float d) {
     float ndc=u_aoProjection.z>0.5?d*2.0-1.0:d;
@@ -135,7 +150,7 @@ float hbao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool 
 }
 // Ground-truth AO slice integral (Jimenez et al. 2016), independently expressed
 // for bgfx. The projected normal and two horizon angles define each cosine-
-// weighted visible arc. No vendor SDK, temporal history or deinterleaving.
+// weighted visible arc.
 float gtao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool fullDepth) {
     // High runs at half resolution like Medium (#248) with 5 slices x 8 steps.
     int slices=u_aoConfig.y<0.5?2:u_aoConfig.y<1.5?3:5;
@@ -193,14 +208,14 @@ void main() {
     vec3 p=positionAt(receiverUv);
     vec3 n=surfaceNormal(receiverUv,p);
     gl_FragData[0]=vec4(p.z,0.0,0.0,0.0);
-    gl_FragData[1]=vec4(n,dot(n,n)<0.5?0.0:1.0);
+    gl_FragData[1]=vec4(encodeNormal(n),0.0,0.0);
 #else
     float z=texelFetch(s_aoLinear,texel,0).r;
     if(z<=0.0) {gl_FragData[0]=vec4(1.0,1.0,1.0,1.0);return;}
-    vec4 stored=texelFetch(s_aoNormal,texel,0);
-    if(stored.w<0.5) {gl_FragData[0]=vec4(1.0,1.0,1.0,1.0);return;}
+    vec2 stored=texelFetch(s_aoNormal,texel,0).xy;
+    if(stored.x<=0.0) {gl_FragData[0]=vec4(1.0,1.0,1.0,1.0);return;}
     vec3 p=positionFromDepth(receiverUv,z);
-    vec3 n=stored.xyz;
+    vec3 n=decodeNormal(stored);
     if(u_aoParams.x>0.5) {
         vec2 direction=u_aoParams.x<1.5?vec2(u_aoParams.y,0.0):vec2(0.0,u_aoParams.z);
         float sum=0.0,weight=0.0;

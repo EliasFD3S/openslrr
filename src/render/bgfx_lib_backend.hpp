@@ -1334,7 +1334,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::TextureHandle ao_depth_tex_=BGFX_INVALID_HANDLE,ao_raw_tex_=BGFX_INVALID_HANDLE,ao_filter_tex_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_ao_depth_=BGFX_INVALID_HANDLE,s_ao_input_=BGFX_INVALID_HANDLE,s_ao_field_=BGFX_INVALID_HANDLE;
   // AO geometry pass (#256): AO-resolution linear depth (R32F) and normal
-  // (RGBA32F), written by view 141 and read by AO pass 1 and the filters.
+  // (octahedral RG16), written by view 141 and read by AO pass 1 and the filters.
   bgfx::UniformHandle s_ao_linear_=BGFX_INVALID_HANDLE,s_ao_normal_=BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle ao_geometry_fb_=BGFX_INVALID_HANDLE;
   bgfx::TextureHandle ao_linear_tex_=BGFX_INVALID_HANDLE,ao_normal_tex_=BGFX_INVALID_HANDLE;

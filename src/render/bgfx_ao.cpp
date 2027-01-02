@@ -81,7 +81,12 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
     const uint64_t flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP |
                            BGFX_SAMPLER_POINT;
     ao_linear_tex_ = bgfx::createTexture2D(aw, ah, false, 1, bgfx::TextureFormat::R32F, flags);
-    ao_normal_tex_ = bgfx::createTexture2D(aw, ah, false, 1, bgfx::TextureFormat::RGBA32F, flags);
+    // Two normalized 16-bit components preserve grazing normals. Leave
+    // the linear depth at full precision for the plane-distance test.
+    const auto normals = (bgfx::getCaps()->formats[bgfx::TextureFormat::RG16] &
+                          BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)
+        ? bgfx::TextureFormat::RG16 : bgfx::TextureFormat::RGBA32F;
+    ao_normal_tex_ = bgfx::createTexture2D(aw, ah, false, 1, normals, flags);
     if (!bgfx::isValid(ao_linear_tex_) || !bgfx::isValid(ao_normal_tex_)) return false;
     const bgfx::TextureHandle attachments[] = {ao_linear_tex_, ao_normal_tex_};
     ao_geometry_fb_ = bgfx::createFrameBuffer(2, attachments, true);

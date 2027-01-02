@@ -411,6 +411,30 @@ contact darkening under them comes only from AO.
   the new geometry pass costs 0.02–0.03 ms and the filters 0.09–0.15 ms.
   The old numbers match the 1.8 ms Elias measured in game.
 
+## Compact AO normals (#746)
+
+The geometry pass used 16 bytes per half-resolution texel for the normal
+and a validity flag. It now folds the two hemispheres onto a square and
+stores two 16-bit normalized components. Reserve zero for invalid geometry.
+The reconstructed view depth stays R32F. Devices without a renderable
+RG16 target retain RGBA32F storage. At 2560×1440 this saves 10.55 MiB.
+The two spatial R8 fields, normals and linear depth together occupy
+8.79 MiB, excluding the full-resolution depth prepass.
+
+`scene_shadow_gpu --ao-timing` runs the asset-free AO checks and measures
+both methods at each tier. The original 1440p street case (GTAO High,
+3 m) took 0.267 ms for geometry and 11.995 ms for horizon evaluation.
+Compact storage took 0.195 and 11.693 ms in a repeat. The flat floor,
+grazing wall and blocker tests passed. The 11 s validation-1 city drives
+at 1080p matched 12/12 fingerprints for each method, with differences
+of at most 4/255 in captures at seconds 0 and 10.
+
+Grouping the horizon evaluations by the 16 phases of the rotation tile
+made them slower. Median GPU AO time in the city was 2.99 ms for GTAO
+and 2.85 ms for HBAO, against 2.01 and 2.12 ms with compact normals in
+raster order (2.04 and 2.06 ms originally). The renderer keeps raster
+order. These measurements isolate spatial AO before temporal filtering.
+
 ## AO darkens large walls seen at a grazing angle (#274)
 
 - Symptom (Elias, Valo City suburb, daytime): a house facade very dark with
