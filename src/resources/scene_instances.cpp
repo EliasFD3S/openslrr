@@ -3576,9 +3576,10 @@ void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const S
   }
   for (const auto* node : nodes) {
     if (node->light_flags || node->osd_rect) continue;
-    for (const auto& replacement : node->texture_replacements) {
-      const auto& path = cached_texture_path(replacement.second);
-      if (!path.empty()) preview_files.push_back(path);
+    for (const auto& [from, to] : node->texture_replacements) {
+      if (!from || !to || paint_texture_exists(to) || gameref_find_live(int32_t(to))) continue;
+      auto path = scene_instances_texture(to);
+      if (!path.empty()) preview_files.push_back(std::move(path));
     }
   }
   std::sort(preview_files.begin(), preview_files.end());

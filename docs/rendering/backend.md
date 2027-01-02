@@ -1772,8 +1772,11 @@ readbacks. Stalls in DXGI presentation still need investigation.
 `scenery_lights` cases 3 and 4 both need `game/objects.rpk` under the
 working directory. With the parent of two installations as `game/`,
 the index opens the packs under nested paths and the lookup fails.
-The prepared MWM root passed all nine cases, and the asset-free mode
-passed seven. This reproduces one cause of the reported test 3 failure.
+The prepared MWM root passed all eleven cases, and the asset-free mode
+passed nine. This reproduces one cause of the reported test 3 failure.
+Both runs include the incoming shell and preview tests. Two visible
+tiles sharing an image yield one resource path. Closing the viewport
+clears the list. Live file and painter overrides remain draw-time inputs.
 
 ### Index width after worker draws (#746)
 

@@ -205,6 +205,7 @@ SLRR_TEST(part_config_scales_mount_loss_relative_to_stock) {
 int main() {
   const slrr::standalone::Test tests[] = {
       part_matrix_rounds_products_before_adding_them,
+      part_pose_preserves_matrix_product_rounding,
       part_config_preserves_camera_lenses_and_attachment,
       part_config_reads_native_box_sphere_and_mesh_bodies,
       part_config_keeps_the_mass_of_malformed_native_primitives,
