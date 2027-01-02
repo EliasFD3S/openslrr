@@ -139,6 +139,11 @@ struct PartConfig {
   // condition a part loses per impact is divided by it. The exe's default
   // is 1.0; 0 here means the line is absent.
   float damage = 0;
+  // The host calibrates each failure mode on a stock part. Keep that
+  // calibration exactly when the CFG omits the line or names the reference.
+  double damage_scale(float stock_strength) const {
+    return damage > 0 ? static_cast<double>(stock_strength) / damage : 1.0;
+  }
   std::vector<PartBody> bodies;
   // The main body (#555): the first `body`, or the body before a `bone` line
   // (EXE handlers 0x46BB80 and 0x46C280, [part+0xFF0]). -1 without bodies.

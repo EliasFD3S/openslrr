@@ -268,7 +268,8 @@ All little-endian. Each item notes OpenSLRR's status.
   +0x11d8; the part constructor (0x46E320) sets 1.0, a derived class
   (0x446180) 10.0. The loss is impact × `external_damage` (0x611358) /
   `damage`. OpenSLRR reads `damage` as a strength relative to a stock lens
-  for glass and small exterior parts (#793,
+  for glass and small exterior parts, and relative to 10.0 for suspension
+  and engine mount impact loss (#793,
   [vehicles/notes.md](../vehicles/notes.md#cfg-damage-as-part-strength-793-from-747));
   the rest of its condition and detachment use the host cage and SLRR_rev
   thresholds. The impact measure's units are not established. **exe**
