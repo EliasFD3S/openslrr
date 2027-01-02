@@ -3098,6 +3098,13 @@ void scene_instances_frame_cache(bool enabled) {
   if (!enabled) g_frame_world_root = nullptr;
 }
 
+void scene_instances_prepare_secondary_pose(SceneInstance& instance) {
+  if (t_bound_world || !g_resources || !g_frame_cache || !instance.geometry ||
+      !instance.gpu_skin || !instance.skin.empty()) return;
+  instance.secondary_only = true;
+  complete_skin(instance);
+}
+
 void scene_instances_set_size_filter(SceneSizeFilter test, void* user) {
   g_size_filter = test;
   g_size_filter_user = user;
@@ -3472,7 +3479,8 @@ std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focu
   snapshot->lod = g_lod_view;
   snapshot->lod.update = false;  // the passes reuse the main view's choices
   snapshot->world = g_world;
-  // The palettes the main view built: the submission's collections copy
+  // The palettes the game thread built for this frame, including secondary
+  // views: the submission's collections copy
   // them and build none (the host thread clears the frame's map when the
   // collection ends, while the submission runs).
   snapshot->characters.reserve(g_frame_characters.size());

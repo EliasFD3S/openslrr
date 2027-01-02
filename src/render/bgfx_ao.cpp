@@ -199,7 +199,7 @@ void LibBgfxBackend::update_ambient_occlusion(const float *view,
   };
   for (size_t index = 0; index < instances_.size(); ++index) {
     const auto &object = instances_[index];
-    if (!object.geometry || object.sky || object.emissive_overlay ||
+    if (!object.geometry || object.sky || object.emissive_overlay || object.secondary_only ||
         object.opacity < .99f || !scene_prop_dominant(object.lod_cut))
       continue;
     const auto found = instance_meshes_.find(object.geometry.get());

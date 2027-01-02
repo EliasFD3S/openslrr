@@ -76,9 +76,9 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Shadows and AO
 
-- Skinned casters (pedestrians) only reach the sun cascades and the car and
-  headlight tiles, within 100 m. Garage fixtures, point lights, interior
-  daylight and scenery lamp tiles ignore them.
+- [Skinned casters](shadows-ao.md#interior-and-off-camera-casters-746)
+  reach fixtures, point lights and interior daylight. Outdoor sun shadows
+  retain the 100 m limit. Scenery lamp tiles remain separate.
 - Headlight shadows: casters outside the camera view cast nothing, brake
   lights cast no shadow, tiles switch on and off without a fade.
 - The sun normal offset (one texel) reaches about 1 m in the farthest 2K
@@ -94,9 +94,9 @@ The delivered increments of the overhaul (#201) follow as history.
 - [Main-view LOD crossfade](performance.md#map-detail-transitions-746)
   uses the 10 % band. The radius and distance reading is inferred. The
   collection keeps both chain meshes.
-- Not instanced: reflection faces, pedestrians, lamps. Lamp shadow slots,
-  fixture lights, point shadows and the interior sun draw car parts one by
-  one. Missing and placeholder prop maps now use the white array (#746).
+- Pedestrians and lamps still draw separately. Fixture, point and
+  interior daylight shadows can instance car parts. Missing and placeholder
+  prop maps use the white array (#746).
 - [Incremental residency](performance.md#incremental-residency-746) skips
   the sweep for pose-only changes. Changed membership still costs a sweep.
 - Depth cells take about 54 MB on Valo City.

@@ -4110,6 +4110,19 @@ struct SceneShadowRegression {
     caster.geometry = car;
     caster.vehicle_material = true;
     bx::mtxIdentity(caster.transform.data());
+    const auto posed_caster = [&](const SceneInstance& placement) {
+      auto mesh = std::make_shared<ScxGeometry>(*car);
+      mesh->skin_bones.resize(32);
+      mesh->skin_weights.resize(32);
+      for (int vertex = 0; vertex < 8; ++vertex) mesh->skin_weights[vertex*4] = 1.f;
+      SceneInstance actor;
+      actor.geometry = mesh;
+      actor.transform = placement.transform;
+      actor.gpu_skin = actor.secondary_only = true;
+      actor.skin.resize(48 * 16);
+      for (int bone = 0; bone < 48; ++bone) bx::mtxIdentity(actor.skin.data() + bone * 16);
+      return actor;
+    };
     b.instances_ = {caster};
     b.garage_ = false;
     b.outdoor_lighting_ = true;
@@ -4232,6 +4245,29 @@ struct SceneShadowRegression {
         auto reflection = capture(true);
         SLRR_REQUIRE(reflection == occluded);
         view = 5;
+        const auto original = b.instances_.front();
+        // Coincident copies should cast the same depth with a single
+        // instanced submission. A skin in its rest pose should agree too.
+        b.instances_.push_back(original);
+        b.build_car_batches(nullptr);
+        SLRR_REQUIRE(b.car_batch_at(0) && b.car_batch_at(0)->members.size() == 2);
+        b.update_static_shadow(centre, video);
+        b.draw_previews();
+        bgfx::frame();
+        SLRR_REQUIRE(capture(true) == occluded);
+        b.instances_ = {posed_caster(original)};
+        b.build_car_batches(nullptr);
+        b.update_static_shadow(centre, video);
+        b.draw_previews();
+        bgfx::frame();
+        SLRR_REQUIRE(capture(true) == occluded);
+        const auto rest = b.shadow_atlas_revision_;
+        b.instances_[0].skin[13] = 5.f;
+        b.update_static_shadow(centre, video);
+        b.draw_previews();
+        bgfx::frame();
+        SLRR_REQUIRE(b.shadow_atlas_revision_ == rest + 1 && capture(true) == plain);
+        b.instances_ = {original};
       }
       // This must be a moving occluder, not a dark atlas or an unlit wall.
       for (int row = 0; row < 3; ++row)
@@ -4313,6 +4349,29 @@ struct SceneShadowRegression {
       if(int(bare_wall[i])-int(car_wall[i])>8) ++wall_pixels;
     std::printf("NEON vehicle shadow on vertical wall=%u pixels\n",wall_pixels);
     SLRR_REQUIRE(wall_pixels>100);
+    b.instances_.push_back(caster);
+    b.build_car_batches(nullptr);
+    SLRR_REQUIRE(b.car_batch_at(1) && b.car_batch_at(1)->members.size() == 2);
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
+    SLRR_REQUIRE(capture(false) == car_wall);
+    b.instances_ = {receiver, posed_caster(caster)};
+    b.build_car_batches(nullptr);
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
+    SLRR_REQUIRE(capture(false) == car_wall);
+    const auto fixture_rest = b.fixture_shadow_revision_;
+    b.instances_[1].skin[14] = 5.f;
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
+    SLRR_REQUIRE(b.fixture_shadow_revision_ == fixture_rest + 1 && capture(false) != car_wall);
+    b.instances_ = {receiver, caster};
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
     const auto saved_shadow_options=host_enhanced_graphics();
     for(int quality=0;quality<3;++quality) {
       host_enhanced_graphics().shadow_quality=quality;

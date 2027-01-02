@@ -23,9 +23,6 @@
 
 namespace slrr {
 namespace {
-// Characters cast into the sun cascades up to this distance from the camera.
-// Past it a pedestrian covers about one texel of the 320 m cascade.
-constexpr float kSkinnedShadowRange = 100.f;
 uint32_t skin_palette_hash(const std::vector<float> &palette) {
   uint32_t hash = 2166136261u;
   for (const float value : palette) {
@@ -52,6 +49,92 @@ bool same_sun_placements(const std::shared_ptr<const std::vector<SceneBatch>>& p
   return true;
 }
 } // namespace
+
+LibBgfxBackend::InteriorCasters LibBgfxBackend::collect_interior_casters() {
+  InteriorCasters out;
+  out.stamps.reserve(instances_.size());
+  out.objects.reserve(instances_.size());
+  for (const auto& instance : instances_) {
+    if (!instance.geometry || instance.sky || instance.light_flags || instance.emissive_overlay ||
+        (instance.vehicle_material && !debug_overlay_.render_options().shadows)) continue;
+    auto& part = cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
+    if (!bgfx::isValid(part.ibh)) continue;
+    auto vertex = part.vbh;
+    auto revision = instance.geometry->revision;
+    if (instance.gpu_skin) {
+      if (!frame_debug().skinned_casters || instance.skin.size() < 48 * 16 ||
+          !bgfx::isValid(ao_skin_depth_program_) || instance.opacity < .99f) continue;
+      if (!bgfx::isValid(part.skin_vbh)) upload_skin(part);
+      vertex = part.skin_vbh;
+      // The mesh and its placement can stay fixed while the limbs move.
+      revision ^= skin_palette_hash(instance.skin);
+    }
+    if (!bgfx::isValid(vertex)) continue;
+    out.objects.push_back(&instance);
+    out.stamps.push_back({instance.geometry.get(), revision, vertex.idx,
+                          part.ibh.idx, instance.transform});
+  }
+  return out;
+}
+
+void LibBgfxBackend::draw_interior_casters(uint16_t view, const InteriorCasters& casters,
+                                          const SceneFrustum* frustum, const float* origin,
+                                          bool aperture_pass) {
+  float post[16];
+  if (origin) bx::mtxTranslate(post, -origin[0], -origin[1], -origin[2]);
+  const auto relative = [&](const SceneInstance& item) {
+    auto m = item.transform;
+    if (origin)
+      for (int i = 0; i < 3; ++i) m[12+i] -= origin[i];
+    return m;
+  };
+  std::vector<const SceneInstance*> members;
+  for (const auto* item : casters.objects) {
+    // The interior sun uses a separate aperture shader setup on the room.
+    if (aperture_pass && !item->vehicle_material && !item->gpu_skin) continue;
+    const auto& part = instance_meshes_.at(item->geometry.get());
+    const auto* batch = bgfx::isValid(inst_shadow_program_) ? car_batch_of(*item) : nullptr;
+    if (batch && item != &instances_[batch->leader]) continue;
+    members.clear();
+    const auto add = [&](const SceneInstance& candidate) {
+      // A bind-pose box can miss a posed arm or leg.
+      if (frustum && !candidate.gpu_skin &&
+          !shadow_bounds_visible(*candidate.geometry, relative(candidate), *frustum)) return;
+      members.push_back(&candidate);
+    };
+    if (batch) {
+      for (const auto index : batch->members) add(instances_[index]);
+    } else add(*item);
+    if (members.empty()) continue;
+    bgfx::InstanceDataBuffer idb{};
+    const bool instanced = members.size() > 1 &&
+        car_instance_data(idb, members.data(), members.size(), origin ? post : nullptr, false);
+    for (const auto& group : part.shadow_groups) {
+      const auto surface = scx_surface(part.geo.info.version, group);
+      if (surface.blend) continue;
+      const float threshold = !surface.cutout ? -1.f :
+          part.geo.info.version == 4 ? group.alpha_reference / 255.f : .5f;
+      const float params[4] = {0, threshold, float(group.base_map.channel), 0};
+      const auto slot = group.texture_index;
+      const auto texture = slot < part.tex.size() && bgfx::isValid(part.tex[slot])
+          ? part.tex[slot] : white_tex_;
+      for (const auto* member : members) {
+        set_shadow_caster_params(params);
+        enc()->setTexture(0, s_tex_, texture);
+        if (instanced) enc()->setInstanceDataBuffer(&idb, 0, idb.num);
+        else enc()->setTransform(relative(*member).data());
+        if (item->gpu_skin) enc()->setUniform(u_skin_bones_, item->skin.data(), 48);
+        enc()->setVertexBuffer(0, item->gpu_skin ? part.skin_vbh : part.vbh);
+        enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
+        enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
+        set_draw_kind(member);
+        submit_counted(view, instanced ? inst_shadow_program_ :
+            item->gpu_skin ? ao_skin_depth_program_ : static_shadow_program_);
+        if (instanced) break;
+      }
+    }
+  }
+}
 
 void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
   ++light_uniform_revision_;
@@ -142,17 +225,8 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
     bx::mtxMul(clip, views[i].data(), projections[i].data());
     bx::mtxMul(fixture_shadow_matrices_[i].data(), clip, crop);
   }
-  std::vector<ShadowCasterStamp> stamps;
-  for (const auto &instance : instances_) {
-    if (!instance.geometry || instance.sky || instance.light_flags ||
-        instance.emissive_overlay || instance.gpu_skin ||
-        (instance.vehicle_material && !debug_overlay_.render_options().shadows))
-      continue;
-    cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
-    const auto &part = instance_meshes_.at(instance.geometry.get());
-    stamps.push_back({instance.geometry.get(), instance.geometry->revision,
-                      part.vbh.idx, part.ibh.idx, instance.transform});
-  }
+  auto casters = collect_interior_casters();
+  auto& stamps = casters.stamps;
   fixture_shadow_active_ = true;
   if (was_active && frame_debug().shadow_caching &&
       fixture_cached_matrices_ == fixture_shadow_matrices_ &&
@@ -167,32 +241,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
     bgfx::setViewTransform(view, views[i].data(), projections[i].data());
     enc()->touch(view);
     const auto frustum = view_frustum(views[i].data(), projections[i].data());
-    for (const auto &stamp : stamps) {
-      const auto &part = instance_meshes_.at(stamp.source);
-      if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh) ||
-          !shadow_bounds_visible(*stamp.source, stamp.transform, frustum))
-        continue;
-      for (const auto &group : part.shadow_groups) {
-        const auto surface = scx_surface(part.geo.info.version, group);
-        const float threshold = !surface.cutout ? -1.f
-                                : part.geo.info.version == 4
-                                    ? group.alpha_reference / 255.f
-                                    : .5f;
-        const float params[4] = {0, threshold, float(group.base_map.channel),
-                                 0};
-        const auto slot = group.texture_index;
-        set_shadow_caster_params(params);
-        enc()->setTexture(0, s_tex_,
-                         slot < part.tex.size() && bgfx::isValid(part.tex[slot])
-                             ? part.tex[slot]
-                             : white_tex_);
-        enc()->setVertexBuffer(0, part.vbh);
-        enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
-        enc()->setTransform(stamp.transform.data());
-        enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
-        submit_counted(view, static_shadow_program_);
-      }
-    }
+    draw_interior_casters(view, casters, &frustum, nullptr);
   }
   fixture_shadow_casters_ = std::move(stamps);
   fixture_cached_matrices_ = fixture_shadow_matrices_;
@@ -1067,17 +1116,8 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
       shadow_projection(center, travel, radius, size, caps->homogeneousDepth,
                         caps->originBottomLeft);
   interior_sun_matrix_ = projection.sample;
-  std::vector<ShadowCasterStamp> stamps;
-  for (const auto &instance : instances_) {
-    if (!instance.geometry || instance.sky || instance.light_flags ||
-        instance.emissive_overlay || instance.gpu_skin ||
-        (instance.vehicle_material && !debug_overlay_.render_options().shadows))
-      continue;
-    cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
-    const auto &part = instance_meshes_.at(instance.geometry.get());
-    stamps.push_back({instance.geometry.get(), instance.geometry->revision,
-                      part.vbh.idx, part.ibh.idx, instance.transform});
-  }
+  auto casters = collect_interior_casters();
+  auto& stamps = casters.stamps;
   interior_sun_active_ = true;
   if (was_active && interior_sun_mask_ == window_texture.idx &&
       interior_sun_cached_matrix_ == interior_sun_matrix_ &&
@@ -1097,8 +1137,10 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
     uvs[i] = apertures[i].uv;
     edges[i] = apertures[i].edge;
   }
-  for (const auto &stamp : stamps) {
-    const auto &part = instance_meshes_.at(stamp.source);
+  draw_interior_casters(view, casters, nullptr, nullptr, true);
+  for (const auto* item : casters.objects) {
+    if (item->vehicle_material || item->gpu_skin) continue;
+    const auto &part = instance_meshes_.at(item->geometry.get());
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
       continue;
     // The overlay and the wall may be coincident. Cut only the shell within
@@ -1136,7 +1178,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
                        : slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                            ? part.tex[slot]
                            : white_tex_);
-      enc()->setTransform(stamp.transform.data());
+      enc()->setTransform(item->transform.data());
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
@@ -1692,23 +1734,9 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     }
     shadow_origin_ = light.position;
     shadow_origin_world_ = scene_instances_world();
-    std::vector<const SceneInstance *> casters;
-    std::vector<ShadowCasterStamp> stamps;
-    for (const auto &instance : instances_) {
-      if (!instance.geometry || instance.sky || instance.light_flags ||
-          instance.gpu_skin || instance.emissive_overlay ||
-          (instance.vehicle_material &&
-           !debug_overlay_.render_options().shadows))
-        continue;
-      cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
-      const auto &part = instance_meshes_.at(instance.geometry.get());
-      if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
-        continue;
-      casters.push_back(&instance);
-      shadow_meshes_.insert(instance.geometry.get());
-      stamps.push_back({instance.geometry.get(), instance.geometry->revision,
-                        part.vbh.idx, part.ibh.idx, instance.transform});
-    }
+    auto casters = collect_interior_casters();
+    auto& stamps = casters.stamps;
+    for (const auto& stamp : stamps) shadow_meshes_.insert(stamp.source);
     static_shadow_active_ = true;
     static_shadow_local_ = true;
     point_shadow_active_ = true;
@@ -1737,38 +1765,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       bgfx::setViewTransform(view, projection.view.data(),
                              projection.projection.data());
       enc()->touch(view);
-      for (const auto *instance : casters) {
-        auto matrix = instance->transform;
-        for (int axis = 0; axis < 3; ++axis)
-          matrix[12 + axis] -= light.position[axis];
-        if (!shadow_bounds_visible(*instance->geometry, matrix, frustum))
-          continue;
-        const auto &part = instance_meshes_.at(instance->geometry.get());
-        for (const auto &group : part.shadow_groups) {
-          const auto surface = scx_surface(part.geo.info.version, group);
-          if (surface.blend)
-            continue;
-          const auto slot = group.texture_index;
-          const auto texture =
-              slot < part.tex.size() && bgfx::isValid(part.tex[slot])
-                  ? part.tex[slot]
-                  : white_tex_;
-          const float threshold = !surface.cutout ? -1.f
-                                  : part.geo.info.version == 4
-                                      ? group.alpha_reference / 255.f
-                                      : .5f;
-          const float params[4] = {0, threshold, float(group.base_map.channel),
-                                   0};
-          set_shadow_caster_params(params);
-          enc()->setTexture(0, s_tex_, texture);
-          enc()->setTransform(matrix.data());
-          enc()->setVertexBuffer(0, part.vbh);
-          enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
-          enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
-          set_draw_kind(instance);
-          submit_counted(view, static_shadow_program_);
-        }
-      }
+      draw_interior_casters(view, casters, &frustum, light.position.data());
     }
     static_shadow_matrix_ = point_shadow_matrices_[3];
     cached_point_light_ = point_light_;

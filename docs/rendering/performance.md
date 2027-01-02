@@ -2771,8 +2771,9 @@ Fix:
   `SceneWorldSnapshot::characters`; it runs after the main view's
   collection, so they are all there.
 - A collection on a thread bound to a snapshot (the submission) copies the
-  palettes from it and builds none. A walker the main view did not build
-  keeps an empty palette, and the renderer skips it.
+  palettes from it and builds none. Since #746 a walker outside the main
+  frustum can get a [secondary pose](shadows-ao.md#interior-and-off-camera-casters-746)
+  on the game thread before the snapshot is published.
 
 Validation (4 efficiency cores, realtime career bench, 30 s):
 

@@ -114,6 +114,8 @@ class LibBgfxBackend final : public IRenderBackend {
   }
   // Reflection faces collect within this many metres of their origin.
   static constexpr float kReflectionFar = 150.f;
+  // Past this range a walker covers about one texel of the far sun cascade.
+  static constexpr float kSkinnedShadowRange = 100.f;
 
  public:
   const char* name() const override { return "bgfx"; }
@@ -1454,6 +1456,14 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   std::vector<ShadowCasterStamp> fixture_shadow_casters_;
   std::vector<ShadowCasterStamp> interior_sun_casters_;
+  struct InteriorCasters {
+    std::vector<ShadowCasterStamp> stamps;
+    std::vector<const SceneInstance*> objects;
+  };
+  InteriorCasters collect_interior_casters();
+  void draw_interior_casters(uint16_t view, const InteriorCasters& casters,
+                             const SceneFrustum* frustum, const float* origin,
+                             bool aperture_pass = false);
   // Street lamp shadows (#237): the nearest kLampShadows lamps each get one
   // downward 150-degree perspective tile in the fixture atlas (free outside
   // garages). Static scenery is collected once per assignment; the tile is

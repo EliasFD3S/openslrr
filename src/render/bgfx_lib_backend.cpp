@@ -1297,6 +1297,30 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       const bool reflections = frame_graphics().dynamic_reflections && frame_debug().reflections;
       const float* around = scene_.follow_placed ? scene_.follow_matrix + 12 : world_eye;
       const float focus[3] = {around[0], around[1] + .8f, -around[2]};
+      // The submission cannot touch live skeletons. Complete nearby walkers
+      // before freezing the world even if the main frustum missed them.
+      const bool shadows = video.shadows && frame_debug().skinned_casters;
+      if (reflections || shadows) {
+        static auto& t_secondary = dbg::stat("CPU/Main thread/Render flush/Secondary walker poses",
+                                             dbg::Kind::Time);
+        dbg::Timer timer(t_secondary);
+        for (auto& item : instances_) {
+          if (!item.gpu_skin || !item.skin.empty() || !item.geometry) continue;
+          ReflectionBounds bounds;
+          const bool reflected = reflections && !item.vehicle_material && !item.occupant &&
+                                 reflection_bounds(item, focus, bounds);
+          const auto in_range = [&](const float* centre, float radius) {
+            const float x = item.transform[12] - centre[0], y = item.transform[13] - centre[1],
+                        z = item.transform[14] - centre[2];
+            return x*x + y*y + z*z <= radius*radius;
+          };
+          const bool shadowed = shadows && (garage_ || in_range(focus, kSkinnedShadowRange) ||
+              std::any_of(scenery_lamps_.begin(), scenery_lamps_.end(), [&](const auto& light) {
+                return light.car && in_range(light.position.data(), light.range + 3.f);
+              }));
+          if (reflected || shadowed) scene_instances_prepare_secondary_pose(item);
+        }
+      }
       f.world = scene_instances_freeze_passes(reflections ? focus : nullptr, kReflectionFar + 50.f);
       capture_frame_textures();
     }
@@ -3785,8 +3809,7 @@ void LibBgfxBackend::submit_world(uint16_t world_view, bgfx::FrameBufferHandle t
         if (instance.sky || blended_prop_instance(instance)) continue;
         // The mesh stays resident, so a pedestrian walking into view does not
         // upload on that frame. The triangles behind the camera are not sent.
-        // A walker outside the view frustum has no palette this frame.
-        if (instance.gpu_skin && instance.skin.empty()) continue;
+        if (instance.secondary_only || (instance.gpu_skin && instance.skin.empty())) continue;
         if (instance.gpu_skin) {
           const float x = instance.transform[12];
           const float y = instance.transform[13];

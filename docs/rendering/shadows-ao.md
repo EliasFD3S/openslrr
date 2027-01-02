@@ -275,14 +275,37 @@ is available.
 Pitfalls: rest-pose bounds of skinned meshes do not cover animated limbs, so
 cull by distance, not `shadow_bounds_visible`. `u_skinBones` reads 48 matrices;
 only pass a palette of at least 48x16 floats, as the main draw does.
-Off-screen characters, point lights, interior daylight and the car-depth map
-still ignore skinned casters.
+See the [secondary passes](#interior-and-off-camera-casters-746) below.
 
 Validated in game by the user together with the AO tile fix: pedestrians cast
 sun shadows in ValoCity and no AO streaks appear around them or the car. A
 build without the AO fix showed the streaks again, which is a quick way to tell
 the two problems apart. The synthetic `sun_skin_overlay` case checks the
 depth of moving characters against uncached draws.
+
+### Interior and off-camera casters (#746)
+
+The main camera used to decide which walkers got a palette. After light
+selection the game thread now completes missing poses in range of shadows
+or large enough for a probe. These stay out of the main colour and AO
+draws. Secondary collections read the same frozen palette map as before.
+No worker reads a live skeleton. The 100 m limit remains for outdoor sun
+shadows. This does not add walkers to the car-only depth map.
+
+The fixture atlas, dedicated point cube and interior daylight use one
+caster selection. A pose change invalidates cached depth even at a fixed
+world transform. Identical car parts draw together after culling their
+individual placements against the light. The room keeps its aperture
+test. A transient buffer shortage falls back to individual submissions.
+
+Windows Release Vulkan, synthetic and MWM `scene_shadow_gpu` passed.
+For the fixture wall and a face of the point cube, coincident car parts
+in one instanced draw matched the original single draw byte for byte.
+An identity palette matched that shadow. Moving only the first bone
+changed the depth cache revision and cleared the silhouette. The garage
+window mask still gated the directional sunlight. In two fixed 11 s city
+captures the extra pose step measured .027 ms/frame at 13:00 and .025
+at 23:00 in the final report. Those runs also tested a 300 m probe range.
 
 ## AO silhouette streaks around cars and pedestrians (#201)
 

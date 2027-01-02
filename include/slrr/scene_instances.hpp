@@ -53,9 +53,11 @@ struct SceneInstance {
   // Render-object id. Carries `flags` (dynamic shadow caster) and `shd_*`.
   int32_t type_id = 0;
   // Upload-space bone palette (scaled, Z flipped). Empty keeps the CPU pose.
-  // Inside a renderer frame, a walker outside the collecting view has
-  // gpu_skin set and an empty palette; it is kept for residency, not drawn.
+  // A walker outside the collecting view starts with an empty palette.
+  // Secondary passes can request the pose without making it visible to
+  // the main colour or AO passes.
   bool gpu_skin = false;
+  bool secondary_only = false;
   std::vector<float> skin;
   // Screen-door LOD transition. Positive keeps samples below the cut,
   // negative keeps the complement. Zero is a complete placement.
@@ -183,6 +185,9 @@ std::vector<SceneInstance> scene_instances_collect_root(void *root);
 // Nothing in a flush changes the scene graph. Pedestrian bone palettes are
 // built only for walkers inside the frustum passed to scene_instances_collect.
 void scene_instances_frame_cache(bool enabled);
+// Host collection only, before freeze_passes. Publish an off-camera
+// character pose to this frame's shadow and reflection snapshot.
+void scene_instances_prepare_secondary_pose(SceneInstance& instance);
 // A frame's world frozen for the submission (#676): its world list, its
 // ground prop shells (script matrix, signal glow, night flag) and the prop LOD
 // view. scene_instances_freeze_world (collection side, inside the frame cache)
