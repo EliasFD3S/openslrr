@@ -6110,10 +6110,12 @@ Validation:
 
 | Check | Result |
 | --- | --- |
-| `physics_recovery` suite, new case: a 1 m box thrown at 12 m/s at another | the thrown box stays on its side and the momentum is shared (-5.5 and -6.5 m/s); 10/10 pass |
+| `physics_recovery`, 15 cases | The native throws a 1 m box at 12 m/s into another. The boxes stay on their respective sides and share momentum (-5.5 and -6.5 m/s). A lane car pushes a free box without losing its own motion. |
+| Generic `setState` via the native registry | A positive-mass crate under a rotated parent translates and spins. Mixed, fixed, missing and non-colliding shapes, render nodes and triggers stay put. Changing type removes the moving body. A same-pose relaunch survives an outstanding batch. |
 | `vehicle_contacts_runtime`, `vehicle_dynamics` suites | pass |
 | Flat Test, Duhen at 50 km/h into the stacked crates (`--crash-at -19.2,-492`) | the front crates push the row behind at 9 m/s and the two levels touch (contacts at 0.92 m); 66 impacts, settled after 2 s, no fault |
 | Valo City bench drive, 15 s | 14 loose props against 4 (traffic wakes them); no lane car hit a prop in 30 s; physics 2.59 ms a frame against 2.46 with the change off (one run each) |
+| Windows Release rerun after integration | 78 CTest checks and 25 game-data programs passed. The optional Tsukuba map was absent. All 11 threaded and inline scene samples matched through impact. A 26 s Valo City drive ended with 23 cars and two impacts. The Flat Test crate run reproduced 66 impacts. |
 
 ### Limits worked after the first pass
 
@@ -6177,4 +6179,4 @@ Validation:
 Not fixed: body pairs are boxes, not meshes (a bin is its bounding box;
 Elias: not a problem); no damage between loose bodies; panels do not collide with each other; the
 blocked-panel case and the panel's ground and other-car contacts were not
-exercised on the bench; no in-game check yet.
+exercised on the bench. The drives were automated. Manual play remains unverified.

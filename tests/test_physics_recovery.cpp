@@ -321,6 +321,7 @@ void generic_set_state_releases_only_dynamic_resources() {
   std::ofstream(f.root / "visual.cfg") << moving << "nocollision\n";
   const auto pack = f.packs.open_lib("props.rpk");
   scene_instances_set_resources(&f.packs);
+  scene_instances_select(&f.world, nullptr, false);
   Object parent, prop, others[6];
   gameref_set_parent(&parent, &f.world);
   gameref_set_matrix(&parent, 10, 0, 5, 1.57f, 0, 0);
@@ -352,6 +353,24 @@ void generic_set_state_releases_only_dynamic_resources() {
   SLRR_REQUIRE(state->pos[0] == 4 && state->pos[1] == 10 && gameref_simulated_bodies().empty());
 }
 
+void lane_car_pushes_a_free_body_without_losing_its_motion() {
+  CarFixture f;
+  part_destroy(f.bad);
+  f.bad = nullptr;
+  const float lane_speed[3]{6, 0, 0}, incoming[3]{-10, 0, 0}, spin[3]{};
+  part_apply_state(f.good, lane_speed, spin);
+  part_set_external_motion(f.good, true);
+  const auto* car = gameref_get(f.good);
+  Object box;
+  f.body(box);
+  gameref_set_matrix(&box, 3, car->pos[1], 0, 0, 0, 0);
+  part_apply_state(&box, incoming, spin);
+  for (int i = 0; i < 18; ++i) part_physics_advance(1. / 60);
+  const auto* pushed = gameref_get(&box);
+  SLRR_REQUIRE(pushed->physics_simulated && pushed->pos[0] > 1.4f && pushed->vel[0] > 4);
+  SLRR_REQUIRE(car->pos[0] == 0 && car->vel[0] == 6);
+}
+
 int main(){
  const standalone::Test tests[]={
   matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,
@@ -360,7 +379,8 @@ int main(){
   corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,
   numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,
   malformed_dynamic_native_creation_is_transactional,free_bodies_collide_and_set_state_gives_velocity,
-  set_state_respects_motion_changes_between_batches,generic_set_state_releases_only_dynamic_resources
+  set_state_respects_motion_changes_between_batches,generic_set_state_releases_only_dynamic_resources,
+  lane_car_pushes_a_free_body_without_losing_its_motion
  };
  return standalone::run("physics_recovery",tests);
 }
