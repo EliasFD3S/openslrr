@@ -586,6 +586,7 @@ std::vector<Object *> settled_wheel_releases;
 struct FreeBody {
   bool configured = false;
   int32_t live_id = 0;  // guards against a reused key
+  int32_t type_id = 0;
   physics::RigidBody body;
   PartMatrix carrier_frame{};
   unsigned quiet_ticks = 0;
@@ -4690,6 +4691,26 @@ void part_set_free_rolling(Object *car, bool rolling) {
   }
 }
 void part_apply_state(Object *object, const float* velocity, const float* angular) {
+  if (auto* state = gameref_get(object)) {
+    std::copy_n(velocity, 3, state->vel);
+    std::copy_n(angular, 3, state->angular_vel);
+    // An ordinary GameRef can own the same positive-mass native CFG as a
+    // map prop. Only opt it in on an explicit setState, and keep it out of
+    // the static world once the free-body solver takes ownership.
+    if ((state->kind == GameRefKind::Generic || state->kind == GameRefKind::GameType) &&
+        state->physics_shape == PhysicsShape::None && !state->dynamic_native &&
+        state->parent && state->type_id > 0 && state->trigger_shape == TriggerShape::None &&
+        !record(static_cast<Object*>(state->key)) &&
+        scene_instances_dynamic_type(static_cast<uint32_t>(state->type_id))) {
+      state->physics_shape = PhysicsShape::Resource;
+      state->physics_static = false;
+      gameref_set_physics_simulated(state->key, true);
+    }
+    if (state->physics_shape != PhysicsShape::None) {
+      state->state_velocity = true;
+      return;
+    }
+  }
   Object* chassis = as_part(object);
   auto* rec = record(chassis);
   auto* node = gameref_get(chassis);
@@ -8279,6 +8300,7 @@ struct SimPairBody {
   SimFree* free = nullptr;
   physics::Vec3 center;
   double radius = 0;
+  size_t order = 0;
   bool awake = false, touched = false;
 };
 
@@ -8954,15 +8976,16 @@ void sim_body_pairs(SimBatch& batch) {
   const auto add = [&](physics::RigidBody& body, const physics::RigidBody& start, bool stepped,
                        SimLoose* loose, SimFree* free) {
     SimPairBody entry;
+    entry.order = bodies.size();
     entry.body = &body;
-    entry.start = stepped ? &start : &body;
+    entry.start = stepped ? &start : nullptr;
     entry.loose = loose;
     entry.free = free;
     entry.awake = stepped;
     entry.center = body.position + body.orientation.rotate((body.minimum + body.maximum) * .5 -
                                                            body.center);
     entry.radius = (body.maximum - body.minimum).length() * .5 +
-                   (body.position - entry.start->position).length();
+                   (stepped ? (body.position - start.position).length() : 0.);
     if (entry.center.finite() && std::isfinite(entry.radius)) bodies.push_back(entry);
   };
   for (auto& loose : batch.loose)
@@ -8972,7 +8995,8 @@ void sim_body_pairs(SimBatch& batch) {
   if (bodies.size() < 2) return;
   // Sweep along x: a pair whose spheres are apart there cannot touch.
   std::sort(bodies.begin(), bodies.end(), [](const SimPairBody& a, const SimPairBody& b) {
-    return a.center.x - a.radius < b.center.x - b.radius;
+    const double left_a = a.center.x - a.radius, left_b = b.center.x - b.radius;
+    return left_a == left_b ? a.order < b.order : left_a < left_b;
   });
   const auto same_car = [](const SimPairBody& a, const SimPairBody& b) {
     return a.loose && b.loose && !a.loose->native_dynamic && !b.loose->native_dynamic &&
@@ -8991,7 +9015,8 @@ void sim_body_pairs(SimBatch& batch) {
       const auto before_a = *a.body, before_b = *b.body;
       std::optional<physics::VehicleContact> pair;
       try {
-        pair = physics::resolve_swept_vehicle_contact(*a.body, *b.body, *a.start, *b.start);
+        pair = physics::resolve_swept_vehicle_contact(*a.body, *b.body,
+            a.start ? *a.start : before_a, b.start ? *b.start : before_b);
         if (!pair) continue;
         if (!finite_frame(a.body->frame()) || !finite_frame(b.body->frame()))
           throw std::runtime_error("non-finite body pair frame");
@@ -9005,7 +9030,10 @@ void sim_body_pairs(SimBatch& batch) {
       // A push that moves a body wakes it; a resting contact keeps its rest.
       for (auto* entry : {&a, &b}) {
         entry->touched = true;
-        if (entry->body->velocity.dot(entry->body->velocity) > .0025) quiet(*entry) = 0;
+        if (entry->body->velocity.dot(entry->body->velocity) > .0025) {
+          quiet(*entry) = 0;
+          entry->awake = true;
+        }
         const auto& before = entry == &a ? before_a : before_b;
         auto& sound = entry->loose ? entry->loose->sound : entry->free->sound;
         sound.hit(entry->body->mass, entry->body->velocity - before.velocity, pair->point);
@@ -10150,7 +10178,8 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   for (auto* state : gameref_simulated_bodies()) {
     void* key = state->key;
     PartMatrix parent_frame;
-    if (!state->parent || !scene_instances_script_matrix(state->parent, parent_frame.data()))
+    if (!state->parent || !contact_visible(static_cast<Object*>(key)) ||
+        !scene_instances_script_matrix(state->parent, parent_frame.data()))
       continue;
     live.insert(key);
     auto& free = free_bodies[key];
@@ -10164,12 +10193,15 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     try {
       const bool moved = !std::equal(free.pos, free.pos + 3, state->pos) ||
                          !std::equal(free.ypr, free.ypr + 3, state->ypr);
-      if (!free.configured || free.live_id != state->live_id || moved || state->state_velocity) {
+      const bool changed = !free.configured || free.live_id != state->live_id ||
+                           free.type_id != state->type_id;
+      if (changed || moved || state->state_velocity) {
         // New body, reused key, setMatrix or setState: start at the script
         // pose, at rest unless setState gave velocities.
-        if (!free.configured || free.live_id != state->live_id) {
+        if (changed) {
           free = FreeBody{};
           free.live_id = state->live_id;
+          free.type_id = state->type_id;
           if (!configure_free_body(*state, free.body)) {
             gameref_set_physics_simulated(key, false);
             continue;
@@ -10519,7 +10551,9 @@ void commit_batch(SimBatch& batch) {
   for (const auto& free : batch.free) {
     auto* state = gameref_get(free.key);
     const auto found = free_bodies.find(free.key);
-    if (!state || state->live_id != free.live_id || found == free_bodies.end()) continue;
+    if (!state || !state->physics_simulated || state->live_id != free.live_id ||
+        found == free_bodies.end() || state->type_id != found->second.type_id ||
+        state->state_velocity) continue;
     if (free.disabled) {
       disable_free_body(*state, free.key, free.pos, free.ypr, free.message.c_str());
       continue;
@@ -11683,20 +11717,28 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
     };
     Object *chassis = car(part);
     const auto *owner = chassis ? gameref_get(chassis) : nullptr;
-    for (auto &[object, loose] : loose_panels) {
-      if (object == part) continue;
+    for (auto &[created, loose] : loose_panels) {
+      if (loose.part == part) continue;
       // Parts fallen off this car start inside it. A map prop's `vehicle`
       // is only the car that woke it.
-      const auto *loose_rec = record(object);
+      const auto *loose_rec = record(loose.part);
       const bool prop = loose_rec && loose_rec->config &&
                         loose_rec->config->native_kind == "native_dynamic";
       if (!prop && owner && loose.vehicle == owner->live_id) continue;
       against(loose.body, &loose.quiet_ticks, true);
     }
-    for (auto &[key, free] : free_bodies)
-      if (free.configured) against(free.body, &free.quiet_ticks, true);
+    // The same depth can be reached by two bodies. Choose in stable live-ID
+    // order as the solver does, and skip stale or deactivated bodies.
+    for (const auto* state : gameref_simulated_bodies()) {
+      const auto found = free_bodies.find(state->key);
+      if (found == free_bodies.end()) continue;
+      auto& free = found->second;
+      if (free.configured && state->live_id == free.live_id && state->type_id == free.type_id &&
+          !state->state_velocity && contact_visible(static_cast<Object*>(state->key)))
+        against(free.body, &free.quiet_ticks, true);
+    }
     for (const auto &[object, other] : *car_records())
-      if (object != chassis && other->physics_ready && !other->state.parent)
+      if (object != chassis && other->physics_ready && !other->state.parent && contact_visible(object))
         against(other->dynamics.body, nullptr, false, other);
   }
   if (!found) return false;

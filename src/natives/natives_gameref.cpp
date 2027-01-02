@@ -467,13 +467,11 @@ void register_gameref_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections)
             if (!std::isfinite(values[i * 3 + j])) return Value::make_void();
           }
         }
+        // Stop a running batch before changing the live body. Its pending
+        // publication must respect a relaunch, even at the very same pose.
+        part_physics_join();
         gameref_set_matrix(self, values[0], values[1], values[2],
                            values[3], values[4], values[5]);
-        if (auto* state = gameref_get(self)) {
-          std::copy(values + 6, values + 9, state->vel);
-          std::copy(values + 9, values + 12, state->angular_vel);
-          state->state_velocity = true;
-        }
         part_apply_state(self, values + 6, values + 9);
         return Value::make_void();
       });

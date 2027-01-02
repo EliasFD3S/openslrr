@@ -310,7 +310,7 @@ simulation depends on reads time from `host_clock_seconds()`
 cars in `car_records()` order. Installed subtrees visit siblings by
 parent slot ID. Stock installation still follows the CFG slot declarations.
 Loose panels and promoted props enter the solver in part creation order.
-Free PhysicsRef bodies enter in live ID order, including after reactivation.
+Free PhysicsRef and GameRef bodies enter in live ID order, including after reactivation.
 Contact resolution can change the velocity seen by the next body, so these
 orders matter even for serial steps. For the limits of comparing two
 different builds, see [the city drive checks](../world/notes.md#desktop-game-checks-55).
@@ -776,6 +776,14 @@ mesh, mass and centre, starts asleep, wakes on car contact, and exchanges
 equal/opposite impulses with both car and static scene. A sleeping loose body
 skips the per-part car test unless its bounding sphere can reach the car's.
 Free `PhysicsRef` bodies (`setStatic(0)`) use the same loose-body contacts.
+An explicit `GameRef.setState` on a parented GameRef or GameType can release
+an ordinary native object, building or traffic-light resource (#336). Its
+collision geometry must exist and every collision body must have positive
+mass. Triggers, visual nodes, parts and already promoted map placements keep
+their existing owners. A simulated object leaves the static scene index.
+Linear and angular velocities are in parent axes. A new pose takes precedence
+over the previous batch even at identical coordinates. `setMatrix` resets
+motion, and changing resource type ends a generic object's simulation.
 Native/mechanical chassis also resolve unique finite-mass OBB pairs on shared
 solver substeps (1000 Hz by default, #380). Dynamic-body reach, wake, contact and map-prop demotion consider
 all active physical cars, not just the controlled car; only a freshly detached

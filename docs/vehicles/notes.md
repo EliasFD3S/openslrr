@@ -6098,6 +6098,13 @@ through each other.
   (parent frame, as `getVel` returns them); before, the body restarted at
   rest at the new pose. `GameRefState::state_velocity` carries it to the
   next `prepare_batch`.
+- A script-created GameRef or GameType could still store a velocity with
+  no solver to consume it. On `setState` the host checks the same cached
+  positive-mass CFG geometry as native prop promotion and assigns the free
+  solver. An older batch cannot overwrite a new launch. A type change
+  clears the old shape. The v221 SLRR_rev reference (b4d2b4e,
+  `game-type-native.ts` and `game-object.ts`) passes and stores both
+  velocities but has no generic contact solver to migrate.
 
 Validation:
 

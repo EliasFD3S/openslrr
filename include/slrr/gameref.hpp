@@ -88,16 +88,16 @@ struct GameRefState {
   float ypr[3] = {0, 0, 0};
   float vel[3] = {0, 0, 0};
   float angular_vel[3] = {0, 0, 0};
-  // setState gave vel and angular_vel with its pose: a free PhysicsRef body
-  // starts with them instead of at rest (#336).
+  // A script supplied a new motion for the free body, even if its pose did
+  // not change. setMatrix supplies zero velocity, setState gives both (#336).
   bool state_velocity = false;
-  // Script-created PhysicsRef primitive. Box uses half extents; sphere uses
-  // physics_size[0] as its radius. Resource uses type_id's CFG collision bodies.
+  // Box uses half extents and sphere uses physics_size[0] as its radius.
+  // Resource uses the CFG of a PhysicsRef or a dynamic GameRef (#336).
   PhysicsShape physics_shape = PhysicsShape::None;
   float physics_size[3] = {0, 0, 0};
   bool physics_static = true;
-  // setStatic(0): the body falls and is pushed. Created bodies stay fixed;
-  // the stock garage jack, lifts and walls never call setStatic.
+  // PhysicsRef.setStatic(0) or setState on a movable generic object. Created
+  // PhysicsRefs such as the garage jack and lifts stay fixed until released.
   bool physics_simulated = false;
   bool dynamic_native = false;
   // RID_TRIGGER (system:0x34) volume from its creation params; see

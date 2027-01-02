@@ -46,7 +46,7 @@ because the host drives the loading screen itself (`mainloop.cpp`).
 | Native or group | Current behavior |
 | --- | --- |
 | `FindFile` and File path operations | Share canonical physical confinement (#84). Enumeration alone can address the root. Leading separators are game-relative; external junctions are rejected and internal junctions allowed. Masks and dotted names remain supported. See [saves/notes.md](../saves/notes.md#filesave-io-fixes--issues-68-70-and-71). |
-| `GameRef.setState` | Sets pose and linear/angular velocities. Cars receive the state in the live solver; a free `PhysicsRef` body (`setStatic(0)`) starts from that pose with those velocities (#336). Other GameRefs retain the state and do not move. |
+| `GameRef.setState` | Sets pose and linear/angular velocities. Cars use the vehicle solver. A free `PhysicsRef` or a parented generic GameRef/GameType with a movable native CFG starts a free body in parent coordinates (#336). All collision bodies must have positive mass. Fixed, mixed and visual-only resources and triggers store the state without joining the solver. A fixed `PhysicsRef` still requires `setStatic(0)`. |
 | `GameRef.setActiveCollision` | Queues an idempotent activation request. The next physics preparation enables the generic object's CFG-defined collision and clears the queued flag. Existing vehicle and legacy RenderRef collision remain independent. |
 | `PhysicsRef` | `create`, `createBox`, `createSphere`, `setMatrix`, `setStatic`, `getPos`, `getOri`, `getVel` (both overloads) and `getAngVel` are bound. World boxes, spheres and resource CFG bodies join scene collision; OSD click boxes remain separate. `getVel(Vector3)` returns point velocity. `setStatic(0)` hands the body to the host free-body solver (gravity, scene and car contacts; a primitive gets a 500 kg/m³ density); `setStatic(1)` fixes it again. Free bodies collide with each other, map props and fallen parts as boxes (#336). |
 | `GameRef.setMatrix`, `WheelRef` setters | Non-finite pose/scalar/vector inputs are rejected before mutation. Per-body solver failures suspend a chassis, remove a failed loose body, or disable a free PhysicsRef; valid simulation continues for other bodies. Existing signatures/counts are unchanged (#75). |
@@ -164,7 +164,7 @@ No PhysicsRef signature remains absent from the stock table.
 2. **Unify world collision and damage.** Native CFG placements and
    `PhysicsRef` primitives now share scene collision, and
    `GameRef.setActiveCollision` activates generic object collision at the
-   physics boundary. Continue with standalone dynamic bodies and validate
+   physics boundary. Standalone bodies share the contact solver (#336). Validate
    track barriers and prop contact in game. Connect impact deformation and
    wear to the parts and the regional HUD display.
 3. **Validate the navigation and race loop.** Shared road queries, route

@@ -52,8 +52,9 @@ uint64_t part_tree_revision();
 // motion mode. A lane car's park depends only on its own tree, so a car
 // built elsewhere no longer parks every lane car again.
 uint64_t part_tree_revision(Object *car);
-// setState supplies world-space linear/angular velocity after setting the pose.
-void part_apply_state(Object *car, const float* velocity, const float* angular_velocity);
+// setState supplies linear/angular velocity after setting the pose. Cars use
+// world axes. Free bodies use the parent's axes, as getVel does.
+void part_apply_state(Object *object, const float* velocity, const float* angular_velocity);
 // A driverless car rolls instead of being held by its brakes (#570: the
 // crash bench's second car).
 void part_set_free_rolling(Object *car, bool rolling);
