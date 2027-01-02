@@ -3540,9 +3540,81 @@ The same replay then requested 6,497 MiB. This counts the rectangles
 passed to the copy command. It does not measure driver bandwidth.
 All nine images and vehicle fingerprints matched.
 
-With the full change, a 25 s fixed drive on all cores with the default
-workers matched `c7a2d5c5` byte for byte on all 26 images and all 26
-vehicle fingerprints. Vulkan synchronization validation logged no messages.
+At `85297ace`, 25 s fixed drives on all cores and E4 with default and
+serial workers matched `c7a2d5c5` byte for byte on all 26 images and
+all 26 vehicle fingerprints in each run. Vulkan synchronization
+validation logged no messages.
+
+### First daylight after a gap (#746)
+
+Vulkan frames 17 and 18 both drew the city into all four sun tiles.
+The first had no previous daylight frame, so it drew scenery and
+moving casters together. The next pose needed the scenery again.
+The first draw now creates a [clean layer](shadows-ao.md#cpu-poses-and-animated-cues-746)
+when live casters are present. It still discards all stale depth.
+
+Sixteen four-second all-core entries on the same career compared
+`85297ace` with this change, four runs per build and presenter.
+Each build ran first in two pairs per presenter. Vulkan frame 17
+went from 1,515 to 1,519 items and frame 18 from 1,504 to 739 in
+every pair. The table gives median host intervals in ms and counts
+all intervals over 33 ms in the four entry windows (7–22).
+
+| Presenter | Interval 13 | Interval 14 | Sum of 13 and 14 | Over 33 ms |
+|---|---:|---:|---:|---:|
+| DXGI | 41.33 → 43.19 | 41.97 → 27.06 | 83.31 → 69.96 | 10 → 4 |
+| Native | 41.30 → 40.91 | 40.71 → 25.68 | 81.98 → 66.61 | 9 → 4 |
+
+The median sum uses the pair of intervals from each run. The change
+removed the second stall. Interval 13 still peaked at 40.30–45.15 ms
+across the eight runs, including 35.82–41.65 ms waiting for submission.
+The 33 ms target remains open. Two instrumented runs with 32 MiB depth
+uploads finished the static cells before the first daylight draw but
+still took over 41 ms on GPU frame 17. The upload budget stays at 8 MiB.
+
+Eight more 25 s drives compared both shadow changes together against
+`c7a2d5c5`, in the same order and time windows as the
+[moving caster runs](#animated-casters-at-city-entry-746). Times in ms.
+
+| Presenter and CPU | Entry peak | Drive median | Drive p95 | Drive max | Drive intervals over 33 ms |
+|---|---:|---:|---:|---:|---:|
+| DXGI all | 44.81 → 43.60 | 7.44 → 5.75 | 39.90 → 27.19 | 44.66 → 43.33 | 320/1,985 → 22/2,003 |
+| Native E4 | 47.07 → 50.95 | 7.35 → 5.11 | 39.14 → 25.67 | 85.55 → 61.78 | 299/1,574 → 30/2,548 |
+| DXGI E4 | 41.32 → 99.10 | 7.69 → 5.52 | 39.78 → 26.58 | 57.15 → 247.92 | 328/1,673 → 20/2,432 |
+| Native all | 39.84 → 43.65 | 7.13 → 5.13 | 38.96 → 25.74 | 42.29 → 43.78 | 311/1,735 → 23/2,456 |
+
+The drive p95 improved in each pair. Recording waits averaged
+0.002–0.018 ms and new descriptor writes remained zero at p95.
+The DXGI E4 maximum rose sharply. At interval 734 the host waited
+243.64 ms for submission. Vulkan frame 741 spent 244.77 ms waiting
+for its command slot and 0.06 ms in Present. The 99.10 ms entry peak
+on the same run also coincided with a command-slot wait (91.32 ms).
+
+Four 25 s DXGI E4 repeats in after, before, before, after order gave
+drive p95 values of 26.41, 39.87, 40.74 and 26.95 ms. Their maxima
+were 351.60, 43.87, 119.55 and 99.18 ms. Vulkan frame 680 in the
+first repeat spent 341.81 ms waiting for its command slot. The two
+largest stalls in this sample were on the updated build.
+
+A separate instrumented build logged per-frame GPU times during four
+E4 drives (DXGI, native, native, DXGI) with the same clock sampling as
+above. In the first native run, host interval 12 took 214.18 ms.
+Vulkan frame 18 waited 211.76 ms for its back buffer. GPU frame 16
+took 207.86 ms, including 165.25 ms in the four opaque views, before
+the daylight shadow draws on frame 17. The nearest sample showed
+315 MHz graphics and 810 MHz memory, with 1,890 and 8,000 MHz before
+and after the dip. This shows a slow GPU frame at entry. Clock samples
+were unavailable for the earlier 248 and 352 ms stalls during driving,
+so their cause remains open.
+
+In the second native run, host interval 504 lasted 436.10 ms during
+the drive. Vulkan frame 510 waited 433.73 ms for the back buffer.
+GPU frames 508 and 509 took only 22.18 and 21.40 ms. Reported GPU
+utilisation fell from 98% to 3% and graphics clocks fell from 1,890
+to 765 MHz during the wait. GPU frames 510–512 then took 50.07,
+109.95 and 139.16 ms. The counters do not establish what delayed
+completion. In the two instrumented DXGI runs the longest drive
+intervals were 42.09 and 42.50 ms.
 
 ## Incremental residency (#746)
 

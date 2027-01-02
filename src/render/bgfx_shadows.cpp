@@ -1887,13 +1887,15 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     shadow_origin_ = static_shadow_eye_;
   }
   shadow_rebase_origin(shadow_origin_, focus, direction, resolution);
-  const bool continuous = sun_cascade_frame_ == frames_ - 1 && shadow_cached_origin_ == shadow_origin_;
+  const bool previous_frame = sun_cascade_frame_ == frames_ - 1;
+  const bool continuous = previous_frame && shadow_cached_origin_ == shadow_origin_;
+  const bool gap = !previous_frame && sun_cascade_frame_ != frames_;
   const bool new_layout = new_world || shadow_cached_origin_ != shadow_origin_ ||
                           shadow_cached_settings_.outer_radius != radii.back() ||
                           shadow_cached_settings_.cascades != debug.sun_cascades;
   // A gap or layout change also makes the previous angle unsuitable for
   // blending. A second evaluation in the same frame is not a gap.
-  if (new_layout || (!continuous && sun_cascade_frame_ != frames_)) {
+  if (new_layout || gap) {
     cascade_tile_valid_.fill(false);
     shadow_cache_valid_ = sun_backdrop_valid_ = shadow_blending_ = false;
   }
@@ -2020,9 +2022,11 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     unchanged[i] = centres[i] == shadow_centres_[i] && projections[i].sample == shadow_cascade_matrices_[i];
     same_projection = same_projection && unchanged[i];
   }
-  // Record a fresh snapshot on the recenter or sun step itself. Fast
-  // jumps retain the direct path without paying for an unused snapshot.
-  const bool record_casters = same_projection || tracking;
+  // First daylight has no preceding camera step. Save its fresh scenery
+  // now so the next pose can reuse it. Fast camera jumps between
+  // consecutive sun frames still take the direct path.
+  const bool start_cache = gap && moving_cache;
+  const bool record_casters = same_projection || tracking || start_cache;
   std::vector<ShadowCasterStamp> stamps;
   std::vector<SunBatchMeshStamp> batch_stamps;
   std::vector<ShadowCasterStamp> moving;
@@ -2094,7 +2098,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   }
   // Seed clean depth on a mandatory recenter or sun step. Restore the
   // old silhouettes even when the last character has just disappeared.
-  const bool layered = (same_scenery || reseed || (tracking && !same_projection)) && continuous &&
+  const bool seed = start_cache || (tracking && !same_projection);
+  const bool layered = (seed || reseed || (continuous && same_scenery)) &&
       (has_live || (same_scene && sun_backdrop_valid_ && !no_actors)) && can_layer &&
       ensure_sun_atlas(size, sun_backdrop_fb_, sun_backdrop_tex_);
   // The first character can arrive after a recenter without a

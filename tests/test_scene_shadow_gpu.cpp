@@ -6043,6 +6043,18 @@ struct SceneShadowRegression {
     debug.shadow_caching = true;
     b.env_.light.direction[0] = 0.f;
     SLRR_REQUIRE(capture(poses[1]) == reference[1] && !b.shadow_blending_);
+    // At first daylight after a gap the old atlas is stale. Draw a new
+    // floor once, then move the camera and walker without redrawing it.
+    ++b.frames_;
+    const auto before_daylight = b.view_draws_;
+    SLRR_REQUIRE(capture(poses[2]) == reference[2] && b.sun_backdrop_valid_);
+    const auto daylight = b.view_draws_;
+    for (size_t v = kSunBackdropView; v < kSunBackdropView + kSunBackdropViews; ++v)
+      SLRR_REQUIRE(daylight[v] > before_daylight[v]);
+    eye[0] = .25f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    SLRR_REQUIRE(capture(poses[1], Layer::Backdrop) == reference[3]);
+    no_backdrop_draws(daylight);
     const auto held = b.shadow_cascade_matrices_;
     const auto still = b.shadow_atlas_revision_;
     eye[0] = .5f;

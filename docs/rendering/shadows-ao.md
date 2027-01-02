@@ -305,6 +305,13 @@ and live draws for a tile. View order puts the scenery first, then the
 depth restore and finally the live casters. Direct draws still include
 every eligible caster on renderers without depth copies.
 
+The first sun frame after a gap discards the previous depth. With a
+stepped sun and moving reuse enabled, that frame records its new
+projection and casters. If a character or marker is present, it draws
+the clean scenery before adding the live silhouettes. The second frame
+can then restore the first silhouettes without redrawing the city.
+Fast camera movement in consecutive sun frames keeps the direct path.
+
 The restore rectangle includes the current CPU vertices. The bind bounds
 alone can miss a moving limb. Reject a projected sphere that misses the
 tile before clamping the rectangle. Otherwise a distant actor extends a
@@ -315,6 +322,9 @@ of its bind box, adds a GPU walker and removes both. It compares each
 tile with a full redraw and checks that the backdrop remains unchanged.
 It also moves a flags-640 marker, checks the nearest restore rectangle
 with the marker 350 m away and checks the floor again after removal.
+After a frame without sun, the test checks that all four tiles redraw
+the floor once. It then moves the eye and a walker, compares the live
+and clean depths with uncached draws and checks the scenery draw counts.
 See the [city drive comparison](performance.md#animated-casters-at-city-entry-746).
 
 ### Interior and off-camera casters (#746)
