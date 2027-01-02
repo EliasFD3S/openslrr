@@ -384,8 +384,10 @@ def bake_font(scx: bytes, atlas: bytes, stem: str, px_height: int) -> bytes:
     return output.getvalue()
 
 
-def case_child(parent: Path, name: str) -> Path:
+def case_child(parent: Path, name: str, *, allow_missing: bool = False) -> Path:
     matches = [p for p in parent.iterdir() if p.name.casefold() == name.casefold()]
+    if not matches and allow_missing:
+        return parent / name
     if len(matches) != 1:
         raise BakeError(f"Missing or case-ambiguous asset: {parent / name}")
     return matches[0]
@@ -397,21 +399,31 @@ def pristine_path(path: Path) -> bool:
         "c:/openslrr/open-sl/game", "/mnt/c/openslrr/open-sl/game"))
 
 
+def private_path(path: Path) -> Path:
+    path = path.resolve()
+    if pristine_path(path):
+        raise BakeError("Refusing pristine C:\\openslrr\\open-SL\\game; use a private game copy")
+    return path
+
+
 def bake_all(root: Path, out: Path | None = None) -> list[Path]:
     """Bake all supported stems; preflight every input/output before writing."""
-    root = root.resolve()
-    out = (out if out is not None else root / "frontend" / "fonts").resolve()
-    if pristine_path(root) or pristine_path(out):
-        raise BakeError("Refusing pristine C:\\openslrr\\open-SL\\game; use a private game copy")
+    root = private_path(root)
+    if out is not None:
+        out = private_path(out)
     if not root.is_dir():
         raise BakeError(f"Private game root is not a directory: {root}")
-    frontend = case_child(root, "frontend")
+    frontend = private_path(case_child(root, "frontend"))
+    if out is None:
+        out = private_path(case_child(frontend, "fonts", allow_missing=True))
     meshes = case_child(case_child(frontend, "meshes"), "fonts")
     textures = case_child(case_child(frontend, "textures"), "fonts")
     targets = [out / f"{stem}.ttf" for stem in FONT_HEIGHTS]
-    for target in targets:
-        if target.exists() or target.is_symlink():
-            raise BakeError(f"Refusing to overwrite existing output: {target}")
+    if out.is_dir():
+        names = {target.name.casefold() for target in targets}
+        for existing in out.iterdir():
+            if existing.name.casefold() in names:
+                raise BakeError(f"Refusing to overwrite existing output: {existing}")
     jobs = []
     for stem, height in FONT_HEIGHTS.items():
         scx_path = case_child(meshes, stem + ".scx")

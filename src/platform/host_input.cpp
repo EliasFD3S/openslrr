@@ -25,6 +25,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include "desktop_keys.hpp"
+#include <SDL3/SDL.h>
 #endif
 
 namespace slrr {
@@ -206,12 +209,15 @@ int host_input_last_key() {
 }
 
 void host_input_poll_keys() {
-#ifdef _WIN32
   auto& in = g_input;
+#ifdef _WIN32
   DWORD owner = 0;
   GetWindowThreadProcessId(GetForegroundWindow(), &owner);
   // A frame-locked benchmark (#772) takes no player input, as if unfocused.
   const bool focused = owner == GetCurrentProcessId() && !host_clock_frame_locked();
+#else
+  const bool focused = SDL_GetKeyboardFocus() && !host_clock_frame_locked();
+#endif
   if (!focused) host_input_clear_keys();
   frame_pressed = pressed;
   pressed.fill(false);
@@ -219,17 +225,23 @@ void host_input_poll_keys() {
   in.keys_pgdn = keys[0xd1];
 
   const bool game_mouse = focused && !in.debug_mouse_capture;
+#ifdef _WIN32
   auto held = [game_mouse](int key) {
     return game_mouse && (GetAsyncKeyState(key) & 0x8000);
   };
   mouse = {game_mouse ? in.cursor_x : 0.f, game_mouse ? in.cursor_y : 0.f,
            game_mouse ? in.look_zoom : 0.f, float(held(VK_LBUTTON)),
            float(held(VK_RBUTTON)), float(held(VK_MBUTTON))};
+#else
+  const auto held = game_mouse ? SDL_GetMouseState(nullptr, nullptr) : 0;
+  mouse = {game_mouse ? in.cursor_x : 0.f, game_mouse ? in.cursor_y : 0.f,
+           game_mouse ? in.look_zoom : 0.f, float((held & SDL_BUTTON_LMASK) != 0),
+           float((held & SDL_BUTTON_RMASK) != 0), float((held & SDL_BUTTON_MMASK) != 0)};
+#endif
   in.cursor_x = in.cursor_y = 0.f;
 
   host_input_devices().poll(focused);
   pad = host_input_devices().pad();
-#endif
   if (capture.state() != InputCapture::Idle) capture.update(capture_clock(), capture_channels());
 }
 
@@ -319,6 +331,9 @@ std::string host_input_axis_name(int device, int axis) {
     if (GetKeyNameTextA((axis & 0x7f) << 16 | (axis & 0x80) << 17, name,
                         static_cast<int>(sizeof(name))) > 0)
       return name;
+#else
+    const auto* name = SDL_GetScancodeName(desktop_scancodes[axis]);
+    if (name && *name) return name;
 #endif
     return "Key " + std::to_string(axis);
   }
@@ -374,6 +389,8 @@ void host_input_cancel_pointer_gestures() {
   ++in.pointer_epoch;
 #ifdef _WIN32
   in.pointer_cancel_ms = GetTickCount();
+#else
+  in.pointer_cancel_ms = static_cast<uint32_t>(SDL_GetTicks());
 #endif
   in.part_click = false;
   in.world_press = false;
@@ -467,9 +484,9 @@ void host_input_update_controller(Object* controller, float dt) {
     in.drive_clutch = in.drive_shift = 0.f;
     in.drive_horn = in.drive_reverse = false;
   }
-  if (in.bench_throttle >= 0.f) {
-    in.drive_throttle = in.bench_throttle;
-    in.drive_brake = 0.f;
+  if (in.bench_hold_brake || in.bench_throttle >= 0.f) {
+    in.drive_throttle = in.bench_hold_brake ? 0.f : in.bench_throttle;
+    in.drive_brake = in.bench_hold_brake ? 1.f : 0.f;
     in.drive_steer = 0.f;
     in.drive_steer_analog = false;
     in.drive_steer_kind = InputKind::None;

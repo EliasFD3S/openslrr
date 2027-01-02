@@ -4,9 +4,8 @@ $input v_normal, v_texcoord0, v_texcoord1, v_texcoord2, v_color0, v_staticShadow
 
 #include <bgfx_shader.sh>
 
-SAMPLER2D(s_texColor, 0);
-// y: alpha reference, z: diffuse UV channel.
-uniform vec4 u_staticShadowParams;
+#include "shadow_cutout.sh"
+
 SAMPLER2D(s_aperture, 1);
 uniform vec4 u_apertureParams; // triangle count, coplanar tolerance in metres
 uniform mat4 u_apertureMatrices[32];
@@ -23,11 +22,6 @@ void main()
             if(texture2DLod(s_aperture,uv,0.0).a<=0.5) discard;
         }
     }
-	if (u_staticShadowParams.y >= 0.0) {
-		vec2 uv = u_staticShadowParams.z > 1.5 ? v_texcoord2
-		        : u_staticShadowParams.z > 0.5 ? v_texcoord1 : v_texcoord0;
-		if (texture2D(s_texColor, uv).a <= u_staticShadowParams.y)
-			discard;
-	}
-	gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+    shadowCutout(v_texcoord0, v_texcoord1, v_texcoord2);
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
 }

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -111,11 +112,27 @@ struct CarLight {
   std::array<float, 3> diffuse{1, 1, 1}, attenuation{1, 0, 0};
   float range = 0.f, theta = 0.f, phi = 0.f;  // authored; cone full angles
   float power = 1.f;  // part_lamp_power of the owning part's condition
-  LightResource light;  // authored fake-light flare (Nitro); never a road light
+  LightResource light;
+  std::shared_ptr<const HeadlightProfile> profile;
+  std::array<float, 3> right{1, 0, 0};  // mounted beam's horizontal axis
 };
 // Lights of every part with a light child, whether lit or not, when `lit_only`
 // is false (diagnostics and tests); else the lit ones only.
 std::vector<CarLight> part_car_lights(bool lit_only = true);
+// Chassis-mounted CITY lenses on native street traffic. Only a forward
+// Spot can also light the road. The render key matches the primary mesh
+// on the host, never a handle to dereference during submission.
+struct TrafficFlare {
+  Object *render = nullptr;
+  std::array<float, 3> position{}, direction{};
+  uint32_t texture = 0, color = 0;  // full texture id and authored RGBA
+  float radius = 0, offset = 0, range = 0, outer = 0;
+  float tile = 1, power = 1;
+  // Authored RGB and D3D attenuation, independent of the optical halo.
+  // Zero RGB keeps fake spots and rear markers purely optical.
+  std::array<float, 3> diffuse{}, attenuation{1.f, 0.f, 0.f};
+};
+void part_traffic_flares(std::vector<TrafficFlare> &out);
 // An exhaust backfire's jet of fire (#528), script world space: its root at
 // the outlet, its direction, its length now and half-width (m), its age
 // (0..1 of its life), seed and the pop's strength.
@@ -157,6 +174,19 @@ bool part_car_camera_shape(void* car, PartCameraShape* shape);
 bool part_car_velocity(void* car, float* velocity);
 // Chassis owning a render node, with its active-world script frame.
 void *part_shadow_source(void *render, float *frame);
+// Host collection for ground shading. The render key identifies a primary
+// SceneInstance in this frame only. Never dereference it during submission.
+struct VehicleFootprint {
+  void* render = nullptr;
+  PartMatrix frame{};  // drawn chassis to script world, before the Z reflection
+  // Chassis-local metres. Zero bounds until the chassis has a measured box.
+  std::array<float, 3> box_min{}, box_max{};
+  // CFG corner order, each {x, bottom y, z, tyre half-width} in chassis
+  // metres. A zero half-width means this corner has no tyre footprint.
+  std::array<std::array<float, 4>, 4> wheels{};
+  float fade = 1.f;  // primary render and its ancestors
+};
+void part_vehicle_footprints(std::vector<VehicleFootprint>& out);
 // Advance only cars belonging to the active world, at a fixed physics step.
 // The bodies step on the physics thread (#203): part_physics_begin prepares
 // the frame's host ticks and starts them, part_physics_end waits for them and
@@ -273,6 +303,7 @@ struct PartPhysicsClockStats {
   double dropped = 0;  // game seconds per second dropped: the thread fell behind
   double host_wait = 0;  // share of wall time the frame waited for the thread
   bool free_running = false;
+  bool threaded = true;  // frame-locked batches can also run on the host
 };
 PartPhysicsClockStats part_physics_clock_stats();
 // Solver steps the next `host_ticks` frame-locked 60 Hz host ticks will run
@@ -280,6 +311,8 @@ PartPhysicsClockStats part_physics_clock_stats();
 unsigned part_physics_steps_ahead(unsigned host_ticks);
 bool part_physics_state(Object *car, PartPhysicsState &state);
 Object* part_controlled_chassis();
+// A live ID can also refer to a render, a wheel or another non-car object.
+Object* part_live_chassis(int32_t id);
 // Top-level cars of the active world, for trigger volumes: the chassis key,
 // the id() scripts see for its Vehicle, and the body position in script metres.
 struct PartVehiclePosition {
@@ -352,6 +385,7 @@ bool part_vehicle_hud(VehicleHudState &state);
 // controller's car feeds the vehicle HUD; `osd 0` from the same sender
 // unbinds it. A brain's car replaces the player's (City's race spectator).
 void part_bind_hud(Object *sender, int osd_id);
+// Depth first, parent before children, siblings in ascending parent-slot order.
 std::vector<InstalledPart> part_installed_tree(Object *root);
 Object *vehicle_spawn_stock(Jvm &jvm, RpkIndex &resources, Object *parent,
                             uint32_t chassis, uint32_t texture = 0);

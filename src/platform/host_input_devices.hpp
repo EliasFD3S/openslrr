@@ -11,7 +11,7 @@
 
 namespace slrr {
 
-// SDL owns peripheral discovery only; Win32 remains the window/keyboard/mouse owner.
+// SDL discovers and polls peripherals independently of the desktop window backend.
 // Slots never move during a session, including while a device is disconnected.
 class HostInputDevices {
  public:
@@ -102,7 +102,7 @@ class HostInputDevices {
   struct Range { float lo = -1.f, hi = 1.f; };
   std::map<std::string, std::map<int, Range>> calibration_;
   std::string calibration_file_;
-  void save_calibration() const;
+  bool save_calibration() const;
   float calibrated(const Device& device, int axis, float raw) const;
   bool initialized_ = false;
   bool haptic_ready_ = false;

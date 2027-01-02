@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/jvm.hpp"
@@ -71,7 +72,7 @@ Ground *ground_state(const RpkIndex &rpk, void *key) {
   }
   if (file.empty())
     return &g;
-  std::ifstream in(std::filesystem::path(rpk.game_root()) / file,
+  std::ifstream in(game_path(std::filesystem::path(rpk.game_root()) / file),
                    std::ios::binary | std::ios::ate);
   if (!in)
     return &g;

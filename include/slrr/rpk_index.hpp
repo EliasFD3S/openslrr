@@ -168,6 +168,7 @@ class RpkIndex {
   mutable std::unordered_map<uint32_t, RsdProperties> rsd_cache_;
   mutable std::atomic<uint64_t> payload_disk_reads_{0}, rsd_parse_count_{0};
   std::string root_;
+  std::string root_prefix_;  // Normalized absolute lookup key, including the final separator.
   std::unordered_map<std::string, int32_t> by_path_, by_basename_;
   std::vector<RpkPack> packs_;  // index 0 unused; pack_id == index
   int32_t next_id_ = 1;

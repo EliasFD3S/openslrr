@@ -95,11 +95,11 @@ vec2 aoFullCentre(ivec2 t) {
     vec2 size=vec2(1.0,1.0)/u_aoScreen.xy;
     return (clamp(full,vec2(0.0,0.0),size-vec2(1.0,1.0))+vec2(0.5,0.5))*u_aoScreen.xy;
 }
-vec3 sampleDelta(vec2 uv,vec3 p) {
+vec3 sampleDelta(vec2 uv,vec3 p,bool fullDepth) {
     if(any(lessThan(uv,vec2(0.0,0.0))) || any(greaterThan(uv,vec2(1.0,1.0))))
         return vec3(0.0,0.0,0.0);
-    if(u_aoConfig.w>0.5) {
-        // Reference (#256 off): the full-resolution depth, one fetch.
+    if(fullDepth) {
+        // Full-resolution depth, one fetch.
         vec2 centre=fullTexelCentre(uv);
         float d=depthAt(centre);
         return d<=0.0?vec3(0.0,0.0,0.0):positionFromDepth(centre,linearDepth(d))-p;
@@ -109,7 +109,7 @@ vec3 sampleDelta(vec2 uv,vec3 p) {
     float z=texelFetch(s_aoLinear,t,0).r;
     return z<=0.0?vec3(0.0,0.0,0.0):positionFromDepth(aoFullCentre(t),z)-p;
 }
-float hbao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter) {
+float hbao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool fullDepth) {
     // High runs at half resolution like Medium (#248) with more directions.
     int directions=u_aoConfig.y<0.5?4:u_aoConfig.y<1.5?6:10;
     int steps=u_aoConfig.y<0.5?3:u_aoConfig.y<1.5?4:6;
@@ -122,7 +122,7 @@ float hbao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter) {
         for(int k=0;k<6;++k) {
             if(k>=steps) break;
             float distance=(float(k)+jitter)/float(steps);distance*=distance;
-            vec3 delta=sampleDelta(uv+direction*distance,p);
+            vec3 delta=sampleDelta(uv+direction*distance,p,fullDepth);
             float d2=dot(delta,delta);
             if(d2<0.0001 || d2>r2) continue;
             float elevation=max(dot(n,delta*inversesqrt(d2)),0.0);
@@ -136,7 +136,7 @@ float hbao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter) {
 // Ground-truth AO slice integral (Jimenez et al. 2016), independently expressed
 // for bgfx. The projected normal and two horizon angles define each cosine-
 // weighted visible arc. No vendor SDK, temporal history or deinterleaving.
-float gtao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter) {
+float gtao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool fullDepth) {
     // High runs at half resolution like Medium (#248) with 5 slices x 8 steps.
     int slices=u_aoConfig.y<0.5?2:u_aoConfig.y<1.5?3:5;
     int steps=u_aoConfig.y<0.5?4:u_aoConfig.y<1.5?6:8;
@@ -158,7 +158,7 @@ float gtao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter) {
             if(k>=steps) break;
             float distance=(float(k)+jitter)/float(steps);distance*=distance;
             vec2 offset=screenDirection*radiusUv*distance;
-            vec3 a=sampleDelta(uv+offset,p),b=sampleDelta(uv-offset,p);
+            vec3 a=sampleDelta(uv+offset,p,fullDepth),b=sampleDelta(uv-offset,p,fullDepth);
             float a2=dot(a,a),b2=dot(b,b);
             // Quantised screen samples can leave the nominal slice plane.
             // A coplanar/behind-tangent sample cannot occlude its hemisphere.
@@ -236,7 +236,12 @@ void main() {
     float index=dot(cell,vec2(1.0,4.0));
     float rotation=(mod(index*5.0,16.0)+0.5)/16.0;
     float jitter=(mod(dot(cell,vec2(4.0,1.0))+5.0,16.0)+0.5)/16.0;
-    float visibility=u_aoConfig.x<1.5?hbao(receiverUv,p,n,radiusUv,rotation,jitter):gtao(receiverUv,p,n,radiusUv,rotation,jitter);
+    // When the entire radius spans at most two AO texels, many rays
+    // collapse onto the receiver or miss a distant wall/floor crease.
+    // Use the full depth grid for those pixels and for the reference mode.
+    bool fullDepth=u_aoConfig.w>0.5 || abs(radiusUv.y)<=2.0*u_aoParams.z;
+    float visibility=u_aoConfig.x<1.5?hbao(receiverUv,p,n,radiusUv,rotation,jitter,fullDepth)
+                                       :gtao(receiverUv,p,n,radiusUv,rotation,jitter,fullDepth);
     gl_FragData[0]=vec4(visibility,visibility,visibility,1.0);
 #endif
 }

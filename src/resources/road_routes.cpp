@@ -277,12 +277,18 @@ RoadRoutes::RoadRoutes(const RoadNetwork &net,
           }
     if (incoming) {
       auto branch = incoming->refs[0] ? incoming->refs[0] : incoming->id;
+      signals_by_x_.push_back(signals_.size());
       signals_.push_back({fixture, cross->id, branch});
       auto &branches = cycles_[cross->id];
       if (std::find(branches.begin(), branches.end(), branch) == branches.end())
         branches.push_back(branch);
     }
   }
+  // Keep the fixtures and their crossing cycles in map order. Only the
+  // candidate index used when lighting a signal head is sorted.
+  std::sort(signals_by_x_.begin(), signals_by_x_.end(), [&](size_t a, size_t b) {
+    return signals_[a].position[0] < signals_[b].position[0];
+  });
   for (size_t ei = 0; ei < edges_.size(); ++ei)
     outgoing_[edges_[ei].from].push_back(ei);
   // v221's 64 m segment grid keeps traffic's repeated projections local.
@@ -303,6 +309,28 @@ RoadRoutes::RoadRoutes(const RoadNetwork &net,
           cells_[(uint64_t(uint32_t(x)) << 32) | uint32_t(z)].push_back(
               {ei, i});
     }
+}
+const RoadRoutes::Signal *RoadRoutes::nearest_signal(const RoadPoint &position,
+                                                    float &distance) const {
+  if (!finite(position) || !(distance > 0.f))
+    return nullptr;
+  const float left = position[0] - distance, right = position[0] + distance;
+  auto it = std::lower_bound(signals_by_x_.begin(), signals_by_x_.end(), left,
+                             [&](size_t i, float x) { return signals_[i].position[0] < x; });
+  size_t first = signals_.size();
+  for (; it != signals_by_x_.end(); ++it) {
+    const auto &fixture = signals_[*it];
+    if (fixture.position[0] > right)
+      break;
+    // Keep the rounded 3D distance. A tie goes to the earlier fixture in
+    // this graph only when we have already beaten the caller's limit.
+    const float d = road_distance(position, fixture.position);
+    if (d < distance || (first != signals_.size() && d == distance && *it < first)) {
+      distance = d;
+      first = *it;
+    }
+  }
+  return first == signals_.size() ? nullptr : &signals_[first];
 }
 int RoadRoutes::signal(uint32_t crossing, uint32_t branch,
                        double seconds) const {

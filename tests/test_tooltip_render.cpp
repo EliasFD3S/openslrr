@@ -10,6 +10,8 @@ void rectangle_renders_once(){
  auto* root=gameref_upsert(&cursor,GameRefKind::GameType);root->flags=kWorldTreeRoot;
  auto* node=gameref_upsert(&rectangle,GameRefKind::RenderRef);node->script=&rectangle;gameref_set_parent(&rectangle,&cursor);gameref_set_type(*node,RpkIndex::make_full_id(pack,0xd7));
  auto ordinary=scene_instances_collect_root(&cursor);SLRR_REQUIRE(ordinary.size()==1);
+ // The Rectangle constructor marks the render node as well as the script object.
+ gameref_get(&rectangle)->osd_rect=true;
  rectangle.fields["_rect"]=Value::make_int(1);
  OsdWidget widget;widget.picture_source=&rectangle;widget.background=true;widget.half_w=.1f;widget.half_h=.02f;
  const auto id=osd_add_widget(widget);rectangle.fields["_osd_wi"]=Value::make_int(id);

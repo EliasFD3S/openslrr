@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -34,6 +35,9 @@ struct LightResource {
   std::array<float, 3> attenuation{1.f, 0.f, 0.f};
   float theta = 0.f, phi = 0.f;  // spot cone angles, radians (full angles)
   bool lit_dynamic = false;
+  // Optional headlight attenuation maps. IDs are local to the owning
+  // pack until load_light_resource resolves them, like the flare atlas.
+  uint32_t att_h_texture = 0, att_v_texture = 0;
   bool has_flare = false;  // any lf_* keyword
   // Shared stock flare atlas/color/glow sizes; parse keeps an embedded texture
   // id, load_light_resource resolves it in the light's owning RPK.
@@ -45,6 +49,16 @@ struct LightResource {
   float glow_offset = 0.f;  // authored centimetres toward the camera
   uint32_t flare_texture_mode = 0;  // 2 = atlas, upper-left quadrant is glow
 };
+
+// One small row of the light-data texture. A texel holds all four
+// corners of a profile cell, so a beam only needs one extra sample.
+struct HeadlightProfile {
+  static constexpr int cells = 16;
+  std::array<float, cells * cells * 4> corners{};
+};
+// Missing or unusable maps leave the analytic low beam intact.
+std::shared_ptr<const HeadlightProfile> load_headlight_profile(
+    const RpkIndex &rpk, const LightResource &light);
 
 // Point and spot light the scene. fake* types are glow/flare only and never
 // add scene lighting (not confirmed against the original engine).

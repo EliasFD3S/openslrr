@@ -1,6 +1,7 @@
 #include "standalone_test.hpp"
 #include "slrr/vehicle_hud_damage.hpp"
 
+#include <algorithm>
 #include <limits>
 
 namespace {

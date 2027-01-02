@@ -11,6 +11,7 @@ $input v_texcoord0
 // x: exposure, y: tonemap (0 none, 1 ACES, 2 shoulder, 3 GT7, #600), z: bloom
 // intensity (#599, 0 = none), w: shoulder knee.
 uniform vec4 u_presentParams;
+uniform vec4 u_presentEdge; // xy: scene texel size, z: maximum 2x MSAA correction
 // Grading after the tonemap (#600), the parameters an Assetto Corsa ppfilter
 // exposes: x gamma (output = c^(1/gamma)), y saturation, z contrast around
 // 0.5, w vignette strength. Neutral: 1, 1, 1, 0.
@@ -145,9 +146,47 @@ vec3 shoulder(vec3 c, float knee)
 	return c * (mapped / peak);
 }
 
+// Both 2x MSAA samples can miss the same diagonal. Look for a stair step
+// with two neighbours on the far side and two agreeing with this pixel.
+// Require the far corner to agree too, to protect wires and resolved edges.
+vec3 resolveDiagonal(vec2 uv, vec3 center)
+{
+	vec2 dx = vec2(u_presentEdge.x, 0.0);
+	vec2 dy = vec2(0.0, u_presentEdge.y);
+	vec3 l = texture2DLod(s_sceneColor, uv - dx, 0.0).rgb;
+	vec3 r = texture2DLod(s_sceneColor, uv + dx, 0.0).rgb;
+	vec3 t = texture2DLod(s_sceneColor, uv - dy, 0.0).rgb;
+	vec3 b = texture2DLod(s_sceneColor, uv + dy, 0.0).rgb;
+	const vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+	float y = dot(center, weights);
+	vec4 d = vec4(dot(l, weights), dot(r, weights), dot(t, weights), dot(b, weights)) - y;
+	bool left = abs(d.x) > abs(d.y);
+	bool top = abs(d.z) > abs(d.w);
+	float a = left ? d.x : d.y;
+	float c = top ? d.z : d.w;
+	float lo = min(abs(a), abs(c)), hi = max(abs(a), abs(c));
+	float nearDelta = max(min(abs(d.x), abs(d.y)), min(abs(d.z), abs(d.w)));
+	if (a * c <= 0.0 || lo <= max(0.075, 0.5 * hi) || nearDelta >= 0.28 * hi)
+		return center;
+
+	vec2 corner = uv + (left ? -dx : dx) + (top ? -dy : dy);
+	vec3 q = texture2DLod(s_sceneColor, corner, 0.0).rgb;
+	float error = abs(dot(q, weights) - y - (abs(a) > abs(c) ? a : c));
+	float blend = smoothstep(0.075, 0.14, lo) * smoothstep(0.5 * hi, 0.8 * hi, lo)
+	            * (1.0 - smoothstep(0.10 * hi, 0.28 * hi, nearDelta))
+	            * (1.0 - smoothstep(0.12 * hi, 0.40 * hi, error));
+	// Leave bright signs, lenses and other HDR peaks intact.
+	vec3 peak = max(max(center, q), max(max(l, r), max(t, b)));
+	blend *= 1.0 - smoothstep(0.85, 0.98, max(peak.r, max(peak.g, peak.b)));
+	vec3 across = ((left ? l : r) + (top ? t : b)) * 0.5;
+	return mix(center, across, blend * u_presentEdge.z);
+}
+
 void main()
 {
 	vec3 color = texture2D(s_sceneColor, v_texcoord0).rgb;
+	if (u_presentEdge.z > 0.0)
+		color = resolveDiagonal(v_texcoord0, color);
 	// The half-resolution end of the bloom chain, filtered bilinearly.
 	if (u_presentParams.z > 0.0)
 		color += texture2DLod(s_bloom, v_texcoord0, 0.0).rgb * u_presentParams.z;

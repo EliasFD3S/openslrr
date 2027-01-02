@@ -3,6 +3,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/scene_instances.hpp"
 #include "slrr/osd_registry.hpp"
+#include <algorithm>
 #include <limits>
 using namespace slrr;
 void inset_preview_keeps_page_and_pose(){

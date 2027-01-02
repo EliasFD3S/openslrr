@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/host_sfx.hpp"
 #include "slrr/host_audio.hpp"
 #include <atomic>
@@ -16,7 +17,6 @@
 namespace slrr {
 namespace {
 std::string root;
-#ifdef _WIN32
 struct WaveData {
   std::shared_ptr<HostAudio> audio;
   MIX_Audio* sound = nullptr;
@@ -234,6 +234,7 @@ float finite_pitch(float pitch) {
 }
 std::string cue_of(const std::string& path) {
   std::string cue = std::filesystem::path(path).lexically_normal().generic_string();
+  std::replace(cue.begin(), cue.end(), '\\', '/');
   std::transform(cue.begin(), cue.end(), cue.begin(), [](unsigned char c) {
     return static_cast<char>(std::tolower(c));
   });
@@ -247,9 +248,10 @@ std::shared_ptr<const WaveData> wave_data(const std::string& path,const std::str
   auto data=std::make_shared<WaveData>();++wave_reads;
   data->audio = audio.engine;
   std::error_code ec;
-  const auto size = std::filesystem::file_size(path, ec);
+  const auto disk = game_path(path);
+  const auto size = std::filesystem::file_size(disk, ec);
   if (ec || size < 12 || size > 64 * 1024 * 1024) return {};
-  const auto utf8 = std::filesystem::path(path).u8string();
+  const auto utf8 = disk.u8string();
   const char* file = reinterpret_cast<const char*>(utf8.c_str());
   // One decoded copy is shared by every one-shot and loop of this cue. It
   // may loop, so the upsampling wraps across its end. Decoding stops at the
@@ -276,15 +278,12 @@ std::shared_ptr<const WaveData> wave_data(const std::string& path,const std::str
   }
   return data;
 }
-#endif
 } // namespace
 void host_sfx_set_game_root(const std::string &path) {
   root = path;
-#ifdef _WIN32
   audio.voices.clear();
   audio.coalesced = 0;
   wave_cache.clear();wave_cache_bytes=pinned_bytes=0;wave_clock=wave_reads=wave_hits=rejected=0;
-#endif
 }
 void host_sfx_play(HostSfx id) {
   const char *file = id == HostSfx::MenuMove     ? "mnumove.wav"
@@ -296,7 +295,6 @@ void host_sfx_play(HostSfx id) {
 namespace {
 int32_t play(const std::string &path, const HostSfxPlace* place, float pitch, float volume,
              bool loop, int32_t instance) {
-#ifdef _WIN32
   audio.reap();
   if (instance > 0 && host_sfx_is_playing(instance))
     return instance;
@@ -385,9 +383,6 @@ int32_t play(const std::string &path, const HostSfxPlace* place, float pitch, fl
     return 0;
   }
   return id;
-#else
-  return 0;
-#endif
 }
 } // namespace
 int32_t host_sfx_play_file(const std::string &path, float pitch, float volume,
@@ -399,17 +394,14 @@ int32_t host_sfx_play_at(const std::string &path, const HostSfxPlace& place, flo
   return play(path, &place, pitch, volume, loop, instance);
 }
 void host_sfx_stop(int32_t id) {
-#ifdef _WIN32
   if (id <= 0) return;
   audio.voices.erase(
       std::remove_if(audio.voices.begin(), audio.voices.end(),
                      [id](const auto &v) { return v->id == id; }),
       audio.voices.end());
   audio.rebalance();
-#endif
 }
 void host_sfx_set_effects(int32_t id, const HostSfxEffects& effects) {
-#ifdef _WIN32
   if (id <= 0) return;
   for (const auto& voice : audio.voices) {
     if (voice->id != id) continue;
@@ -428,13 +420,8 @@ void host_sfx_set_effects(int32_t id, const HostSfxEffects& effects) {
     voice->fx->echo_mix = effects.echo_mix;
     return;
   }
-#else
-  (void)id;
-  (void)effects;
-#endif
 }
 void host_sfx_pause_loop(int32_t id, bool paused) {
-#ifdef _WIN32
   if (id <= 0) return;
   for (const auto& voice : audio.voices) {
     if (voice->id != id || !voice->loop) continue;
@@ -442,10 +429,8 @@ void host_sfx_pause_loop(int32_t id, bool paused) {
     else MIX_ResumeTrack(voice->source);
     return;
   }
-#endif
 }
 void host_sfx_update_loop(int32_t id, float pitch, float volume) {
-#ifdef _WIN32
   for (const auto &voice : audio.voices) {
     if (voice->id != id || !voice->loop) continue;
     voice->gain = std::isfinite(volume)?std::clamp(volume,0.f,1.f):1.f;
@@ -453,24 +438,19 @@ void host_sfx_update_loop(int32_t id, float pitch, float volume) {
     audio.apply(*voice);
     break;
   }
-#endif
 }
 void host_sfx_set_loop_pan(int32_t id, float pan) {
-#ifdef _WIN32
   for (const auto &voice : audio.voices) {
     if (voice->id != id || !voice->loop) continue;
     voice->pan = std::isfinite(pan) ? std::clamp(pan, -1.f, 1.f) : 0.f;
     audio.apply(*voice);
     break;
   }
-#endif
 }
 bool host_sfx_is_playing(int32_t id) {
-#ifdef _WIN32
   for (const auto &v : audio.voices)
     if (v->id == id)
       return MIX_TrackPlaying(v->source) || MIX_TrackPaused(v->source);
-#endif
   return false;
 }
 namespace {
@@ -481,14 +461,11 @@ void host_sfx_set_engine_volume(float volume) {
 }
 float host_sfx_engine_volume() { return engine_volume; }
 void host_sfx_set_volume(float volume) {
-#ifdef _WIN32
   audio.volume = std::isfinite(volume) ? std::clamp(volume, 0.f, 1.f) : 1.f;
   if (audio.engine)
     MIX_SetMixerGain(audio.engine->effects, audio.volume);
-#endif
 }
 void host_sfx_set_place(int32_t id, const HostSfxPlace& place) {
-#ifdef _WIN32
   for (const auto &voice : audio.voices) {
     if (voice->id != id) continue;
     const bool fresh = !voice->placed;
@@ -498,7 +475,6 @@ void host_sfx_set_place(int32_t id, const HostSfxPlace& place) {
     audio.apply(*voice, !fresh);
     break;
   }
-#endif
 }
 void host_sfx_listener_right(const float f[3], const float up[3], float right[3]) {
   right[0] = f[1] * up[2] - f[2] * up[1];
@@ -509,7 +485,6 @@ void host_sfx_listener_right(const float f[3], const float up[3], float right[3]
 }
 void host_sfx_set_listener(bool valid, const float eye[3], const float forward[3],
                            const float up[3], double dt) {
-#ifdef _WIN32
   float right[3]{};
   if (valid) host_sfx_listener_right(forward, up, right);
   valid = valid && std::isfinite(dot3(eye, eye)) && dot3(right, right) > .5f;
@@ -531,41 +506,31 @@ void host_sfx_set_listener(bool valid, const float eye[3], const float forward[3
     for (int i = 0; i < 3; ++i) { listener.eye[i] = eye[i]; listener.right[i] = right[i]; }
   for (const auto &voice : audio.voices)
     if (voice->placed) audio.apply(*voice);
-#endif
 }
 HostSfxSpatialOptions& host_sfx_spatial_options() { return spatial_options; }
 void host_sfx_apply_spatial_options() {
-#ifdef _WIN32
   for (const auto &voice : audio.voices) audio.apply(*voice, false);
   host_audio_set_world_reverb(spatial_options.reverb ? static_cast<int>(environment) : 0);
-#endif
 }
 void host_sfx_set_environment(HostSfxEnvironment value) {
   if (value == environment) return;
   environment = value;
   static const char* names[] = {"none", "garage", "city", "open"};
   std::fprintf(stderr, "[audio] environment %s\n", names[static_cast<int>(value)]);
-#ifdef _WIN32
   host_audio_set_world_reverb(spatial_options.reverb ? static_cast<int>(environment) : 0);
-#endif
 }
 HostSfxEnvironment host_sfx_environment() { return environment; }
 HostSfxSpatialState host_sfx_spatial_state(int32_t id) {
-#ifdef _WIN32
   for (const auto &v : audio.voices)
     if (v->id == id) return {true, v->placed, v->spatial_gain, v->spatial_pan, v->doppler};
-#endif
   return {};
 }
 MIX_Track* host_sfx_track(int32_t id) {
-#ifdef _WIN32
   for (const auto &v : audio.voices)
     if (v->id == id) return v->source;
-#endif
   return nullptr;
 }
 bool host_sfx_precache(const std::string& path) {
-#ifdef _WIN32
   if (path.empty()) return false;
   const std::string cue = cue_of(path);
   if (!wave_data(path, cue)) return false;
@@ -576,31 +541,19 @@ bool host_sfx_precache(const std::string& path) {
     pinned_bytes += it->second.data->bytes;
   }
   return true;
-#else
-  (void)path;
-  return false;
-#endif
 }
 void host_sfx_release(const std::string& path) {
-#ifdef _WIN32
   if (path.empty()) return;
   const auto it = wave_cache.find(cue_of(path));
   if (it == wave_cache.end() || !it->second.pinned) return;
   it->second.pinned = false;
   pinned_bytes -= it->second.data->bytes;
-#else
-  (void)path;
-#endif
 }
 HostSfxStats host_sfx_stats() {
-#ifdef _WIN32
   audio.reap();
   return {static_cast<uint32_t>(audio.voices.size()), audio.coalesced, rejected, wave_reads, wave_hits,
           static_cast<uint32_t>(wave_cache.size()),wave_cache_bytes,
           static_cast<uint32_t>(std::count_if(wave_cache.begin(),wave_cache.end(),[](const auto& w){return w.second.pinned;})),
           pinned_bytes};
-#else
-  return {};
-#endif
 }
 } // namespace slrr

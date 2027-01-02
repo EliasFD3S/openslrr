@@ -6,7 +6,8 @@ and loader-priority natives are unchanged.
 ## Threads
 
 `Thread.init`, `start`, `stop`, `isAlive`, `sleep`, `suspend` and `resume` now
-manage real cooperative executions. Windows fibers retain the C++ interpreter
+manage cooperative executions. Win32 fibers on Windows and Boost.Context
+fibers on macOS and Linux retain the C++ interpreter
 and native-call stacks, allowing nested Java calls to resume at the exact
 instruction after a sleep or wait. All VM execution stays on the host OS
 thread; there are no concurrent Java worker threads.
@@ -164,8 +165,9 @@ with the Null renderer and checks one pending timer and stable OSD identity
 across repeated adoption. Requires local `game` assets; it opens no window
 and does not request a new career. With `-BaselineRef a5184d2`, the same test
 fails with two timers; the corrected build passes with one. Existing
-`inventory_transition` tests pass 4/4. Windowed FMV/splash visual continuity
-still requires user validation. See [evidence](../../assets/validation/splash-boot/results.txt).
+`inventory_transition` tests pass 4/4. The optional [windowed boot check](../rendering/backend.md#uniform-ownership-per-draw-728)
+samples the intros and verifies that the splash advances to the main menu
+dialog. See the [timer evidence](../../assets/validation/splash-boot/results.txt).
 
 ### Track presentation without a menu plate
 

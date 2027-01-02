@@ -144,9 +144,7 @@ void register_physicsref_natives(Jvm& jvm) {
           return Value::make_void();
         state->physics_static = !args.empty() && args[0].tag == ValueTag::Int &&
                                 args[0].v.i != 0;
-        // setStatic(0) releases the body to the free-body solver
-        // (part_runtime advance_free_bodies); setStatic(1) fixes it again.
-        if (!state->physics_static) gameref_make_live(self);
+        // setStatic(0) releases the body to the solver, setStatic(1) fixes it again.
         gameref_set_physics_simulated(self, !state->physics_static);
         if (state->physics_static) {
           std::fill(std::begin(state->vel), std::end(state->vel), 0.f);

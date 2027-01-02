@@ -3,6 +3,61 @@
 Verified notes on SCX/RPK/RPAK parsing, resource caches, audio voices and
 video playback, moved from the knowledge base.
 
+## Resource discovery on different filesystems (#55)
+
+The pack index used directory enumeration order to assign IDs. On Linux
+and macOS that order depended on the volume. A reused index could also
+expose unrequested add-ons after a game-root change because the reachability
+flags still referred to the old numeric pack IDs.
+
+`RpkIndex::open_all` sorts by case-insensitive path components before assigning
+IDs and keeps the original path for disk reads. Basename lookup accepts
+mixed-case RPK extensions. `set_root` clears the previous reachability flags,
+and the child cache uses the epoch from before its snapshot so a concurrent
+name lookup can invalidate it. `resource_cache` exercises two installations,
+mixed-case names, nested packs, late dependencies and 1,024 pack streams.
+
+The MWM scripts pass directories with a final backslash to `System.rpkScan`.
+Joining a filename on POSIX added a second separator. The disk lookup
+succeeded but the key differed from the one created by `open_all`. On a
+patched 2.2.1 MWM copy, Linux parsed 126 packs from 81 files. The three
+startup child lists contained 10, 50 and 14 entries, including duplicate
+cars and maps.
+
+`norm_key` now collapses repeated internal separators, keeping an initial
+UNC pair and leaving the stored path intact. Linux and Windows both
+parsed 81 packs and returned 9, 26 and 13 children. The `resource_cache`
+test rescans an add-on through the native, checks the original ID and
+generation, and resolves an older mixed-separator path in the presence
+of another pack with the same basename.
+
+Absolute paths inside the game and paths with `./` components also
+refer to the indexed pack. Compare the whole game-root prefix before
+folding game-relative names. On POSIX, preserve the case of external
+host paths so two installations can differ by case. `resource_cache`
+checks both opening orders, a sibling with the same text prefix and
+the payload read after registration with backslashes.
+
+The POSIX spelling cache used only directory modification times. A tool
+that restored the time after writing a class could leave a cached miss
+or an obsolete match. Cache settled directories using device, inode and
+change time. Scan recent directories for each requested name, since two
+edits can share a timestamp. Exact names win. For other matches choose
+the lexicographically first spelling. `game_path` checks creation,
+case collisions, rename and removal with a fixed modification time.
+
+The opt-in game tests also used literal paths for some stock files.
+Renaming `cars` to `Cars` on Linux made both stock opponents fail the
+ROC spline check even though the game loaded it. The tests now use the
+same resolver as the game. All 25 programs passed with varied case in
+the stock car, frontend, font, map, object and script paths. The optional
+Tsukuba add-on was absent.
+
+The shared Cinepak path decodes AVI frames and mixes PCM audio on every
+desktop. `video_safety` constructs silent RIFF fixtures with stereo 16-bit
+and odd-length mono 8-bit PCM. The suite checks cancellation, looping,
+malformed frames, end-of-stream handling and mixer cleanup.
+
 ## Asset bounds checks (#91, #92)
 
 SCX v3 validates all three face indices against the current material group's

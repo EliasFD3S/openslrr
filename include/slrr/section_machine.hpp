@@ -25,6 +25,9 @@ class SectionMachine {
   // pointer on GameLogic.actualState without entering a second time.
   void adopt_actual(Object* next);
   void dispatch_osd_command(Object* handler, int32_t command);
+  // Timed map entry only. Acknowledge a waiting one-button notice through
+  // its own handler. Leave choices, text input and other waits alone.
+  bool acknowledge_drive_notice();
   // --auto-new shortcut: MainMenu → Garage, skip modal dialogs.
   bool auto_new_career(const std::string& player_name);
 

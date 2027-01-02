@@ -28,6 +28,12 @@ if(GIT_FOUND AND DEFINED SRC)
     endif()
   endif()
 endif()
+# A packaged source tree or container checkout may lack local Git metadata.
+# Use the revision supplied by the packaging job only as a fallback.
+if(ver STREQUAL "dev" AND "$ENV{SLRR_BUILD_REVISION}" MATCHES "^[0-9a-fA-F]+$")
+  string(SUBSTRING "$ENV{SLRR_BUILD_REVISION}" 0 7 hash)
+  set(ver "git-${hash}")
+endif()
 set(text "#pragma once\n#define SLRR_VERSION \"${ver}\"\n")
 if(EXISTS "${OUT}")
   file(READ "${OUT}" old)

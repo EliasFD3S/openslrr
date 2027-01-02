@@ -1,8 +1,13 @@
 #include "standalone_test.hpp"
 #include "slrr/boot.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/host_clock.hpp"
 #include "slrr/native_registry.hpp"
+#include "slrr/osd_registry.hpp"
 #include "slrr/section_machine.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <string_view>
 using namespace slrr;
 void boot_adopts_one_splash() {
  NativeRegistry natives; Jvm vm(&natives);
@@ -24,4 +29,52 @@ void boot_adopts_one_splash() {
  SLRR_REQUIRE(node->timers.size()==1);
  std::puts("PASS real Init boot creates one splash timer; repeated adoption preserves its OSD");
 }
-int main(){const standalone::Test tests[]={boot_adopts_one_splash};return standalone::run("splash_boot",tests);}
+
+// Run separately from the null-renderer check. Both start a fresh game
+// and the windowed test needs a writable game copy and a graphics driver.
+void boot_renders_splash_and_menu() {
+  NativeRegistry natives;
+  Jvm vm(&natives);
+  BootOptions options;
+  options.game_root = "game";
+  options.render = RenderBackendKind::Bgfx;
+  options.window = true;
+  // Advance the three-second splash on fast and slow GPUs alike. This
+  // bounded boot should reach the menu without requesting a timed drive.
+  host_clock_lock_to_frames();
+  options.max_frames = 240;
+  auto render = create_render_backend(options.render);
+  SLRR_REQUIRE(boot_game(vm, *render, options) == 0);
+  // Closing during an intro returns success before Init. Do not let
+  // get_static load a class after boot_game has destroyed its RPK index.
+  SLRR_REQUIRE(vm.find_class("java.game.GameLogic"));
+  const auto actual = vm.get_static("java.game.GameLogic", "actualState");
+  SLRR_REQUIRE(actual.tag == ValueTag::Obj && actual.v.o);
+  SLRR_REQUIRE(actual.v.o->class_name == "java.game.MainMenu");
+  const auto dialog = actual.v.o->fields.at("mmd");
+  SLRR_REQUIRE(dialog.tag == ValueTag::Obj && dialog.v.o);
+  SLRR_REQUIRE(dialog.v.o->class_name == "java.game.MainMenuDialog");
+  // MainMenu.enter assigns mmd before show() activates the menu's OSD.
+  // Require its textured background, since hit boxes alone draw nothing.
+  const auto osd = dialog.v.o->fields.at("osd");
+  SLRR_REQUIRE(osd.tag == ValueTag::Obj && osd.v.o);
+  const bool visible_menu_background = std::ranges::any_of(
+      osd_widgets(), [owner = osd.v.o](const OsdWidget& w) {
+        return w.owner == owner && w.background && !w.dead && !w.hidden &&
+               !w.disabled && !w.icon_path.empty();
+      });
+  SLRR_REQUIRE(visible_menu_background);
+  SLRR_REQUIRE(!osd_loading_dialog());
+  SLRR_REQUIRE(osd_loading_overlay().empty());
+  std::puts("PASS windowed Init reached a visible main menu OSD after the splash");
+}
+
+int main(int argc, char** argv) {
+  const bool window = argc == 2 && std::string_view(argv[1]) == "--window";
+  if (argc != 1 && !window) {
+    std::fprintf(stderr, "Usage: splash_boot [--window]\n");
+    return 2;
+  }
+  const standalone::Test tests[] = {window ? boot_renders_splash_and_menu : boot_adopts_one_splash};
+  return standalone::run("splash_boot", tests);
+}

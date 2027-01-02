@@ -1,5 +1,7 @@
 #include "save_io_fixture.hpp"
+#ifdef _WIN32
 #include <winioctl.h>
+#endif
 #include <cstring>
 using namespace slrr;
 struct FindFixture:Fixture {
@@ -20,6 +22,7 @@ struct FindFixture:Fixture {
 struct Junction {
  fs::path link;
  Junction(const fs::path& path,const fs::path& target):link(path){
+#ifdef _WIN32
   fs::create_directory(link);
   const auto print=fs::absolute(target).wstring(),sub=L"\\??\\"+print;
   const size_t path_bytes=(sub.size()+1+print.size()+1)*sizeof(wchar_t);
@@ -35,8 +38,11 @@ struct Junction {
   SLRR_REQUIRE(handle!=INVALID_HANDLE_VALUE);
   DWORD bytes=0;const BOOL ok=DeviceIoControl(handle,FSCTL_SET_REPARSE_POINT,data.data(),DWORD(data.size()),nullptr,0,&bytes,nullptr);
   CloseHandle(handle);SLRR_REQUIRE(ok);
+#else
+  fs::create_directory_symlink(target, link);
+#endif
  }
- ~Junction(){RemoveDirectoryW(link.c_str());}
+ ~Junction(){std::error_code ec;fs::remove(link,ec);}
 };
 void root_and_glob_contract(){
  FindFixture f;f.sentinel(f.game/"Z.txt");f.sentinel(f.game/"a.TXT");f.sentinel(f.game/"plain");fs::create_directories(f.game/"folder");
@@ -49,7 +55,7 @@ void root_and_glob_contract(){
 }
 void leading_separators_use_game_directory(){
  FindFixture f;f.sentinel(f.game/"save/main");
- for(const char* mask:{"save/*","save\\*","/save/*","\\save\\*"})
+ for(const char* mask:{"save/*","save\\*","/save/*","\\save\\*","SAVE\\*"})
   SLRR_REQUIRE(f.list(mask,1)==std::vector<std::string>({"main"}));
  std::puts("PASS leading separators resolve to the same game-relative directory as File");
 }
@@ -77,6 +83,6 @@ void junctions_obey_physical_root(){
  SLRR_REQUIRE(!under_game(f.game.string(),"inside/main").empty());
  SLRR_REQUIRE(f.list("escape/*",1).empty());SLRR_REQUIRE(under_game(f.game.string(),"escape/outside").empty());
  SLRR_REQUIRE(f.erase("escape/outside")==0 && fs::exists(f.root/"game-other/outside"));
- std::puts("PASS internal NTFS junction allowed, external same-prefix sibling junction rejected");
+ std::puts("PASS internal link allowed, external same-prefix sibling link rejected");
 }
 int main(){const standalone::Test tests[]={root_and_glob_contract,leading_separators_use_game_directory,escape_patterns_clear_previous_results,dotted_names_and_delete_wrapper,junctions_obey_physical_root};return standalone::run("findfile_paths",tests);}

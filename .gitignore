@@ -3,10 +3,14 @@
 # ==========================================
 /out/
 /data/
+# Local installations, saves, and the portable packages produced by CI.
+/game/
+/engine/
+/.openslrr-*/
+/OpenSLRR-*.tar.gz
 /site/
 /build/
-/build-bgfx/
-/build-bgfx-x64/
+/build-*/
 /tools/*
 !/tools/compile_game_sources.cpp
 !/tools/physics_lab.cpp

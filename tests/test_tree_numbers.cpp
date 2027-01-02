@@ -74,7 +74,12 @@ public class Numbers {
   if(rem.tag!=ValueTag::Float || rem.v.f!=1.5f){std::puts("FAIL float remainder");++failed;}
   auto mixed=f.vm.invoke("probe.Numbers","mixed","(IF)F",{I(3),F(.5f)},true);
   if(mixed.tag!=ValueTag::Float || mixed.v.f!=3.5f){std::puts("FAIL mixed promotion");++failed;}
-  check("neq","(FF)I",{F(1.f),F(2.f)},0); // MWM compatibility quirk retained.
+  // Tyre pressure changes need unequal floats to compare true. Equal values
+  // (including signed zero) must still compare false.
+  check("neq","(FF)I",{F(1.f),F(2.f)},1);
+  check("neq","(FF)I",{F(2.f),F(2.f)},0);
+  check("neq","(FF)I",{F(0.f),F(-0.f)},0);
+  check("neq","(FF)I",{F(std::numeric_limits<float>::quiet_NaN()),F(1.f)},1);
   // Run trapping edge cases only after all other failures were recorded.
   if(!failed){
     const auto* loaded=f.vm.find_class("probe.Numbers");

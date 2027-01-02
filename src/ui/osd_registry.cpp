@@ -690,12 +690,15 @@ void osd_mark_string_input(Object* gadget, Object* value, void* text_key,
   refresh_string_text(w, true);
 }
 
+bool osd_accepts_text_input() {
+  if (g_string_focus < 0 || g_string_focus >= static_cast<int32_t>(g_widgets.size())) return false;
+  const auto& field = g_widgets[static_cast<size_t>(g_string_focus)];
+  return field.string_input && !field.hidden;
+}
+
 void osd_on_char(int ascii) {
-  if (g_string_focus < 0 ||
-      g_string_focus >= static_cast<int32_t>(g_widgets.size()))
-    return;
+  if (!osd_accepts_text_input()) return;
   OsdWidget& w = g_widgets[static_cast<size_t>(g_string_focus)];
-  if (!w.string_input || w.hidden) return;
   if (ascii == 27) {
     w.input.clear();
     sync_string_value(w);

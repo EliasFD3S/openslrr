@@ -3,9 +3,7 @@
 #include "install.hpp"
 #include "scanner.hpp"
 #include "slrrc.hpp"
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "slrr/game_path.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -26,7 +24,7 @@ std::string source_text(const slrrc::install::Install& tree,
   // the installed container or the engine classpath, not a Java SE default.
   std::string package;
   std::vector<TufaClass> previous; std::string error;
-  if (tufa_load_file(tree.path(source.output_rel()), &previous, &error) && !previous.empty()) {
+  if (tufa_load_file(game_path(utf8_path(tree.path(source.output_rel()))).string(), &previous, &error) && !previous.empty()) {
     const auto name = previous.front().name();
     const auto dot = name.find_last_of('.');
     if (dot != std::string::npos) package = name.substr(0, dot);
@@ -58,21 +56,15 @@ std::string source_text(const slrrc::install::Install& tree,
   return text;
 }
 bool publish(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
-  auto staging = path; staging += L".openslrr.tmp";
-  auto backup = path; backup += L".openslrr.bak";
-  std::ofstream out(staging, std::ios::binary | std::ios::trunc);
-  out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-  out.close();
-  if (!out) { DeleteFileW(staging.c_str()); return false; }
   // Preserve the first on-disk original. A failed compilation never publishes.
-  if (std::filesystem::exists(path) && !std::filesystem::exists(backup) &&
-      !CopyFileW(path.c_str(), backup.c_str(), TRUE)) {
-    DeleteFileW(staging.c_str()); return false;
-  }
-  const bool ok = MoveFileExW(staging.c_str(), path.c_str(),
-                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-  if (!ok) DeleteFileW(staging.c_str());
-  return ok;
+  auto backup = path;
+  backup += ".openslrr.bak";
+  std::error_code ec;
+  if (std::filesystem::exists(path, ec))
+    std::filesystem::copy_file(path, backup, std::filesystem::copy_options::skip_existing, ec);
+  if (ec) return false;
+  unsigned long error = 0;
+  return write_file_atomic(path, bytes, error);
 }
 // The float conversion that reproduces the existing class of a unit (#420).
 // Each float literal whose bits differ between the four settings votes for
@@ -133,7 +125,9 @@ ScriptCompileReport script_compile_all(const std::string& root,
     if (!slrrc::floatlit::self_test().empty())
       throw std::runtime_error("compiler floating-point self-test failed");
     slrrc::install::Install tree(root);
-    const auto requested = slrrc::install::join_path(tree.root, directory.empty() ? "." : directory);
+    const auto native_dir = game_path(utf8_path(tree.root) / utf8_path(directory.empty() ? "." : directory));
+    const auto encoded = native_dir.u8string();
+    const std::string requested(encoded.begin(), encoded.end());
     if (!slrrc::install::is_inside(requested, tree.root) ||
         !slrrc::install::is_dir(requested))
       throw std::runtime_error("compile directory is missing or outside the game root");
@@ -148,7 +142,7 @@ ScriptCompileReport script_compile_all(const std::string& root,
         std::string text, why;
         if (!slrrc::install::read_source(source, text, why)) throw std::runtime_error(why);
         text = source_text(tree, source, std::move(text));
-        const auto path = utf8_path(tree.path(source.output_rel()));
+        const auto path = game_path(utf8_path(tree.path(source.output_rel())));
         slrrc::Options options;
         if (compile_options.float_mode == FloatLiteralMode::Auto) {
           const auto choice = choose_float_mode(text, path);

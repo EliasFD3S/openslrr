@@ -1,4 +1,5 @@
 // Adapted from SLRR_rev v221 cbb99147 engine/race-driver.ts.
+#include "slrr/game_path.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numbers>
 #include <sstream>
 #include <unordered_map>
 namespace slrr {
@@ -44,6 +46,7 @@ struct Brain {
   uint64_t incarnation = 0;
   Object *car = nullptr;
   uint64_t car_incarnation = 0;
+  int32_t camera = 0;
   // The driver's figure (`renderinstance`), seated in the car (#748).
   Object *driver = nullptr;
   const RpkIndex *resources = nullptr;
@@ -215,7 +218,7 @@ RoadRoute spline(const RpkIndex &rpk, const std::string &file,
   for (const auto &p : relative)
     if (p == "..")
       return {};
-  std::ifstream in(std::filesystem::path(rpk.game_root()) / relative);
+  std::ifstream in(game_path(std::filesystem::path(rpk.game_root()) / relative));
   RoadRoute r;
   RoadPoint p, d;
   std::vector<std::pair<RoadPoint, RoadPoint>> keys;
@@ -645,13 +648,23 @@ RoadRoute pursuit_route(const RpkIndex &rpk, Object *car,
   }
   return *route;
 }
+void release_camera(const Brain &brain) {
+  auto *cam = gameref_find_live(brain.camera);
+  if (cam && cam->follow_brain == brain.incarnation)
+    gameref_follow_vehicle(*cam, 0);
+}
 } // namespace
 void race_brain_forget(void *key) {
-  brains.erase(key);
-  std::erase_if(brains,
-                [&](const auto &entry) { return entry.second.car == key; });
+  std::erase_if(brains, [&](const auto &entry) {
+    if (entry.first != key && entry.second.car != key)
+      return false;
+    release_camera(entry.second);
+    return true;
+  });
 }
 void race_brains_reset() {
+  for (const auto &entry : brains)
+    release_camera(entry.second);
   brains.clear();
   peers.clear();
 }
@@ -678,6 +691,15 @@ Object *race_brain_car(void *brain) {
   if (found == brains.end() || found->second.incarnation != n->incarnation) return nullptr;
   auto *car = gameref_get(found->second.car);
   return car && car->incarnation == found->second.car_incarnation ? found->second.car : nullptr;
+}
+
+void *race_car_brain(Object *car) {
+  auto *node = gameref_get(car);
+  if (!node) return nullptr;
+  for (const auto &[key, brain] : brains)
+    if (key != node->key && brain.car == node->key && race_brain_car(key) == node->key)
+      return key;
+  return nullptr;
 }
 
 std::vector<std::pair<Object *, Object *>> race_brain_drivers() {
@@ -718,13 +740,34 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   auto *n = gameref_get(key);
   if (!n)
     return false;
-  // Stock 0x0047AC13 binds the brain's camera to its car. Only City sends it,
-  // when GameLogic.klampiPatch >= 2, which stock never sets: accepted and
-  // ignored for a known brain, the host camera follows the controlled car
-  // (#748). Any other GameRef falls through and is logged.
-  if (verb == "camera") {
+  // TrackScene sends camera through a GameRef for the car's owner. A
+  // generic reference must not become a brain just by receiving it.
+  if (verb == "camera" || verb == "leave") {
     const auto found = brains.find(n->key);
-    return found != brains.end() && found->second.incarnation == n->incarnation;
+    if (found == brains.end() || found->second.incarnation != n->incarnation)
+      return false;
+    auto &b = found->second;
+    int32_t id = 0;
+    input >> std::ws;
+    const bool bare_leave = verb == "leave" && input.eof();
+    if (!bare_leave && (!(input >> id) || !(input >> std::ws).eof())) return false;
+    auto *car = race_brain_car(n->key);
+    if (verb == "leave") {
+      // A live ID can name an opaque native object. Compare the existing
+      // binding without interpreting the caller's argument as a script car.
+      if (bare_leave || (car && gameref_find_live(id) == gameref_get(car))) {
+        release_camera(b);
+        brains.erase(found);
+      }
+      return true;
+    }
+    auto *cam = gameref_find_live(id);
+    if (id && (!cam || cam->kind != GameRefKind::Camera || !car))
+      return false;
+    release_camera(b);
+    b.camera = id;
+    if (cam) gameref_follow_vehicle(*cam, gameref_make_live(car), b.incarnation);
+    return true;
   }
   auto &b = brains[n->key];
   if (b.incarnation != n->incarnation) {
@@ -736,14 +779,22 @@ bool race_brain_command(const RpkIndex &rpk, void *key,
   if (verb == "controllable") {
     int32_t id = 0;
     if (input >> id) {
-      b.car = live_car(id);
+      auto *target = live_car(id);
+      if (target != b.car) {
+        release_camera(b);
+        b.camera = 0;
+      }
+      b.car = target;
       auto *car = gameref_get(b.car);
       b.car_incarnation = car ? car->incarnation : 0;
       // A Bot that adopts a streamed traffic car (a woken police scout)
       // replaces the host's traffic driver of that car.
       if (b.car)
         std::erase_if(brains, [&](const auto &entry) {
-          return entry.first != n->key && entry.second.car == b.car;
+          if (entry.first == n->key || entry.second.car != b.car)
+            return false;
+          release_camera(entry.second);
+          return true;
         });
     }
     return true;
@@ -1038,12 +1089,18 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
   RoadPoint error;
   for (int k = 0; k < 3; ++k)
     error[k] = target[k] - position[k];
-  float target_yaw = std::atan2(-error[0], -error[2]),
-        angle =
-            std::atan2(std::sin(target_yaw - yaw), std::cos(target_yaw - yaw));
-  float curvature =
-      2 * std::sin(angle) / std::max(2.f, road_distance(error, {}));
-  float request = std::clamp(std::atan(2.7f * curvature) / .6f, -1.f, 1.f);
+  // Across the yaw wrap a nearly straight path can subtract two angles
+  // almost a full turn apart. Keep that small correction through the wrap.
+  constexpr double pi = std::numbers::pi;
+  const double target_yaw = std::atan2(-double(error[0]), -double(error[2]));
+  double angle = std::remainder(target_yaw - yaw, 2 * pi);
+  // Pick the existing positive turn for a target exactly behind, for
+  // either sign of zero in its lateral offset.
+  if (angle == -pi)
+    angle = pi;
+  const float curvature =
+      float(2 * std::sin(angle) / std::max(2.f, road_distance(error, {})));
+  float request = std::clamp(float(std::atan(2.7 * curvature) / .6), -1.f, 1.f);
   // sin(pi) is zero: pure pursuit alone accelerates straight away from a
   // target behind the car. Recover at walking speed with a real steering lock.
   // A follower at its target point waits there instead of circling it.
@@ -1051,7 +1108,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
       follow && std::hypot(position[0] - finish[0], position[2] - finish[2]) < 2.5f;
   const bool behind = !arrived && std::fabs(angle) > 1.5707963f;
   if (behind)
-    request = std::copysign(1.f, angle);
+    request = std::copysign(1.f, float(angle));
   if (arrived)
     request = 0;
   b->steering += std::clamp(request - b->steering, -dt * 3, dt * 3);
@@ -1223,7 +1280,7 @@ bool race_drive_input(Object *car, const RoadPoint &position, float yaw,
       b->blocked_for = 0;
       b->reverse_for = traffic ? 3.5f : 2.5f;
       b->reverse_steer =
-          std::fabs(angle) > .1f ? -std::copysign(1.f, angle) : 1.f;
+          std::fabs(angle) > .1f ? -std::copysign(1.f, float(angle)) : 1.f;
     }
   }
   return true;

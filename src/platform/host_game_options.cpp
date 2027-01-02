@@ -1,3 +1,4 @@
+#include "slrr/game_path.hpp"
 #include "slrr/camera_director.hpp"
 #include "slrr/host_game_options.hpp"
 #include "slrr/jvm.hpp"
@@ -186,12 +187,10 @@ void read_legacy_options(std::istream& in) {
 }
 
 void load_host_options(const std::string& root) {
-  std::string dir = root;
-  if (!dir.empty() && dir.back() != '\\' && dir.back() != '/') dir.push_back('\\');
-  dir += "save\\game\\";
-  host_input_devices().set_calibration_file(dir + "openslrr_axis_calibration");
-  host_options_path = dir + "openslrr_options.json";
-  const std::string legacy_path = dir + "openslrr_options";
+  const auto dir = game_path(std::filesystem::path(root) / "save/game");
+  host_input_devices().set_calibration_file(game_path(dir / "openslrr_axis_calibration").string());
+  host_options_path = game_path(dir / "openslrr_options.json").string();
+  const std::string legacy_path = game_path(dir / "openslrr_options").string();
   host_enhanced_graphics() = {};
   host_input_tuning() = {};
   host_sfx_spatial_options() = {};
@@ -232,9 +231,6 @@ void load_host_options(const std::string& root) {
 
 bool save_host_options() {
   if (host_options_path.empty()) return false;
-  std::error_code error;
-  const std::filesystem::path path(host_options_path);
-  std::filesystem::create_directories(path.parent_path(), error);
   std::vector<options_json::Entry> entries;
   for (const auto& o : kOptions) {
     options_json::Entry e{o.section, o.key, {}};
@@ -250,25 +246,11 @@ bool save_host_options() {
     }
     entries.push_back(std::move(e));
   }
-  // Write beside it, then replace: a crash mid-save keeps the old file.
-  const std::string temporary = host_options_path + ".tmp";
-  {
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    out << options_json::write(kOptionsVersion, entries);
-    out.close();
-    if (!out) {
-      std::fprintf(stderr, "[options] could not save %s\n", temporary.c_str());
-      return false;
-    }
-  }
-  std::filesystem::rename(temporary, path, error);
-  if (error) {
-    std::fprintf(stderr, "[options] could not save %s: %s\n", host_options_path.c_str(),
-                 error.message().c_str());
-    std::filesystem::remove(temporary, error);
-    return false;
-  }
-  return true;
+  const auto json = options_json::write(kOptionsVersion, entries);
+  unsigned long error = 0;
+  if (write_file_atomic(host_options_path, {json.begin(), json.end()}, error)) return true;
+  std::fprintf(stderr, "[options] could not save %s (error %lu)\n", host_options_path.c_str(), error);
+  return false;
 }
 
 void write_video_mode(Jvm& jvm, const VideoMode& mode) {

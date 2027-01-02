@@ -1,3 +1,4 @@
+#include "slrr/atomic_ref.hpp"
 #include "slrr/jvm.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/job_system.hpp"
@@ -9,7 +10,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
+#endif
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -71,7 +74,7 @@ private:
                           kShareChunk = 128;
 
   bool claim(Object *o) const {
-    std::atomic_ref<uint64_t> stamp(o->gc_mark_epoch);
+    AtomicRef<uint64_t> stamp(o->gc_mark_epoch);
     if (stamp.load(std::memory_order_relaxed) == epoch_)
       return false;
     return stamp.exchange(epoch_, std::memory_order_relaxed) != epoch_;
@@ -210,7 +213,11 @@ private:
           }
         }
         if (spin < 64)
+#if defined(_M_X64) || defined(__x86_64__)
           _mm_pause();
+#else
+          std::this_thread::yield();
+#endif
         else
           std::this_thread::yield();
       }
