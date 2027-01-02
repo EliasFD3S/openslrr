@@ -263,6 +263,61 @@ pre-existing Dialog.class kind-2 rejection. Evidence:
 `assets/validation/vm-lookup/before.txt` and
 `assets/validation/vm-lookup/after.txt`. No production Java or native API added.
 
+## City entry script work (#746)
+
+The first Valo City warning dialog repeatedly asks for video dimensions
+while building text. When a framebuffer size is available, return it
+before looking up Config. Otherwise use the same script fallback. The
+controller also rebuilds and loads its ControlSet several times during
+the transition. The VM now borrows the immutable TUFA reference strings,
+copies TREE arguments in stack order and looks up a native once per call.
+For name-only calls the last successful numeric overload per method name
+can be reused for the same receiver class, static preference and sequence
+of integer and float arguments (including no arguments). Loading a class
+clears these entries. Do not keep an incomplete superclass search, an
+object argument, the receiver object, or a native binding. This keeps
+late registrations visible and reference overloads sensitive to live types.
+
+`vm_lookup` checks exact and omitted-void aliases, late registration,
+two receivers, overloads, duplicates and missing natives. In four
+alternating Windows Release samples per build, the median for 100,000
+zero-argument native calls by name fell from 34.11 to 16.46 ms. In
+six headless validation-1 entries per build the second exposed pump
+interval took 35.08 / 32.10 ms at the median. Traffic and physics costs
+also varied, and the short windowed runs had no consistent all-core
+improvement. `gc_runtime` exercises finalization.
+See [the entry trace](../rendering/performance.md#entry-intervals) for
+real-time validation and the remaining variability.
+
+A separate trace of the warning-dialog interval counted 192,743 TREE
+instructions, 38,706 class lookups and 5,064 field-kind queries. For
+calls with explicit descriptors, keep the last successful declaration
+per method name keyed by receiver class, full descriptor and static
+preference. Pass a TREE receiver separately from its existing argument
+vector. The VM still roots the receiver and arguments across suspended
+calls and checks the live native registry each time. Field-kind entries
+cache successful declarations only. Loading a new definition invalidates
+both tables, including short-name matches.
+
+After actor preloading, the change took the median second city pump
+from 32.46 to 28.17 ms across six alternating headless runs each.
+In the three-second windowed replays (three per mode and CPU mask) the
+same interval took 33.29 → 32.85 ms on all cores and 55.26 → 56.92 ms
+on E4. The worst all-core sample was 34.38 ms. The earlier interval
+still includes traffic startup. These measurements do not establish
+a general improvement in windowed entry latency. A separate block-read
+trial changed the headless median by 0.12 ms and was removed.
+
+The same interval made 7,868 native lookups (10,649 signature probes)
+and no classpath searches across the 56 roots. Indexing bindings by class
+and method avoids building a composite key for every probe. The diagnostic
+signature list retains the original spelling. `vm_lookup` exercises both
+levels of rehashing while retaining a previously resolved function pointer.
+On six paired headless entries the median interval changed from 28.55
+to 27.86 ms. In three pairs of short windowed runs with native Vulkan,
+the all-core median changed from 32.70 to 25.39 ms and E4 from 49.76
+to 53.13 ms. Other frame costs varied across runs.
+
 ## Script input safety (#87, #90)
 
 Native adapters now use checked `native_arg_number`, `native_arg_integer` and
@@ -1026,58 +1081,3 @@ camera's height above the marker, its field of view and the viewport aspect.
 Validation: night city entry from a career (23 h): the start trigger and its
 marker are created, far markers are scaled back (factors 0.06 to 0.26), and
 Elias saw the garage pins and the start flag on the GPS edge in game.
-
-## City entry script work (#746)
-
-The first Valo City warning dialog repeatedly asks for video dimensions
-while building text. When a framebuffer size is available, return it
-before looking up Config. Otherwise use the same script fallback. The
-controller also rebuilds and loads its ControlSet several times during
-the transition. The VM now borrows the immutable TUFA reference strings,
-copies TREE arguments in stack order and looks up a native once per call.
-For name-only calls the last successful numeric overload per method name
-can be reused for the same receiver class, static preference and sequence
-of integer and float arguments (including no arguments). Loading a class
-clears these entries. Do not keep an incomplete superclass search, an
-object argument, the receiver object, or a native binding. This keeps
-late registrations visible and reference overloads sensitive to live types.
-
-`vm_lookup` checks exact and omitted-void aliases, late registration,
-two receivers, overloads, duplicates and missing natives. In four
-alternating Windows Release samples per build, the median for 100,000
-zero-argument native calls by name fell from 34.11 to 16.46 ms. In
-six headless validation-1 entries per build the second exposed pump
-interval took 35.08 / 32.10 ms at the median. Traffic and physics costs
-also varied, and the short windowed runs had no consistent all-core
-improvement. `gc_runtime` exercises finalization.
-See [the entry trace](../rendering/performance.md#entry-intervals) for
-real-time validation and the remaining variability.
-
-A separate trace of the warning-dialog interval counted 192,743 TREE
-instructions, 38,706 class lookups and 5,064 field-kind queries. For
-calls with explicit descriptors, keep the last successful declaration
-per method name keyed by receiver class, full descriptor and static
-preference. Pass a TREE receiver separately from its existing argument
-vector. The VM still roots the receiver and arguments across suspended
-calls and checks the live native registry each time. Field-kind entries
-cache successful declarations only. Loading a new definition invalidates
-both tables, including short-name matches.
-
-After actor preloading, the change took the median second city pump
-from 32.46 to 28.17 ms across six alternating headless runs each.
-In the three-second windowed replays (three per mode and CPU mask) the
-same interval took 33.29 → 32.85 ms on all cores and 55.26 → 56.92 ms
-on E4. The worst all-core sample was 34.38 ms. The earlier interval
-still includes traffic startup. These measurements do not establish
-a general improvement in windowed entry latency. A separate block-read
-trial changed the headless median by 0.12 ms and was removed.
-
-The same interval made 7,868 native lookups (10,649 signature probes)
-and no classpath searches across the 56 roots. Indexing bindings by class
-and method avoids building a composite key for every probe. The diagnostic
-signature list retains the original spelling. `vm_lookup` exercises both
-levels of rehashing while retaining a previously resolved function pointer.
-On six paired headless entries the median interval changed from 28.55
-to 27.86 ms. In three pairs of short windowed runs with native Vulkan,
-the all-core median changed from 32.70 to 25.39 ms and E4 from 49.76
-to 53.13 ms. Other frame costs varied across runs.
