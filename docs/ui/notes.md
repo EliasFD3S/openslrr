@@ -144,6 +144,24 @@ previews. Evidence is in assets/validation/map-views/{before,after}.txt.
   the bezel, parts strip, catalog, modal purchase plate, fullscreen page
   and dialog, edge contacts and mixed priorities in both orders.
 
+### GPS after an impact (#746)
+
+In TestTrack the navigator frame stayed visible after the crash but the
+map vanished. The camera and all 70 draws were present. A diagnostic
+clear showed the missing geometry. This started when the last world
+pass had 48 draws and qualified for Vulkan worker recording. Binding
+the particle index buffer alone reproduced it, even with the particle
+draw itself removed. See [the Vulkan fix](../rendering/backend.md#index-width-after-worker-draws-746).
+
+For the 60 Hz replay use `--bench-map TestTrack --spawn-car
+cars/racers/Baiern.rpk:0x6 --seed 3 --bench-time 13 --bench-drive 14`,
+`--bench-shots <out> --bench-shot-every 0.25` and
+`--bench-keys assets/validation/perf-baseline/impact.keys`. B looks
+back at the damaged nose. Before, captures 39, 41, 42 and 43 lost the
+map. After, all 57 kept it, with car instancing on and off. Both worker
+runs passed synchronization validation. The 15 vehicle fingerprints
+also matched the corresponding serial runs.
+
 ## File texture replacement and hidden preview viewports
 
 The MWM DriverSelect chain uses ResourceRef.makeTexture, duplicate,

@@ -43,6 +43,80 @@ void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 using namespace slrr;
 namespace slrr {
 struct SceneShadowRegression {
+  // A small inline pass, a worker-sized pass on another target and a
+  // small inline pass again. The crash replay ends the middle pass with
+  // transient 16-bit particles, then the GPS draws a 32-bit mesh (#746).
+  static void mixed_index_widths(LibBgfxBackend& b) {
+    constexpr uint16_t side = 16;
+    constexpr auto format = bgfx::TextureFormat::RGBA8;
+    const auto color = bgfx::createTexture2D(side, side, false, 1, format, BGFX_TEXTURE_RT);
+    const auto primary = bgfx::createFrameBuffer(1, &color, true);
+    const auto secondary = bgfx::createFrameBuffer(side, side, format);
+    const auto readback = bgfx::createTexture2D(side, 2 * side, false, 1, format,
+        BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    const MeshVertex vertices[] = {
+        {-1,-1,.5f, 0,1,0, 0,0}, {1,-1,.5f, 0,1,0, 1,0},
+        {1,1,.5f, 0,1,0, 1,1}, {-1,1,.5f, 0,1,0, 0,1}};
+    const uint16_t small[] = {0,1,2,0,2,3};
+    const uint32_t large[] = {0,1,2,0,2,3};
+    const auto vb = bgfx::createVertexBuffer(bgfx::copy(vertices, sizeof(vertices)), b.layout_);
+    const auto i16 = bgfx::createIndexBuffer(bgfx::copy(small, sizeof(small)));
+    const auto i32 = bgfx::createIndexBuffer(bgfx::copy(large, sizeof(large)), BGFX_BUFFER_INDEX32);
+    bgfx::setViewOrder();
+    for (uint16_t view = 0; view < 3; ++view) {
+      bgfx::setViewFrameBuffer(view, view == 1 ? secondary : primary);
+      bgfx::setViewRect(view, 0, 0, side, side);
+      bgfx::setViewTransform(view, nullptr, nullptr);
+      bgfx::setViewClear(view, BGFX_CLEAR_COLOR, 0x000000ff);
+    }
+    const auto capture = [&](bool wide) {
+      float m[16];
+      bx::mtxIdentity(m);
+      const float settings[] = {0,1,1,0}, tint[] = {0,1,0,1};
+      for (uint16_t view = 0; view < 3; ++view) {
+        for (int i = 0; i < (view == 1 ? 256 : 1); ++i) {
+          b.enc()->setTransform(m);
+          b.enc()->setVertexBuffer(0, vb);
+          const bool use32 = view == 1 ? !wide : wide;
+          b.enc()->setIndexBuffer(use32 ? i32 : i16);
+          b.enc()->setTexture(0, b.s_tex_, b.white_tex_);
+          b.bind_baked_light(nullptr);
+          b.enc()->setUniform(b.u_alpha_test_, settings);
+          b.enc()->setUniform(b.u_color_, tint);
+          b.enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+          b.enc()->submit(view, b.program_);
+        }
+      }
+      bgfx::TextureRegion dst, src;
+      dst.init(readback, 0, 0, side, side);
+      src.init(color);
+      bgfx::blit(3, dst, src);
+      dst.init(readback, 0, side, side, side);
+      src.init(bgfx::getTexture(secondary));
+      bgfx::blit(3, dst, src);
+      bgfx::frame();
+      dst.init(readback);
+      std::array<uint8_t, side * side * 8> bytes{};
+      const auto ready = bgfx::read(dst, bytes.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) {
+        int green = 0;
+        for (size_t p = 1; p < bytes.size(); p += 4) green += bytes[p] > 240;
+        return green;
+      }
+      throw std::runtime_error("mixed index readback timeout");
+    };
+    const int wide = capture(true), narrow = capture(false);
+    for (uint16_t view = 0; view < 3; ++view) bgfx::resetView(view);
+    bgfx::destroy(vb);
+    bgfx::destroy(i16);
+    bgfx::destroy(i32);
+    bgfx::destroy(primary);
+    bgfx::destroy(secondary);
+    bgfx::destroy(readback);
+    std::printf("INDICES after 16/32-bit passes: %d/%d green pixels\n", wide, narrow);
+    SLRR_REQUIRE(wide == 2 * side * side && narrow == 2 * side * side);
+  }
+
   static void check(LibBgfxBackend& b, const std::function<void()>& test) {
     // All bgfx frame and encoder calls must run on its API thread.
     b.run_submission(test);
@@ -7690,6 +7764,7 @@ int main(int argc, char** argv) {
       return failed ? 1 : 0;
     }
     SLRR_CASE(present_diagonals(backend));
+    SLRR_CASE(mixed_index_widths(backend));
     SLRR_CASE(prop_shadow_depth(backend));
     SLRR_CASE(prop_array_materials(backend, false));
     SLRR_CASE(prop_array_materials(backend, true));

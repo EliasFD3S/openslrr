@@ -1700,7 +1700,7 @@ no rendering issue seen. Not validated in game since those changes.
 ## Vulkan upload and recording workers (#746)
 
 The [OpenSLRR bgfx fork](https://github.com/EliasFD3S/bgfx/pull/1)
-at `109287ca0f95adb895ad3f4895eee1f41bce09eb`
+at `ca6274bd909d4f29def3a59eb15f863cc8bb61ac`
 groups up to 256 consecutive static buffer and texture creates. Other
 commands end the group. Below eight creates, or with uploads disabled,
 creation stays serial. The render thread reserves table entries first.
@@ -1759,3 +1759,23 @@ working directory. With the parent of two installations as `game/`,
 the index opens the packs under nested paths and the lookup fails.
 The prepared MWM root passed all nine cases, and the asset-free mode
 passed seven. This reproduces one cause of the reported test 3 failure.
+
+### Index width after worker draws (#746)
+
+On an RTX 4060 Laptop, a secondary command buffer ending with 16-bit
+particle indices could leave a later 32-bit GPS mesh blank. The reverse
+transition failed too. The [Vulkan command buffer rules](https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html)
+require the primary to re-establish its state. The fork already cleared
+its binding cache and issued the requested bind. Rebinding the same type
+again did not help. Binding the opposite width on the same buffer at
+offset zero, then the requested width, restored both directions. The extra
+bind runs only on NVIDIA and only at the first indexed draw after secondary
+draw commands. No draw uses the intermediate type.
+
+In `scene_shadow_gpu`, `mixed_index_widths` places 256 offscreen draws
+between two single draws on a different target. With four recording
+workers that middle pass produced four chunks. Before the fix the final
+quad covered 0/256 pixels in both directions, compared with 256/256
+serially. With both targets read back after the fix, 512/512 pixels
+were green in each direction. The [crash replay](../ui/notes.md#gps-after-an-impact-746)
+exercises the same transition in play.
