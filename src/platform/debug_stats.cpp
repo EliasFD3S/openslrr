@@ -1,9 +1,12 @@
 #include "slrr/debug_stats.hpp"
+#include "slrr/thread_placement.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <mutex>
 
@@ -54,6 +57,9 @@ struct Registry {
 };
 
 namespace {
+thread_local Timer* active_timer = nullptr;
+thread_local int64_t interval_start = 0;
+
 Registry& registry() {
   static Registry r;
   return r;
@@ -98,10 +104,113 @@ int64_t now_ns() {
       .count();
 }
 
-Timer::Timer(Stat& stat) : stat_(stat), start_(now_ns()) {}
-Timer::~Timer() { stat_.add(double(now_ns() - start_) * 1e-6); }
+Timer::Timer(Stat& stat, std::atomic<int64_t>* ticks)
+    : stat_(stat), ticks_(ticks), start_(now_ns()), next_(active_timer), link_(&active_timer) {
+  if (next_) next_->link_ = &next_;
+  active_timer = this;
+}
 
-void end_frame(double frame_ms) {
+Timer::~Timer() {
+  account(now_ns());
+  stat_.calls_.fetch_add(1, std::memory_order_relaxed);
+  *link_ = next_;
+  if (next_) next_->link_ = link_;
+}
+
+void Timer::account(int64_t now) {
+  const auto ns = now - start_;
+  if (ticks_) ticks_->fetch_add(ns, std::memory_order_relaxed);
+  // One call even when a callback spans several modal frames.
+  atomic_add(stat_.frame_, double(ns) * 1e-6);
+  stat_.touched_.store(true, std::memory_order_relaxed);
+  start_ = now;
+}
+
+void Timer::split(int64_t now) {
+  for (auto* timer = active_timer; timer; timer = timer->next_) timer->account(now);
+  interval_start = now;
+}
+
+int64_t interval_start_ns() { return interval_start; }
+
+const char* frame_source(FrameSource source) {
+  switch (source) {
+    case FrameSource::Host: return "host";
+    case FrameSource::Pump: return "pump";
+    case FrameSource::Loading: return "loading";
+    case FrameSource::Present: return "present";
+  }
+  return "unknown";
+}
+
+// Opt in for benchmarks where the one-second window and top ten causes
+// cannot distinguish a loading plate from the subsequent world frames.
+static void trace_interval(const Registry& r, double frame_ms, FrameSource source) {
+  static std::ofstream csv = [] {
+    std::ofstream file;
+    if (const char* path = std::getenv("SLRR_FRAME_TRACE"); path && *path) {
+      file.open(path);
+      if (!file) std::fprintf(stderr, "[debug] cannot open frame trace %s\n", path);
+    }
+    return file;
+  }();
+  if (!csv.is_open()) return;
+  struct Column { const char* name; const char* path; };
+  static constexpr Column columns[] = {
+      {"scripts", "CPU/Main thread/Scripts"},
+      {"traffic", "CPU/Main thread/Traffic"},
+      {"physics_sync", "CPU/Main thread/Physics sync"},
+      {"physics", "CPU/Threads/Physics thread (beside the host)"},
+      {"collect", "CPU/Main thread/Render flush/Scene collection"},
+      {"batches", "CPU/Main thread/Render flush/Scene collection/Instanced prop batches"},
+      {"instances", "CPU/Main thread/Render flush/Scene collection/Scene instances"},
+      {"submit_wait", "CPU/Main thread/Render flush/Wait for submission"},
+      {"submission", "CPU/Submission thread"},
+      {"depth_cells", "CPU/Submission thread/Depth cells"},
+      {"prop_arrays", "CPU/Submission thread/Prop arrays"},
+      {"residency", "CPU/Submission thread/GPU residency"},
+      {"decode", "CPU/Submission thread/GPU residency/Texture decode"},
+      {"prepare", "CPU/Submission thread/GPU residency/Mesh prepare"},
+      {"create", "CPU/Submission thread/GPU residency/Create"},
+      {"release", "CPU/Submission thread/GPU residency/Release"},
+      {"meshes", "Render/Residency/New meshes"},
+      {"present", "CPU/Submission thread/Present wait"}};
+  static uint64_t row = 0;
+  if (!row) {
+    csv << "interval,source,ms";
+    for (const auto& col : columns) csv << ',' << col.name;
+    csv << ",host_mask,submission_mask,render_mask,physics_mask,step_mask\n";
+  }
+  csv << ++row << ',' << frame_source(source) << ',' << frame_ms;
+  for (const auto& col : columns) {
+    const auto found = r.by_path.find(col.path);
+    csv << ',' << (found == r.by_path.end() ? 0 : found->second->frame_value_);
+  }
+  for (const auto mask : take_cpu_samples()) csv << ',' << mask;
+  csv << '\n';
+  if (frame_ms >= 33.0 && row <= 120) {
+    std::printf("[entry] %llu %s %.2f ms", static_cast<unsigned long long>(row),
+                frame_source(source), frame_ms);
+    for (const auto& stat : r.stats)
+      if (stat.kind_ == Kind::Time && stat.frame_value_ >= 1)
+        std::printf(" | %s %.2f", stat.path_.c_str(), stat.frame_value_);
+    std::puts("");
+  }
+}
+
+void begin_intervals(int64_t now) {
+  Timer::split(now);
+  auto& r = registry();
+  std::lock_guard lock(r.mu);
+  for (auto& s : r.stats) {
+    if (s.kind_ == Kind::Time) {
+      s.frame_.store(0, std::memory_order_relaxed);
+      s.calls_.store(0, std::memory_order_relaxed);
+    }
+  }
+}
+
+void end_frame(double frame_ms, FrameSource source) {
   auto& r = registry();
   std::lock_guard lock(r.mu);
   const int64_t now = now_ns();
@@ -129,6 +238,7 @@ void end_frame(double frame_ms) {
   }
   // Frames and spikes.
   if (frame_ms > 0) {
+    trace_interval(r, frame_ms, source);
     r.frame_ms.push_back(float(frame_ms));
     while (r.frame_ms.size() > 600) r.frame_ms.pop_front();
     r.window_frames.push_back(frame_ms);
@@ -146,11 +256,11 @@ void end_frame(double frame_ms) {
         std::snprintf(item, sizeof(item), "; %s %.1f", path.c_str(), ms);
         line += item;
       }
-      std::printf("[long frame] %.1f ms%s\n", frame_ms, line.c_str());
+      std::printf("[long frame] %.1f ms [%s]%s\n", frame_ms, frame_source(source), line.c_str());
       std::fflush(stdout);
     }
     if (spike) {
-      r.spikes.push_front({frame_ms, std::move(causes)});
+      r.spikes.push_front({frame_ms, std::move(causes), source});
       while (r.spikes.size() > 24) r.spikes.pop_back();
     }
   }
@@ -258,7 +368,7 @@ std::string report_text() {
   if (!f.spikes.empty()) {
     out += "spikes (newest first):\n";
     for (const auto& spike : f.spikes) {
-      std::snprintf(line, sizeof line, "  %.2f ms:", spike.ms);
+      std::snprintf(line, sizeof line, "  %.2f ms [%s]:", spike.ms, frame_source(spike.source));
       out += line;
       for (size_t i = 0; i < spike.causes.size() && i < 6; ++i) {
         std::snprintf(line, sizeof line, " %s %.2f;", spike.causes[i].first.c_str(), spike.causes[i].second);

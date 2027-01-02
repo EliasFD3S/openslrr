@@ -1375,14 +1375,33 @@ std::array<float, 3> LibBgfxBackend::shadow_sun_direction(const SceneSun& sun) {
 // so they are merged once per world, in world space, per 128 m cell, with
 // positions only (Valo City: about 3.6 M vertices, 64 MB). Cutout sections
 // still draw from the batches (draw_prop_batches skip_cell_opaque).
+struct LibBgfxBackend::DepthBuild {
+  struct Placed {
+    const ScxGeometry* geometry;
+    const DepthCellMesh* opaque;
+    const float* transform;
+  };
+  struct Cell {
+    std::vector<Placed> placed;
+    size_t vertices = 0, indices = 0;
+    size_t bytes() const {
+      return vertices * 3 * sizeof(float) +
+             indices * (vertices <= UINT16_MAX ? sizeof(uint16_t) : sizeof(uint32_t));
+    }
+  };
+  std::vector<SceneBatch> batches;
+  std::unordered_map<const ScxGeometry*, DepthCellMesh> meshes;
+  std::vector<Cell> cells;
+  size_t next = 0;
+};
+
 void LibBgfxBackend::destroy_depth_cells() {
   for (auto& cell : depth_cells_) {
     if (bgfx::isValid(cell.vbh)) bgfx::destroy(cell.vbh);
     if (bgfx::isValid(cell.ibh)) bgfx::destroy(cell.ibh);
   }
   depth_cells_.clear();
-  depth_cells_pending_.clear();
-  depth_cells_next_ = 0;
+  depth_build_.reset();
   depth_cell_meshes_.clear();
   depth_cells_world_ = nullptr;
   depth_cell_storage_ = {};
@@ -1391,55 +1410,50 @@ void LibBgfxBackend::destroy_depth_cells() {
 void LibBgfxBackend::ensure_depth_cells() {
   void* const world = scene_instances_world();
   if (world == depth_cells_world_ &&
-      (world == nullptr || !depth_cells_.empty() || !depth_cells_pending_.empty())) {
-    if (!depth_cells_pending_.empty()) create_depth_cells();
+      (world == nullptr || !depth_cells_.empty() || depth_build_)) {
+    if (depth_build_) create_depth_cells();
     return;
   }
   destroy_depth_cells();
   depth_cells_world_ = world;
   if (!world || !bgfx::isValid(depth_program_)) return;
-  std::vector<SceneBatch> all;
+  auto build = std::make_shared<DepthBuild>();
+  auto& all = build->batches;
   scene_instances_collect_batches(nullptr, all);
   if (all.empty()) {
     depth_cells_world_ = nullptr;  // the world's props may not be loaded yet
     return;
   }
   constexpr float kCell = 128.f;
-  struct Placed {
-    const ScxGeometry* geometry;
-    const DepthCellMesh* opaque;
-    const float* transform;
-  };
-  struct Building {
-    std::vector<Placed> placed;  // in batch and instance order
-    PendingDepthCell cell;
-  };
-  // The cells are keyed in the serial order, so they keep their order; each
-  // is then filled on the job pool. Serially, a city's 130 MB of cells took
-  // about 150 ms of its first submission (#703).
-  std::unordered_map<uint64_t, Building> cells;
-  std::unordered_map<const ScxGeometry*, DepthCellMesh> opaque_of;
+  std::unordered_map<uint64_t, DepthBuild::Cell> cells;
+  // Reserve the table before dispatch. Each job writes a distinct mesh.
+  std::vector<std::pair<const ScxGeometry*, DepthCellMesh*>> unique;
+  for (const auto& batch : all) {
+    if (!batch.geometry || batch.instances.empty()) continue;
+    auto [entry, fresh] = build->meshes.try_emplace(batch.geometry.get());
+    if (fresh) unique.emplace_back(entry->first, &entry->second);
+  }
+  jobs_parallel_for(unique.size(), [&](size_t i) {
+    const auto& geo = *unique[i].first;
+    std::vector<uint32_t> raw;
+    if (geo.groups.empty()) {
+      raw = geo.indices;
+    } else {
+      for (const auto& group : geo.groups) {
+        const auto surface = scx_surface(geo.info.version, group);
+        if (surface.blend || surface.cutout) continue;
+        if (uint64_t(group.index_start) + group.index_count > geo.indices.size()) continue;
+        raw.insert(raw.end(), geo.indices.begin() + group.index_start,
+                   geo.indices.begin() + group.index_start + group.index_count);
+      }
+    }
+    *unique[i].second = weld_depth_positions(geo.positions, std::move(raw));
+  });
   size_t source_vertices = 0, welded_vertices = 0;
   for (const auto& batch : all) {
     if (!batch.geometry || batch.instances.empty()) continue;
     const auto& geo = *batch.geometry;
-    auto [entry, fresh] = opaque_of.try_emplace(&geo);
-    auto& opaque = entry->second;
-    if (fresh) {
-      std::vector<uint32_t> raw;
-      if (geo.groups.empty()) {
-        raw = geo.indices;
-      } else {
-        for (const auto& group : geo.groups) {
-          const auto surface = scx_surface(geo.info.version, group);
-          if (surface.blend || surface.cutout) continue;
-          if (uint64_t(group.index_start) + group.index_count > geo.indices.size()) continue;
-          raw.insert(raw.end(), geo.indices.begin() + group.index_start,
-                     geo.indices.begin() + group.index_start + group.index_count);
-        }
-      }
-      opaque = weld_depth_positions(geo.positions, std::move(raw));
-    }
+    const auto& opaque = build->meshes.at(&geo);
     if (opaque.indices.empty()) continue;
     source_vertices += batch.instances.size() * opaque.source_vertices;
     welded_vertices += batch.instances.size() * opaque.vertices.size();
@@ -1447,22 +1461,39 @@ void LibBgfxBackend::ensure_depth_cells() {
     for (const auto& instance : batch.instances) {
       const auto& m = instance.transform;
       const auto cx = int32_t(std::floor(m[12] / kCell)), cz = int32_t(std::floor(m[14] / kCell));
-      cells[(uint64_t(uint32_t(cx)) << 32) | uint32_t(cz)].placed.push_back({&geo, &opaque, m.data()});
+      auto& cell = cells[(uint64_t(uint32_t(cx)) << 32) | uint32_t(cz)];
+      cell.placed.push_back({&geo, &opaque, m.data()});
+      cell.vertices += opaque.vertices.size();
+      cell.indices += opaque.indices.size();
     }
   }
   std::printf("[render] static depth positions: %zu -> %zu vertices, %zu bytes saved\n",
               source_vertices, welded_vertices, (source_vertices - welded_vertices) * 3 * sizeof(float));
-  std::vector<Building*> building;
-  building.reserve(cells.size());
-  for (auto& [key, cell] : cells) building.push_back(&cell);
-  jobs_parallel_for(building.size(), [&](size_t c) {
-    auto& cell = building[c]->cell;
-    const auto& placements = building[c]->placed;
-    size_t vertex_total = 0, index_total = 0;
-    for (const auto& placed : placements) {
-      vertex_total += placed.opaque->vertices.size();
-      index_total += placed.opaque->indices.size();
-    }
+  build->cells.reserve(cells.size());
+  for (auto& [key, cell] : cells)
+    if (cell.vertices) build->cells.push_back(std::move(cell));
+  depth_build_ = std::move(build);
+  create_depth_cells();
+}
+
+void LibBgfxBackend::create_depth_cells() {
+  constexpr size_t kBytesPerFrame = 8u << 20;
+  auto& build = *depth_build_;
+  const size_t first = build.next;
+  size_t spent = 0;
+  while (build.next < build.cells.size()) {
+    const auto bytes = build.cells[build.next].bytes();
+    // A single oversized cell must still make progress.
+    if (spent && spent + bytes > kBytesPerFrame) break;
+    spent += bytes;
+    ++build.next;
+  }
+  std::vector<PendingDepthCell> slice(build.next - first);
+  jobs_parallel_for(slice.size(), [&](size_t c) {
+    auto& cell = slice[c];
+    const auto& planned = build.cells[first + c];
+    const auto& placements = planned.placed;
+    const size_t vertex_total = planned.vertices, index_total = planned.indices;
     // The dense remap guarantees base + index < vertex_total. Leave 0xffff
     // unused for restart. A small cell can still have more than 65535 indices.
     const bool narrow = vertex_total <= UINT16_MAX;
@@ -1492,33 +1523,12 @@ void LibBgfxBackend::ensure_depth_cells() {
       }
     }
   });
-  // Handed to bgfx a few megabytes per frame (create_depth_cells), in the
-  // cells' order.
-  depth_cells_pending_.reserve(building.size());
-  for (auto* entry : building)
-    if (!entry->cell.positions.empty()) depth_cells_pending_.push_back(std::move(entry->cell));
-  create_depth_cells();
-}
-
-// Creating all of a city's cells at once (130 MB) kept the render thread
-// 75 ms in the next bgfx::frame, and bgfx::copy took 37 ms more (#703). The
-// cells are created over the next frames, from their own memory
-// (bgfx::makeRef frees it); the passes use them once all exist and draw the
-// props' batches until then.
-void LibBgfxBackend::create_depth_cells() {
-  constexpr size_t kBytesPerFrame = 8u << 20;
-  size_t spent = 0;
   auto& storage = depth_cell_storage_;
-  while (depth_cells_next_ < depth_cells_pending_.size()) {
-    auto& cell = depth_cells_pending_[depth_cells_next_];
+  for (auto& cell : slice) {
     const bool narrow = !cell.indices16.empty();
     const size_t count = narrow ? cell.indices16.size() : cell.indices32.size();
     const size_t bytes = cell.positions.size() * sizeof(float) +
                          count * (narrow ? sizeof(uint16_t) : sizeof(uint32_t));
-    // Keep a cell intact. A single oversized cell must still make progress.
-    if (spent && spent + bytes > kBytesPerFrame) break;
-    ++depth_cells_next_;
-    spent += bytes;
     DepthCell out;
     out.index_count = uint32_t(count);
     out.vbh = bgfx::createVertexBuffer(owned_bgfx_memory(std::move(cell.positions)), depth_layout_);
@@ -1540,9 +1550,8 @@ void LibBgfxBackend::create_depth_cells() {
     }
     depth_cells_.push_back(out);
   }
-  if (depth_cells_next_ < depth_cells_pending_.size()) return;
-  depth_cells_pending_.clear();
-  depth_cells_next_ = 0;
+  if (build.next < build.cells.size()) return;
+  depth_build_.reset();
   std::printf("[render] static depth cells: %zu cells, %zu meshes, %.1f MB "
               "(%zu bytes, 16-bit: %zu cells / %zu indices, 32-bit: %zu cells / %zu indices, %zu bytes saved)\n",
               depth_cells_.size(), depth_cell_meshes_.size(), storage.bytes / 1048576., storage.bytes,

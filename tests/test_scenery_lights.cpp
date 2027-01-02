@@ -432,6 +432,7 @@ SLRR_TEST(traffic_rays_follow_replaced_ground_meshes) {
       for (int i = 0; i < 512; ++i)
         mesh->indices.insert(mesh->indices.end(), {0u, 257u * 128, 256u});
     mesh->groups.emplace_back().index_count = uint32_t(mesh->indices.size());
+    mesh->ground_polygons = true;
     map.poly = mesh;
     scene_instances_override_mesh(map.render_id, map.poly);
     scene_instances_add_ground_props(map);
@@ -439,6 +440,7 @@ SLRR_TEST(traffic_rays_follow_replaced_ground_meshes) {
     std::vector<std::shared_ptr<const ScxGeometry>> resident;
     scene_instances_spawned_map_resources(resident);
     SLRR_REQUIRE(std::find(resident.begin(), resident.end(), prop) != resident.end());
+    SLRR_REQUIRE(std::count(resident.begin(), resident.end(), map.poly) == 1);
     const float origin[3]{12.25f, 9.f, 3.6f}, down[3]{0.f, -1.f, 0.f};
     float point[3]{};
     SLRR_REQUIRE(scene_instances_pick_static(origin, down, point) == &ground);

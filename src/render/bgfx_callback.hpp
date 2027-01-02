@@ -28,6 +28,9 @@ class BgfxCallback final : public bgfx::CallbackI {
   static constexpr uint32_t kPipelinePreloadBytes = 64u * 1024u * 1024u;
 
   ~BgfxCallback() override { close_pipeline_cache(); }
+#if defined(BGFX_HAS_RENDER_THREAD_FRAME)
+  void renderThreadFrame() override;
+#endif
   // SLRR_PIPELINE_CACHE=<directory> moves the cache, SLRR_PIPELINE_CACHE=0
   // turns it off; otherwise %LOCALAPPDATA%\OpenSLRR\pipeline-cache. Starts
   // the cache's I/O thread, which preloads recent blobs up to the

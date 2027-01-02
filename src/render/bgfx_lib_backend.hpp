@@ -569,8 +569,8 @@ class LibBgfxBackend final : public IRenderBackend {
   } depth_cell_storage_;
   bgfx::ProgramHandle depth_program_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout depth_layout_;
-  // Built cells not handed to bgfx yet (#703): create_depth_cells creates a
-  // few megabytes of them per frame, and the cells are used once all exist.
+  // Each submission transforms and uploads a whole-cell slice. The build
+  // owns its immutable geometry and transforms until the last slice.
   struct PendingDepthCell {
     std::vector<float> positions;
     // Each worker fills exactly one index vector for the whole merged cell.
@@ -578,13 +578,13 @@ class LibBgfxBackend final : public IRenderBackend {
     std::vector<uint32_t> indices32;
     float lower[3] = {1e30f, 1e30f, 1e30f}, upper[3] = {-1e30f, -1e30f, -1e30f};
   };
-  std::vector<PendingDepthCell> depth_cells_pending_;
-  size_t depth_cells_next_ = 0;
+  struct DepthBuild;
+  std::shared_ptr<DepthBuild> depth_build_;
   void ensure_depth_cells();
   void create_depth_cells();
   void destroy_depth_cells();
   bool depth_cells_ready() const {
-    return !depth_cells_.empty() && depth_cells_pending_.empty() && bgfx::isValid(depth_program_) &&
+    return !depth_cells_.empty() && !depth_build_ && bgfx::isValid(depth_program_) &&
            frame_debug().depth_cells;
   }
   // `offset` is subtracted from the world positions (the shadow origin), or
@@ -626,27 +626,33 @@ class LibBgfxBackend final : public IRenderBackend {
     float base_layer = 0.f, mix_layer = 0.f;
   };
   static constexpr uint16_t kPropComputeView = 190;
-  std::vector<bgfx::TextureHandle> prop_arrays_;
-  std::vector<PropArrayKey> prop_array_keys_;
-  std::vector<PropMaterialSource> prop_materials_;
-  std::unordered_map<const ScxGeometry*, PropArrayMesh> prop_array_meshes_;
-  bgfx::TextureHandle prop_material_tex_ = BGFX_INVALID_HANDLE;
+  // Only the selected world and one incoming world can own arrays.
+  // The submission thread releases the handles before discarding a set.
+  struct PropArraySet {
+    std::vector<bgfx::TextureHandle> textures;
+    std::vector<PropArrayKey> keys;
+    std::vector<PropMaterialSource> materials;
+    std::unordered_map<const ScxGeometry*, PropArrayMesh> meshes;
+    bgfx::TextureHandle material_tex = BGFX_INVALID_HANDLE;
+    bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
+    bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
+    bgfx::DynamicVertexBufferHandle instances = BGFX_INVALID_HANDLE;
+    bgfx::DynamicIndexBufferHandle commands = BGFX_INVALID_HANDLE;
+    bgfx::IndirectBufferHandle indirect = BGFX_INVALID_HANDLE;
+    uint32_t capacity = 0;
+    std::vector<uint32_t> maps;  // the maps they were built for, sorted
+    bool msaa = false;
+    size_t bytes = 0;
+    void release();
+  };
+  PropArraySet props_, incoming_props_;
   bgfx::TextureHandle prop_white_array_ = BGFX_INVALID_HANDLE;
-  bgfx::VertexBufferHandle prop_array_vbh_ = BGFX_INVALID_HANDLE;
-  bgfx::IndexBufferHandle prop_array_ibh_ = BGFX_INVALID_HANDLE;
-  bgfx::DynamicVertexBufferHandle prop_instance_dvb_ = BGFX_INVALID_HANDLE;
-  bgfx::DynamicIndexBufferHandle prop_command_dib_ = BGFX_INVALID_HANDLE;
-  bgfx::IndirectBufferHandle prop_indirect_ = BGFX_INVALID_HANDLE;
-  uint32_t prop_indirect_capacity_ = 0;
   bgfx::ProgramHandle prop_array_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_base_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_indirect_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_prop_materials_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_prop_command_count_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout prop_array_layout_, prop_instance_layout_;
-  std::vector<uint32_t> prop_arrays_maps_;  // the maps they were built for, sorted
-  bool prop_material_msaa_ = false;
-  size_t prop_array_bytes_ = 0;
   // This frame's draws, prepared on the host before the worker passes.
   struct PropArrayDraw {
     uint16_t key = 0;
@@ -662,7 +668,9 @@ class LibBgfxBackend final : public IRenderBackend {
   // For these maps (render ids, sorted); empty releases them.
   void ensure_prop_arrays(const std::vector<uint32_t>& maps);
   void destroy_prop_arrays();
-  void upload_prop_materials();
+  void sync_prop_arrays(const std::vector<uint32_t>* visible, const std::vector<uint32_t>& warm);
+  void build_prop_arrays(PropArraySet& set, const std::vector<uint32_t>& maps);
+  void upload_prop_materials(const PropArraySet& set);
   void prepare_prop_arrays(const float* view = nullptr, const float* proj = nullptr,
                            unsigned width = 0, unsigned height = 0);
   bool prop_arrays_this_frame() const { return prop_array_frame_ == int64_t(frames_); }

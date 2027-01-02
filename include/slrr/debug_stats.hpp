@@ -65,19 +65,32 @@ Stat& stat(std::string_view path, Kind kind, std::string_view unit = {},
 // Adds the scope's duration in milliseconds to a Time stat.
 class Timer {
  public:
-  explicit Timer(Stat& stat);
+  explicit Timer(Stat& stat, std::atomic<int64_t>* ticks = nullptr);
   ~Timer();
   Timer(const Timer&) = delete;
   Timer& operator=(const Timer&) = delete;
+  // Split scopes that enclose a modal script pump on this thread. A
+  // concurrent submission or physics job still reports when it finishes.
+  static void split(int64_t now);
 
  private:
+  void account(int64_t now);
   Stat& stat_;
+  std::atomic<int64_t>* ticks_;
   int64_t start_;
+  Timer* next_;
+  Timer** link_;
 };
 int64_t now_ns();
+int64_t interval_start_ns();
 
-// Host thread, once per frame, with the frame's wall time.
-void end_frame(double frame_ms);
+// A script can present a loading plate or pump an entire modal frame
+// before returning to its caller. Give each interval its own sample.
+enum class FrameSource : uint8_t { Host, Pump, Loading, Present };
+const char* frame_source(FrameSource source);
+// Keep gauges and totals, dropping setup time from the first interval.
+void begin_intervals(int64_t now);
+void end_frame(double frame_ms, FrameSource source = FrameSource::Host);
 
 struct Row {
   std::string path, unit, help;
@@ -95,6 +108,7 @@ struct FrameRecord {
   double ms = 0;
   // The Time stats that cost the most in that frame, largest first.
   std::vector<std::pair<std::string, double>> causes;
+  FrameSource source = FrameSource::Host;
 };
 struct Frames {
   std::vector<float> ms;  // oldest first, at most 600

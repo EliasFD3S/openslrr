@@ -1674,3 +1674,43 @@ again: no message in either run. The runs above, and the unclean-exit check.
 In game (Elias, before the counters, the AO split and the blob pruning): the
 second session built 40 pipelines at load in 13.3 ms and compiled none cold;
 no rendering issue seen. Not validated in game since those changes.
+
+## Vulkan upload and recording workers (#746)
+
+The [OpenSLRR bgfx fork](https://github.com/EliasFD3S/bgfx/pull/1)
+at `109287ca0f95adb895ad3f4895eee1f41bce09eb`
+groups up to 256 consecutive static buffer and texture creates. Other
+commands end the group. Below eight creates, or with uploads disabled,
+creation stays serial. The render thread reserves table entries first.
+The workers and the render thread claim ranges and use private command
+pools and mapped staging chunks per in-flight slot. Allocation from the
+shared block pool and LRU is locked. Texture mip views are copied directly
+into staging when no conversion is needed.
+
+Before releasing either the create payload or nested texture memory,
+the render thread joins every range. The join also publishes final image
+layouts. Secondary buffers execute in range order on the same graphics
+primary before the transfer barrier. The existing slot fence protects the
+staging and pool reset. This ordering needs no cross-queue semaphore.
+
+The render thread takes pending draw chunks while waiting. Ready flags
+publish the completed buffers to the ordered executor. The default on
+Windows is four helpers with eight or more eligible logical processors,
+one with four to seven, and zero below four. An unknown CPU count uses one
+upload helper and serial draws. `BGFX_VK_UPLOAD_THREADS` and
+`BGFX_VK_RECORD_THREADS` override these independently. Set both to 0 for
+the serial control. An optional C++ callback on the render thread, after
+the API semaphore, lets the host sample its CPU. Rebuild the client and
+library together.
+
+Each in-flight slot owns 4 MiB in one stable dynamic uniform buffer.
+Workers reserve aligned offsets atomically. Submit flushes before GPU use
+and the older chunks handle overflow. Descriptor keys can now reuse the
+same buffer across frames. The instance layout also keeps the bound
+stride while declaring only attributes consumed by that shader.
+
+`BGFX_VK_FRAME_LOG` names a CSV file. `create_ms` is elapsed time.
+Texture and buffer CPU times can overlap. `worker_uploads` excludes the
+render thread's ranges. `help_ms` and `wait_ms` distinguish useful work
+from blocking. See [measurements](performance.md#city-entry-and-vulkan-recording-746)
+for the control, validation and limits.

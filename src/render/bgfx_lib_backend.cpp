@@ -10,6 +10,7 @@
 #include "slrr/scene_sun.hpp"
 #include "slrr/script_lights.hpp"
 #include "slrr/frame_profiler.hpp"
+#include "slrr/thread_placement.hpp"
 #include "slrr/job_system.hpp"
 
 #include "slrr/dds_image.hpp"
@@ -1355,6 +1356,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
 
   void LibBgfxBackend::submit_frame(FrameCollect& f)
 {
+    sample_thread(ThreadRole::Submission);
     // The world queries of this submission read the collection's snapshot.
     struct WorldBinding {
       explicit WorldBinding(const SceneWorldSnapshot* world) { scene_instances_bind_world(world); }
@@ -1396,16 +1398,21 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     }
     if (world_cam) {
       // Before any depth job of this frame reads them (#613).
-      if (outdoor_lighting_) ensure_depth_cells();
+      if (outdoor_lighting_) {
+        static auto& depth = dbg::stat("CPU/Submission thread/Depth cells", dbg::Kind::Time);
+        dbg::Timer timer(depth);
+        ensure_depth_cells();
+      }
     }
     // The prop texture arrays follow the world's maps. A city warmed under
     // the loading screen gets them there and keeps them while the previous
     // world is still shown (#744). A covered frame binds no world.
-    if (!warm_maps_.empty()) {
-      ensure_prop_arrays(warm_maps_);
-    } else if (world_cam && !covered) {
-      scene_instances_world_map_ids(world_maps_scratch_);
-      ensure_prop_arrays(world_maps_scratch_);
+    {
+      static auto& arrays = dbg::stat("CPU/Submission thread/Prop arrays", dbg::Kind::Time);
+      dbg::Timer timer(arrays);
+      const bool visible = world_cam && !covered;
+      if (visible) scene_instances_world_map_ids(world_maps_scratch_);
+      sync_prop_arrays(visible ? &world_maps_scratch_ : nullptr, warm_maps_);
     }
     if (!covered) update_residency();
     else warm_residency();
@@ -1979,7 +1986,7 @@ LibBgfxBackend::ScenePart& LibBgfxBackend::cache_scene_mesh(
       fresh.emplace_back(key, map_prop);
     };
     for (const auto& mesh : resident_props) prefetch(mesh, nullptr, true);
-    for (const auto& mesh : warm_props_) prefetch(mesh, nullptr, true);
+    for (const auto& mesh : warm_props_) prefetch(mesh, nullptr, mesh && !mesh->ground_polygons);
     for (const auto& instance : instances_)
       if (!instance.sky) prefetch(instance.geometry, instance.key, false, instance.deformed);
     for (const auto& preview : previews_)
@@ -2022,7 +2029,7 @@ const LibBgfxBackend::ResidencyStats& LibBgfxBackend::residency_stats() {
         dbg::stat("CPU/Submission thread/GPU residency/Mesh prepare", dbg::Kind::Time, {},
                   "New meshes' vertices, indices and draw groups built on the job pool."),
         dbg::stat("CPU/Submission thread/GPU residency/Create", dbg::Kind::Time, {},
-                  "bgfx buffers and textures created for the new meshes, serially."),
+                  "Submission time to enqueue bgfx buffers and textures for new meshes."),
         dbg::stat("CPU/Submission thread/GPU residency/Release", dbg::Kind::Time, {},
                   "Meshes no longer used, released."),
         dbg::stat("Render/Residency/New meshes", dbg::Kind::Count, {},
@@ -2061,21 +2068,23 @@ const LibBgfxBackend::ResidencyStats& LibBgfxBackend::residency_stats() {
     // will keep resident are created now, so the first frame that shows the
     // world only creates what depends on its camera. Nothing is released
     // here; the next update_residency keeps or sweeps them.
-    std::vector<std::pair<const ScxGeometry*, bool>> fresh;
+    std::vector<std::pair<const ScxGeometry*, bool>> fresh, to_prepare;
     std::unordered_set<const ScxGeometry*> queued;
     for (const auto& mesh : warm_props_)
-      if (mesh && !instance_meshes_.contains(mesh.get()) && queued.insert(mesh.get()).second)
-        fresh.emplace_back(mesh.get(), true);
+      if (mesh && !instance_meshes_.contains(mesh.get()) && queued.insert(mesh.get()).second) {
+        fresh.emplace_back(mesh.get(), !mesh->ground_polygons);
+        to_prepare.emplace_back(mesh.get(), true);
+      }
     if (fresh.empty()) return;
     perf::Scope residency_scope(perf::Zone::Residency);
     const auto& stats = residency_stats();
     stats.warmed.add(static_cast<double>(fresh.size()));
-    // Map models merge their draw groups (cache_scene_mesh's merge_groups).
-    prepare_new_meshes(fresh, fresh);
+    // Both kinds merge draw groups. Only props share their texture handles.
+    prepare_new_meshes(fresh, to_prepare);
     {
       dbg::Timer timer(stats.create);
       for (const auto& mesh : warm_props_)
-        if (mesh && queued.contains(mesh.get())) cache_scene_mesh(mesh, nullptr, true);
+        if (mesh && queued.erase(mesh.get())) cache_scene_mesh(mesh, nullptr, !mesh->ground_polygons);
     }
     prefetched_textures_.clear();
     prepared_parts_.clear();

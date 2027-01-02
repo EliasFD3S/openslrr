@@ -2965,17 +2965,17 @@ struct SceneShadowRegression {
     delayed.placements.push_back({id(12), 0, {}});
     const std::vector<uint32_t> delayed_maps{delayed.render_id};
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(b.prop_arrays_maps_.empty());
+    SLRR_REQUIRE(b.props_.maps.empty());
     scene_instances_add_ground_props(delayed);
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(b.prop_arrays_maps_ == delayed_maps && b.prop_arrays_.empty());
+    SLRR_REQUIRE(b.props_.maps == delayed_maps && b.props_.textures.empty());
     fs::copy_file(mesh->textures.front(), late_path);
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(!bgfx::isValid(b.prop_array_vbh_));
+    SLRR_REQUIRE(!bgfx::isValid(b.props_.vbh));
     b.ensure_prop_arrays({});
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(bgfx::isValid(b.prop_array_vbh_));
-    b.destroy_prop_arrays();
+    SLRR_REQUIRE(bgfx::isValid(b.props_.vbh));
+    const auto previous_buffer = b.props_.vbh.idx;
 
     // The array builder caps dimensions at 4096. A larger secondary
     // texture can still be bound to an ordinary draw on this device.
@@ -3008,8 +3008,23 @@ struct SceneShadowRegression {
     if (msaa) b.reset_flags_ |= x2 ? BGFX_RESET_MSAA_X2 : BGFX_RESET_MSAA_X4;
     b.frame_graphics_.anisotropic_filtering = b.frame_graphics_.volumetric_clouds = false;
     b.frame_graphics_.dynamic_lighting = b.outdoor_lighting_ = true;
-    b.ensure_prop_arrays({map.render_id});
-    SLRR_REQUIRE(b.prop_array_meshes_.at(broken.get()).faces.empty());
+    // City to city. The plate builds B, the first uncovered frame still
+    // shows A, then the selected world changes. No fallback or reupload.
+    const std::vector<uint32_t> city{map.render_id};
+    b.sync_prop_arrays(nullptr, city);
+    SLRR_REQUIRE(bgfx::isValid(b.incoming_props_.vbh));
+    const auto incoming_buffer = b.incoming_props_.vbh.idx;
+    SLRR_REQUIRE(previous_buffer != incoming_buffer);
+    b.sync_prop_arrays(&delayed_maps, city);
+    SLRR_REQUIRE(b.props_.vbh.idx == previous_buffer && b.props_.meshes.contains(late.get()));
+    b.sync_prop_arrays(&city, city);
+    SLRR_REQUIRE(b.props_.vbh.idx == incoming_buffer && b.incoming_props_.maps.empty());
+    // A cancelled trip must not discard the selected world's arrays.
+    b.sync_prop_arrays(nullptr, delayed_maps);
+    SLRR_REQUIRE(bgfx::isValid(b.incoming_props_.vbh));
+    b.sync_prop_arrays(&city, {});
+    SLRR_REQUIRE(!bgfx::isValid(b.incoming_props_.vbh) && b.props_.vbh.idx == incoming_buffer);
+    SLRR_REQUIRE(b.props_.meshes.at(broken.get()).faces.empty());
     b.cache_scene_mesh(mesh, nullptr, true);
     SceneBatch batch;
     batch.geometry = mesh;
@@ -3076,7 +3091,7 @@ struct SceneShadowRegression {
     };
     const auto plain = capture(false, mesh->groups.size(), 0);
     if (wide_supported) {
-      const auto& uploaded = b.prop_array_meshes_.at(wide.get());
+      const auto& uploaded = b.props_.meshes.at(wide.get());
       SLRR_REQUIRE(uploaded.any_legacy && uploaded.legacy.front() && !uploaded.runs.empty());
       b.cache_scene_mesh(wide, nullptr, true);
       b.prop_batches_.front().geometry = wide;
@@ -3118,16 +3133,16 @@ struct SceneShadowRegression {
     b.destroy_part(b.instance_meshes_.at(mesh.get()));
     b.instance_meshes_.erase(mesh.get());
     // Insufficient command space must leave the ordinary path active.
-    const auto capacity = b.prop_indirect_capacity_;
-    b.prop_indirect_capacity_ = 0;
+    const auto capacity = b.props_.capacity;
+    b.props_.capacity = 0;
     b.frame_debug_.prop_arrays = true;
     b.prepare_prop_arrays();
     SLRR_REQUIRE(!b.prop_arrays_this_frame() && b.prop_array_draws_.empty());
-    b.prop_indirect_capacity_ = capacity;
+    b.props_.capacity = capacity;
 
     // The same keys can require different programs in consecutive
     // frames. A general draw must not pin the next frame to its shader.
-    auto& runs = b.prop_array_meshes_.at(mesh.get()).runs;
+    auto& runs = b.props_.meshes.at(mesh.get()).runs;
     const auto original = runs;
     for (auto& run : runs) run.base_only = false;
     const auto general = capture(true, 0, 1, nullptr, false, false);
@@ -3156,7 +3171,7 @@ struct SceneShadowRegression {
       // Exercise the close-foliage path on the small UV fixture. A
       // nearer pair covers the same pixels as the distant red strip.
       // The first green placement must win every depth tie.
-      auto& uploaded = b.prop_array_meshes_.at(mesh.get());
+      auto& uploaded = b.props_.meshes.at(mesh.get());
       const auto triangles = uploaded.triangles;
       uploaded.triangles = 120;
       auto saved = std::move(b.prop_batches_);

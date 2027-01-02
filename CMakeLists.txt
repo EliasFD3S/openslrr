@@ -95,6 +95,7 @@ add_library(slrr_runtime OBJECT
   src/jvm/script_compiler.cpp
   src/platform/game_root.cpp
   src/platform/frame_profiler.cpp
+  src/platform/thread_placement.cpp
   src/platform/host_input.cpp
   src/platform/host_input_devices.cpp
   src/platform/host_clipboard.cpp
@@ -393,7 +394,7 @@ endif()
 # first FetchContent_Declare of a name wins, so bgfx.cmake's own bgfx pin is
 # not used. bx and bimg stay on bgfx.cmake's pins.
 set(SLRR_BGFX_REPOSITORY "https://github.com/EliasFD3S/bgfx.git")
-set(SLRR_BGFX_COMMIT "b9e9f50790acf17eae8a88fa0409a07d02cd100c")
+set(SLRR_BGFX_COMMIT "109287ca0f95adb895ad3f4895eee1f41bce09eb")
 # The upstream commit the fork branches from. The shared shaderc is keyed by
 # it and by the fork's changes outside src/renderer_*, which shaderc does not
 # compile, so renderer patches reuse the cached shaderc.
@@ -408,7 +409,7 @@ if(SLRR_TOOLS_CACHE_DIR)
 else()
   FetchContent_Declare(bgfx
     URL "https://codeload.github.com/EliasFD3S/bgfx/tar.gz/${SLRR_BGFX_COMMIT}"
-    URL_HASH SHA256=f0d85adf5ae92465945affe23edaeb8550c01161a6d8fba1a20967c1a8e77073)
+    URL_HASH SHA256=db547c81fd8e40f8d4b4b13fc57ae4ccb44fd4717c4d07e489cc30877d00c0ef)
   FetchContent_Declare(bimg
     URL https://codeload.github.com/bkaradzic/bimg/tar.gz/9bfbd6493b48a15238f2d1374a718ec026524515
     URL_HASH SHA256=b531e97fa5db1060a11b9831dedc7c9a5190eab4fcf3b3c9553b64d0f66596b0)

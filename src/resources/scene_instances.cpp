@@ -3485,6 +3485,16 @@ void scene_instances_note_ground_shell(uint32_t render_id) {
 
 void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out) {
   out.clear();
+  for (const auto id : g_spawned_maps) {
+    // The shell's POLY terrain and facades are separate from the placed
+    // prop list. They are already decoded when the shell is announced.
+    // Include maps without any props, and never load an unrelated mesh
+    // for a shell whose override was retired during the transition.
+    std::shared_lock lock(g_mesh_mutex);
+    if (const auto shell = g_overrides.find(id); shell != g_overrides.end() &&
+        shell->second && shell->second->ground_polygons)
+      out.push_back(shell->second);
+  }
   for (const auto id : g_spawned_maps)
     if (const auto found = g_ground_props.find(id); found != g_ground_props.end())
       for (const auto resource : found->second.resources)

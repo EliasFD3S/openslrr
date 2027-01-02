@@ -2,6 +2,7 @@
 #include "slrr/step_team.hpp"
 
 #include "slrr/frame_profiler.hpp"
+#include "slrr/thread_placement.hpp"
 #include "slrr/job_system.hpp"
 
 #include <algorithm>
@@ -86,6 +87,7 @@ struct StepTeam::State {
         if (stop.stop_requested()) return;
       }
       seen = round_of(ticket.load(std::memory_order_acquire));
+      sample_thread(ThreadRole::Step);
       drain(seen);
     }
   }

@@ -2,6 +2,7 @@
 #include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
+#include "slrr/thread_placement.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/camera_director.hpp"
 #include "slrr/part_runtime.hpp"
@@ -11590,6 +11591,7 @@ private:
       lock.unlock();
       std::exception_ptr error;
       try {
+        sample_thread(ThreadRole::Physics);
         simulate_batch(*batch);
       } catch (...) {
         error = std::current_exception();
@@ -11707,6 +11709,7 @@ private:
         std::exception_ptr error;
         const auto started = perf::now_ticks();
         try {
+          sample_thread(ThreadRole::Physics);
           simulate_step(*batch);
         } catch (...) {
           error = std::current_exception();

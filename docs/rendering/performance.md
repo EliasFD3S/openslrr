@@ -3136,3 +3136,116 @@ Not fixed:
   since the arrays are the new city's. Not checked in game.
 - `[long frame]` and the spike log still add the loading screen's nested
   frames to the first frame after it.
+
+## City entry and Vulkan recording (#746)
+
+### Reproduction
+
+Windows x64 Release on an i9-13905H and RTX 4060 Laptop, 1920×1080,
+no vsync, 13 h. The requested `save/carrer/e-1` was absent. The supplied
+career had no PlayerCar, so these comparisons used a disposable copy of
+its main file and a stock ROC_MC_1 car in an isolated, patched MWM tree.
+No saved files or settings in the source installation were changed.
+
+```text
+--game --window --no-vsync --bench-career save/carrer/validation-1
+--bench-map ValoCity --bench-time 13 --bench-realtime --bench-drive 25
+--replay-path assets/validation/perf-baseline/drive.path --seed 3
+```
+
+Run unrestricted and with process affinity `0xF0000` (four E-cores,
+called E4 here). Set `SLRR_FRAME_TRACE` and `BGFX_VK_FRAME_LOG` to
+separate CSV paths. The [host trace](../platform/debug-menu.md#limits)
+counts nested presentations. Vulkan frame numbers include startup and
+are independent. For the following fork comparisons the steady sample
+starts 2.2 s after the first sustained run above 950 draw items. Times
+include GPU back pressure. Use fixed time for image comparisons.
+
+### Worker and descriptor measurements
+
+The isolated fork control had the same counters. It predates the upload,
+recording and uniform changes. These figures precede moving more city
+resources behind the loading screen. See the [queue and memory contract](backend.md#vulkan-upload-and-recording-workers-746).
+
+| Metric | All before | All after | E4 before | E4 after |
+|---|---:|---:|---:|---:|
+| Creation ms, render frame 10 | 21.15 | 13.78 | 31.93 | 23.54 |
+| Creation ms, render frame 14 | 24.77 | 18.75 | 38.26 | 36.01 |
+| Recording wait ms, mean | 0.191 | 0.004 | 0 (serial) | 0.014 |
+| Recording wait ms, p95 | 0.613 | 0.004 | 0 | 0.039 |
+| Descriptor writes per frame, mean | 17.98 | 2.14 | 7.36 | 2.31 |
+| Descriptor writes per frame, p95 | 80 | 1 | 14 | 1 |
+| Peak cached sets | 16,366 | 1,400 | 7,018 | 1,571 |
+
+One transient compute set is written each frame. Graphics cache growth
+at p95 was zero. Texture turnover still invalidates sets. In two E4
+comparisons with 0, 1 and 2 recording helpers, mean intervals were
+14.46 / 9.71 / 14.82 ms and 15.32 / 12.23 / 16.31 ms. One helper is the
+four-core default. The affinity mask cannot validate a physical quad core.
+
+With both worker counts forced to zero and with defaults, all 22 car
+fingerprints in a 21 s fixed replay matched, ending at `a53121e06948b547`.
+The first capture matched byte for byte. At 10 and 20 s, 292 and 441 of
+8,294,400 channels differed by up to 4/255. Two parallel runs also differed
+by up to 4/255. Two 25 s realtime runs with Khronos synchronization
+validation enabled (all, E4) produced no warnings or errors.
+
+### Processor sampling
+
+Logical processors 0–11 reported efficiency class 1 and 12–19 class 0.
+In 1,535 drive intervals the host hit an E-core in 107, submission in
+278 of 1,411 sampled intervals, rendering in 78 of 1,534 and physics in
+279 of 1,535. The kinematic replay did not exercise the solver team.
+The opt-in `SLRR_PERFORMANCE_CORES=1` selects CPU sets on the critical
+threads only on a hybrid, single-group Windows installation. It leaves
+user selections, process affinity and thread affinity alone. Both enabled
+runs had zero E-core samples. The constrained E4 control stayed on E-cores.
+
+| Run in order | Mean ms | p95 | p99 | Max |
+|---|---:|---:|---:|---:|
+| Enabled | 15.51 | 39.55 | 41.38 | 42.67 |
+| Off | 16.62 | 39.74 | 41.62 | 44.25 |
+| Off | 15.46 | 39.36 | 41.19 | 43.13 |
+| Enabled | 14.89 | 39.15 | 41.65 | 43.63 |
+
+Tail improvements were inconsistent. In two consecutive drives the GPU
+reported about 22 W at 99% utilization in the slow stretch and about 40 W
+later. GPU time fell from about 39 to 7 ms as both the scene and power
+state changed. The processor preference remains off by default.
+
+### Entry intervals
+
+The loading plate now includes POLY ground and facade meshes from the
+spawned maps. The old city keeps its own array handles while the new city
+warms. The first world selection promotes the matching set. An abandoned
+warm-up drops the unused set. The GPU regression checks both transitions
+with and without MSAA. Real city-to-city travel still needs a manual run.
+
+Depth-cell construction now transforms and uploads the same slice of whole
+cells per frame (8 MiB, or one oversize cell). A shared build pins source
+geometry until completion or invalidation. The original per-cell index
+selection already used 16 bits in 389 of 390 Valo cells, saving 26,967,456
+bytes. The one wide cell needs 32 bits. Total buffer data was 61,293,600 bytes.
+
+Before these host changes the first two uncovered pump intervals took
+71.1 / 95.6 ms on all cores, 89.0 / 168 ms on E4. Mesh preparation alone
+took 36.4 / 56.0 ms on the first interval. The next included depth build,
+controller activation and a dialog doing repeated display-size queries.
+See [script costs](../scripting/notes.md#city-entry-script-work-746).
+
+Afterwards, one pair of 25 s runs gave these host samples in milliseconds.
+The submission stages overlap the host. Each row represents a separate
+presentation, so the columns cannot be added to obtain wall time.
+
+| CPU and interval | Wall | Collect | Depth | Decode | Prepare | Create | Release | Wait for submission |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| All 7 | 25.19 | 4.62 | 0 | 8.07 | 0.25 | 4.70 | 0.05 | 4.41 |
+| All 8 | 32.22 | 1.08 | 4.26 | 0.57 | 0.31 | 0.69 | 0.05 | 0.00 |
+| E4 7 | 43.91 | 5.64 | 0 | 20.55 | 0.35 | 5.46 | 0.05 | 16.95 |
+| E4 8 | 42.46 | 1.72 | 12.46 | 1.08 | 0.37 | 0.81 | 0.03 | 0.00 |
+
+Moving work earlier changed what was created on the render thread. Creation
+in frames 10 / 14 was 25.24 / 2.85 ms on all cores, 71.92 / 8.38 ms on E4.
+Interval 8 reached 38.1 and 42.8 ms on two short all-core repeats. Later
+intervals also exceeded 33 ms waiting for presentation during the slow GPU
+stretch. The 33 ms target therefore remains open.

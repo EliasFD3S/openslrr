@@ -360,6 +360,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     host_set_render_callbacks({}, {});
   };
 
+  perf::FrameIntervals intervals;
   const bool want_window = !headless &&
       (opt.window || opt.render == RenderBackendKind::Bgfx || opt.auto_new);
   if (want_window || headless) {
@@ -371,17 +372,20 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     bgfx_set_debug_context(render, jvm, sections);
     bgfx_set_debug_startup(render, opt.vsync, opt.debug_overlay);
     osd_set_framebuffer(render.width(), render.height());
-    host_set_render_callbacks([&render]() {
+    host_set_render_callbacks([&render, &intervals]() {
       if (!render.ready() || !bgfx_osd_draw_enabled(render)) return;
       // One swap presents the plate before the synchronous load continues.
       const int passes = scene_transition_active() || osd_loading_dialog() ||
                          !osd_loading_overlay().empty() ? 1 : 7;
-      for (int i = 0; i < passes; ++i) render.flush();
+      for (int i = 0; i < passes; ++i) {
+        render.flush();
+        intervals.finish(passes == 1 ? dbg::FrameSource::Loading : dbg::FrameSource::Present);
+      }
     }, [&render](const std::string& path) { return render.request_screenshot(path) != nullptr; });
     // Click → LoadingScreen.show presents this plate before the rest of the
     // handler (garage enter, track load). Skipped until the splash is up,
     // so Init's own show() cannot flash the clear color.
-    host_set_loading_present([&jvm, &render]() {
+    host_set_loading_present([&jvm, &render, &intervals]() {
       if (!render.ready() || !bgfx_osd_draw_enabled(render)) return;
       const auto pic = game_path(std::filesystem::path(jvm.game_root()) / "frontend/textures/Loading.dds").string();
       osd_set_loading_overlay(pic);
@@ -390,6 +394,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       host_input_cancel_pointer_gestures();
       render.pump(0);
       render.flush();
+      intervals.finish(dbg::FrameSource::Loading);
     });
     // HUD text positions assume Frontend.setFonts for this resolution —
     // SLII17 at 800×600 overflows the garage header (stock uses SLII11).
@@ -582,23 +587,29 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   int32_t frames = 0;
   bool entering_timed_map = false;
   host_set_script_pump([&jvm, &render, &sections, &frame_step, &frames, &opt,
-                        &entering_timed_map, headless]() -> bool {
+                        &entering_timed_map, &intervals, headless]() -> bool {
     // A modal script can pump another frame recursively. Without a display
     // nobody can click to end the wait, so reserve each frame before dispatch.
     if (headless) {
       if (frames >= opt.max_frames) return false;
       ++frames;
     }
-    render.pump(16);
-    if (render.quit_requested()) {
-      std::printf("[boot] script pump stop window\n");
-      return false;
+    {
+      static auto& t_pump = dbg::stat("CPU/Main thread/Frame blocks/Window pump and section render sync",
+                                      dbg::Kind::Time);
+      dbg::Timer timer(t_pump);
+      render.pump(16);
+      if (render.quit_requested()) {
+        std::printf("[boot] script pump stop window\n");
+        return false;
+      }
+      if (entering_timed_map && sections.acknowledge_drive_notice())
+        std::puts("[bench] acknowledged map notice");
+      mainloop_sync_section_render(render, sections);
     }
-    if (entering_timed_map && sections.acknowledge_drive_notice())
-      std::puts("[bench] acknowledged map notice");
-    mainloop_sync_section_render(render, sections);
     const MainLoopFrameResult fr =
         mainloop_frame(jvm, render, sections, frame_step());
+    intervals.finish(dbg::FrameSource::Pump);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (fr.quit || render.quit_requested()) {
       std::printf("[boot] script pump stop quit=%d window=%d section=%s\n",
@@ -672,9 +683,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         exit_code = 13;
       }
     }
-    // Debug counters reset at the end of each outer frame. The simulation
-    // clock starts earlier, and nested script pumps also advance it.
-    auto last_stats_frame = Clock::now();
+    intervals.begin();
     while (!exit_code && (until_quit || frames < opt.max_frames)) {
       // Soft PollWindowQuit adjacency — pump before Input/sim like stock
       // neighbors (Input_tick still inside mainloop_frame).
@@ -729,10 +738,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         perf::Scope scope(perf::Zone::Gc);
         jvm.gc_safe_point();
       }
-      perf::end_frame();
-      const auto stats_frame = Clock::now();
-      dbg::end_frame(std::chrono::duration<double, std::milli>(stats_frame - last_stats_frame).count());
-      last_stats_frame = stats_frame;
+      intervals.finish(dbg::FrameSource::Host);
       if (fr.quit) break;
       if (!bench_map_started && sections.actual() &&
           sections.actual()->class_name.find("Garage") != std::string::npos) {
@@ -785,8 +791,12 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           // a slope. Hold the car until the benchmark loop has control.
           entering_timed_map = bench_seconds > 0.f;
           host_input().bench_hold_brake = entering_timed_map;
-          jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
-                     {Value::make_obj(map)}, true);
+          {
+            static auto& enter = dbg::stat("CPU/Main thread/Benchmark map entry", dbg::Kind::Time);
+            dbg::Timer timer(enter);
+            jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
+                       {Value::make_obj(map)}, true);
+          }
           entering_timed_map = false;
           mainloop_adopt_section(jvm, sections);
           mainloop_sync_section_render(render, sections);

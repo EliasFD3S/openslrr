@@ -41,7 +41,36 @@ void drive_window() {
   }
   SLRR_REQUIRE(perf::snapshot().zones[size_t(perf::Zone::Physics)] == 0.);
 }
+void nested_frames() {
+  dbg::reset();
+  perf::enable("");
+  perf::restart(1);
+  perf::FrameIntervals intervals;
+  intervals.finish(dbg::FrameSource::Present);
+  SLRR_REQUIRE(dbg::frames().ms.empty());
+  auto& marker = dbg::stat("Test/Plate", dbg::Kind::Time);
+  auto& outer = dbg::stat("Test/Enclosing call", dbg::Kind::Time);
+  marker.add(1000);  // Before the first frame, e.g. pipeline setup.
+  intervals.begin();
+  {
+    perf::Scope callback(perf::Zone::Scripts);
+    dbg::Timer enclosing(outer);
+    marker.add(10);
+    intervals.finish(dbg::FrameSource::Loading);
+    SLRR_REQUIRE(marker.frame_value_ == 10 && outer.frame_value_ >= 0);
+    perf::add(perf::Zone::Collect, 5000000);
+    intervals.finish(dbg::FrameSource::Pump);
+    SLRR_REQUIRE(marker.frame_value_ == 0);
+    SLRR_REQUIRE(perf::snapshot().zones[size_t(perf::Zone::Collect)] == 5.);
+    SLRR_REQUIRE(outer.window_calls_ == 0);
+  }
+  intervals.finish(dbg::FrameSource::Host);
+  SLRR_REQUIRE(dbg::frames().ms.size() == 3);
+  SLRR_REQUIRE(outer.window_calls_ == 1);
+  SLRR_REQUIRE(perf::snapshot().zones[size_t(perf::Zone::Collect)] == 0.);
+}
+
 int main() {
-  const standalone::Test tests[] = {snapshot_contract, drive_window};
+  const standalone::Test tests[] = {snapshot_contract, drive_window, nested_frames};
   return standalone::run("frame_profiler", tests);
 }

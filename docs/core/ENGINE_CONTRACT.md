@@ -255,7 +255,12 @@ teams are sized on the processors the process may run on
 (`jobs_logical_processors`, which honours the process affinity), not on the
 machine's (#691). bgfx
 presents from its own render thread, whose Vulkan backend (the bgfx fork)
-records offscreen views on up to four threads of its own (#719), pedestrians
+shares offscreen views and ordered static uploads with up to four helpers
+(#719, [#746](../rendering/backend.md#vulkan-upload-and-recording-workers-746)). The
+render thread reserves handles, joins the helpers and submits their commands.
+On Windows the optional `SLRR_PERFORMANCE_CORES=1` preference applies to
+the host, submission, render and physics threads including the step team.
+Explicit affinity and CPU sets take precedence. Pedestrians
 step on their own worker (`PedSim` in `part_runtime.cpp`), the Vulkan pipeline
 cache reads and writes its folder on its own thread and the pipelines a previous
 run used are built on another (#737), and audio and video

@@ -540,7 +540,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   const auto mark = [&lap_mark] { lap_mark = dbg::now_ns(); };
   const auto lap = [&lap_mark](dbg::Stat& stat) {
     const int64_t now = dbg::now_ns();
-    stat.add(double(now - lap_mark) * 1e-6);
+    stat.add(double(now - std::max(lap_mark, dbg::interval_start_ns())) * 1e-6);
     lap_mark = now;
   };
   resource_loading_pump();
