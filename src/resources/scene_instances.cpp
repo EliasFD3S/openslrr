@@ -3555,6 +3555,7 @@ void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const S
       continue;
     ids.push_back(uint32_t(node->type_id));
   }
+  part_preload_pedestrians(ids);
   std::sort(ids.begin(), ids.end());
   ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
   preload_meshes(ids);

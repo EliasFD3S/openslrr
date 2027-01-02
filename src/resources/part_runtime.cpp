@@ -11422,7 +11422,7 @@ std::vector<std::string> cfg_words(std::string line) {
   return words;
 }
 
-bool parse_ped_kind(uint32_t type_id, PedKind* out) {
+bool read_ped_kind(uint32_t type_id, PedKind* out) {
   if (!index || !out) return false;
   auto bytes = index->read_payload(type_id);
   std::string text(bytes.begin(), bytes.end());
@@ -11475,6 +11475,11 @@ bool parse_ped_kind(uint32_t type_id, PedKind* out) {
   out->anim = anim ? full(anim) : 0;
   if (!have_pose) pose = {};
   out->pose = pose;
+  return true;
+}
+
+bool parse_ped_kind(uint32_t type_id, PedKind* out) {
+  if (!read_ped_kind(type_id, out)) return false;
   if (const auto mesh = scene_instances_geometry(out->render)) {
     const float scale = mesh->position_scale > 0.f ? mesh->position_scale : 0.01f;
     out->sole = mesh->info.bbox_min[1] * scale;
@@ -15433,4 +15438,20 @@ void apply_pending_damage() {
 }
 }  // namespace
 void part_preload_city_walk() { city_walk(); }
+
+void part_preload_pedestrians(std::vector<uint32_t>& renders) {
+  if (!index || crowds.empty() || host_game_options().pedestrian_density <= 0.f) return;
+  for (const auto& [ground, crowd] : crowds) {
+    if (crowd.preloaded || crowd.map_density <= 0.f || !gameref_get(ground)) continue;
+    for (auto* type : crowd.types) {
+      // The script can still change its types. Use temporary metadata and
+      // leave the crowd, including failed entries, to the normal first tick.
+      const auto* ref = gameref_get(type);
+      PedKind kind;
+      if (!ref || !ref->type_id || !read_ped_kind(uint32_t(ref->type_id), &kind)) continue;
+      renders.push_back(kind.render);
+      character_preload_animation(int32_t(kind.render), int32_t(kind.anim), *index);
+    }
+  }
+}
 } // namespace slrr

@@ -3344,6 +3344,35 @@ interval 7. The cost moves into the loading screen.
 replay with `map.keys` showed both the GPS inset and the full-screen
 map with the live car inset, then restored the original view.
 
+### Pedestrian assets at entry (#746)
+
+With the preview cost out of the way, pedestrian setup in the same
+fresh-directory sample cost 60.63 ms on all cores and 64.55 ms on E4.
+The walk-area timer included loading the models, and the spawn timer
+included the skeletons and clips. The game thread now reads the type
+descriptions under the loading screen, adds their render ids to the
+parallel mesh preload and warms the shared animation caches. The first
+tick still reads the current types, calculates the walkable area and
+chooses and places walkers. No animation is started by the preload.
+
+With both changes on fresh copies, intervals 7 / 8 took 30.26 / 32.06 ms
+on all cores and 40.98 / 47.31 ms on E4. Physics sync in 7 fell from
+63.58 to 4.44 ms and from 69.42 to 6.22 ms respectively. Host interval
+11 still took 172.91 ms on all cores. The nearby Vulkan frame 18 spent
+163.21 ms waiting for a command slot and 0.06 ms in Present.
+
+Three more four-second realtime runs per affinity on the existing tree
+with native Vulkan presentation gave medians of 17.84 / 29.61 ms on all
+cores and 25.40 / 45.50 ms on E4. The peaks over intervals 7–22 were
+43.07 and 159.33 ms. The 33 ms target remains open. Nine one-second
+fingerprints matched the fixed map replay before this change. No channel
+in those nine captures differed by more than 2/255.
+
+`scene_mesh_cache` exercises zero density, a type change while loading,
+a missing clip and removal without creating any render nodes.
+
+### Presentation samples
+
 After integrating the draw poses, one 25 s all-core run had a 120.77 ms
 median present wait in the drive (first 60 and last two host intervals
 excluded). A frame near t=20 s recorded a 119.20 ms render wait with

@@ -3,7 +3,9 @@
 #include "../src/render/ground_clusters.hpp"
 #include "../src/render/prop_visibility.hpp"
 #include "../src/render/scene_mesh_data.hpp"
-#include "save_io_fixture.hpp"
+#include "rpk_fixture.hpp"
+#include "slrr/gameref.hpp"
+#include "slrr/part_runtime.hpp"
 #include <bx/math.h>
 #include <algorithm>
 #include <array>
@@ -663,6 +665,42 @@ struct SceneMeshCacheRegression {
   }
 };
 } // namespace slrr
+
+static void pedestrian_preload() {
+  Fixture f;
+  Object ground, type;
+  register_part_natives(f.vm, f.packs);
+  write_pack(f.root / "people.rpk", {}, {{0, 1, "render 0x3\nanim 0x5\neof\n"},
+                                       {0, 2, "render 0x4\neof\n"},
+                                       {0, 3, "", 14}, {0, 4, "", 14},
+                                       {0, 5, "sourcefile walk.anim\n"}});
+  const int pack = f.packs.open_lib("people.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  gameref_upsert(&ground);
+  auto* ref = gameref_upsert(&type);
+  gameref_set_type(*ref, int32_t(id(1)));
+  part_add_pedestrian_type(&ground, &type);
+  std::vector<uint32_t> renders{17};
+  const size_t initial = gameref_render_nodes().size();
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 1);
+  part_set_pedestrian_density(&ground, 0.003f);
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 2 && renders.back() == id(3));
+  // A later loading frame sees a new type, even if the old one had a
+  // missing animation. No RenderRef has been created by the preload.
+  gameref_set_type(*ref, int32_t(id(2)));
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 3 && renders.back() == id(4));
+  SLRR_REQUIRE(gameref_render_nodes().size() == initial);
+  part_remove_pedestrian_type(&ground, &type);
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 3);
+  part_drop_actors();
+  gameref_remove(&type);
+  gameref_remove(&ground);
+}
+
 int main(int argc, char** argv) {
   LibBgfxBackend backend;
   try {
@@ -682,6 +720,7 @@ int main(int argc, char** argv) {
 #endif
     SceneMeshCacheRegression::gpu(backend);
     backend.close();
+    pedestrian_preload();
     std::puts("PASS source/index ownership, material ordering/blends, skin + "
               "16 revisions, implicit group UV writes, GPU cleanup");
     return 0;

@@ -266,6 +266,9 @@ void part_drop_actors();
 // native calls it while a map loads, so the first pedestrian tick in the
 // city does not parse the file (#703).
 void part_preload_city_walk();
+// Game thread, while the loading screen covers a new map. Append the
+// crowd's render ids and read the rigs and clips without spawning walkers.
+void part_preload_pedestrians(std::vector<uint32_t>& renders);
 void part_pause_engine_audio(bool paused);
 struct PartPhysicsState {
   bool active = false;

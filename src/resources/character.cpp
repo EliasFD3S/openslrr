@@ -930,6 +930,14 @@ bool character_bone_metres(void* owner, int bone, float out[16]) {
   return true;
 }
 
+void character_preload_animation(int32_t type_id, int32_t clip_id, const RpkIndex& packs) {
+  load_skeleton(packs, render_skeleton(packs, type_id));
+  if (!clip_id) return;
+  const auto source = packs.payload_prop(static_cast<uint32_t>(clip_id), "sourcefile");
+  load_clip(packs, source);
+  load_skeleton(packs, sibling_bon(source));
+}
+
 void character_bind_animation(void* animation, void* render, int32_t clip_id,
                               const RpkIndex& packs) {
   if (!animation || !render) return;
