@@ -4,6 +4,7 @@
 #include "slrr/render_backend.hpp"
 
 #include <string>
+#include <vector>
 
 namespace slrr {
 
@@ -38,6 +39,15 @@ struct BootOptions {
   // quit. The run advances 1/60 s per frame, so every build covers the same
   // path frame by frame however fast it renders.
   float bench_drive_seconds = 0.f;
+  // Frame-locked garage / menu captures. Use normal section commands and
+  // fail the replay if the requested screen is no longer the active one.
+  float bench_ui_seconds = 0.f;
+  struct BenchOsdCommand {
+    int frame;
+    std::string section;
+    int32_t command;
+  };
+  std::vector<BenchOsdCommand> bench_osd;
   bool bench_realtime=false; // Preserve wall-clock stalls/catch-up while profiling.
   // Crash bench (#570): a second car and both launched into each other once
   // the drive starts. head (head-on), offset (head-on, half a car aside),

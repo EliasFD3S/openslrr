@@ -3320,3 +3320,54 @@ Times are for CPU submission residency only, in ms. Counts include startup.
 The isolated maxima got worse. The counters measure skipped work. Frame time also depends on other passes. `scene_mesh_cache` exercises changed
 topology, a CPU pose, duplicate uses, shadow retention and final release.
 Both that test and `scene_shadow_gpu` passed on Vulkan.
+
+## Garage, dealer and menu replay (#746)
+
+Use an isolated game copy. Accepted garage commands can autosave, including
+to the player name in the career, independently of the directory passed
+to `--bench-career`. The UI bench runs at 60 simulated frames per second
+after two seconds of settling. Pass `--game --window --root <copy> --seed 3
+--no-vsync --bench-time 13 --bench-ui 6 --bench-shots <out> --bench-shot-every 1
+--perf-log <csv>` and one row below. Each event is `--bench-osd FRAME
+SECTION COMMAND`. The section must match and events must be in frame order.
+For the dealer use a new career. This save's dealer inventory was empty.
+
+| Scene | Start and commands |
+| --- | --- |
+| Garage, paint strip | `--bench-career save/carrer/validation-1 --bench-osd 60 java.game.Garage 118` |
+| Mechanic strip | Same start, command 117 |
+| Main menu | Same start, command 101 |
+| ROC | Same start, command 128. Also run at hour 20 |
+| New dealer | `--auto-new --bench-osd 60 java.game.Garage 112` |
+| Used dealer | Same as new, command 122 |
+| Catalog, engine, radiators | `--bench-career save/carrer/validation-1 --bench-osd 30 java.game.Garage 113 --bench-osd 90 java.game.Catalog 2 --bench-osd 150 java.game.Catalog 950` |
+
+An OSD command dispatches through the section handler. Loading frames
+and modal waits run inside the event. They count in the profile and do
+not advance the replay frame. Single-button warning notices are acknowledged
+as at timed map entry. The bench leaves choices unanswered and fails after
+900 nested pump frames on one tick. The run also fails for a wrong section,
+an event outside the run or a realtime drive combined with UI replay.
+Those three negative cases returned 13 in headless checks. The paint
+command completed in both headless and windowed runs.
+
+1920×1080 Release, final 60-frame sample of each 3–6 s capture before
+further lighting changes. Times in ms per frame. The submission includes
+presentation waits. Two fresh dealer runs measured 5.48 and 18.78 ms GPU,
+so use these as individual scene samples.
+
+| Scene | Scripts | Collect | CPU OSD | GPU previews | GPU OSD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Garage | .087 | .033 | .070 | .000 | .445 |
+| Paint | .082 | .052 | .070 | .230 | .447 |
+| New dealer | .051 | .294 | .029 | .000 | .173 |
+| Catalog | .092 | .054 | .087 | .457 | 1.191 |
+| Main menu | .059 | .008 | .032 | .000 | 1.323 |
+| ROC 13:00 | .084 | .040 | .048 | .000 | .424 |
+| ROC 20:00 | .079 | .039 | .051 | .000 | .423 |
+
+The paint strip showed all five cans above the plate and the radiator
+page all eight models and labels. The mechanic strip in this career
+had no parts. The fresh dealer showed the cars and their names. These
+checks exercise the stock menu commands and rendering, without testing
+physical mouse input.
