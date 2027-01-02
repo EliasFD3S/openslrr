@@ -667,9 +667,23 @@ HDR scene target, so bloom, exposure, the tonemap and the grade changed them.
   scene target): the previews draw there. At 8x and 2560x1440 that is the
   window's multisampled colour and depth on top of the scene target.
 
-Not fixed: the FMV layer stays in the scene target (a movie drawn over the
-world, or as the backdrop under it, is still tonemapped); previews no longer
-match the tonemapped world exactly.
+### Movie frames (#746)
+
+Both movie layers used to share the HDR target with the world. Exposure
+and grading altered the decoded pixels. With a ready visible frame, the
+renderer now uses the window path above, preserving the layer order for a
+menu backdrop and a foreground movie. Exclusive playback clears the bars
+to black. A hidden movie or a decoder still waiting for its first frame
+does not switch the target. The game thread pumps the decoder and copies
+the changed BGRA frame into the snapshot. Submission uploads that snapshot.
+
+`scene_shadow_gpu` checked both directions against a synthetic BGRA swatch
+at 4× exposure (RGB within one code value), plus the exclusive bars and
+the return to the scene path when covered. The windowed UI replay opened
+`prime.avi` with the built-in Cinepak decoder and showed changing frames
+behind the Main Menu controls. The interface still follows the #697
+decision. A preview or a car over a movie can look different from a
+tonemapped car in the world.
 
 ## bgfx backend selection and the Vulkan spike (#186)
 

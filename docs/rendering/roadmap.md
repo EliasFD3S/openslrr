@@ -61,8 +61,8 @@ The delivered increments of the overhaul (#201) follow as history.
 - `GroundRef.setFog` near and far are not read; the weather fog density
   replaces them (the colour is used since #612).
 - No HDR display output (HDR10, Jzazbz) and no lens dirt.
-- The FMV layer stays in the HDR target, so a movie is tonemapped; the raw
-  previews (#697) no longer match the tonemapped world exactly.
+- [Movie frames](backend.md#movie-frames-746) and previews follow the raw
+  interface path (#697), so their colours can differ from the graded world.
 
 ### Materials and reflections
 
@@ -165,8 +165,9 @@ The delivered increments of the overhaul (#201) follow as history.
 - `refresh_world_cache` still moves placements in place when a shell moves.
 - `clear_scene` and SCX garage parts upload or destroy on the game thread
   after waiting for the submission (only before the main loop).
-- `draw_fmv` pumps video on the submission thread (not checked in game);
-  garage and menus not measured.
+- [Garage and menu replay](performance.md#garage-dealer-and-menu-replay-746)
+  covers the paint strip, dealer and movie backdrop. The game thread pumps
+  the movie and passes a snapshot to submission.
 - The worker pool keeps one worker per processor minus one beside the
   dedicated threads; #691 is untested on a real four-core machine.
 

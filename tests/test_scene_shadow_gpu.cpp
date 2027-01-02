@@ -161,6 +161,51 @@ struct SceneShadowRegression {
       }
       SLRR_REQUIRE(filtered[i+3] == 255);
     }
+    // A decoded frame bypasses exposure, both as a menu background
+    // and as an exclusive movie. The latter also blacks out the bars.
+    const auto saved_movie = b.draws_.movie;
+    auto& film = b.draws_.movie;
+    film.playing = true;
+    film.ready = false;
+    SLRR_REQUIRE(!b.direct_to_window(false));
+    film.width = film.height = 2;
+    film.bgra = {27,91,193,255,27,91,193,255,27,91,193,255,27,91,193,255};
+    film.serial = 0;
+    film.letterbox[0] = 8;
+    film.letterbox[1] = 0;
+    film.letterbox[2] = side - 16;
+    film.letterbox[3] = side;
+    film.ready = true;
+    b.frame_graphics_.exposure = 400;
+    b.frame_graphics_.tonemap = 1;
+    for (const bool exclusive : {false, true}) {
+      film.block_osd = exclusive;
+      b.scene_rt_frame_ = !b.direct_to_window(false);
+      SLRR_REQUIRE(!b.scene_rt_frame_ && !b.direct_to_window(true));
+      b.present_scene();
+      const auto id = exclusive ? b.kFmvLayer : b.kWorldView;
+      bgfx::setViewFrameBuffer(id, target);
+      b.draw_fmv(id);
+      bgfx::TextureRegion dst, src;
+      dst.init(readback);
+      src.init(color);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::vector<uint8_t> bytes(pixels.size());
+      const auto ready = bgfx::read(dst, bytes.data());
+      uint32_t frame = 0;
+      for (int attempt = 0; attempt < 16 && frame < ready; ++attempt) frame = bgfx::frame();
+      SLRR_REQUIRE(frame >= ready);
+      for (int x : {3, 32, 60}) {
+        const int offset = (32 * side + x) * 4;
+        const bool bar = exclusive && x != 32;
+        SLRR_REQUIRE(std::abs(int(bytes[offset]) - (bar ? 0 : 193)) <= 1 &&
+                     std::abs(int(bytes[offset+1]) - (bar ? 0 : 91)) <= 1 &&
+                     std::abs(int(bytes[offset+2]) - (bar ? 0 : 27)) <= 1);
+      }
+      bgfx::resetView(id);
+    }
+    film = saved_movie;
     bgfx::resetView(b.kPresentView);
     bgfx::resetView(b.kOsdUnder);
     bgfx::setViewOrder();

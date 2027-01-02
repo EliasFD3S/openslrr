@@ -1183,8 +1183,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     video_fmv_pump();
     capture_frame_movie();
     // prime.avi is the backdrop. Drawing it after the world hid the car.
-    const bool fmv_bg = !covered && video_fmv_is_playing() && video_fmv_is_non_exclusive() &&
-                        video_fmv_frame_ready();
+    const bool fmv_bg = !covered && draws_.movie.playing && draws_.movie.ready &&
+                        video_fmv_is_non_exclusive();
     // Back to the menu closes that movie before the next one is ready.
     // A retired splash still counts as a widget but is not drawn, so the
     // frame was only the clear color. Keep the previous image instead.
@@ -1423,12 +1423,10 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     const uint16_t world_view = fmv_bg ? kFmvLayer : kWorldView;
     const auto ww = static_cast<uint16_t>(width_);
     const auto hh = static_cast<uint16_t>(height_);
-    // HDR scene target (#598). Decided once per frame: the fullscreen world
-    // and the FMV layer go to scene_fb_, and kPresentView copies it to the
-    // window with bloom, exposure and the tonemap. The interface gets no
-    // post-process (#697): the under-world UI and the previews drawn over it
-    // go to the window after kPresentView, and a frame whose world is an
-    // inset among the previews draws it all on the window.
+    // HDR scene target (#598). A visible movie shares the window with
+    // the ungraded UI (#697), including the car over the menu backdrop.
+    // Preserve the layer order in either direction without feeding the
+    // movie into bloom, exposure or the tonemap.
     {
       // ensure_scene_target drops to no MSAA when the colour or the depth
       // format cannot take this sample count (#724).
@@ -1436,8 +1434,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
                                                 BGFX_TEXTURE_RT_MSAA_X4, BGFX_TEXTURE_RT_MSAA_X8};
       const uint64_t scene_msaa = overrides.msaa
           ? kSceneMsaa[std::clamp(frame_graphics().msaa, 0, 3)] : 0;
-      const bool world_inset = preview_main_inset_ && !draws_.movie.playing;
-      scene_rt_frame_ = overrides.hdr_scene_target && !world_inset &&
+      scene_rt_frame_ = overrides.hdr_scene_target && !direct_to_window(covered) &&
                         bgfx::isValid(present_program_) && ensure_scene_target(ww, hh, scene_msaa);
       if (!overrides.hdr_scene_target) destroy_scene_target();
       const auto target = scene_rt_frame_ ? scene_fb_ : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE);

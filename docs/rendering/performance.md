@@ -3371,3 +3371,13 @@ page all eight models and labels. The mechanic strip in this career
 had no parts. The fresh dealer showed the cars and their names. These
 checks exercise the stock menu commands and rendering, without testing
 physical mouse input.
+
+The catalog can reproduce the occasional high presentation wait without a
+city or traffic. Four runs with the same three commands and no captures,
+native Vulkan / DXGI / DXGI / native Vulkan, had median waits of 3.77,
+89.49, 4.07 and 3.58 ms (host intervals after the first 60, excluding the
+last two). In eight further runs with a temporary window-state trace, every
+sample after reveal was visible, unminimized and in the background. From
+host interval 161 through the third from last, medians were 3.15–4.06 ms,
+maxima 4.40–9.46 ms. This does not isolate the stall or establish that
+switching presentation paths fixes it.

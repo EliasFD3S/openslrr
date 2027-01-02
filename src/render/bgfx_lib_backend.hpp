@@ -1262,9 +1262,13 @@ class LibBgfxBackend final : public IRenderBackend {
   void bind_ambient_occlusion(bool enabled);
   void destroy_ao_targets();
   // HDR scene target (#598): RGBA16F colour + D24S8, multisampled like the
-  // window. The fullscreen world and the FMV layer draw into it; kPresentView
-  // copies it to the backbuffer before kOsdUnder, the previews and kOsdView,
-  // which get no post-process (#697).
+  // window. Only the fullscreen world uses it. Visible movie frames and
+  // inset previews are already display-referred UI (#697, #746).
+  bool direct_to_window(bool covered) const {
+    const auto& movie = draws_.movie;
+    return (preview_main_inset_ && !movie.playing) ||
+           (!covered && movie.playing && movie.ready);
+  }
   bool ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa);
   void destroy_scene_target();
   void present_scene();

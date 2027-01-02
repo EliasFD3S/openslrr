@@ -389,6 +389,9 @@ namespace slrr {
     // island left those labels on the empty side bars.
     float x0 = -1.f, x1 = 1.f, y0 = -1.f, y1 = 1.f;
     if (movie.block_osd) {
+      // An exclusive movie owns its letterbox, including the bars.
+      bgfx::setViewClear(view_id, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH | BGFX_CLEAR_STENCIL,
+                         0x000000ff, 0.f, 0);
       const float left = movie.letterbox[0], top = movie.letterbox[1];
       const float w = movie.letterbox[2], h = movie.letterbox[3];
       x0 = 2.f * left / width_ - 1.f;
