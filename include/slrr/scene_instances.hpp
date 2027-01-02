@@ -225,6 +225,9 @@ void scene_instances_local_matrix(const GameRefState& node, float matrix[16]);
 // of a native object type's CFG. False when the type has no collision body.
 bool scene_instances_native_body(uint32_t type, std::shared_ptr<const ScxGeometry>& mesh,
                                  float& mass, float center[3]);
+// A script-created prop may move under setState only if every collision
+// body has positive mass, just like a promoted map placement.
+bool scene_instances_dynamic_type(uint32_t type);
 // Positive-mass map placements are drawn as ordinary props until a vehicle
 // comes close. Queue every dormant placement overlapping a world-space box,
 // then create the loose bodies once the caller is outside its own iteration.

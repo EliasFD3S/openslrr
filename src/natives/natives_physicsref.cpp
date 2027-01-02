@@ -57,6 +57,7 @@ GameRefState* create_body(Object* self, Object* parent, int32_t type,
   state->physics_shape = shape;
   std::copy(size, size + 3, state->physics_size);
   state->physics_static = false;
+  state->state_velocity = false;
   gameref_set_physics_simulated(self, false);
   state->collision_pending = false;
   state->collision_active = true;
@@ -95,21 +96,8 @@ void physicsref_create_box(Object* self, Object* parent, float x, float y,
 void physicsref_set_matrix(Object* self, Object* position, Object* orientation) {
   GameRefState* state = gameref_get(self);
   if (!state || state->physics_shape == PhysicsShape::None) return;
-  state->pos[0] = field(position, "x");
-  state->pos[1] = field(position, "y");
-  state->pos[2] = field(position, "z");
-  state->ypr[0] = field(orientation, "y");
-  state->ypr[1] = field(orientation, "p");
-  state->ypr[2] = field(orientation, "r");
-  state->matrix_override = false;
-  if (!finite3(state->pos) || !finite3(state->ypr)) {
-    std::fill(std::begin(state->pos), std::end(state->pos), 0.f);
-    std::fill(std::begin(state->ypr), std::end(state->ypr), 0.f);
-  }
-  if (state->physics_static) {
-    std::fill(std::begin(state->vel), std::end(state->vel), 0.f);
-    std::fill(std::begin(state->angular_vel), std::end(state->angular_vel), 0.f);
-  }
+  gameref_set_matrix(self, field(position, "x"), field(position, "y"), field(position, "z"),
+                     field(orientation, "y"), field(orientation, "p"), field(orientation, "r"));
 }
 
 void register_physicsref_natives(Jvm& jvm) {
@@ -149,6 +137,8 @@ void register_physicsref_natives(Jvm& jvm) {
         if (state->physics_static) {
           std::fill(std::begin(state->vel), std::end(state->vel), 0.f);
           std::fill(std::begin(state->angular_vel), std::end(state->angular_vel), 0.f);
+          // A release before the next batch still has to start at rest.
+          state->state_velocity = true;
         }
         return Value::make_void();
       });
