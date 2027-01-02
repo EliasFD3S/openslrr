@@ -49,7 +49,12 @@ float SHADOW_SAMPLE_LEVEL(int level, vec3 world, vec3 offset, vec3 dx, vec3 dy, 
 {
     mat4 projection = SHADOW_CASCADES[level];
     float extent = 1.1 * u_shadowRanges[level];
-    vec3 p = mul(projection, vec4(world + offset * extent, 1.0)).xyz;
+    // A full texel on the outer tile can put the sample a metre in
+    // front of a thin caster. Keep the near tile's acne protection
+    // (#595) and cap the others at 14 cm before the angle factor.
+    // The receiver gradient still compensates across the entire kernel.
+    float maxExtent = max(1.1 * u_shadowRanges.x, 0.14 / (4.0 * u_staticShadowParams.y));
+    vec3 p = mul(projection, vec4(world + offset * min(extent, maxExtent), 1.0)).xyz;
 #if SHADOW_COVERAGE
     // Uncovered receivers retain the current sun instead of blending
     // toward white as they move beyond the previous atlas.
@@ -83,7 +88,7 @@ float SHADOW_CASCADE_VISIBILITY(vec3 world, vec3 normal, vec3 dx, vec3 dy, float
     // atlas's light, keeping solid walls on the visible side.
     if (twoSided && facing > 0.0) normal = -normal;
     float grazing = sqrt(saturate(1.0 - facing * facing));
-    // One tile texel at grazing incidence. A tile spans half the atlas.
+    // Up to one texel at grazing incidence. A tile spans half the atlas.
     vec3 offset = normal * (4.0 * u_staticShadowParams.y * SHADOW_NORMAL_OFFSET * grazing);
     float result = SHADOW_SAMPLE_LEVEL(level, world, offset, dx, dy, true);
     if (blend > 0.0 && level < 3 && result >= 0.0)

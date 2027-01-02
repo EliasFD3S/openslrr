@@ -535,8 +535,19 @@ shadows off removed all three.
   defined in `shaders/scene_shadow.sh`), scaled by the sine of the sun angle,
   so a receiver facing the sun is not moved. `sceneShadowVisibility` builds
   the face normal from `cross(dFdx(world), dFdy(world))`. The receiver
-  gradients still come from the unmoved position. The offset reaches
-  about 7 cm in the first cascade and 1 m in the last at 2K.
+  gradients still come from the unmoved position. At 2K the original
+  offset reached about 7 cm in the first cascade and 1 m in the last.
+- Distant contact (#746). A 30 cm gap to a blocker at 650 m gave the
+  fully lit result with the old offset in the 1K GPU test. Cap the offset
+  before angular scaling at the larger of 14 cm (one near texel at 1K)
+  and the actual first cascade texel. The filter still corrects for slope
+  over the full kernel. At 1K, 2K and 4K the blocker now yields the
+  shadowed RGB sum of 75 and the unblocked plane stays at 534. The
+  grazing-plane, opposing gradients, backlit card and probe tests pass.
+  The validation-1 replays at 06:30, 13:00 and 17:45 matched all 12
+  simulation fingerprints each. The changed midday pixels include distant
+  scaffold and facade edges. No new bands were visible on the street
+  in the samples. A coarse tile can still miss a sub-texel caster.
 - Receiver orientation (#713). A reflection can see the opposite side
   of a wall from the camera. Biasing toward the camera pushed those
   samples into the wall. Solid receivers now orient the offset toward

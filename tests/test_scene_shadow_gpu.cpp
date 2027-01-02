@@ -7318,6 +7318,29 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(std::abs(blocked - meshShadow) <= 3);
       darkTile = -1;
     }
+    // #746: half a metre of normal bias can put the receiver in front
+    // of a close caster in a coarse cascade. Use a flat depth tile (its
+    // resolution is immaterial) with a 45-degree light at the far range.
+    {
+      auto m=flat_matrix;
+      const float depth_scale=.5f/(1.1f*shadow_radii.back()+768.f);
+      m[2]=m[10]=.70710678f*depth_scale;
+      m[14]=.5f-.5f*m[10];
+      b.shadow_cascade_matrices_.fill(m);
+      b.static_shadow_eye_={0,0,-650.f};
+      darkTile=3;
+      for(int resolution:{1024,2048,4096}) {
+        b.static_shadow_size_=uint16_t(2*resolution);
+        b.forget_uniforms();
+        const int self=pixel(false,true,.5f,5);
+        const int blocked=pixel(false,true,.5f-.30f*depth_scale,5);
+        std::printf("Far cascade %d self %d, 30 cm blocker %d (lit %d, dark %d)\n",
+                    resolution,self,blocked,meshLit,meshShadow);
+        SLRR_REQUIRE(std::abs(self-meshLit)<=3 && std::abs(blocked-meshShadow)<=3);
+      }
+      darkTile=-1;
+      b.static_shadow_size_=size*2;
+    }
     // Opposite depth slopes in the overlap require a separate gradient per
     // tile. Sample half a texel off centre so even Sharp needs both taps.
     b.static_shadow_eye_ = {-.925f * shadow_radii[0], 0, 0};

@@ -1,9 +1,8 @@
 # Renderer roadmap
 
-State on `main` at `7ef5b1b5` (4 Dec 2026). Every item below was rechecked
-against the code (#695), not copied from PR text. The trackers #201
-(overhaul), #193 (HDR), #375 (performance) and #186 (Vulkan) are closed; open
-rendering limitations are also listed in #44 (sections 3 and 9).
+Status from the #695 audit, updated for the renderer and camera work in
+#746. The trackers #201 (overhaul), #193 (HDR), #375 (performance) and
+#186 (Vulkan) are closed. See also #44 (sections 3 and 9).
 
 The state comes first, in two lists:
 
@@ -84,8 +83,9 @@ The delivered increments of the overhaul (#201) follow as history.
   retain the 100 m limit. Scenery lamp tiles remain separate.
 - [Headlight and brake shadows](lighting.md#headlight-shadows-283) collect
   props in each beam and fade on tile changes. The atlas holds six beams.
-- The sun normal offset (one texel) reaches about 1 m in the farthest 2K
-  cascade, so thin far shadows may detach (cost of the #595 acne fix).
+- The [sun offset](shadows-ao.md#sun-shadow-acne-the-drivers-shadow-and-4k-cascades-595)
+  is capped at 14 cm at stock cascade scales. A thin distant caster
+  can still fall between samples.
 - [AO](shadows-ao.md#temporal-ao-746) still has one depth layer. High
   reprojects prior samples. The half-resolution fields need 8.79 MiB
   (14.94 MiB with history) at 2560×1440. Deinterleaving cost more in
@@ -103,27 +103,21 @@ The delivered increments of the overhaul (#201) follow as history.
   prop maps use the white array (#746).
 - [Incremental residency](performance.md#incremental-residency-746) skips
   the sweep for pose-only changes. Changed membership still costs a sweep.
-- Depth cells take about 54 MB on Valo City.
+- Valo City [depth cells](performance.md#entry-intervals) already use
+  16-bit indices where possible. The large city sample needed one
+  32-bit cell among 390.
 - Car instancing (fade-in, damage, lights, culling at the screen edge) is not
   validated in game.
 
 ### Backend
 
-- One render thread: bgfx creates every resource on its own render thread.
-  Since #719 the bgfx fork records offscreen views on up to four worker
-  threads, but only with 8 processors or more: on 4 cores the workers made
-  the frame slower. In the Valo City drive the frame is bound by the GPU on
-  all cores and by the host on 4 cores, so the frame did not get faster; see
-  [backend.md](backend.md) #714 and #719.
-- Pipelines are still created at their first draw on the render thread. The
-  disk cache of #714 makes that a driver lookup from the second launch on;
-  the first launch after a driver or shader change compiles them again.
-- Resources are still created on the render thread. Since the bgfx fork
-  (#717) buffers and textures share 64 MB memory blocks and uploads stay in
-  staging chunks, so the drive start spends 33 and 59 ms there (was 106 and
-  358 ms on 4 E-cores); see [backend.md](backend.md) #717.
-- The `scene_shadow_gpu` `ambient_occlusion` case fails on Vulkan (cause not
-  found; it also failed on Direct3D 11 when run alone).
+- The [Vulkan workers](backend.md#vulkan-upload-and-recording-workers-746)
+  handle eligible upload batches. Serial creates and ordering barriers
+  still cost time during a transition. The render thread shares recording
+  work. A four-processor run defaults to one recording helper.
+- Known pipelines are built at load (#737). A new variant or invalidated
+  cache can still require compilation. Descriptor writes in the steady
+  replay were down to one per frame at p95 (#746).
 
 ### Weather and effects
 
@@ -157,15 +151,9 @@ The delivered increments of the overhaul (#201) follow as history.
   slices, GC finalizers, occlusion and physics spikes, window pump spikes,
   occasional 1.1-1.25 ms `Driver` frames (separate timers added in #746,
   spike not reproduced).
-- Entering the city: no frame of 100 ms or more on all cores; on four
-  efficiency cores frames of 0.10-0.18 s (#699, #701, #703, #705: was
-  0.4-0.5 s then two frames of 0.15-0.25 s, and 0.71 s then 0.41 s). Left:
-  the render thread creating the new meshes and textures in the next
-  `bgfx::frame` (about 60 ms), and the rest of the first traffic tick on four
-  efficiency cores (about 53 ms; its part masses went from about 31 ms to
-  4 ms in #707, its lazy collision prepare from 28 ms to none in #709). On four efficiency cores, a present-wait spike of 140-250 ms
-  in the first second of driving, and the submission thread competes for
-  cores (the frame gains 8-12 % only, against 23-29 % on all cores).
+- [City entry](performance.md#entry-intervals) still varies with GPU power
+  state, presentation and the first traffic tick. The P-core preference
+  stays opt-in because the tail latency results were mixed.
 - [Off-camera walker palettes](shadows-ao.md#interior-and-off-camera-casters-746)
   are collected before the reflection and shadow passes.
 - [Shell placements](performance.md#moving-ground-shells-746) stay fixed
@@ -225,24 +213,14 @@ The engine-wide performance plan (hitches, threads, physics, traffic) is
 in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
 (#713); item 1 below is its first candidate.
 
-1. Game-thread cost left by #676: the city-entry frame, the e4 present-wait
-   spike, the night chassis lookup, HUD and OSD sync, GC finalizers.
+1. Trace remaining city entry and present stalls on additional hardware.
 2. Weather, second step: rain, snow and thunder, weather in the career save,
    a script that uses `Weather`.
 3. Check [reverse and indicator lights](lighting.md#turn-and-reverse-lights-746)
    on additional car packs.
 4. Check the CFG LOD radius convention against the original engine.
-5. Pedestrians in the lamp, fixture and reflection passes.
-6. Multithreaded Vulkan in the bgfx fork (#717, Elias, 2026-12-04): memory
-   sub-allocation and staging chunks (#717), parallel recording of offscreen
-   views (#719, which covers the world: it is drawn into the HDR scene
-   target, an offscreen view, and about 90 % of the frame's draws are
-   recorded by workers), DXGI presentation on Windows (#729), smaller
-   uniform blocks and a descriptor set cache (#733) and the pipelines built
-   at load (#737) are merged. Left: resource creation on workers, and the
-   render thread helping record the chunks it waits for (about 1 ms a
-   frame). The plan is in [backend.md](backend.md) #714, #717, #719 and
-   #729.
+5. Pedestrians in the street lamp passes.
+6. Measure the hybrid CPU scheduling option on other processor layouts.
 7. AO on layered geometry and moving receivers without velocity data.
 
 ## Delivered increments of the overhaul (#201)
