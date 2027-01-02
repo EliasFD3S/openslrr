@@ -1034,7 +1034,7 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   std::array<SunSkinRect, 4> sun_skin_rect_{}; // preceding silhouettes, in tile texels
   std::atomic<bool> sun_submission_incomplete_{false};
-  double shadow_blend_start_ = 0.;    // seconds, steady clock
+  double shadow_blend_start_ = 0.;    // seconds on the frame's host clock
   std::array<float,3> atlas_sun_direction_{};
   bool atlas_sun_valid_ = false;
   void destroy_extra_sun_atlases() {
@@ -1108,6 +1108,7 @@ class LibBgfxBackend final : public IRenderBackend {
     float sky_fill = 0.f;    // diffuse daylight hemisphere strength
     float air_depth = 0.f;   // bounded additional ground-level extinction
     float sun_time = 0.f;      // scene_sun_time(), for day cycles
+    double seconds = 0.;       // host clock, fixed steps during replay
   };
   FrameEnv env_;
   void capture_frame_env();
@@ -1344,7 +1345,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bool exposure_ready_=false;   // the chain exists
   bool exposure_primed_=false;  // an adapted value exists (else jump to it)
   uint8_t exposure_write_=0;
-  int64_t exposure_last_tick_=0;
+  double exposure_last_seconds_ = -1.;
   bgfx::ProgramHandle exposure_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_exposure_input_=BGFX_INVALID_HANDLE,s_exposure_prev_=BGFX_INVALID_HANDLE,
                       s_exposure_=BGFX_INVALID_HANDLE,u_exposure_pass_=BGFX_INVALID_HANDLE,

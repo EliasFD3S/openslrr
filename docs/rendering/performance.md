@@ -3573,3 +3573,31 @@ day, night and GTAO maxima were 7, 20 and 6. The instanced shader
 applies the view projection after the world transform. Single draws
 use a combined matrix. An 11 s GTAO drive with Vulkan synchronization
 validation produced no warnings or errors.
+
+### Car draw comparison (#746)
+
+`SLRR_CAR_INSTANCING=0` starts with the existing car draw reduction
+switch off, including the associated camera culling. Repeat the same
+fixed drive with the variable unset for the normal path. These comparisons
+use native Vulkan, 1920×1080, seed 3 and [frame-based shadow timing](shadows-ao.md#shadow-timing-in-fixed-replays-746).
+
+| Scene | Seconds | Matched hashes | Captures per run | Median car draws off → on | Most pixels differing by over 16/255 |
+|---|---:|---:|---:|---:|---:|
+| Valo City, validation-1 replay, 06:30 | 16 | 17 | 65 | 557 → 74 | 18 |
+| TestTrack, Baiern, 13:00, full throttle | 14 | 15 | 57 | 304 → 196 | 147 |
+| Valo City, Baiern replay, 23:00, indicators.keys | 8 | 9 | 9 | 487 → 248 | 79 |
+
+The comparison takes the largest absolute RGB channel difference per
+pixel. Quarter-second city frames included moving traffic at the edge
+and cars appearing ahead. A longer instrumented run counted 789 frames
+with visible fading traffic in a batch, including complete one-second
+ramps starting around 11.5 and 13.3 s. The path is kinematic and can
+overlap a taxi. The physical drive hit at about 9.2 s. Both versions
+showed the deformed car, detached wheel and GPS. Smoke varied. The night
+pair sampled the lighting every second. These scenes do not cover every
+vehicle and damage state.
+
+With `SLRR_GC_STATS=1` the 45 s city run took 1.00 ms in finalizers
+at the first collection (25 finalizers, 23 lookups). Four subsequent
+collections used 0.10–0.12 ms each, with 0–21 lookups. This did not
+justify moving script finalizers off the game thread.

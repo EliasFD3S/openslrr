@@ -840,11 +840,9 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
   // A displaced light keeps its moving tile while the shadow fades.
   // Reversing the order during a fade continues from the current weight.
   // A lamp that is no longer emitting needs no tile at all.
-  const double now = std::chrono::duration<double>(
-      std::chrono::steady_clock::now().time_since_epoch()).count();
   const float dt = lamp_shadow_dt_override_ >= 0.f ? lamp_shadow_dt_override_
-      : was ? float(std::clamp(now - car_shadow_clock_, 0., .1)) : 1.f / 60.f;
-  car_shadow_clock_ = now;
+      : was ? float(std::clamp(env_.seconds - car_shadow_clock_, 0., .1)) : 1.f / 60.f;
+  car_shadow_clock_ = env_.seconds;
   const float step = std::min(1.f, dt / .15f);
   std::vector<size_t> picks;
   const auto keep = [&](size_t i, float weight) {
@@ -1310,8 +1308,7 @@ bool ensure_sun_atlas(uint16_t size, bgfx::FrameBufferHandle& fb, bgfx::TextureH
 void LibBgfxBackend::update_shadow_crossfade(const std::array<float, 3>& sun_direction,
                                              const std::array<float, 3>& previous_eye, uint16_t size) {
   const float duration = std::clamp(frame_debug().shadow_crossfade, 0.f, 5.f);
-  const double now =
-      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double now = env_.seconds;
   const bool stepped = atlas_sun_valid_ && sun_direction != atlas_sun_direction_;
   const bool complete = sun_cascade_frame_ == frames_ - 1 && shadow_cached_origin_ == shadow_origin_ &&
                         std::all_of(cascade_tile_valid_.begin(), cascade_tile_valid_.end(),

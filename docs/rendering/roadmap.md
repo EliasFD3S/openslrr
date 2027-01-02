@@ -108,8 +108,9 @@ The delivered increments of the overhaul (#201) follow as history.
 - Valo City [depth cells](performance.md#entry-intervals) already use
   16-bit indices where possible. The large city sample needed one
   32-bit cell among 390.
-- Car instancing (fade-in, damage, lights, culling at the screen edge) is not
-  validated in game.
+- The [car draw comparison](performance.md#car-draw-comparison-746) covers
+  traffic fade-in, edge culling, a crash and night lights. The control
+  disables both instancing and camera culling.
 
 ### Backend
 
@@ -174,8 +175,10 @@ The delivered increments of the overhaul (#201) follow as history.
   pass on Windows. Hidden-window DXGI stalls remain under investigation.
 - The [preview priority test](../ui/notes.md#osd-plates-over-preview-cameras-348)
   covers the garage parts strip, catalog, inset, and dialog order (#746).
-- Not reported in game: free camera, F1 views and blends, shake at speed;
-  night glow validated in game only, not by capture.
+- [Camera replays](../ui/notes.md#camera-settings-and-validation-746) cover
+  free flight, F1 views, blends, map insets and the bump envelope at speed.
+  The [night captures](lighting.md#turn-and-reverse-lights-746) cover the
+  stock test car. More road surfaces and vehicles remain to be checked.
 - No matched baseline scenes for dealer, garage and addon maps; cascade
   motion not validated on alpha foliage, moving casters and low sun.
 

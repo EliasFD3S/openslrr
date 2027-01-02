@@ -6232,9 +6232,17 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(b.shadow_blending_ && b.shadow_blend_ > .5f);
       SLRR_REQUIRE(b.static_shadow_prev_tex_.idx == old_texture.idx && b.static_shadow_tex_.idx != old_texture.idx);
       SLRR_REQUIRE(b.shadow_cascade_prev_matrices_ == old_matrices && b.shadow_cascade_matrices_ != old_matrices);
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-      ++b.frames_;
-      update_sun_shadows(b, eye, video);bgfx::frame();
+      // A slow submission or a fast replay must see the host's frame
+      // time. Repeating a presentation without a step keeps its weight.
+      const auto advance_fade = [&](double elapsed) {
+        b.env_.seconds = b.shadow_blend_start_ + elapsed;
+        b.update_shadow_crossfade(b.atlas_sun_direction_, b.shadow_prev_eye_, b.static_shadow_size_);
+      };
+      advance_fade(.1);
+      SLRR_REQUIRE(std::abs(b.shadow_blend_ - .5f) < .001f);
+      advance_fade(.1);
+      SLRR_REQUIRE(std::abs(b.shadow_blend_ - .5f) < .001f);
+      advance_fade(.25);
       SLRR_REQUIRE(!b.shadow_blending_ && b.shadow_blend_ == 0.f);
       // Crossfade 0: the step lands at once, without a second atlas swap.
       render_debug().shadow_crossfade = 0.f;

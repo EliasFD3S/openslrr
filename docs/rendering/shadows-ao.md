@@ -435,6 +435,24 @@ and 2.85 ms for HBAO, against 2.01 and 2.12 ms with compact normals in
 raster order (2.04 and 2.06 ms originally). The renderer keeps raster
 order. These measurements isolate spatial AO before temporal filtering.
 
+## Shadow timing in fixed replays (#746)
+
+TestTrack exposed a wall shadow of different widths in two captures
+with the same vehicle positions. It changed with the wall time spent
+during the two-second settling period, even with serial recording.
+Submission now uses the host clock captured in the frame environment
+for the previous sun atlas, headlight and brake tile fades and exposure.
+Ordinary play and realtime drives still use elapsed real time. No
+submission task reads the host's live replay counter.
+
+The GPU test advances a 200 ms fade by 100 ms, checks the half weight
+again without advancing and then checks expiry. In five fixed Baiern
+runs at 13:00, wall time to t=0 ranged from 1.98 to 4.15 s over the
+settling frames. At x=1820 on the 1920×1080 image the wall's shadow
+edge (first green value over 115 below y=200) was at y=538 in every
+run. It had ranged from 467 to 538 in the original comparison. All
+five runs also agreed at 0.5, 1 and 1.25 s.
+
 ## Temporal AO (#746)
 
 High keeps the previous filtered visibility and view depth in RG16F.

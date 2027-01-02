@@ -192,6 +192,9 @@ uint16_t requested_gpu_vendor() {
 
   bool LibBgfxBackend::open(int32_t width, int32_t height, const char* title)
 {
+    // Seed the existing debug switch for a matched drive from frame zero.
+    if (const char* opt = std::getenv("SLRR_CAR_INSTANCING"); opt && std::strcmp(opt, "0") == 0)
+      render_debug().car_instancing = false;
     capture_frame_options();  // the resources below read them
     applied_video_mode_ = {};
     shown_ = reveal_ready_ = false;
@@ -2888,10 +2891,8 @@ bool LibBgfxBackend::update_auto_exposure() {
       return false;
     }
   }
-  const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
-      std::chrono::steady_clock::now().time_since_epoch()).count();
-  const double seconds = exposure_last_tick_ ? double(now - exposure_last_tick_) * 1e-6 : 0.0;
-  exposure_last_tick_ = now;
+  const double seconds = exposure_last_seconds_ >= 0. ? env_.seconds - exposure_last_seconds_ : 0.;
+  exposure_last_seconds_ = env_.seconds;
   const float rate = exposure_primed_
       ? 1.f - std::exp(-float(std::clamp(seconds, 0.0, 0.25)) * std::max(overrides.auto_exposure_speed, .01f))
       : 1.f;
@@ -3440,6 +3441,9 @@ void LibBgfxBackend::draw_sky(uint16_t view_id, const float* eye) {
 }
 
 void LibBgfxBackend::capture_frame_env() {
+  // The submission thread can still be using this frame when the host
+  // advances the replay clock. It must never read the live clock.
+  env_.seconds = host_clock_seconds();
   env_.light = scene_instances_light();
   env_.sun = scene_sun();
   env_.sun_time = scene_sun_time();
