@@ -36,7 +36,10 @@ namespace slrr {
       return paint_texture_handle(paint);
     auto it = osd_tex_.find(path);
     if (it != osd_tex_.end()) return it->second;
-    DdsImage img = load_texture_file(path);
+    return cache_osd_image(path, load_texture_file(path));
+  }
+
+  bgfx::TextureHandle LibBgfxBackend::cache_osd_image(const std::string& path, const DdsImage& img) {
     bgfx::TextureHandle th = BGFX_INVALID_HANDLE;
     if (img.ok) {
       bgfx::TextureFormat::Enum fmt = bgfx::TextureFormat::Unknown;

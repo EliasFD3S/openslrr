@@ -261,6 +261,7 @@ class LibBgfxBackend final : public IRenderBackend {
   std::vector<std::shared_ptr<const ScxGeometry>> resident_props_;
   std::vector<std::shared_ptr<const ScxGeometry>> warm_props_;
   std::vector<std::shared_ptr<const ScxGeometry>> warm_actors_;
+  std::vector<std::string> warm_preview_files_;
   std::vector<uint32_t> warm_maps_;  // their maps, sorted: the prop arrays' key
   std::vector<uint32_t> world_maps_scratch_;
   uint32_t warm_frames_ = 0;  // frames shown since warm_props_ filled
@@ -863,6 +864,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void destroy_window();
 
   bgfx::TextureHandle tex_for_osd_icon(const std::string& path);
+  bgfx::TextureHandle cache_osd_image(const std::string& path, const DdsImage& image);
+  void warm_preview_textures();
   // Painter textures (paint_texture.hpp), uploaded again when their pixels
   // change. tex_for_osd_icon routes their "paint:" paths here.
   bgfx::TextureHandle paint_texture_handle(uint32_t id);

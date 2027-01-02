@@ -1230,10 +1230,12 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
     // A map whose world is never shown is let go after kWarmFrames.
     scene_instances_spawned_map_resources(warm_props_);
     scene_instances_spawned_map_ids(warm_maps_);
-    if (covered)
-      scene_instances_spawned_actor_resources(warm_actors_);
-    else if (warm_props_.empty())
-      warm_actors_.clear();
+    if (covered) {
+      scene_instances_spawned_actor_resources(warm_actors_, warm_preview_files_);
+    } else {
+      warm_preview_files_.clear();
+      if (warm_props_.empty()) warm_actors_.clear();
+    }
     if (!covered && !warm_props_.empty()) {
       constexpr uint32_t kWarmFrames = 300;
       if (scene_instances_forget_shown_maps() || ++warm_frames_ > kWarmFrames) {
@@ -2164,6 +2166,24 @@ const LibBgfxBackend::ResidencyStats& LibBgfxBackend::residency_stats() {
     }
   }
 
+  void LibBgfxBackend::warm_preview_textures() {
+    // The game thread copied and deduplicated these resource paths.
+    // Workers decode into distinct slots. Only submission owns osd_tex_.
+    std::vector<const std::string*> files;
+    for (const auto& path : warm_preview_files_)
+      if (!osd_tex_.contains(path) && !paint_texture_from_path(path)) files.push_back(&path);
+    if (files.empty()) return;
+    const auto& stats = residency_stats();
+    std::vector<DdsImage> images(files.size());
+    {
+      dbg::Timer timer(stats.textures);
+      jobs_parallel_for(files.size(), [&](size_t i) { images[i] = load_texture_file(*files[i]); });
+    }
+    dbg::Timer timer(stats.create);
+    for (size_t i = 0; i < files.size(); ++i)
+      if (images[i].ok) cache_osd_image(*files[i], images[i]);
+  }
+
   void LibBgfxBackend::warm_residency() {
     // A loading screen hides the world (#744). Warm the terrain, map
     // placements and actors together. The next update_residency keeps
@@ -2179,8 +2199,10 @@ const LibBgfxBackend::ResidencyStats& LibBgfxBackend::residency_stats() {
     };
     queue(warm_props_, true);
     queue(warm_actors_, false);
-    if (fresh.empty()) return;
+    if (fresh.empty() && warm_preview_files_.empty()) return;
     perf::Scope residency_scope(perf::Zone::Residency);
+    warm_preview_textures();
+    if (fresh.empty()) return;
     const auto& stats = residency_stats();
     stats.warmed.add(static_cast<double>(fresh.size()));
     // Only the map merges draw groups. Only props share their textures.

@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <string_view>
 #include <vector>
@@ -517,6 +518,34 @@ struct SceneMeshCacheRegression {
     SLRR_REQUIRE(implicit_sets > 0 && implicit_sets == explicit_sets);
   }
   static void check_cache(LibBgfxBackend &b) {
+    {
+      // A preview may acquire replacements after all of its meshes
+      // are resident. Keep successful uploads and retry a late file.
+      FixtureDirectory dir;
+      const auto a = (dir.root / "tile a.tga").string();
+      const auto b_path = (dir.root / "tile b.tga").string();
+      const auto late = (dir.root / "tile c.tga").string();
+      const auto write_tile = [](const std::string& path) {
+        const uint8_t tga[] = {0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,24,0,0,255,0};
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(tga), sizeof(tga));
+        SLRR_REQUIRE(file.good());
+      };
+      const auto initial = b.osd_tex_.size();
+      write_tile(a);
+      write_tile(b_path);
+      b.warm_preview_files_ = {a, b_path, late, "paint:ffff0010"};
+      b.warm_residency();
+      SLRR_REQUIRE(b.osd_tex_.size() == initial + 2 && !b.osd_tex_.contains(late));
+      const auto first = b.osd_tex_.at(a);
+      SLRR_REQUIRE(first.idx != b.white_tex_.idx && b.tex_for_osd_icon(a).idx == first.idx);
+      SLRR_REQUIRE(b.osd_tex_.at(b_path).idx != first.idx);
+      write_tile(late);
+      b.warm_residency();
+      SLRR_REQUIRE(b.osd_tex_.size() == initial + 3 && b.osd_tex_.at(a).idx == first.idx);
+      SLRR_REQUIRE(b.osd_tex_.at(late).idx != b.white_tex_.idx);
+      b.warm_preview_files_.clear();
+    }
     auto source = std::make_shared<ScxGeometry>(fixture());
     const auto *vertices = source->positions.data();
     auto settle = []() {

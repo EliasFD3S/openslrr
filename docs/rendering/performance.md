@@ -3321,6 +3321,29 @@ The median time through interval 8 on all cores was 840 → 843 ms.
 The change moves work under the plate. It does not guarantee a shorter
 load or remove controller setup and the new traffic physics batch.
 
+### Preview tiles on a fresh copy (#746)
+
+One more source of first-use I/O is outside the world. The GPS preview
+installs a different texture on each copy of a tile. Under the loading
+screen, the game thread now collects the unique resource paths of active
+preview roots. Workers decode missing images and submission uploads them
+to the same OSD cache as a normal draw. A failed read can be retried.
+File overrides and mutable paint still follow the live draw path.
+
+The same three-second realtime career entry on a fresh directory per run
+(one sample per cell, default presentation, no OS cache flush) loaded
+all 63 small-map images before the end of interval 5 instead of during
+interval 7. The cost moves into the loading screen.
+
+| CPU | Loading interval 5 (ms) | First uncovered interval 7 (ms) | Preview draws in 7 (ms) |
+|---|---:|---:|---:|
+| All | 60.1 → 120.1 | 386.14 → 89.93 | 372.64 → 1.03 |
+| E4 | 91.1 → 194.6 | 383.9 → 104.35 | 367.23 → 3.33 |
+
+`scene_mesh_cache` covers reuse and retry of a late file. A fixed Valo
+replay with `map.keys` showed both the GPS inset and the full-screen
+map with the live car inset, then restored the original view.
+
 After integrating the draw poses, one 25 s all-core run had a 120.77 ms
 median present wait in the drive (first 60 and last two host intervals
 excluded). A frame near t=20 s recorded a 119.20 ms render wait with

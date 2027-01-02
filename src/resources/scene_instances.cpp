@@ -3532,8 +3532,10 @@ void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const Scx
         if (auto mesh = geometry(resource)) out.push_back(std::move(mesh));
 }
 
-void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out) {
+void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out,
+                                           std::vector<std::string>& preview_files) {
   out.clear();
+  preview_files.clear();
   if (!g_resources || g_spawned_maps.empty()) return;
   // A section can still have the outgoing world's camera. Find the
   // incoming roots from their actual shell parents on this frame.
@@ -3559,6 +3561,27 @@ void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const S
   for (const auto id : ids)
     if (auto mesh = geometry(id); mesh && !mesh->ground_polygons)
       out.push_back(std::move(mesh));
+
+  // A preview may use one mesh for many tiles, each with a different
+  // resource substitution. File overrides and live paint can still
+  // change, so leave them to the normal draw path.
+  nodes.clear();
+  for (const auto* camera : gameref_active_cameras()) {
+    const auto* vp = gameref_get(camera->viewport);
+    if (!vp || vp->vp_w <= 0 || vp->vp_h <= 0 || !camera->parent ||
+        camera->parent == g_world || !roots.insert(camera->parent).second)
+      continue;
+    collect_render_nodes(gameref_get(camera->parent), nodes);
+  }
+  for (const auto* node : nodes) {
+    if (node->light_flags || node->osd_rect) continue;
+    for (const auto& replacement : node->texture_replacements) {
+      const auto& path = cached_texture_path(replacement.second);
+      if (!path.empty()) preview_files.push_back(path);
+    }
+  }
+  std::sort(preview_files.begin(), preview_files.end());
+  preview_files.erase(std::unique(preview_files.begin(), preview_files.end()), preview_files.end());
 }
 
 void scene_instances_spawned_map_ids(std::vector<uint32_t>& out) {
