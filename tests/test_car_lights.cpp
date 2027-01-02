@@ -214,6 +214,14 @@ void stock_baiern_lights() {
     SLRR_REQUIRE(up_y > .95f);
   }
   SLRR_REQUIRE(find(all, CarLightKind::Brake, 0)->part != find(all, CarLightKind::Brake, 1)->part);
+  size_t mounted = 0;
+  for (const auto &draw : scene_instances_collect_root(car)) {
+    if (!draw.vehicle_material) continue;
+    SLRR_REQUIRE(draw.vehicle_subtree && draw.chassis == car);
+    SLRR_REQUIRE(draw.chassis == part_debug_chassis(part_render_owner(draw.key)));
+    ++mounted;
+  }
+  SLRR_REQUIRE(mounted >= 4);
   for (const auto &light : all) {
     SLRR_REQUIRE(light.part != car);
     // The light's housing is an installed part. The headlight shadow
@@ -432,6 +440,10 @@ void stock_baiern_lights() {
 
   // A headlight torn off and lying loose on the ground gives no light.
   SLRR_REQUIRE(part_tear_off(right.part));
+  const auto detached = scene_instances_collect_root(right.part);
+  SLRR_REQUIRE(!detached.empty());
+  for (const auto &draw : detached)
+    SLRR_REQUIRE(draw.chassis == nullptr);
   for (int i = 0; i < 60; ++i)
     part_physics_advance(1. / 60.);
   all = part_car_lights(false);

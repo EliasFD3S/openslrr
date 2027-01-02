@@ -1289,11 +1289,8 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
       update_local_light();
       if (!video.flares) scene_.traffic_flares.clear();  // no optical textures to resolve
       // The world queries of the passes read only this frame's frozen world
-      // list, prop shells and LOD view (#676, steps 2a and 2b). With dynamic
-      // reflections it marks the vehicles the faces can collect, which they
-      // leave out: around the followed car or the eye, as in the submission.
-      // The margin covers a showroom or garage car near the camera and the
-      // origin that faces keep for a frame or two.
+      // list, prop shells and LOD view (#676, steps 2a and 2b). Vehicle
+      // membership follows the pose through the same host traversal.
       const bool reflections = frame_graphics().dynamic_reflections && frame_debug().reflections;
       const float* around = scene_.follow_placed ? scene_.follow_matrix + 12 : world_eye;
       const float focus[3] = {around[0], around[1] + .8f, -around[2]};
@@ -1321,7 +1318,7 @@ void LibBgfxBackend::apply_video_mode(const VideoMode& mode) {
           if (reflected || shadowed) scene_instances_prepare_secondary_pose(item);
         }
       }
-      f.world = scene_instances_freeze_passes(reflections ? focus : nullptr, kReflectionFar + 50.f);
+      f.world = scene_instances_freeze_passes();
       capture_frame_textures();
     }
     // The debug menu (#676): its widgets read and edit the game, so it is
@@ -3526,22 +3523,6 @@ void LibBgfxBackend::collect_frame_scene(const GameRefState* script_camera,
   if (!garage_ && outdoor_lighting_ && video.shadows != 0 && options.dynamic_lighting &&
       frame_debug().vehicles && debug_overlay_.render_options().shadows)
     collect_vehicle_footprints();
-  // Exclude the emitter's own chassis from the headlight and brake tiles.
-  s.chassis.clear();
-  const auto& lights = frame_car_lights();
-  if (!garage_ && video.shadows != 0 && options.headlight_shadows && options.car_lights && options.local_lights &&
-      frame_debug().headlight_shadows && frame_debug().car_lights &&
-      std::any_of(lights.begin(), lights.end(),
-                  [](const CarLight& light) {
-                    return light.kind == CarLightKind::Headlight || light.kind == CarLightKind::Brake;
-                  })) {
-    static auto& owners = dbg::stat("CPU/Main thread/Render flush/Car shadow owners", dbg::Kind::Time);
-    dbg::Timer timer(owners);
-    s.chassis.assign(instances_.size(), nullptr);
-    for (size_t i = 0; i < instances_.size(); ++i)
-      if (instances_[i].vehicle_material && instances_[i].key)
-        s.chassis[i] = part_debug_chassis(part_render_owner(instances_[i].key));
-  }
   // Street lamps light (update_scenery_lights) and cast (update_lamp_shadows)
   // only outside garages, at night, with local lights and street lamps on.
   s.scenery_registered = scenery_lights_count();

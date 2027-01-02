@@ -356,9 +356,8 @@ SLRR_TEST(frozen_passes_preserve_shadows_reflections_and_shells) {
   scene_instances_add_ground_props(map);
   SLRR_REQUIRE(!scene_instances_freeze_passes());
   scene_instances_frame_cache(true);
-  const float focus[3]{};
-  const auto passes = scene_instances_freeze_passes(focus, 20.f);
-  const auto full = scene_instances_freeze_world(focus, 20.f);
+  const auto passes = scene_instances_freeze_passes();
+  const auto full = scene_instances_freeze_world();
   SLRR_REQUIRE(passes && full);
   SLRR_REQUIRE(scene_instances_collect(nullptr, nullptr, false).size() == 7);
   scene_instances_frame_cache(false);

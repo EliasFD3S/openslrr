@@ -127,10 +127,10 @@ then the remaining emitters sort by distance. Previously a camera change
 could leave the first selection using the previous focus, so even the
 six-tile shadow pass could lose the player's beams.
 
-The host resolves each vehicle render through its installed part to the
-owning chassis when headlight shadows need it. The shadow pass compares
-that frozen identity with the lamp's car, so an attached bumper or housing
-cannot block its own beam. Other cars still cast into the headlight tile.
+The host propagates the owning chassis down the drawn tree with the pose
+(#746). The shadow pass compares that frozen identity with the lamp's car,
+so an attached bumper or housing cannot block its own beam. Other cars
+and detached parts still cast into the headlight and brake tiles.
 
 Car lights occupy part of the local light budget. The scenery pass now
 deducts them once, leaving the full remaining allowance for active and

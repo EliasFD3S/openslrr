@@ -3418,6 +3418,16 @@ bool part_command(Object *part, const std::string &command) {
   }
   return false;
 }
+PartRenderOwner part_render_link(void *key, PartRenderOwner parent) {
+  const auto found = records.find(static_cast<Object *>(key));
+  if (found == records.end()) return parent;
+  auto &part = found->second;
+  if (part.state.parent && part.state.parent == parent.part)
+    return {part.state.object, parent.chassis};
+  const auto *root = installed_chassis(&part);
+  return {part.state.object, root ? root->state.object : nullptr};
+}
+
 Object *part_render_owner(void *key) {
   for (int depth = 0; key && depth < 32; ++depth) {
     auto *node = gameref_get(key);

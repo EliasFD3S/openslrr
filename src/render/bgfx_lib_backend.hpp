@@ -1125,13 +1125,12 @@ class LibBgfxBackend final : public IRenderBackend {
   FrameDraws draws_;
   // The scene graph reads of the light and shadow passes (#676), made on the
   // host after sync_instances and before any pass: the street lamps placed
-  // by their parents' drawn matrices, each vehicle instance's chassis and
-  // the followed and controlled cars. The passes read this, never the graph.
+  // by their parents' drawn matrices and the followed and controlled cars.
+  // The passes read this and the posed instances, never the graph.
   struct FrameScene {
     SceneryLightsPlaced scenery;  // empty unless street lamps can light
     std::vector<VehicleFootprint> footprints;  // nearest visible cars, interpolated
     std::vector<TrafficFlare> traffic_flares;  // visible main-world lenses by texture
-    std::vector<const void*> chassis;  // per instances_ entry; null if none
     bool follow = false;               // a script camera follows a live car
     bool follow_placed = false;
     float follow_matrix[16] = {};

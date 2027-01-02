@@ -2641,12 +2641,10 @@ a pool worker in an `update_reflections` face job:
 `reflection_capture_visible` called `part_render_owner`, which reads
 `gameref_get`, while the game thread's `tick_pedestrians` called
 `gameref_upsert` and rehashed the map. The filter now reads
-`SceneInstance::vehicle_subtree`, set by `scene_instances_freeze_world`
-for the instances within reach of the reflection focus (300 m far plane +
-50 m) when dynamic reflections are on: the part owner, then the ancestors
-for a vehicle material, with a memo per node. Its cost is
-`Render flush/World snapshot/Vehicle subtrees` (about 0.07 ms).
-`scene_instances_vehicle_subtree` does the same walk live for the tests.
+`SceneInstance::vehicle_subtree`. The original host-side ancestor walk
+cost about 0.07 ms in `Render flush/World snapshot/Vehicle subtrees`.
+The pose traversal now supplies this flag (#746).
+`scene_instances_vehicle_subtree` keeps the live walk for tests.
 
 Validation (compilation and benches only; in-game check pending):
 
@@ -3388,7 +3386,7 @@ commands and frame stamp. The probe renders single-sampled cutouts even
 when the main view uses MSAA. Unsupported sections still use the ordinary
 batch path. The face far plane is 300 m. The minimum projected span rises
 from four pixels at 150 m to eight at 300 m, using radial distance on both
-sides of a cube edge. The frozen world includes the extra 50 m margin.
+sides of a cube edge. Vehicle membership is frozen across the full list.
 
 The GPU test covers separate streams, cutouts, MSAA, skipped faces,
 scaled and off-centre meshes, and the far cutoff. In the fixed 11 s
@@ -3446,3 +3444,27 @@ the replacement rectangle and a later icon edit after widget compaction.
 The installed catalog matched the earlier captures byte for byte at
 seconds 1–4. The five cans remained visible in the paint strip. The
 garage images differed in the 3D scene after the lighting changes.
+
+## Ownership during scene traversal (#746)
+
+Two passes walked back up the same tree. Reflection collection needed
+to exclude anything under a vehicle, and the light tiles needed to
+exclude their own chassis. The host now carries both values down with
+the matrix and fade, including when refreshing an existing world entry.
+When the render parent differs from the installed parent, the installed
+tree decides chassis ownership. Detached parts keep their vehicle flag
+and lose their chassis. Neither pass needs to query live parts.
+
+Same powered 5 s night comparison as above, after the HUD change. The
+last interval in ms/frame includes the extra work in `Collect posed`.
+
+| Affinity | Collect posed | World snapshot | Car shadow owners | Sum of these timers |
+|---|---:|---:|---:|---:|
+| All | 0.235 → 0.314 | 0.178 → 0.053 | 0.044 → removed | 0.457 → 0.367 |
+| e4 | 0.266 → 0.284 | 0.221 → 0.064 | 0.055 → removed | 0.542 → 0.348 |
+
+All six fixed fingerprints matched. The start capture differed by at
+most 1/255 per channel. The unpowered 25 s drive has no headlight owner
+pass. Its last world snapshot fell from 0.046 to 0.023 ms on all cores
+and 0.053 to 0.015 ms on e4. These are local costs. Overall collection
+varied with the visible set and did not improve consistently.

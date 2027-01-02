@@ -146,10 +146,11 @@ The delivered increments of the overhaul (#201) follow as history.
 
 ### Main-thread frame cost
 
-- The world list walk, skip decisions and driver posing run on the game
-  thread every frame; the world snapshot copy adds 0.1-0.3 ms.
-- Left on the game thread: chassis lookup at night (about 0.35 ms),
-  `part_vehicle_hud`, `osd_sync_button_pictures`, `part_lamp_lit`, loader
+- The game thread walks the world list, applies skip decisions and poses
+  the driver. It resolves chassis ownership in the same pass (#746).
+  The powered night sample took 0.053 ms for the world snapshot.
+- The HUD and button updates reuse unchanged layout and pictures (#746).
+  Remaining game-thread work includes `part_lamp_lit`, loader
   slices, GC finalizers, occlusion and physics spikes, window pump spikes,
   occasional 1.1-1.25 ms `Driver` frames (separate timers added in #746,
   spike not reproduced).

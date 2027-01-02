@@ -150,6 +150,13 @@ std::vector<FlameJetView> part_flame_jets();
 std::string part_flame_texture();
 // Render node or one of its parents, when that node is an installed part.
 Object *part_render_owner(void *key);
+// Propagate ownership down the drawn GameRef tree. The traversal passes
+// canonical keys, and the installed tree decides which chassis owns a part.
+struct PartRenderOwner {
+  Object *part = nullptr;
+  Object *chassis = nullptr;
+};
+PartRenderOwner part_render_link(void *key, PartRenderOwner parent);
 // Part.getTexture and the cfg `texture` (the paint slot; 0 = unpaintable).
 bool part_paint_textures(Object *part, uint32_t *current, uint32_t *source);
 // Part.setTexture for a pack texture or a Painter texture (paint_texture.hpp).

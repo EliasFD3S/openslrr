@@ -890,9 +890,6 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
                           0, 0, caps->homogeneousDepth ? .5f : 1.f, 0,
                           .5f, .5f, caps->homogeneousDepth ? .5f : 0.f, 1};
   const bool conservative = (caps->supported & BGFX_CAPS_CONSERVATIVE_RASTER) != 0;
-  // The chassis of each vehicle instance (collect_frame_scene), to leave a
-  // light's own car out.
-  const auto &owner = scene_.chassis;
   for (size_t t = 0; t < picks.size(); ++t) {
     auto &lamp = scenery_lamps_[picks[t]];
     const bx::Vec3 eye{lamp.position[0], lamp.position[1], lamp.position[2]};
@@ -939,10 +936,9 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
       }
       draws->casters.push_back(&instance);
     };
-    for (size_t i = 0; i < instances_.size(); ++i) {
-      const auto &instance = instances_[i];
+    for (const auto &instance : instances_) {
       if (instance.ground_prop) continue;
-      if (instance.vehicle_material && lamp.car && i < owner.size() && owner[i] == lamp.car) continue;
+      if (lamp.car && instance.chassis == lamp.car) continue;
       consider(instance);
     }
     for (const auto &prop : draws->props) consider(prop);

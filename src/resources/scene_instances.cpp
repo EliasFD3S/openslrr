@@ -1400,12 +1400,15 @@ struct PosedNode {
   GameRefState* node;
   std::array<float, 16> matrix;
   float fade;
+  const void* chassis;
+  bool vehicle_subtree;
 };
 // collect_render_nodes with chain_matrix(drawn) built top-down in the same
 // pass (#638): the world list ran chain_matrix for every node, which walked
 // and rebuilt every ancestor's matrix again (about 2300 nodes per frame).
 void collect_posed(GameRefState* node, const float* parent, float parent_fade,
-                   std::vector<PosedNode>& out, unsigned depth = 0) {
+                   std::vector<PosedNode>& out, unsigned depth = 0,
+                   PartRenderOwner owner = {}, bool vehicle_subtree = false) {
   if (!node || node->empty || node->streamed_hidden || (node->flags & kWorldTreeLeaf) ||
       (depth && (node->flags & kWorldTreeRoot)) || depth >= 128)
     return;
@@ -1432,14 +1435,18 @@ void collect_posed(GameRefState* node, const float* parent, float parent_fade,
   else
     std::copy(local, local + 16, world);
   const float fade = parent_fade * node->fade;
+  owner = part_render_link(node->key, owner);
+  vehicle_subtree = vehicle_subtree || node->vehicle_material || owner.part;
   if (node->kind == GameRefKind::RenderRef && (node->type_id || node->line_geometry)) {
     auto& posed = out.emplace_back();
     posed.node = node;
     std::copy(world, world + 16, posed.matrix.begin());
     posed.fade = fade;
+    posed.chassis = owner.chassis;
+    posed.vehicle_subtree = vehicle_subtree;
   }
   for (auto* child : node->children)
-    collect_posed(gameref_get(child), world, fade, out, depth + 1);
+    collect_posed(gameref_get(child), world, fade, out, depth + 1, owner, vehicle_subtree);
 }
 
 // One triangle of a floor query, already in script space: keeps the highest
@@ -2559,6 +2566,8 @@ void place_instance(SceneInstance& instance, const PosedNode& posed) {
       if ((col == 2) != (row == 2))
         instance.transform[col * 4 + row] *= -1.f;
   instance.fade = posed.fade;
+  instance.chassis = posed.chassis;
+  instance.vehicle_subtree = posed.vehicle_subtree;
 }
 
 // Legacy resource cues (flags 640, e.g. finishObject) animate independently
@@ -3433,8 +3442,7 @@ const WorldFrame& world_frame(const std::vector<SceneInstance>& bases, WorldFram
   return g_world_frame;
 }
 
-std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focus,
-                                                       float vehicle_reach, bool passes_only) {
+std::shared_ptr<const SceneWorldSnapshot> freeze_world(bool passes_only) {
   if (!g_frame_cache || t_bound_world) return nullptr;
   static auto& t_freeze = dbg::stat("CPU/Main thread/Render flush/World snapshot", dbg::Kind::Time, {},
                                     "Copying the world list and prop shells for the submission (#676)");
@@ -3454,49 +3462,6 @@ std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focu
   } else {
     snapshot->list = list;
   }
-  if (vehicle_focus) {
-    // The reflection faces leave vehicles out (#676): the submission reads
-    // the flag, not the GameRef tree the game keeps changing. Only the
-    // instances the faces can collect, and each node walked once: nodes
-    // share ancestors.
-    static auto& t_vehicles = dbg::stat("CPU/Main thread/Render flush/World snapshot/Vehicle subtrees",
-                                        dbg::Kind::Time);
-    dbg::Timer vehicles_timer(t_vehicles);
-    static std::unordered_map<void*, bool> under_vehicle;  // host thread only
-    under_vehicle.clear();
-    static std::vector<void*> path;
-    for (auto& instance : snapshot->list) {
-      if (instance.sky || instance.vehicle_material) continue;
-      const auto& m = instance.transform;
-      if (std::fabs(m[12] - vehicle_focus[0]) > vehicle_reach ||
-          std::fabs(m[13] - vehicle_focus[1]) > vehicle_reach ||
-          std::fabs(m[14] - vehicle_focus[2]) > vehicle_reach)
-        continue;
-      if (part_render_owner(instance.key)) {
-        instance.vehicle_subtree = true;
-        continue;
-      }
-      path.clear();
-      bool inside = false;
-      void* key = instance.key;
-      for (int depth = 0; key && depth < 32; ++depth) {
-        if (const auto known = under_vehicle.find(key); known != under_vehicle.end()) {
-          inside = known->second;
-          break;
-        }
-        const auto* node = gameref_get(key);
-        if (!node) break;
-        path.push_back(key);
-        if (node->vehicle_material) {
-          inside = true;
-          break;
-        }
-        key = node->parent;
-      }
-      for (void* walked : path) under_vehicle.emplace(walked, inside);
-      instance.vehicle_subtree = inside;
-    }
-  }
   snapshot->frame = frame;
   snapshot->lod = g_lod_view;
   snapshot->lod.update = false;  // the passes reuse the main view's choices
@@ -3512,14 +3477,12 @@ std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focu
 }
 }  // namespace
 
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const float* vehicle_focus,
-                                                                       float vehicle_reach) {
-  return freeze_world(vehicle_focus, vehicle_reach, false);
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world() {
+  return freeze_world(false);
 }
 
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes(const float* vehicle_focus,
-                                                                        float vehicle_reach) {
-  return freeze_world(vehicle_focus, vehicle_reach, true);
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes() {
+  return freeze_world(true);
 }
 
 void scene_instances_bind_world(const SceneWorldSnapshot* world) { t_bound_world = world; }

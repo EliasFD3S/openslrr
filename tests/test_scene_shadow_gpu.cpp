@@ -1314,7 +1314,7 @@ struct SceneShadowRegression {
       b.instances_.pop_back();
       SLRR_REQUIRE(b.prop_batches_.empty());
       scene_instances_frame_cache(true);
-      const auto snapshot=scene_instances_freeze_passes(nullptr,0.f);
+      const auto snapshot=scene_instances_freeze_passes();
       scene_instances_frame_cache(false);
       SLRR_REQUIRE(snapshot);
       update_lights(b);

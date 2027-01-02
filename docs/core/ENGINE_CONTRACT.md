@@ -1041,9 +1041,11 @@ the submission waits in `bgfx::frame`. The collection makes the frame's
 choices the submission acts on (`FrameCollect::debug_active` for the debug
 menu, toggled by F12 in the window procedure). The reflection faces run on
 pool workers during the submission, so their filter reads
-`SceneInstance::vehicle_subtree`, which `scene_instances_freeze_world` sets
-from the live parts, and not the parts or GameRef maps the game thread is
-changing. Its collections build no walker palette either: they copy the
+`SceneInstance::vehicle_subtree`. The host propagates vehicle membership
+and the installed chassis with the pose in `collect_posed` (#746). These
+values are frozen for reflection and light passes. Treat the chassis
+as an opaque identity and never look it up from a worker. The reflection
+collections build no walker palette either. They copy the
 palettes the collection built, frozen with the world snapshot
 (`SceneWorldSnapshot::characters`), because the host thread clears the
 frame's palette cache when `flush` returns (#689). A new pass reads the
