@@ -3,12 +3,15 @@
 #include "../src/render/ground_clusters.hpp"
 #include "../src/render/prop_visibility.hpp"
 #include "../src/render/scene_mesh_data.hpp"
-#include "save_io_fixture.hpp"
+#include "rpk_fixture.hpp"
+#include "slrr/gameref.hpp"
+#include "slrr/part_runtime.hpp"
 #include <bx/math.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <string_view>
 #include <vector>
@@ -412,6 +415,50 @@ static void real_asset_metadata() {
 }
 namespace slrr {
 struct SceneMeshCacheRegression {
+  static void check_plate_views(LibBgfxBackend& b) {
+    auto& frame = b.osd_frame_;
+    frame.flags = {0};
+    auto& plate = frame.widgets.emplace_back();
+    plate.x = plate.y = 0.f;
+    plate.half_w = plate.half_h = 0.5f;
+    auto& slot = b.previews_.emplace_back().viewport;
+    slot.vp_x = slot.vp_y = 0.4f;
+    slot.vp_w = slot.vp_h = 0.2f;
+    slot.vp_pri = 12;
+    auto under = [&] { SLRR_REQUIRE(b.osd_plate_view(plate) == b.kOsdUnder); };
+    auto over = [&] { SLRR_REQUIRE(b.osd_plate_view(plate) == b.kOsdView); };
+
+    frame.page_background_layer = plate.layer = 18;
+    over();  // the GPS bezel covers the inset, even on the lowest plate
+    frame.page_background_layer = 5;
+    plate.layer = 10;
+    under();  // catalog
+    frame.flags[0] = LibBgfxBackend::FrameOsd::kModal;
+    over();  // BUY PART
+    frame.flags[0] = 0;
+    slot.vp_pri = plate.layer = 15;
+    under();  // garage parts strip shares its viewport with the slots
+    slot.vp_x = 0.745f;
+    over();  // less than one percent of the screen overlaps
+    slot.vp_x = 0.8f;
+    over();
+    slot.vp_x = 0.4f;
+    plate.half_w = plate.half_h = 1.f;
+    over();  // fullscreen dialog
+    plate.layer = frame.page_background_layer;
+    under(); // fullscreen page, regardless of lower text layers
+
+    plate.half_w = plate.half_h = 0.5f;
+    plate.layer = 18;
+    b.previews_.push_back(b.previews_.front());
+    b.previews_.back().viewport.vp_pri = 19;
+    under();  // one higher camera wins, in either order
+    std::swap(b.previews_.front(), b.previews_.back());
+    under();
+    b.previews_.clear();
+    over();
+    frame = {};
+  }
   static void gpu(LibBgfxBackend &b) {
     b.run_submission([&b] {
       check_scene_uvs(b);
@@ -473,6 +520,34 @@ struct SceneMeshCacheRegression {
     SLRR_REQUIRE(implicit_sets > 0 && implicit_sets == explicit_sets);
   }
   static void check_cache(LibBgfxBackend &b) {
+    {
+      // A preview may acquire replacements after all of its meshes
+      // are resident. Keep successful uploads and retry a late file.
+      FixtureDirectory dir;
+      const auto a = (dir.root / "tile a.tga").string();
+      const auto b_path = (dir.root / "tile b.tga").string();
+      const auto late = (dir.root / "tile c.tga").string();
+      const auto write_tile = [](const std::string& path) {
+        const uint8_t tga[] = {0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,24,0,0,255,0};
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(tga), sizeof(tga));
+        SLRR_REQUIRE(file.good());
+      };
+      const auto initial = b.osd_tex_.size();
+      write_tile(a);
+      write_tile(b_path);
+      b.warm_preview_files_ = {a, b_path, late, "paint:ffff0010"};
+      b.warm_residency();
+      SLRR_REQUIRE(b.osd_tex_.size() == initial + 2 && !b.osd_tex_.contains(late));
+      const auto first = b.osd_tex_.at(a);
+      SLRR_REQUIRE(first.idx != b.white_tex_.idx && b.tex_for_osd_icon(a).idx == first.idx);
+      SLRR_REQUIRE(b.osd_tex_.at(b_path).idx != first.idx);
+      write_tile(late);
+      b.warm_residency();
+      SLRR_REQUIRE(b.osd_tex_.size() == initial + 3 && b.osd_tex_.at(a).idx == first.idx);
+      SLRR_REQUIRE(b.osd_tex_.at(late).idx != b.white_tex_.idx);
+      b.warm_preview_files_.clear();
+    }
     auto source = std::make_shared<ScxGeometry>(fixture());
     const auto *vertices = source->positions.data();
     auto settle = []() {
@@ -482,6 +557,24 @@ struct SceneMeshCacheRegression {
     settle();
     const auto base_vb = bgfx::getStats()->numVertexBuffers;
     const auto base_ib = bgfx::getStats()->numIndexBuffers;
+    // Actors in an incoming world keep their material groups. Reuse
+    // the uploaded buffers on the first draw, then evict on cancellation.
+    auto actor = std::make_shared<ScxGeometry>(fixture());
+    actor->ground_polygons = false;
+    b.warm_actors_ = {actor};
+    b.warm_residency();
+    const auto warm = b.instance_meshes_.at(actor.get()).vbh.idx;
+    SLRR_REQUIRE(!b.instance_meshes_.at(actor.get()).merge_groups);
+    b.update_residency();
+    SLRR_REQUIRE(b.instance_meshes_.at(actor.get()).vbh.idx == warm);
+    b.warm_actors_.clear();
+    b.instances_.emplace_back().geometry = actor;
+    b.update_residency();
+    SLRR_REQUIRE(b.instance_meshes_.at(actor.get()).vbh.idx == warm);
+    b.instances_.clear();
+    b.update_residency();
+    SLRR_REQUIRE(!b.instance_meshes_.contains(actor.get()));
+    settle();
     // The same source can be visible while a second map still keeps it warm.
     b.resident_props_ = {source};
     b.warm_props_ = {source};
@@ -496,6 +589,7 @@ struct SceneMeshCacheRegression {
                  bgfx::isValid(part.ibh));
     SLRR_REQUIRE(bgfx::getStats()->numVertexBuffers == base_vb + 2 &&
                  bgfx::getStats()->numIndexBuffers == base_ib + 1);
+    const auto revisions = b.residency_patches_;
     for (int i = 0; i < 16; ++i) {
       source->positions[0] = float(i);
       source->normals[0] = .25f;
@@ -513,7 +607,20 @@ struct SceneMeshCacheRegression {
       SLRR_REQUIRE(bgfx::getStats()->numVertexBuffers == base_vb + 2 &&
                    bgfx::getStats()->numIndexBuffers == base_ib + 1);
     }
+    SLRR_REQUIRE(b.residency_patches_ == revisions + 16);
     check_implicit_group(b, part);
+    // A CPU pose changes the vertex stream alone. Preserve the colour
+    // and depth index handles while invalidating any old skin stream.
+    const auto index = part.ibh, depth = part.depth_ibh;
+    const auto stream = part.vbh;
+    source->pose_only = true;
+    source->positions[0] += 1.f;
+    ++source->revision;
+    b.update_residency();
+    SLRR_REQUIRE(part.revision == source->revision && bgfx::isValid(part.vbh) &&
+                 part.vbh.idx != stream.idx && !bgfx::isValid(part.skin_vbh) &&
+                 part.ibh.idx == index.idx && part.depth_ibh.idx == depth.idx);
+    source->pose_only = false;
     // A shadow can outlive both placements. The sweep must then drop
     // the final reference as soon as the caster is gone.
     b.shadow_meshes_.insert(source.get());
@@ -528,6 +635,7 @@ struct SceneMeshCacheRegression {
     b.resident_props_ = {source};
     b.update_residency();
     SLRR_REQUIRE(part.revision == source->revision);
+    SLRR_REQUIRE(b.residency_patches_ == revisions + 17);
     b.resident_props_.clear();
     b.update_residency();
     SLRR_REQUIRE(!b.instance_meshes_.contains(source.get()));
@@ -557,6 +665,42 @@ struct SceneMeshCacheRegression {
   }
 };
 } // namespace slrr
+
+static void pedestrian_preload() {
+  Fixture f;
+  Object ground, type;
+  register_part_natives(f.vm, f.packs);
+  write_pack(f.root / "people.rpk", {}, {{0, 1, "render 0x3\nanim 0x5\neof\n"},
+                                       {0, 2, "render 0x4\neof\n"},
+                                       {0, 3, "", 14}, {0, 4, "", 14},
+                                       {0, 5, "sourcefile walk.anim\n"}});
+  const int pack = f.packs.open_lib("people.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  gameref_upsert(&ground);
+  auto* ref = gameref_upsert(&type);
+  gameref_set_type(*ref, int32_t(id(1)));
+  part_add_pedestrian_type(&ground, &type);
+  std::vector<uint32_t> renders{17};
+  const size_t initial = gameref_render_nodes().size();
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 1);
+  part_set_pedestrian_density(&ground, 0.003f);
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 2 && renders.back() == id(3));
+  // A later loading frame sees a new type, even if the old one had a
+  // missing animation. No RenderRef has been created by the preload.
+  gameref_set_type(*ref, int32_t(id(2)));
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 3 && renders.back() == id(4));
+  SLRR_REQUIRE(gameref_render_nodes().size() == initial);
+  part_remove_pedestrian_type(&ground, &type);
+  part_preload_pedestrians(renders);
+  SLRR_REQUIRE(renders.size() == 3);
+  part_drop_actors();
+  gameref_remove(&type);
+  gameref_remove(&ground);
+}
+
 int main(int argc, char** argv) {
   LibBgfxBackend backend;
   try {
@@ -567,6 +711,7 @@ int main(int argc, char** argv) {
     ground_visibility();
     ground_transforms();
     ground_depth_order();
+    SceneMeshCacheRegression::check_plate_views(backend);
     if (argc < 2 || std::string_view(argv[1]) != "--synthetic")
       real_asset_metadata();
     SLRR_REQUIRE(backend.open(640, 480, "Shared mesh cache regression"));
@@ -575,6 +720,7 @@ int main(int argc, char** argv) {
 #endif
     SceneMeshCacheRegression::gpu(backend);
     backend.close();
+    pedestrian_preload();
     std::puts("PASS source/index ownership, material ordering/blends, skin + "
               "16 revisions, implicit group UV writes, GPU cleanup");
     return 0;

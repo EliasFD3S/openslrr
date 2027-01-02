@@ -4,6 +4,7 @@
 #include "slrr/render_backend.hpp"
 
 #include <string>
+#include <vector>
 
 namespace slrr {
 
@@ -38,6 +39,15 @@ struct BootOptions {
   // quit. The run advances 1/60 s per frame, so every build covers the same
   // path frame by frame however fast it renders.
   float bench_drive_seconds = 0.f;
+  // Frame-locked garage / menu captures. Use normal section commands and
+  // fail the replay if the requested screen is no longer the active one.
+  float bench_ui_seconds = 0.f;
+  struct BenchOsdCommand {
+    int frame;
+    std::string section;
+    int32_t command;
+  };
+  std::vector<BenchOsdCommand> bench_osd;
   bool bench_realtime=false; // Preserve wall-clock stalls/catch-up while profiling.
   // Crash bench (#570): a second car and both launched into each other once
   // the drive starts. head (head-on), offset (head-on, half a car aside),
@@ -55,6 +65,12 @@ struct BootOptions {
   // --bench-map: from the garage, load through MapRegistry the map whose
   // scene class or map name contains this text, case ignored (#765).
   std::string bench_map;
+  // Direct MapRegistry transitions on the fixed drive clock (#746).
+  struct BenchMapChange {
+    int32_t frame;
+    std::string map;
+  };
+  std::vector<BenchMapChange> bench_map_changes;
   // --bench-traffic: java.util.Config.trafficDensity for the bench map
   // (0..1; -1 keeps the saved option). Measures physics with traffic (#380).
   float bench_traffic = -1.f;
@@ -64,6 +80,7 @@ struct BootOptions {
   // --bench-shots: directory for window captures (TGA) at the start of the
   // benchmark drive and every 10 seconds after it.
   std::string bench_shots;
+  std::string bench_keys;  // frame-locked scan-code events
   // --record-path: write the player car's pose every frame of normal play
   // (slrr/drive_path.hpp). --replay-path: during the benchmark drive, move
   // the car along such a recording instead of driving it; the drive lasts

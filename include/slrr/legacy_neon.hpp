@@ -15,9 +15,9 @@ namespace slrr {
 //   no emission mask (`neon` in garazs2_targyak, `Material #11345` in
 //   garazs3targyak). Other emissive groups, such as the `reklam` signs, fail
 //   the tube shape test below.
-// Only tube-shaped components (2-4 m long, under 0.25 m wide and tall, above
-// 3.3 m, paired) become emitters. Do not mark the entire material emissive or
-// guess sources from arbitrary bright pixels.
+// For those three rooms only paired tube-shaped components (2-4 m long,
+// under 0.25 m wide and tall, above 3.3 m) become emitters. Do not mark
+// the entire material emissive or guess sources from bright pixels.
 inline bool legacy_neon_candidate_group(const ScxGeometry &mesh,
                                         const ScxGroup &group, bool *swatch) {
   *swatch = group.name == "texturak" &&
@@ -33,6 +33,25 @@ inline bool legacy_neon_candidate_group(const ScxGeometry &mesh,
 inline void adapt_legacy_neon_fixtures(ScxGeometry &mesh) {
   if (!mesh.ceiling_light_anchors.empty())
     return;
+  // The dealer's recessed fittings and the open service canopy have
+  // separate materials. Reuse the connected-component pass below. In
+  // particular, never treat the whole cloth or a bright sign as a lamp.
+  using Fitting = ScxGeometry::Fitting;
+  const auto fitting = [&](const ScxGroup &group) {
+    if (group.texture_index < mesh.textures.size()) {
+      if (group.name == "spot" &&
+          std::filesystem::path(mesh.textures[group.texture_index]).filename() == "plafonlampa.dds")
+        return Fitting::Recessed;
+      if (group.name == "satorteto" && group.material_type == 7 &&
+          std::filesystem::path(mesh.textures[group.texture_index]).filename() == "satortetoanyag.dds")
+        return Fitting::Canopy;
+    }
+    return Fitting::Tubes;
+  };
+  for (const auto &group : mesh.groups) {
+    mesh.fitting = fitting(group);
+    if (mesh.fitting != Fitting::Tubes) break;
+  }
   struct Triangle {
     size_t offset;
   };
@@ -40,26 +59,29 @@ inline void adapt_legacy_neon_fixtures(ScxGeometry &mesh) {
   for (size_t g = 0; g < mesh.groups.size(); ++g) {
     const auto &group = mesh.groups[g];
     bool swatch = false;
-    if (!legacy_neon_candidate_group(mesh, group, &swatch))
+    if (mesh.fitting == Fitting::Tubes ? !legacy_neon_candidate_group(mesh, group, &swatch)
+                                       : fitting(group) != mesh.fitting)
       continue;
     const auto &uv = group.base_map.channel == 2   ? mesh.uv3
                      : group.base_map.channel == 1 ? mesh.uv2
                                                    : mesh.uvs;
     for (size_t i = group.index_start;
          i + 2 < group.index_start + group.index_count; i += 3) {
-      bool tube = true;
+      bool candidate = true;
       for (size_t k = 0; k < 3; ++k) {
         const auto v = mesh.indices[i + k];
-        tube &= (!swatch || v * 2 + 1 < uv.size()) &&
-                v * 3 + 2 < mesh.positions.size();
-        if (!tube)
+        candidate = (!swatch || v * 2 + 1 < uv.size()) &&
+                    v * 3 + 2 < mesh.positions.size();
+        if (!candidate)
           break;
+        if (mesh.fitting != Fitting::Tubes) continue;
         // g1 shares its material with the fitting: keep only the swatch.
-        tube &= (!swatch || (std::abs(uv[v * 2] - .188369f) < .00002f &&
-                             std::abs(uv[v * 2 + 1] - .139628f) < .00002f)) &&
-                mesh.positions[v * 3 + 1] * mesh.position_scale > 3.3f;
+        candidate = (!swatch || (std::abs(uv[v * 2] - .188369f) < .00002f &&
+                                 std::abs(uv[v * 2 + 1] - .139628f) < .00002f)) &&
+                    mesh.positions[v * 3 + 1] * mesh.position_scale > 3.3f;
+        if (!candidate) break;
       }
-      if (tube)
+      if (candidate)
         triangles.push_back({i});
     }
   }
@@ -105,11 +127,29 @@ inline void adapt_legacy_neon_fixtures(ScxGeometry &mesh) {
   for (const auto &[id, b] : bounds) {
     const float x = b.high[0] - b.low[0], z = b.high[2] - b.low[2],
                 y = b.high[1] - b.low[1];
-    if (std::max(x, z) < 2 || std::max(x, z) > 4 || std::min(x, z) > .25f ||
-        y > .25f)
+    const float cx = (b.low[0] + b.high[0]) * .5f, cz = (b.low[2] + b.high[2]) * .5f;
+    if (mesh.fitting == Fitting::Canopy) {
+      // Only the double bay straddling the work origin. Single tents
+      // and the spectator rows have no service lights. The canvas reaches
+      // the frame at the eaves, so hang the work lights just below it.
+      if (std::abs(cx) < .25f && std::abs(cz) < .25f && std::abs(x - 3.12f) < .05f &&
+          std::abs(z - 6.24f) < .05f && b.low[1] > 1.8f && b.low[1] < 2.1f) {
+        for (float side : {-.44f, .44f})
+          for (float end : {-.25f, .25f})
+            mesh.ceiling_light_anchors.push_back({cx + x * side, b.low[1] - .04f, cz + z * end});
+      }
       continue;
-    tubes.push_back({(b.low[0] + b.high[0]) * .5f, b.low[1] - .08f,
-                     (b.low[2] + b.high[2]) * .5f});
+    }
+    if (mesh.fitting == Fitting::Recessed) {
+      if (b.low[1] < 3.f || std::abs(x - .30f) > .03f || std::abs(z - .30f) > .03f ||
+          y > .1f) continue;
+      mesh.ceiling_light_anchors.push_back({cx, b.low[1] - .04f, cz});
+    } else {
+      if (std::max(x, z) < 2 || std::max(x, z) > 4 || std::min(x, z) > .25f ||
+          y > .25f)
+        continue;
+      tubes.push_back({cx, b.low[1] - .08f, cz});
+    }
     for (size_t t = 0; t < triangles.size(); ++t)
       if (root(t) == id)
         accepted[triangles[t].offset / 3] = true;
@@ -132,7 +172,7 @@ inline void adapt_legacy_neon_fixtures(ScxGeometry &mesh) {
       break;
     }
   }
-  if (mesh.ceiling_light_anchors.empty())
+  if (mesh.ceiling_light_anchors.empty() || mesh.fitting == Fitting::Canopy)
     return;
   std::vector<uint32_t> indices;
   std::vector<ScxGroup> groups;

@@ -68,6 +68,14 @@ With bgfx checks enabled the first OSD plate hit a duplicate `u_color`
 write. The OSD now binds the plate's tint and alpha once. The lighting
 pass chooses the sun or point light before writing direction and ambient.
 
+Reflective SCX4 panes also had two writers for `u_alphaTest`. Both
+`draw_instance` and `draw_props_instanced` bound the ordinary settings
+before `bind_pane` replaced them. The pane now owns the settings for a
+successful bind and the caller sets them only for the fallback (#746).
+The Vulkan `scene_shadow_gpu` test draws a slanted pane with a red cube
+map and checks the reflected colour and complementary LOD coverage on
+the individual and instanced paths.
+
 Valo City, the garage and the mesh cache test exposed five more cases.
 
 - An empty depth pass could leave `u_apertureParams` on the encoder.
@@ -659,9 +667,23 @@ HDR scene target, so bloom, exposure, the tonemap and the grade changed them.
   scene target): the previews draw there. At 8x and 2560x1440 that is the
   window's multisampled colour and depth on top of the scene target.
 
-Not fixed: the FMV layer stays in the scene target (a movie drawn over the
-world, or as the backdrop under it, is still tonemapped); previews no longer
-match the tonemapped world exactly.
+### Movie frames (#746)
+
+Both movie layers used to share the HDR target with the world. Exposure
+and grading altered the decoded pixels. With a ready visible frame, the
+renderer now uses the window path above, preserving the layer order for a
+menu backdrop and a foreground movie. Exclusive playback clears the bars
+to black. A hidden movie or a decoder still waiting for its first frame
+does not switch the target. The game thread pumps the decoder and copies
+the changed BGRA frame into the snapshot. Submission uploads that snapshot.
+
+`scene_shadow_gpu` checked both directions against a synthetic BGRA swatch
+at 4× exposure (RGB within one code value), plus the exclusive bars and
+the return to the scene path when covered. The windowed UI replay opened
+`prime.avi` with the built-in Cinepak decoder and showed changing frames
+behind the Main Menu controls. The interface still follows the #697
+decision. A preview or a car over a movie can look different from a
+tonemapped car in the world.
 
 ## bgfx backend selection and the Vulkan spike (#186)
 
@@ -1392,6 +1414,9 @@ the build also had the #719 blend-state fix.
 
 ## Render thread descriptor sets and uniforms (#733)
 
+The [#746 changes](#vulkan-upload-and-recording-workers-746) below
+extend this cache to compute and narrow its invalidation rules.
+
 Step 2 of the multithreaded Vulkan plan. The bgfx fork (`renderer_vk.cpp`,
 `renderer_vk.h`, `bgfx_p.h`, `openslrr` commit `f6779f552`) cuts two per-draw
 costs of the Vulkan render thread. Before it, an instrumented serial run
@@ -1674,3 +1699,132 @@ again: no message in either run. The runs above, and the unclean-exit check.
 In game (Elias, before the counters, the AO split and the blob pruning): the
 second session built 40 pipelines at load in 13.3 ms and compiled none cold;
 no rendering issue seen. Not validated in game since those changes.
+
+## Vulkan upload and recording workers (#746)
+
+The [OpenSLRR bgfx fork](https://github.com/EliasFD3S/bgfx/pull/1)
+at `d10a709dcc5ba48e7d1213a558bd4ba16214ced9`
+groups up to 256 consecutive static buffer and texture creates. Other
+commands end the group. Below eight creates, or with uploads disabled,
+creation stays serial. The render thread reserves table entries first.
+The workers and the render thread claim ranges and use private command
+pools and mapped staging chunks per in-flight slot. Allocation from the
+shared block pool and LRU is locked. Texture mip views are copied directly
+into staging when no conversion is needed.
+
+Before releasing either the create payload or nested texture memory,
+the render thread joins every range. The join also publishes final image
+layouts. Secondary buffers execute in range order on the same graphics
+primary before the transfer barrier. The existing slot fence protects the
+staging and pool reset. This ordering needs no cross-queue semaphore.
+
+The TestTrack round trip exposed a staging flush that ended at byte
+3,277,800 of a reused 4,625,192-byte allocation. Align mapped chunks to
+both the copy alignment and the non-coherent atom size, allocate within
+the requested buffer size and skip empty flushes. This keeps the
+[flush range](https://docs.vulkan.org/refpages/latest/refpages/source/VkMappedMemoryRange.html)
+inside the mapping, including when the memory cache supplies a larger
+allocation. The repeated round trip and 25 s Valo City drives on both CPU
+masks produced no Khronos synchronization validation messages.
+
+The render thread takes pending draw chunks while waiting. Ready flags
+publish the completed buffers to the ordered executor. The default on
+Windows is four helpers with eight or more eligible logical processors,
+one with four to seven, and zero below four. An unknown CPU count uses one
+upload helper and serial draws. `BGFX_VK_UPLOAD_THREADS` and
+`BGFX_VK_RECORD_THREADS` override these independently. Set both to 0 for
+the serial control. An optional C++ callback on the render thread, after
+the API semaphore, lets the host sample its CPU. Rebuild the client and
+library together.
+
+Each in-flight slot owns 4 MiB in one stable dynamic uniform buffer.
+Workers reserve aligned offsets atomically. Submit flushes before GPU use
+and the older chunks handle overflow. Descriptor keys can now reuse the
+same buffer across frames. The instance layout also keeps the bound
+stride while declaring only attributes consumed by that shader.
+
+Graphics and compute share immutable [descriptor sets](https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html).
+The key includes the uniform buffer only for programs with a uniform
+block. Dynamic offsets stay on the bind command. Each referenced texture,
+index buffer and vertex buffer contributes its handle and revision.
+Indirect draw buffers use vertex buffer slots. The render thread advances
+the revision on destruction, outside the workers' recording window.
+Resizing a texture retires its old slot the same way. This prevents a
+recycled index from finding an old view or buffer and preserves unrelated
+sets. Cache hits still perform the required image transitions.
+
+Old keys stay unreachable until the next global reset. Program teardown,
+palette or sampler changes, image view eviction, revision wrap or more
+than 32,768 entries trigger a reset at a frame boundary. Pool destruction
+waits for in-flight users. The `scene_shadow_gpu` readbacks reuse each
+handle in turn for the prop command and indirect buffers and for the
+reflection source and storage image. They check the resulting pixels.
+
+`BGFX_VK_FRAME_LOG` names a CSV file. `create_ms` is elapsed time.
+Texture and buffer CPU times can overlap. `worker_uploads` excludes the
+render thread's ranges. `help_ms` and `wait_ms` distinguish useful work
+from blocking. `slot_ms` and `image_ms` measure CPU waits on command-slot
+and back-buffer fences. `sync_ms` measures an explicit wait for submission
+completion. `submit_ms`, `acquire_ms`, `dxgi_copy_ms` and `present_ms` time
+the corresponding host calls. Copy includes queuing the D3D11 wait, copy
+and signal. Counters cover the interval between two ends of recording.
+The submit and presentation can belong to the preceding frame.
+See [measurements](performance.md#city-entry-and-vulkan-recording-746)
+for the control, validation and limits.
+
+### Windows Vulkan assertions and readbacks (#746)
+
+The MSVC x64 Debug build with bgfx checks enabled reached the title
+movie from the actual splash, ran 360 UI frames and exited cleanly.
+The Valo run reached 241 frames. Neither reproduced the `u_color`
+assertion. The active OSD and baked point-light paths already write the
+values once. The pane path now chooses one `u_alphaTest` write for its
+material and LOD cut.
+
+The hidden-window `scene_shadow_gpu` test timed out at 180 s with DXGI.
+A 1200 s diagnostic run reached the previous-atlas assertion after 789 s,
+past the test's five-second fade. The same executable passed twice in
+1.98 / 2.07 s with native presentation, including HBAO and GTAO.
+
+A Debug splash run also exited in the NVIDIA driver while releasing
+the D3D11 device. The render thread was replacing its presenter in
+`SwapChainVK::update`. A diagnostic build recorded the surface request
+byte as `0xcd` with no window, DPI or swap-chain change. Native Vulkan
+initialized the flag in `createSurface`. DXGI skips that function, so
+it could tear down and rebuild the presenter on every frame.
+
+Initialize both recreation flags and clear the surface request on
+successful DXGI creation, including reuse of an existing slot. With
+the fix, hidden Debug readbacks took 2.77 and 2.55 s on DXGI and 3.12 s
+on native Vulkan. Both 480-frame splash runs reached MainMenu. Windows
+CTest again uses the default presenter with the original 180 s timeout.
+This fix is independent of the GPU waits on a loaded city drive.
+
+`scenery_lights` cases 3 and 4 both need `game/objects.rpk` under the
+working directory. With the parent of two installations as `game/`,
+the index opens the packs under nested paths and the lookup fails.
+The prepared MWM root passed all eleven cases, and the asset-free mode
+passed nine. This reproduces one cause of the reported test 3 failure.
+Both runs include the incoming shell and preview tests. Two visible
+tiles sharing an image yield one resource path. Closing the viewport
+clears the list. Live file and painter overrides remain draw-time inputs.
+
+### Index width after worker draws (#746)
+
+On an RTX 4060 Laptop, a secondary command buffer ending with 16-bit
+particle indices could leave a later 32-bit GPS mesh blank. The reverse
+transition failed too. The [Vulkan command buffer rules](https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html)
+require the primary to re-establish its state. The fork already cleared
+its binding cache and issued the requested bind. Rebinding the same type
+again did not help. Binding the opposite width on the same buffer at
+offset zero, then the requested width, restored both directions. The extra
+bind runs only on NVIDIA and only at the first indexed draw after secondary
+draw commands. No draw uses the intermediate type.
+
+In `scene_shadow_gpu`, `mixed_index_widths` places 256 offscreen draws
+between two single draws on a different target. With four recording
+workers that middle pass produced four chunks. Before the fix the final
+quad covered 0/256 pixels in both directions, compared with 256/256
+serially. With both targets read back after the fix, 512/512 pixels
+were green in each direction. The [crash replay](../ui/notes.md#gps-after-an-impact-746)
+exercises the same transition in play.

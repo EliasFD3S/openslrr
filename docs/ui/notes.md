@@ -138,8 +138,29 @@ previews. Evidence is in assets/validation/map-views/{before,after}.txt.
 - Catalog (Osd 10 / CarViewport 12) and MultiPlayer (Osd 10 / car viewports
   12) keep their plates under the cars.
 - Validation: bench drive in ValoCity (Baiern, `--bench-shots`). Before, the
-  map covered the frame; after, the frame is drawn over it. No automated test
-  covers the OSD view choice.
+  map covered the frame; after, the frame is drawn over it. The
+  `scene_mesh_cache` test (#746) now calls the renderer's
+  `osd_plate_view` with the captured widget and viewport data. It checks
+  the bezel, parts strip, catalog, modal purchase plate, fullscreen page
+  and dialog, edge contacts and mixed priorities in both orders.
+
+### GPS after an impact (#746)
+
+In TestTrack the navigator frame stayed visible after the crash but the
+map vanished. The camera and all 70 draws were present. A diagnostic
+clear showed the missing geometry. This started when the last world
+pass had 48 draws and qualified for Vulkan worker recording. Binding
+the particle index buffer alone reproduced it, even with the particle
+draw itself removed. See [the Vulkan fix](../rendering/backend.md#index-width-after-worker-draws-746).
+
+For the 60 Hz replay use `--bench-map TestTrack --spawn-car
+cars/racers/Baiern.rpk:0x6 --seed 3 --bench-time 13 --bench-drive 14`,
+`--bench-shots <out> --bench-shot-every 0.25` and
+`--bench-keys assets/validation/perf-baseline/impact.keys`. B looks
+back at the damaged nose. Before, captures 39, 41, 42 and 43 lost the
+map. After, all 57 kept it, with car instancing on and off. Both worker
+runs passed synchronization validation. The 15 vehicle fingerprints
+also matched the corresponding serial runs.
 
 ## File texture replacement and hidden preview viewports
 
@@ -512,12 +533,36 @@ Validation:
   more of the frame and its exhausts show above the HUD.
 - Not checked in game by Elias yet.
 
-Limitations:
-- `Config.camera_FOV` and `camera_distance` are not applied (only their
-  defaults are assumed).
-- The attach vector is read but not used.
-- The traffic, fake racer and police cfgs keep the stock line (they are not in
-  the patch).
+## Camera settings and validation (#746)
+
+The options reader now samples both Config multipliers. The parser keeps
+the lens on each numbered camera and the host uses the spring attachment
+in camera space. The wheel anchor reads the hub and tyre width on every
+query. Seat-mounted views default to a fixed lens. Configurable free-camera
+controls no longer actuate the handbrake, ignition or starter. See
+[the camera contract](camera.md#stock-camera-parameters-746) and
+[the input replay](../../assets/validation/perf-baseline/README.md#camera-replay-746).
+
+Release tests passed for camera config, part config, options, SDL input
+and race camera ownership. Two 11 s frame-locked career drives with the
+substitute save described in [performance.md](../rendering/performance.md#reproduction)
+captured chase, hood, bumper, interior, wheel, seats, top and free views in
+Valo City and TestTrack. At TestTrack the interior stayed at 48.30° at
+frames 180 and 195. The chase changed from 38.46° to 38.85° over frames
+600–660. Free flight moved the eye at simulation time 22.53333 s from
+frame 390 through 465. Driving resumed by frame 480 at 22.73333 s.
+Script timers and an externally replayed car path still run during a
+simulation hold. The traffic, fake racer and police cfg files stay stock.
+
+The TestTrack Baiern run with `impact.keys` stayed at zero shake on the
+shipped configuration. Enabling `shake_bump 2` and chase `shake 1` in a
+disposable copy gave zero at 95.08 km/h (frame 540). The car hit the
+barrier around 9.2 s. The chase amplitude before blending measured
+1.1733°, 0.1588°, 0.0215° and 0.0029° at frames 555, 570, 585 and 600
+and returned to zero by frame 630. This checks the impact envelope.
+It does not quantify perceived judder on every surface. In Valo City
+`map.keys` showed the chase inset over the large map and restored the
+GPS in the main view twice.
 
 ## Driving camera director and camera.cfg (#561)
 
@@ -607,7 +652,8 @@ Validation:
 - In game (Elias): chase follow, shake removal and the orbit spring were
   tuned over four rounds, then approved for merge.
 
-Limitations:
+Limitations at #561 (see [the later checks](#camera-settings-and-validation-746))
+
 - The free camera, the F1 views and the blend between views were not
   reported on in game; the bench car crashed into a house within 10 s and
   stood still for most bench views.

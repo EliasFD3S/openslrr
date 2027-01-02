@@ -39,22 +39,23 @@ vec2 clampReceiverGradient(vec2 gradient,float limit)
 // Bounded ceiling emitters share one downward projection each, not six cube
 // faces per tube. The housing limits the direct source to its lower hemisphere.
 uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
-// Per-frame light data (#254): a 256 x 23 RGBA32F texture read with texelFetch
+// Per-frame light data (#254): a 256 x 24 RGBA32F texture read with texelFetch
 // instead of ~550 vec4 of fragment constants re-uploaded with every draw.
 // Row 0: lamp position+range [0,64), colour*intensity [64,128), attenuation
 // [128,192), direction + outer cone [192,256).
 // Row 1: per shadowed lamp s, scenery tile matrix [4s,4s+4) and
 // tile [96+s], car tile matrix [120+4s,124+4s) and tile [216+s]. Row 2:
-// fixture position+range [0,12), colour+intensity [12,24), direction+outer
-// cosine [24,36), shadow matrix [36+4i,40+4i). Headlight shadow matrices
+// Headlight shadow matrices
 // [96,120), tiles [120,126), cutoff + profile row [128,192), horizontal
-// axis [192,256). Matrices are stored by column.
+// axis + vehicle-light marker [192,256). Matrices are stored by column.
 // Row 3: 128 X and 128 Z intervals, each holding four 16-bit lamp masks.
 // Rows 4 and 5: per vehicle, centre/fade, right/half-width, forward/
 // half-length, projected sun (chassis XZ slope, half height, tyre
 // margin), then four chassis-relative tyre contact points.
 // Row 6: 128 X and 128 Z intervals for vehicle contacts (2 m, wrapped).
-// Rows 7 to 22 as needed: packed headlight responses, one profile per row.
+// Row 7 when fixtures are present: position, colour, direction, shape,
+// tangent in five groups of 16. Shadow matrices at [80+4i,84+4i).
+// Next 16 rows as needed: packed headlight responses, one profile per row.
 SAMPLER2D(s_lightData, 11);
 // Headlight shadow atlas (#283): 3 x 2 tiles, standard depth.
 SAMPLER2DSHADOW(s_headlightShadow, 12);
@@ -87,35 +88,73 @@ float fixtureReceiverTap(vec2 uv,vec3 receiver,vec2 receiverUv,vec2 gradient)
     float depth=receiver.z+dot(gradient,(uv-receiverUv)*vec2(4.0,3.0))-0.000005;
     return shadow2D(s_fixtureShadow,vec3(uv,depth));
 }
-void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specular,
+// Row 7, 48..63 stores inner cosine (-1 point, -2 rectangle), half size
+// and one plus the shadow tile, or zero for an unshadowed fixture.
+void fixtureSample(vec3 n,vec3 viewDirection,vec3 toward,float facing,vec3 incident,
+                   float visibility,float power,bool specular,float coatAlpha,
+                   float d2,float weight,inout vec3 diffuse,inout vec3 highlight)
+{
+    vec3 radiance=incident*(visibility*weight);
+    diffuse+=radiance*facing;
+    if(coatAlpha>0.0) {
+        // Finite 32 cm diffuser. Decode before integrating the samples.
+        float width=min(0.5,sqrt(coatAlpha*coatAlpha+0.0256/d2));
+        highlight+=radiance*incident*(facing*coatResponse(n,viewDirection,toward,width));
+    } else if(specular) {
+        vec3 h=toward+viewDirection;h*=inversesqrt(max(dot(h,h),0.000001));
+        highlight+=radiance*facing*pow(max(dot(n,h),0.0),power);
+    }
+}
+// Reflect the authored normal through the geometric face once per pixel.
+// The larger cosine picks the lit side without losing a bent leaf normal.
+float surfaceFacing(vec3 n, vec3 back, vec3 toward)
+{
+    return max(0.0, max(dot(n, toward), dot(back, toward)));
+}
+
+void fixtureLighting(vec3 n,vec3 back,vec3 viewDirection,vec3 world,vec3 dwx,vec3 dwy,float power,bool specular,
                      float coatAlpha,out vec3 diffuse,out vec3 highlight)
 {
     diffuse=vec3(0.0,0.0,0.0);highlight=vec3(0.0,0.0,0.0);
-    for(int i=0;i<12;++i) {
+    for(int i=0;i<16;++i) {
         if(float(i)>=u_fixtureParams.x) break;
-        vec4 position=lightData(i,2);
-        vec4 direction=lightData(24+i,2);
+        vec4 position=lightData(i,7);
+        vec4 direction=lightData(32+i,7);
+        vec4 shape=lightData(48+i,7);
+        bool rect=shape.x < -1.5;
         vec3 delta=position.xyz-world;
         float d2=max(dot(delta,delta),0.001);
+        if(!rect && d2>=position.w*position.w) continue;
         vec3 toward=delta*inversesqrt(d2);
-        float cone=smoothstep(direction.w,0.422618,dot(-toward,direction.xyz));
+        float angle=dot(-toward,direction.xyz);
+        float cone=1.0;
+        if(shape.x>=0.0)
+            cone=shape.x>direction.w ? smoothstep(direction.w,shape.x,angle) : step(direction.w,angle);
         float window=saturate(1.0-pow(d2/(position.w*position.w),2.0));
-        float facing=max(dot(n,toward),0.0);
-        bool lit=facing>0.0 && cone>0.0 && window>0.0;
+        float facing=surfaceFacing(n,back,toward);
+        if(rect ? angle<=0.0 : facing<=0.0 || cone<=0.0) continue;
         float visibility=1.0;
-        if(u_fixtureParams.w>0.5) {
-            vec4 clip=mul(lightMatrix(36+4*i,2),vec4(world+toward*0.015,1.0));
+        if(u_fixtureParams.w>0.5 && shape.w>0.5) {
+            int slot=int(shape.w)-1;
+            if(shape.x<0.0 && !rect) {
+                // Dominant axis, faces +X, -X, +Y, -Y, +Z, -Z.
+                vec3 a=abs(delta);
+                slot+=a.x>=a.y && a.x>=a.z ? (delta.x<0.0 ? 0 : 1) :
+                      a.y>=a.z ? (delta.y<0.0 ? 2 : 3) : (delta.z<0.0 ? 4 : 5);
+            }
+            mat4 projection=lightMatrix(80+4*slot,7);
+            vec4 clip=mul(projection,vec4(world+toward*0.015,1.0));
             vec3 p=clip.xyz/max(clip.w,0.0001);
-            // Evaluate derivatives before the varying bounds branch. Compare
-            // each depth texel against the receiver plane at that texel, not
-            // one central depth for an entire grazing-angle PCF footprint.
-            vec2 gradient=shadowReceiverGradient(p);
-            visibility=0.0;
-            // Keep derivatives above every per-pixel light rejection.
-            if(lit && clip.w>0.0 && all(greaterThan(p,vec3(0.0,0.0,0.0))) &&
+            visibility=rect ? 1.0 : 0.0;
+            if(clip.w>0.0 && all(greaterThan(p,vec3(0.0,0.0,0.0))) &&
                all(lessThan(p,vec3(1.0,1.0,1.0)))) {
-                float row=floor(float(i)*0.25);
-                vec2 tile=vec2((float(i)-row*4.0)*0.25,row/3.0);
+                // Project the derivatives taken before any discard. Only
+                // lights that reach this pixel need the receiver plane.
+                // This also keeps both slopes on the same point-light face.
+                vec4 cx=mul(projection,vec4(dwx,0.0)), cy=mul(projection,vec4(dwy,0.0));
+                vec2 gradient=receiverGradientFrom((cx.xyz-p*cx.w)/clip.w,(cy.xyz-p*cy.w)/clip.w);
+                float row=floor(float(slot)*0.25);
+                vec2 tile=vec2((float(slot)-row*4.0)*0.25,row/3.0);
                 vec2 uv=tile+p.xy*vec2(0.25,1.0/3.0);
                 vec2 texel=u_fixtureParams.yz;
                 uv=clamp(uv,tile+texel*1.5,tile+vec2(0.25,1.0/3.0)-texel*1.5);
@@ -155,21 +194,29 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,float power,bool specu
                 }
             }
         }
-        if(!lit || visibility<=0.0) continue;
-        vec4 source=lightData(12+i,2);
-        vec3 incident=source.rgb*(source.w*window*window/max(d2,0.25))*cone;
-        vec3 radiance=incident*visibility;
-        diffuse+=radiance*facing;
-        if(coatAlpha>0.0) {
-            // Ceiling fittings are not infinitesimal. Broaden their
-            // reflection by the angular radius of a 32 cm diffuser.
-            float width=min(0.5,sqrt(coatAlpha*coatAlpha+0.0256/d2));
-            // The script radiance is tuned for the encoded diffuse path.
-            // Decode each lamp before summing and apply its visibility once.
-            highlight+=radiance*incident*(facing*coatResponse(n,viewDirection,toward,width));
-        } else if(specular) {
-            vec3 h=toward+viewDirection;h*=inversesqrt(max(dot(h,h),0.000001));
-            highlight+=radiance*facing*pow(max(dot(n,h),0.0),power);
+        if(visibility<=0.0) continue;
+        vec4 source=lightData(16+i,7);
+        if(rect) {
+            // Two Gauss samples per axis. Intensity is total lamp power,
+            // independent of area. Each sample is one-sided and uses its
+            // own incident vector, distance, range and specular direction.
+            vec3 tangent=lightData(64+i,7).xyz;
+            vec3 dx=tangent*(shape.y*0.57735027);
+            vec3 dy=cross(direction.xyz,tangent)*(shape.z*0.57735027);
+            for(int sy=-1;sy<=1;sy+=2) for(int sx=-1;sx<=1;sx+=2) {
+                vec3 offset=delta+float(sx)*dx+float(sy)*dy;
+                float r2=max(dot(offset,offset),0.001);
+                vec3 ray=offset*inversesqrt(r2);
+                float falloff=saturate(1.0-pow(r2/(position.w*position.w),2.0));
+                float emit=max(dot(-ray,direction.xyz),0.0);
+                vec3 incident=source.rgb*(source.w*emit*falloff*falloff/max(r2,0.25));
+                fixtureSample(n,viewDirection,ray,surfaceFacing(n,back,ray),incident,
+                              visibility,power,specular,coatAlpha,r2,0.25,diffuse,highlight);
+            }
+        } else {
+            vec3 incident=source.rgb*(source.w*window*window/max(d2,0.25))*cone;
+            fixtureSample(n,viewDirection,toward,facing,incident,visibility,
+                          power,specular,coatAlpha,d2,1.0,diffuse,highlight);
         }
     }
 }
@@ -420,7 +467,8 @@ vec3 daylightDiffuse(vec3 ambient, vec3 sun, float direct, float weight)
 // The ground combines reflected light with squared diffuse colour.
 // Decode each source before summing so a second lamp cannot brighten
 // another lamp's glint. Car clear coat uses its own calibrated gain.
-vec3 lampLighting(vec3 n, vec3 world, vec3 dwx, vec3 dwy, vec3 view,
+vec3 lampLighting(vec3 n, vec3 cardFront, vec3 cardBack, bool twoSided,
+                  vec3 world, vec3 dwx, vec3 dwy, vec3 view,
                   float coatAlpha, bool squareIncident, out vec3 highlight)
 {
     vec3 sum=vec3(0.0,0.0,0.0);
@@ -506,13 +554,19 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 dwx, vec3 dwy, vec3 view,
         d2=max(d2,0.001);
         float inv=inversesqrt(d2);
         float facing=max(dot(n,delta*inv),0.0);
+        // Only car lights carry this marker. Street lamps keep their
+        // original receiver and shadow sampling.
+        if(twoSided && lightData(192+i,2).w>0.5)
+            facing=surfaceFacing(cardFront,cardBack,delta*inv);
         if(facing<=0.0) continue;
         float cone=lampCone(i,delta*inv,facing);
         if(cone<=0.0) continue;
         float window=saturate(1.0-(d2/r2)*(d2/r2));
         vec3 a=lightData(128+i,0).xyz;
         vec4 colour=lightData(64+i,0);
-        float visibility=colour.w>0.5?headlightVisibility(int(colour.w-0.5),world,delta*inv):1.0;
+        float visibility=1.0;
+        if (colour.w>0.5)
+            visibility=mix(1.0,headlightVisibility(int(colour.w-0.5),world,delta*inv),lightData(128+i,2).w);
         vec3 incident = colour.rgb*(facing*window*window*cone*visibility/max(a.x+a.y*d2*inv+a.z*d2,0.25));
         sum += incident * (incident + 0.2);
         if (coatAlpha > 0.0)

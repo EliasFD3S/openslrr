@@ -325,6 +325,66 @@ struct SceneFixture {
   }
 };
 
+SLRR_TEST(loading_plate_follows_incoming_shells) {
+  Object shell, actor, second, lamp, hidden, outgoing, unrelated;
+  SceneFixture s;
+  auto terrain = s.mesh(), car = s.mesh();
+  terrain->ground_polygons = true;
+  scene_instances_override_mesh(101, terrain);
+  scene_instances_override_mesh(102, car);
+  scene_instances_override_mesh(103, s.mesh());
+  s.add(shell, 101, 0);
+  s.add(actor, 102, 1);
+  s.add(second, 102, 2);
+  s.add(lamp, 103, 3)->light_flags = 4;
+  s.add(hidden, 103, 4)->streamed_hidden = true;
+  gameref_upsert(&outgoing);
+  s.add(unrelated, 103, 5, &outgoing);
+  scene_instances_select(&outgoing, nullptr, false);
+  scene_instances_note_ground_shell(101);
+  std::vector<std::shared_ptr<const ScxGeometry>> warm;
+  std::vector<std::string> files;
+  scene_instances_spawned_actor_resources(warm, files);
+  SLRR_REQUIRE(warm.size() == 1 && warm.front() == car);
+  SLRR_REQUIRE(files.empty());
+  gameref_remove(&shell);
+  scene_instances_spawned_actor_resources(warm, files);
+  SLRR_REQUIRE(warm.empty());
+}
+
+SLRR_TEST(loading_plate_previews_follow_live_viewports) {
+  Object shell, preview, camera, viewport, first, second;
+  SceneFixture s;
+  write_pack(s.f.root / "preview.rpk", {}, {{0, 1, "sourcefile base.tga\n"},
+                                           {0, 2, "sourcefile tile.tga\n"}});
+  const int pack = s.f.packs.open_lib("preview.rpk");
+  const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+  scene_instances_override_mesh(101, s.mesh());
+  s.add(shell, 101, 0);
+  scene_instances_note_ground_shell(101);
+  gameref_upsert(&preview);
+  auto* vp = gameref_upsert(&viewport, GameRefKind::Viewport);
+  auto* cam = gameref_upsert(&camera, GameRefKind::Camera);
+  gameref_set_parent(&camera, &preview);
+  gameref_activate_camera(*cam, *vp, 1);
+  for (auto* key : {&first, &second}) {
+    auto* tile = s.add(*key, 102, 0, &preview);
+    tile->texture_replacements.emplace_back(id(1), id(2));
+    tile->texture_file_replacements.emplace_back(id(1), "dynamic.tga");
+  }
+  std::vector<std::shared_ptr<const ScxGeometry>> warm;
+  std::vector<std::string> files;
+  vp->vp_active = true;
+  SLRR_REQUIRE(gameref_active_cameras().size() == 1 && cam->parent == &preview);
+  SLRR_REQUIRE(fs::path(scene_instances_texture(id(2))).filename() == "tile.tga");
+  scene_instances_spawned_actor_resources(warm, files);
+  SLRR_REQUIRE(files.size() == 1);
+  SLRR_REQUIRE(fs::path(files.front()).filename() == "tile.tga");
+  vp->vp_active = false;
+  scene_instances_spawned_actor_resources(warm, files);
+  SLRR_REQUIRE(files.empty());
+}
+
 SLRR_TEST(frozen_passes_preserve_shadows_reflections_and_shells) {
   Object first, car, mounted, driver, seated, sky, last;
   SceneFixture s;
@@ -356,9 +416,8 @@ SLRR_TEST(frozen_passes_preserve_shadows_reflections_and_shells) {
   scene_instances_add_ground_props(map);
   SLRR_REQUIRE(!scene_instances_freeze_passes());
   scene_instances_frame_cache(true);
-  const float focus[3]{};
-  const auto passes = scene_instances_freeze_passes(focus, 20.f);
-  const auto full = scene_instances_freeze_world(focus, 20.f);
+  const auto passes = scene_instances_freeze_passes();
+  const auto full = scene_instances_freeze_world();
   SLRR_REQUIRE(passes && full);
   SLRR_REQUIRE(scene_instances_collect(nullptr, nullptr, false).size() == 7);
   scene_instances_frame_cache(false);
@@ -432,6 +491,7 @@ SLRR_TEST(traffic_rays_follow_replaced_ground_meshes) {
       for (int i = 0; i < 512; ++i)
         mesh->indices.insert(mesh->indices.end(), {0u, 257u * 128, 256u});
     mesh->groups.emplace_back().index_count = uint32_t(mesh->indices.size());
+    mesh->ground_polygons = true;
     map.poly = mesh;
     scene_instances_override_mesh(map.render_id, map.poly);
     scene_instances_add_ground_props(map);
@@ -439,6 +499,7 @@ SLRR_TEST(traffic_rays_follow_replaced_ground_meshes) {
     std::vector<std::shared_ptr<const ScxGeometry>> resident;
     scene_instances_spawned_map_resources(resident);
     SLRR_REQUIRE(std::find(resident.begin(), resident.end(), prop) != resident.end());
+    SLRR_REQUIRE(std::count(resident.begin(), resident.end(), map.poly) == 1);
     const float origin[3]{12.25f, 9.f, 3.6f}, down[3]{0.f, -1.f, 0.f};
     float point[3]{};
     SLRR_REQUIRE(scene_instances_pick_static(origin, down, point) == &ground);
@@ -632,6 +693,7 @@ int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
     const standalone::Test tests[] = {
         parser_keywords_and_comments, parser_rejects_malformed_values,
+        loading_plate_follows_incoming_shells, loading_plate_previews_follow_live_viewports,
         frozen_passes_preserve_shadows_reflections_and_shells,
         traffic_rays_follow_replaced_ground_meshes,
         traffic_occluders_keep_large_children_and_live_transforms,
@@ -641,6 +703,7 @@ int main(int argc, char **argv) {
   const standalone::Test tests[] = {
       parser_keywords_and_comments, parser_rejects_malformed_values,
       stock_light_resources, valo_city_lamps_registered_with_their_shell,
+      loading_plate_follows_incoming_shells, loading_plate_previews_follow_live_viewports,
       frozen_passes_preserve_shadows_reflections_and_shells,
       traffic_rays_follow_replaced_ground_meshes,
       traffic_occluders_keep_large_children_and_live_transforms,

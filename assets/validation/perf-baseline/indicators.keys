@@ -1,0 +1,10 @@
+# Frame at 60 Hz, decimal DirectInput scan code, pressed or released.
+# TestTrack stock Baiern after launch. At 4, 5, 6, 7 s expect left, right, both, off.
+230 26 1
+234 26 0
+290 27 1
+294 27 0
+350 53 1
+354 53 0
+410 53 1
+414 53 0

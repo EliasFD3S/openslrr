@@ -655,6 +655,37 @@ cover shadows, headlights, camera motion and fading.
   31,075). Draw calls are not reduced by LOD itself (a low mesh replaces the
   high one); the size cull removes records.
 
+## Map detail transitions (#746)
+
+The main view uses the former hysteresis band for a continuous transition.
+At radius / distance equal to a CFG threshold, half of the pixels belong to
+each detail level. The high mesh takes the samples below the cut and the
+low mesh takes the remainder. A shared range (stock `lod 0 1`) stays whole
+at internal thresholds. Adjacent bands cannot overlap. The placement
+publishes the projected size and the hysteretic level in the same epoch.
+Shadow and reflection requests still use one level. Camera depth takes
+the dominant member. The original radius convention remains unconfirmed.
+SLRR_rev v221's [lod-distance.ts](https://github.com/nedobylskiy/SLRR_rev/blob/b4d2b4e3995e369d6eda57fe95e9f7a46d1cea54/src/render/lod-distance.ts) derives steps for generated
+meshes, whereas these placements carry authored thresholds and ranges.
+
+The 1/256 cut travels in the fractional part of the material selector for
+single draws and the overlay flag for instanced and texture array draws.
+The existing 80-byte GPU instance stride and the material selectors stay
+intact. `prop_lod` covers motion in both directions, non-updating views
+and the force-highest option. `scene_shadow_gpu` compares pixel masks
+across the three draw paths with and without MSAA, including cutouts and
+reflective panes. The fixed 11 s day replay matched the previous 12 scene
+fingerprints. Day and 23:00 Valo City captures showed intact facades and
+foliage. The night capture at 10 s also showed the oncoming taxi's lights.
+
+The visibility filter used to treat a solid face as an occluder even
+while its placement was fading. The other detail level can have a
+different outline, leaving a visible gap. Only placements with a zero
+cut now contribute occluding faces. The GPU test keeps all 4,097
+placements when a wall fades in or out. A solid
+wall reduces the same list to three. All three images match the
+corresponding unfiltered draws.
+
 ## Light data texture (#254)
 
 - The fixture, street lamp, lamp-tile and car-tile arrays moved out of the
@@ -732,13 +763,10 @@ remaining ~2.8 ms (they are in the menu's "Session and host" section).
 
 ## Static prop world cache and persistent batches (#260)
 
-- `src/resources/scene_instances.cpp:refresh_world_cache` stores, per map
-  prop, its script-space world centre and its render-space instance matrix
-  (S·shell·pose·S), plus each cell's world centre, for
-  `GroundPropMap::cached_shell`. Both collection paths call it with the
-  shell's current matrix and it recomputes only when that matrix changes
-  (ground shells are static), instead of a matrix product, two
-  `transform_point` and a sign-flip loop per placement and frame.
+- `src/resources/scene_instances.cpp:shell_placements` stores each prop's
+  script-space world centre and render-space instance matrix (S·shell·pose·S)
+  and each cell's world bounds. Both collection paths use the same immutable
+  arrays. A stationary shell shares them across frames (#746).
 - `scene_instances_collect_batches` keeps a persistent layout: at load each
   map gets one slot per batchable mesh (`GroundPropMap::batch_ids`,
   `batch_geometry`, `GroundPropBatch::slot`); the output vector holds one
@@ -1440,12 +1468,14 @@ draw per visible distinct mesh, so the map props' opaque sections are merged
 across meshes for depth:
 
 - `ensure_depth_cells` (bgfx_shadows.cpp, on the API thread each frame
-  before the depth jobs, rebuilt when `scene_instances_world()` changes)
-  collects every map batch (`scene_instances_collect_batches(nullptr)`),
+  before the depth jobs, rebuilt when the world or its
+  [ground shells](#moving-ground-shells-746) change)
+  collects the fixed map batches (`scene_instances_collect_depth_batches`),
   keeps each mesh's opaque, non-blended sections, compacts their vertices and
   writes every placement in world space, positions only (`depth_layout_`, 12
-  bytes), into 128 m cells keyed by the placement's x/z. Valo City: 356
-  cells, 504 meshes, 53.8 MB. Since #703 the cells are filled on the job pool
+  bytes), into cells keyed by the placement's x/z. The original 128 m
+  grid had 356 cells, 504 meshes and 53.8 MB in this Valo City run.
+  Since #703 the cells are filled on the job pool
   and handed to bgfx 8 MB per frame (`create_depth_cells`); the passes use
   them once all exist.
 - `vs_depth.sc`/`fs_depth.sc` (`depth_program_`): position only, the model
@@ -1564,11 +1594,25 @@ set of maps since #744):
   is `fs_mesh_body.sh` (the former `fs_mesh.sc`) with `PROP_ARRAY`: the
   material comes from the table row (`v_material`, from `vs_mesh_arr.sc`)
   and the maps from the arrays.
-- **What stays on the per-mesh path**. Sections with a missing, paint-stub
-  or unsupported texture (8 on Valo City), batches under another light than
+- **What stays on the per-mesh path**. Sections with an unsupported or
+  oversized texture, batches under another light than
   the first, and every other pass: shadows and AO use the depth cells,
   reflections their own lists. Debug menu Passes: "Map props from texture
   arrays (indirect)" (`render_debug().prop_arrays`).
+
+Missing and paint-stub base textures now use the shared two-layer white
+array (#746). Missing mix maps disable the secondary UV operation. Both
+paths share format and placeholder detection. A reset reloads the files.
+An oversized or failed array upload still goes to the ordinary mesh path
+so a usable texture is never dropped. For the same 535 Valo City models,
+2,079 array sections and eight ordinary sections became 2,087 array
+sections, 23 arrays, 25 draw keys and 32.9 MB (was 32.6 MB).
+
+`scene_shadow_gpu` compares readbacks with absent and placeholder textures,
+with and without MSAA, and checks a late file across map reload. Both
+11 s fixed Valo City repeats matched all 12 pre-change scene fingerprints
+and four full captures each. Later captures varied. One repeat reached a
+53/255 channel difference at 5 s, the other stayed within 7/255.
 
 Recorded Valo City drive, day, scattered, arrays off then on (all cores
 once, 4 E-cores in two interleaved pairs):
@@ -1683,9 +1727,9 @@ overlaps it.
   keeps its source mesh's box) lies outside the camera frustum are skipped
   there (`car_culled`, `CarBatch::visible`); the shadow, reflection and
   lamp passes keep their own culling.
-- Residency never skips in career: about nine deformed traffic parts
-  change every frame, so its "same uses as last frame" shortcut does not
-  apply. An incremental residency update is left for later.
+- The identical-use shortcut did not fire in career. Tracing the actual
+  revisions in #746 found repeated CPU poses of springs, dampers, drivers
+  and pedestrians. See [incremental residency](#incremental-residency-746).
 
 Same session, interleaved runs, 30 s each, camera culling off (temporary
 switch, removed) then on:
@@ -2476,8 +2520,8 @@ Validation:
 
 Not fixed (step 2b, part 2):
 
-- `refresh_world_cache` still moves a map's placements in place when its
-  shell moves (ground shells do not move in practice).
+- A moving shell overwrote the placements used by an older submission.
+  [The shell placement change](#moving-ground-shells-746) fixes that.
 - The rest of this list became part 2 below, after the step 2 design changed
   to variant B.
 
@@ -2607,12 +2651,10 @@ a pool worker in an `update_reflections` face job:
 `reflection_capture_visible` called `part_render_owner`, which reads
 `gameref_get`, while the game thread's `tick_pedestrians` called
 `gameref_upsert` and rehashed the map. The filter now reads
-`SceneInstance::vehicle_subtree`, set by `scene_instances_freeze_world`
-for the instances within reach of the reflection focus (150 m far plane +
-50 m) when dynamic reflections are on: the part owner, then the ancestors
-for a vehicle material, with a memo per node. Its cost is
-`Render flush/World snapshot/Vehicle subtrees` (about 0.07 ms).
-`scene_instances_vehicle_subtree` does the same walk live for the tests.
+`SceneInstance::vehicle_subtree`. The original host-side ancestor walk
+cost about 0.07 ms in `Render flush/World snapshot/Vehicle subtrees`.
+The pose traversal now supplies this flag (#746).
+`scene_instances_vehicle_subtree` keeps the live walk for tests.
 
 Validation (compilation and benches only; in-game check pending):
 
@@ -2734,8 +2776,9 @@ Fix:
   `SceneWorldSnapshot::characters`; it runs after the main view's
   collection, so they are all there.
 - A collection on a thread bound to a snapshot (the submission) copies the
-  palettes from it and builds none. A walker the main view did not build
-  keeps an empty palette, and the renderer skips it.
+  palettes from it and builds none. Since #746 a walker outside the main
+  frustum can get a [secondary pose](shadows-ao.md#interior-and-off-camera-casters-746)
+  on the game thread before the snapshot is published.
 
 Validation (4 efficiency cores, realtime career bench, 30 s):
 
@@ -3136,3 +3179,763 @@ Not fixed:
   since the arrays are the new city's. Not checked in game.
 - `[long frame]` and the spike log still add the loading screen's nested
   frames to the first frame after it.
+
+## City entry and Vulkan recording (#746)
+
+### Reproduction
+
+Windows x64 Release on an i9-13905H and RTX 4060 Laptop, 1920×1080,
+no vsync, 13 h. The requested `save/carrer/e-1` was absent. The supplied
+career had no PlayerCar, so these comparisons used a disposable copy of
+its main file and a stock ROC_MC_1 car in an isolated, patched MWM tree.
+No saved files or settings in the source installation were changed.
+
+```text
+--game --window --no-vsync --bench-career save/carrer/validation-1
+--bench-map ValoCity --bench-time 13 --bench-realtime --bench-drive 25
+--replay-path assets/validation/perf-baseline/drive.path --seed 3
+```
+
+Run unrestricted and with process affinity `0xF0000` (four E-cores,
+called E4 here). Set `SLRR_FRAME_TRACE` and `BGFX_VK_FRAME_LOG` to
+separate CSV paths. The [host trace](../platform/debug-menu.md#limits)
+counts nested presentations. Vulkan frame numbers include startup and
+are independent. For the following fork comparisons the steady sample
+starts 2.2 s after the first sustained run above 950 draw items. Times
+include GPU back pressure. Use fixed time for image comparisons.
+
+The [Windows launcher](../../assets/validation/perf-baseline/README.md#realtime-career-comparison-746)
+accepts `-Career`, `-Realtime` and `-TraceFrames`. An explicit
+`-DriveSeconds` can shorten a replay. The fixed drive still requires
+60 frames per window. Realtime throughput and mean frame costs weight
+each complete window by its frame count.
+
+### Worker and descriptor measurements
+
+The isolated fork control had the same counters. It predates the upload,
+recording and uniform changes. These figures precede moving more city
+resources behind the loading screen. See the [queue and memory contract](backend.md#vulkan-upload-and-recording-workers-746).
+
+| Metric | All before | All after | E4 before | E4 after |
+|---|---:|---:|---:|---:|
+| Creation ms, render frame 10 | 21.15 | 13.78 | 31.93 | 23.54 |
+| Creation ms, render frame 14 | 24.77 | 18.75 | 38.26 | 36.01 |
+| Recording wait ms, mean | 0.191 | 0.004 | 0 (serial) | 0.014 |
+| Recording wait ms, p95 | 0.613 | 0.004 | 0 | 0.039 |
+| Descriptor writes per frame, mean | 17.98 | 2.14 | 7.36 | 2.31 |
+| Descriptor writes per frame, p95 | 80 | 1 | 14 | 1 |
+| Peak cached sets | 16,366 | 1,400 | 7,018 | 1,571 |
+
+At that stage one transient compute set was written each frame. Graphics
+cache growth at p95 was zero. Texture turnover still flushed the cache. In two E4
+comparisons with 0, 1 and 2 recording helpers, mean intervals were
+14.46 / 9.71 / 14.82 ms and 15.32 / 12.23 / 16.31 ms. One helper is the
+four-core default. The affinity mask cannot validate a physical quad core.
+
+With both worker counts forced to zero and with defaults, all 22 car
+fingerprints in a 21 s fixed replay matched, ending at `a53121e06948b547`.
+The first capture matched byte for byte. At 10 and 20 s, 292 and 441 of
+8,294,400 channels differed by up to 4/255. Two parallel runs also differed
+by up to 4/255. Two 25 s realtime runs with Khronos synchronization
+validation enabled (all, E4) produced no warnings or errors.
+
+### Reusing compute descriptors
+
+Adding the reflection filter raised the steady count to five sets per
+frame. Four more 25 s realtime drives compared `b901ecbf` (bgfx
+`9d8dcb6c`) with the [shared cache](backend.md#vulkan-upload-and-recording-workers-746).
+The order was all before, all after, E4 after, E4 before. Same route,
+same 2.2 s warm-up as above. Count a reset when the number of cached
+sets falls. The two drops in each control occurred at frames 314 and 428.
+
+| Steady frames | Mean sets written | p95 | p99 | Peak cached | Resets | Mean recording wait (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| All before (1,818) | 6.46 | 5 | 28 | 1,264 | 2 | 0.008 |
+| All after (1,761) | 0.60 | 0 | 4 | 2,193 | 0 | 0.008 |
+| E4 before (1,680) | 6.73 | 5 | 39 | 1,394 | 2 | 0.004 |
+| E4 after (1,793) | 0.56 | 0 | 3 | 2,144 | 0 | 0.017 |
+
+New bindings still cost up to 266 sets in a single frame. Retaining
+unrelated sets and old revisions uses more memory. At 2,193 entries
+and a maximum 640 bytes per key, the key payload fits in 1.34 MiB.
+The three revision arrays use 48 KiB. These bounds exclude container
+overhead, reserved capacity and driver allocations.
+
+With Khronos synchronization validation enabled, both realtime drives
+and both Valo City → TestTrack → Valo City round trips completed without
+warnings or errors. For the fixed 25 s `drive.path` replay, compare
+one frame per second including both endpoints. Each of the four runs
+(all and E4, serial and default workers) matched its control byte for
+byte in all 26 screenshots and matched all 26 vehicle fingerprints.
+
+### Processor sampling
+
+Logical processors 0–11 reported efficiency class 1 and 12–19 class 0.
+In 1,535 drive intervals the host hit an E-core in 107, submission in
+278 of 1,411 sampled intervals, rendering in 78 of 1,534 and physics in
+279 of 1,535. The kinematic replay did not exercise the solver team.
+The opt-in `SLRR_PERFORMANCE_CORES=1` selects CPU sets on the critical
+threads only on a hybrid, single-group Windows installation. It leaves
+user selections, process affinity and thread affinity alone. Both enabled
+runs had zero E-core samples. The constrained E4 control stayed on E-cores.
+
+| Run in order | Mean ms | p95 | p99 | Max |
+|---|---:|---:|---:|---:|
+| Enabled | 15.51 | 39.55 | 41.38 | 42.67 |
+| Off | 16.62 | 39.74 | 41.62 | 44.25 |
+| Off | 15.46 | 39.36 | 41.19 | 43.13 |
+| Enabled | 14.89 | 39.15 | 41.65 | 43.63 |
+
+Tail improvements were inconsistent. In two consecutive drives the GPU
+reported about 22 W at 99% utilization in the slow stretch and about 40 W
+later. GPU time fell from about 39 to 7 ms as both the scene and power
+state changed. The processor preference remains off by default.
+
+### Entry intervals
+
+The loading plate now includes POLY ground and facade meshes from the
+spawned maps. The old city keeps its own array handles while the new city
+warms. The first world selection promotes the matching set. An abandoned
+warm-up drops the unused set. The GPU regression checks both transitions
+with and without MSAA.
+
+The [direct map replay](../../assets/validation/perf-baseline/README.md#direct-map-changes)
+exercised Valo City → TestTrack → Valo City without entering the garage.
+An instrumented run retained all 166 active materials while warming the
+14 TestTrack materials, then retained those 14 during the return. Every
+visible selection used the matching set. The 2,087 / 28 / 2,087 prop
+sections all used arrays. A separate round trip used DeadIslandTrack,
+which has no array set. Seven fingerprints matched between all cores
+and E4 on the TestTrack route under Vulkan synchronization validation.
+Smoke varied between full-throttle captures. This checks two different
+array sets and an empty one. A second populated city was unavailable.
+
+For a separate image control, [`travel.keys`](../../assets/validation/perf-baseline/travel.keys)
+pauses in each map with F2 before the tyres spin up. At 0.25 s intervals
+all 25 captures and seven fingerprints matched across the two CPU masks
+and against the `9d8dcb6c` renderer. These runs test map changes and
+resource reuse with a held camera. They do not measure frame times.
+
+Depth-cell construction now transforms and uploads the same slice of whole
+cells per frame (8 MiB, or one oversize cell). A shared build pins source
+geometry until completion or invalidation. The original per-cell index
+selection used 16 bits in 389 of 390 Valo cells, saving 26,967,456 bytes.
+The original 61,293,600 bytes included a single wide cell. See the
+[placement split](#moving-ground-shells-746) for the new layout.
+
+Before these host changes the first two uncovered pump intervals took
+71.1 / 95.6 ms on all cores, 89.0 / 168 ms on E4. Mesh preparation alone
+took 36.4 / 56.0 ms on the first interval. The next included depth build,
+controller activation and a dialog doing repeated display-size queries.
+See [script costs](../scripting/notes.md#city-entry-script-work-746).
+
+Afterwards, one pair of 25 s runs gave these host samples in milliseconds.
+The submission stages overlap the host. Each row represents a separate
+presentation, so the columns cannot be added to obtain wall time.
+
+| CPU and interval | Wall | Collect | Depth | Decode | Prepare | Create | Release | Wait for submission |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| All 7 | 25.19 | 4.62 | 0 | 8.07 | 0.25 | 4.70 | 0.05 | 4.41 |
+| All 8 | 32.22 | 1.08 | 4.26 | 0.57 | 0.31 | 0.69 | 0.05 | 0.00 |
+| E4 7 | 43.91 | 5.64 | 0 | 20.55 | 0.35 | 5.46 | 0.05 | 16.95 |
+| E4 8 | 42.46 | 1.72 | 12.46 | 1.08 | 0.37 | 0.81 | 0.03 | 0.00 |
+
+Moving work earlier changed what was created on the render thread. Creation
+in frames 10 / 14 was 25.24 / 2.85 ms on all cores, 71.92 / 8.38 ms on E4.
+Interval 8 reached 38.1 and 42.8 ms on two short all-core repeats. Later
+intervals also exceeded 33 ms waiting for presentation during the slow GPU
+stretch. The 33 ms target therefore remains open.
+
+The loading pass also collects actor meshes from the incoming shells'
+parents, even while the old camera remains selected. It skips hidden
+trees, lights, overlays, drivers and deformed copies. Actor uploads keep
+their section order and textures. The first world frame reuses the
+buffers, and a cancelled transition releases unused sources on the next
+residency sweep. This only helps actors already created under the plate.
+
+Twelve alternating three-second realtime entries on the same substitute
+career, native presentation, three runs per mode and affinity. Medians in
+ms, after the method lookup change. Interval 7 is the first city draw.
+The asynchronous counters can straddle host intervals.
+
+| CPU | Interval 7 | Decode | Prepare | Create | Interval 8 | Largest of 7 and 8 across runs |
+|---|---:|---:|---:|---:|---:|---:|
+| All | 26.36 → 20.76 | 8.42 → 0.82 | 0.17 → 0.13 | 4.95 → 0.84 | 34.12 → 33.16 | 38.83 → 34.13 |
+| E4 | 54.08 → 41.19 | 20.80 → 3.47 | 0.48 → 0.46 | 5.11 → 1.19 | 59.48 → 58.22 | 84.23 → 68.82 |
+
+The median time through interval 8 on all cores was 840 → 843 ms.
+The change moves work under the plate. It does not guarantee a shorter
+load or remove controller setup and the new traffic physics batch.
+
+### Preview tiles on a fresh copy (#746)
+
+One more source of first-use I/O is outside the world. The GPS preview
+installs a different texture on each copy of a tile. Under the loading
+screen, the game thread now collects the unique resource paths of active
+preview roots. Workers decode missing images and submission uploads them
+to the same OSD cache as a normal draw. A failed read can be retried.
+File overrides and mutable paint still follow the live draw path.
+
+The same three-second realtime career entry on a fresh directory per run
+(one sample per cell, default presentation, no OS cache flush) loaded
+all 63 small-map images before the end of interval 5 instead of during
+interval 7. The cost moves into the loading screen.
+
+| CPU | Loading interval 5 (ms) | First uncovered interval 7 (ms) | Preview draws in 7 (ms) |
+|---|---:|---:|---:|
+| All | 60.1 → 120.1 | 386.14 → 89.93 | 372.64 → 1.03 |
+| E4 | 91.1 → 194.6 | 383.9 → 104.35 | 367.23 → 3.33 |
+
+`scene_mesh_cache` covers reuse and retry of a late file. A fixed Valo
+replay with `map.keys` showed both the GPS inset and the full-screen
+map with the live car inset, then restored the original view.
+
+### Pedestrian assets at entry (#746)
+
+With the preview cost out of the way, pedestrian setup in the same
+fresh-directory sample cost 60.63 ms on all cores and 64.55 ms on E4.
+The walk-area timer included loading the models, and the spawn timer
+included the skeletons and clips. The game thread now reads the type
+descriptions under the loading screen, adds their render ids to the
+parallel mesh preload and warms the shared animation caches. The first
+tick still reads the current types, calculates the walkable area and
+chooses and places walkers. No animation is started by the preload.
+
+With both changes on fresh copies, intervals 7 / 8 took 30.26 / 32.06 ms
+on all cores and 40.98 / 47.31 ms on E4. Physics sync in 7 fell from
+63.58 to 4.44 ms and from 69.42 to 6.22 ms respectively. Host interval
+11 still took 172.91 ms on all cores. The nearby Vulkan frame 18 spent
+163.21 ms waiting for a command slot and 0.06 ms in Present.
+
+Three more four-second realtime runs per affinity on the existing tree
+with native Vulkan presentation gave medians of 17.84 / 29.61 ms on all
+cores and 25.40 / 45.50 ms on E4. The peaks over intervals 7–22 were
+43.07 and 159.33 ms. The 33 ms target remains open. Nine one-second
+fingerprints matched the fixed map replay before this change. No channel
+in those nine captures differed by more than 2/255.
+
+`scene_mesh_cache` exercises zero density, a type change while loading,
+a missing clip and removal without creating any render nodes.
+
+### Presentation samples
+
+After integrating the draw poses, one 25 s all-core run had a 120.77 ms
+median present wait in the drive (first 60 and last two host intervals
+excluded). A frame near t=20 s recorded a 119.20 ms render wait with
+7.28 ms of GPU time. Four 19 s repeats, in DXGI / native Vulkan / native
+Vulkan / DXGI order, did not reproduce it. Frame median / p95 in the same
+interval selection was 34.87 / 41.36, 28.29 / 39.68, 27.29 / 40.38 and
+33.72 / 41.20 ms. This sample cannot isolate the original stall or support
+changing the presentation default. The fixed-step replay remained stable.
+
+### Separating GPU waits and presentation
+
+Four additional 25 s drives instrumented the individual calls on the
+render thread. The table uses the Vulkan CSV from the first exposed city
+frame (14 in each run, 761 items) through the end. Each fence column is
+the p95 CPU wait in ms. `Present` times the call into DXGI or Vulkan.
+
+| Presentation and CPU | Interval median / p95 / max | Command slot | Back buffer | Present p95 |
+|---|---:|---:|---:|---:|
+| DXGI all | 7.35 / 40.12 / 45.35 | 37.11 | 0.01 | 0.16 |
+| Native all | 7.03 / 39.17 / 43.37 | 0.00 | 36.84 | 0.49 |
+| Native E4 | 7.48 / 38.91 / 184.15 | 0.00 | 34.83 | 0.66 |
+| DXGI E4 | 8.12 / 40.97 / 84.26 | 33.70 | 0.01 | 0.32 |
+
+The original 140–250 ms spike occurred on native Vulkan E4. Host
+interval 11 took 154.91 ms including 141.13 ms waiting on submission.
+Vulkan frame 17 took 184.15 ms including 150.31 ms waiting for the back
+buffer, 0.12 ms acquiring it and 0.38 ms in presentation. In the 84.26 ms
+DXGI E4 interval the slot fence took 70.14 ms, the D3D11 copy calls 2.46 ms
+and Present 0.07 ms. The host's `present` counter can include both forms
+of back pressure. The fence records where the CPU waited. It does not
+identify which earlier GPU commands or scheduling delay held the frame.
+
+In those all-core runs, host intervals 7 / 8 took 20.53 / 30.83 ms (DXGI)
+and 18.67 / 27.13 ms (native). Their E4 counterparts were 30.51 / 54.23
+and 48.20 / 61.30 ms. The 33 ms target still fails later on both paths.
+
+Using the launcher on a freshly copied game exposed a second source of
+variation. All-core interval 7 took 385.36 ms. The preview draw (367.57 ms)
+opened 63 separate replacement DDSs for the navigator. Pedestrian area
+construction and spawning also took 90.15 ms on the game thread. Reusing
+the same copy brought interval 7 to 24.62 ms and interval 8 to 33.30 ms.
+The corresponding warm E4 times were 46.41 and 48.79 ms.
+
+The fresh run also had a 234.51 ms command-slot fence wait. Temporary
+per-view GPU counters showed 244.77 ms in GPU frame 15, including 131.74,
+52.56, 17.60 and 7.09 ms in opaque views 151–154. A repeat on E4 had
+29.50 ms GPU time on that frame. On six short repeats with the same
+replay the much larger delay was absent. Neither the worker queue nor
+the time inside DXGI Present alone accounts for this variation.
+
+### Entry after the static depth changes
+
+Four 25 s realtime runs on the same warmed game tree, with the new
+[depth layout](#moving-ground-shells-746) and the DXGI fix. All times
+are milliseconds. Entry covers host intervals 7–22. The drive sample
+starts at interval 67 and omits the final two intervals.
+
+| Presenter and CPU | 7 | 8 | Peak at entry | Wait for submission at that peak | Drive median / p95 / max | Over 33 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| DXGI all | 13.94 | 25.73 | 43.52 | 40.22 | 7.54 / 39.95 / 44.61 | 326/1,886 |
+| Native E4 | 27.98 | 48.66 | 101.41 | 81.53 | 7.21 / 38.55 / 76.42 | 296/2,038 |
+| DXGI E4 | 25.77 | 50.14 | 83.62 | 74.10 | 7.56 / 39.89 / 44.03 | 323/1,675 |
+| Native all | 18.13 | 30.86 | 41.55 | 37.31 | 7.19 / 39.16 / 52.55 | 320/1,637 |
+
+All four drives built the city buffers once. Excluding the first 74 and
+last two Vulkan frames, recording waits averaged 0.002–0.012 ms.
+The p95 was zero new sets in each run. The p95 fence wait was 34–37 ms
+on the DXGI command slot or the native back buffer. Present took under
+0.8 ms at p95 in each run. Later waits still break the 33 ms goal.
+
+For context, `nvidia-smi` sampled graphics clocks, utilization and power
+every 100 ms. Match the nearest sample to the midpoint of each interval
+using the creation time of the host trace as the end of interval 1.
+Across the four runs, intervals over 33 ms had median waits of 32.7–35.1
+ms for submission, a reported graphics clock of 1,890 MHz and 22–23 W
+board power. Shorter intervals had medians of 2.6–4.5 ms, 1,860–1,950 MHz
+and about 40 W. The sampling period spans several frames. This correlation
+cannot identify the cause of an individual stall.
+
+### Animated casters at city entry (#746)
+
+The substitute career opened on a night view from near
+(−273, 12, 1033). After the map notice the replay placed the camera near
+(−77, 15, −559) and set daylight. That move of about 1.6 km needs a fresh
+sun map. Even with the new projections held steady, 20 CPU poses changed
+their vertex buffers and one animated marker changed its transform. These
+[casters now draw over the retained scenery](shadows-ao.md#cpu-poses-and-animated-cues-746).
+
+Eight 25 s realtime drives compared `c7a2d5c5` with this change. Same
+game copy, settings and time windows as the preceding table. The order
+was DXGI all, native E4, DXGI E4, native all. The control ran first
+in each DXGI pair and second in each native pair. Each cell shows
+before → after. Times are in ms.
+
+| Presenter and CPU | Entry peak | Drive median | Drive p95 | Drive max | Drive intervals over 33 ms |
+|---|---:|---:|---:|---:|---:|
+| DXGI all | 43.50 → 22.21 | 7.70 → 5.64 | 40.72 → 27.27 | 43.84 → 44.19 | 339/1,481 → 18/2,121 |
+| Native E4 | 39.13 → 103.03 | 7.43 → 5.11 | 38.99 → 25.34 | 90.91 → 84.19 | 321/1,711 → 29/2,544 |
+| DXGI E4 | 59.18 → 46.89 | 7.39 → 5.27 | 39.88 → 26.22 | 45.76 → 44.24 | 330/1,579 → 23/2,826 |
+| Native all | 42.13 → 42.00 | 7.22 → 5.11 | 38.98 → 25.77 | 51.78 → 42.98 | 318/1,695 → 25/2,471 |
+
+Over the first six one-second drive windows, the frame-weighted mean
+fell from 464–470 to 38–46 cascade draws. GPU time attributed to those
+draws fell from 14.85–15.02 to 0.59–0.70 ms. The per-view timer excludes
+the restore copy. Mean frame time including the copy fell from 38.44–40.05
+to 24.87–26.38 ms. In the steady Vulkan sample, recording waits averaged
+0.002–0.019 ms and descriptor writes stayed at zero at p95.
+
+The drive p95 fell on both presenters and CPU masks. The slowest
+intervals did not consistently improve. In the 103.03 ms E4 entry the
+host waited 93.78 ms for submission. Vulkan frame 18 waited 87.38 ms
+for its back buffer and spent 0.40 ms in Present. These are single pairs
+on a laptop with variable GPU power. The four-E-core affinity mask cannot
+reproduce a physical four-core PC.
+
+The unusually fast 22.21 ms DXGI entry did not repeat. In eight more
+four-second all-core runs, the peaks over intervals 7–22 were 43.41,
+41.85, 41.30 and 41.37 ms on DXGI and 38.95, 39.73, 40.72 and 40.29 ms
+on native Vulkan. Seven peaked at interval 13 or 14 with 33.90–40.82 ms
+waiting for submission. The other peaked at interval 8 with no such
+wait. The 33 ms entry target remains open.
+
+A second measurement isolates the bounds check on the new live layer.
+In an eight-second fixed replay, 599 layered frames requested 14,211 MiB
+of depth copies before excluding casters entirely outside a tile.
+The same replay then requested 6,497 MiB. This counts the rectangles
+passed to the copy command. It does not measure driver bandwidth.
+All nine images and vehicle fingerprints matched.
+
+At `85297ace`, 25 s fixed drives on all cores and E4 with default and
+serial workers matched `c7a2d5c5` byte for byte on all 26 images and
+all 26 vehicle fingerprints in each run. Vulkan synchronization
+validation logged no messages.
+
+### First daylight after a gap (#746)
+
+Vulkan frames 17 and 18 both drew the city into all four sun tiles.
+The first had no previous daylight frame, so it drew scenery and
+moving casters together. The next pose needed the scenery again.
+The first draw now creates a [clean layer](shadows-ao.md#cpu-poses-and-animated-cues-746)
+when live casters are present. It still discards all stale depth.
+
+Sixteen four-second all-core entries on the same career compared
+`85297ace` with this change, four runs per build and presenter.
+Each build ran first in two pairs per presenter. Vulkan frame 17
+went from 1,515 to 1,519 items and frame 18 from 1,504 to 739 in
+every pair. The table gives median host intervals in ms and counts
+all intervals over 33 ms in the four entry windows (7–22).
+
+| Presenter | Interval 13 | Interval 14 | Sum of 13 and 14 | Over 33 ms |
+|---|---:|---:|---:|---:|
+| DXGI | 41.33 → 43.19 | 41.97 → 27.06 | 83.31 → 69.96 | 10 → 4 |
+| Native | 41.30 → 40.91 | 40.71 → 25.68 | 81.98 → 66.61 | 9 → 4 |
+
+The median sum uses the pair of intervals from each run. The change
+removed the second stall. Interval 13 still peaked at 40.30–45.15 ms
+across the eight runs, including 35.82–41.65 ms waiting for submission.
+The 33 ms target remains open. Two instrumented runs with 32 MiB depth
+uploads finished the static cells before the first daylight draw but
+still took over 41 ms on GPU frame 17. The upload budget stays at 8 MiB.
+
+Eight more 25 s drives compared both shadow changes together against
+`c7a2d5c5`, in the same order and time windows as the
+[moving caster runs](#animated-casters-at-city-entry-746). Times in ms.
+
+| Presenter and CPU | Entry peak | Drive median | Drive p95 | Drive max | Drive intervals over 33 ms |
+|---|---:|---:|---:|---:|---:|
+| DXGI all | 44.81 → 43.60 | 7.44 → 5.75 | 39.90 → 27.19 | 44.66 → 43.33 | 320/1,985 → 22/2,003 |
+| Native E4 | 47.07 → 50.95 | 7.35 → 5.11 | 39.14 → 25.67 | 85.55 → 61.78 | 299/1,574 → 30/2,548 |
+| DXGI E4 | 41.32 → 99.10 | 7.69 → 5.52 | 39.78 → 26.58 | 57.15 → 247.92 | 328/1,673 → 20/2,432 |
+| Native all | 39.84 → 43.65 | 7.13 → 5.13 | 38.96 → 25.74 | 42.29 → 43.78 | 311/1,735 → 23/2,456 |
+
+The drive p95 improved in each pair. Recording waits averaged
+0.002–0.018 ms and new descriptor writes remained zero at p95.
+The DXGI E4 maximum rose sharply. At interval 734 the host waited
+243.64 ms for submission. Vulkan frame 741 spent 244.77 ms waiting
+for its command slot and 0.06 ms in Present. The 99.10 ms entry peak
+on the same run also coincided with a command-slot wait (91.32 ms).
+
+Four 25 s DXGI E4 repeats in after, before, before, after order gave
+drive p95 values of 26.41, 39.87, 40.74 and 26.95 ms. Their maxima
+were 351.60, 43.87, 119.55 and 99.18 ms. Vulkan frame 680 in the
+first repeat spent 341.81 ms waiting for its command slot. The two
+largest stalls in this sample were on the updated build.
+
+A separate instrumented build logged per-frame GPU times during four
+E4 drives (DXGI, native, native, DXGI) with the same clock sampling as
+above. In the first native run, host interval 12 took 214.18 ms.
+Vulkan frame 18 waited 211.76 ms for its back buffer. GPU frame 16
+took 207.86 ms, including 165.25 ms in the four opaque views, before
+the daylight shadow draws on frame 17. The nearest sample showed
+315 MHz graphics and 810 MHz memory, with 1,890 and 8,000 MHz before
+and after the dip. This shows a slow GPU frame at entry. Clock samples
+were unavailable for the earlier 248 and 352 ms stalls during driving,
+so their cause remains open.
+
+In the second native run, host interval 504 lasted 436.10 ms during
+the drive. Vulkan frame 510 waited 433.73 ms for the back buffer.
+GPU frames 508 and 509 took only 22.18 and 21.40 ms. Reported GPU
+utilisation fell from 98% to 3% and graphics clocks fell from 1,890
+to 765 MHz during the wait. GPU frames 510–512 then took 50.07,
+109.95 and 139.16 ms. The counters do not establish what delayed
+completion. In the two instrumented DXGI runs the longest drive
+intervals were 42.09 and 42.50 ms.
+
+### Stationary city view (#746)
+
+To separate the change in GPU time from the route, hold the first
+matrix of `drive.path` at both 0 and 70 s in a separate replay file.
+Use the same career and hour, `--bench-realtime --bench-drive 42` and
+`--bench-traffic 0`. The game writes the traffic setting on exit, so use
+a disposable copy. All 17 cars kept the same fingerprint. Pedestrians,
+lighting and the simulation continued to advance.
+
+The two windows below cover drive seconds 3–9 and 22–28 inclusive.
+GPU times are means weighted by frame count. Both windows averaged
+358 world draws and about 3,610 instances in batches. The
+[sampling check](../world/notes.md#realtime-samples-746) covers both runs.
+
+| Presenter and CPU | GPU early | GPU late | Frames early | Frames late |
+|---|---:|---:|---:|---:|
+| Native, all cores | 25.21 ms | 7.70 ms | 278 | 888 |
+| DXGI, four E-cores | 26.26 ms | 8.10 ms | 269 | 845 |
+
+In separate sensor windows 8–14 and 30–36 s from launcher start, median
+GPU power went from 21.6 to 39.1 W and 22.3 to 39.9 W respectively.
+Reported graphics clocks went from 1,890 MHz to 1,785 and 1,800 MHz.
+The large timing change can occur at a fixed position. These readings
+do not explain the power change or the earlier fence stalls.
+
+## Incremental residency (#746)
+
+Compare the ordered use list, including the deformation owner and whether
+each use only pins an existing shadow buffer. With identical membership
+and ownership, refresh the sources whose revision changed, once per
+source even when a second placement or preview uses it. A retention pin
+alone never uploads. Any membership change still runs the full mark,
+prepare and release pass. A CPU pose from `character_posed` only updates
+positions and normals, so it can reuse the colour and shadow index buffers.
+Changing material ranges, indices or textures still takes the general path.
+
+Windows Release, 25 s frame-locked Valo replay on the substitute career
+above. 1,505 trace intervals per run after dropping the first 120 and
+last three. All 26 population and pose fingerprints matched across runs.
+Times are for CPU submission residency only, in ms. Counts include startup.
+
+| Affinity | Median before / after | p95 before / after | Max before / after | Revision-only / full sweeps after |
+| --- | --- | --- | --- | --- |
+| All | 0.443 / 0.218 | 0.978 / 0.601 | 1.859 / 5.502 | 1168 / 403 |
+| Four E | 0.547 / 0.292 | 1.118 / 0.641 | 1.742 / 3.130 | 1148 / 390 |
+
+The isolated maxima got worse. The counters measure skipped work. Frame time also depends on other passes. `scene_mesh_cache` exercises changed
+topology, a CPU pose, duplicate uses, shadow retention and final release.
+Both that test and `scene_shadow_gpu` passed on Vulkan.
+
+## Garage, dealer and menu replay (#746)
+
+Use an isolated game copy. Accepted garage commands can autosave, including
+to the player name in the career, independently of the directory passed
+to `--bench-career`. The UI bench runs at 60 simulated frames per second
+after two seconds of settling. Pass `--game --window --root <copy> --seed 3
+--no-vsync --bench-time 13 --bench-ui 6 --bench-shots <out> --bench-shot-every 1
+--perf-log <csv>` and one row below. Each event is `--bench-osd FRAME
+SECTION COMMAND`. The section must match and events must be in frame order.
+For the dealer use a new career. This save's dealer inventory was empty.
+
+| Scene | Start and commands |
+| --- | --- |
+| Garage, paint strip | `--bench-career save/carrer/validation-1 --bench-osd 60 java.game.Garage 118` |
+| Mechanic strip | Same start, command 117 |
+| Main menu | Same start, command 101 |
+| ROC | Same start, command 128. Also run at hour 20 |
+| New dealer | `--auto-new --bench-osd 60 java.game.Garage 112` |
+| Used dealer | Same as new, command 122 |
+| Catalog, engine, radiators | `--bench-career save/carrer/validation-1 --bench-osd 30 java.game.Garage 113 --bench-osd 90 java.game.Catalog 2 --bench-osd 150 java.game.Catalog 950` |
+
+An OSD command dispatches through the section handler. Loading frames
+and modal waits run inside the event. They count in the profile and do
+not advance the replay frame. Single-button warning notices are acknowledged
+as at timed map entry. The bench leaves choices unanswered and fails after
+900 nested pump frames on one tick. The run also fails for a wrong section,
+an event outside the run or a realtime drive combined with UI replay.
+Those three negative cases returned 13 in headless checks. The paint
+command completed in both headless and windowed runs.
+
+1920×1080 Release, final 60-frame sample of each 3–6 s capture before
+further lighting changes. Times in ms per frame. The submission includes
+presentation waits. Two fresh dealer runs measured 5.48 and 18.78 ms GPU,
+so use these as individual scene samples.
+
+| Scene | Scripts | Collect | CPU OSD | GPU previews | GPU OSD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Garage | .087 | .033 | .070 | .000 | .445 |
+| Paint | .082 | .052 | .070 | .230 | .447 |
+| New dealer | .051 | .294 | .029 | .000 | .173 |
+| Catalog | .092 | .054 | .087 | .457 | 1.191 |
+| Main menu | .059 | .008 | .032 | .000 | 1.323 |
+| ROC 13:00 | .084 | .040 | .048 | .000 | .424 |
+| ROC 20:00 | .079 | .039 | .051 | .000 | .423 |
+
+The paint strip showed all five cans above the plate and the radiator
+page all eight models and labels. The mechanic strip in this career
+had no parts. The fresh dealer showed the cars and their names. These
+checks exercise the stock menu commands and rendering, without testing
+physical mouse input.
+
+The catalog can reproduce the occasional high presentation wait without a
+city or traffic. Four runs with the same three commands and no captures,
+native Vulkan / DXGI / DXGI / native Vulkan, had median waits of 3.77,
+89.49, 4.07 and 3.58 ms (host intervals after the first 60, excluding the
+last two). In eight further runs with a temporary window-state trace, every
+sample after reveal was visible, unminimized and in the background. From
+host interval 161 through the third from last, medians were 3.15–4.06 ms,
+maxima 4.40–9.46 ms. This does not isolate the stall or establish that
+switching presentation paths fixes it.
+
+## Reflection draw lists (#746)
+
+The six 256 px faces and the main camera share prop geometry, materials
+and texture arrays. Each has its own compacted instance list, indirect
+commands and frame stamp. The probe renders single-sampled cutouts even
+when the main view uses MSAA. Unsupported sections still use the ordinary
+batch path. The face far plane is 300 m. The minimum projected span rises
+from four pixels at 150 m to eight at 300 m, using radial distance on both
+sides of a cube edge. Vehicle membership is frozen across the full list.
+
+The GPU test covers separate streams, cutouts, MSAA, skipped faces,
+scaled and off-centre meshes, and the far cutoff. In the fixed 11 s
+Valo City night replay (validation-1, seed 3, native Vulkan), mean
+reflection draws per sample were 326 at 150 m, 579 at 300 m, 256 after
+sharing the arrays and 255 in both runs with the size filter. Mean CPU
+reflection time went from 0.385 ms at 300 m to 0.437 and 0.433 ms.
+All 12 scene fingerprints matched. At ten seconds two repeats of the
+same build differed by up to 26/255, with 1,972 channels differing by
+more than 16. The first frames matched byte for byte. A separate 11 s
+night run with Vulkan synchronization validation reported no messages.
+
+## Moving ground shells (#746)
+
+The old cache wrote a map's active transform into each shared placement.
+Moving a shell 40 m between collection and submission moved the previous
+frame's props too. Each `WorldShell` now retains its placement arrays.
+The game thread builds a new set on a transform change or when a loose
+prop settles in a new location. The previous set stays alive until its
+last reader is done. This also separates two shells of one map in a frame.
+
+The 96-cell `prop_lod` regression failed before the change. It now finds
+the old filtered placements at x=24 and the live placements at 48 and 64.
+Two copies of the map in the same frame retain 192 placements apiece.
+Release `scene_shadow_gpu` and installed `map_props` passed, with optional
+Tsukuba absent. The fixed night replay kept all 12 fingerprints. The
+largest channel differences were 1/255 at entry and 6/255 at ten seconds.
+
+The sun and AO passes had another copy of the old positions. The depth
+builder checked the world handle alone. Moving the shell 40 m within that
+world left the leftmost caster at x=-0.60. Each submission now compares
+its ordered shell transforms and map generations with the last bake.
+Moving, replacing or removing a shell discards any partial upload,
+cached sun batches, reusable cascade tiles and AO history. The ordinary
+batches cover every opaque section until all replacement buffers are
+ready. They also cover the scene if a buffer allocation fails.
+
+A mesh with even one movable placement stays in the ordinary batches.
+The depth and AO passes skip baked groups by mesh, so this choice applies
+across all active shells. Waking or settling a batched prop changes the
+sun batch revision without discarding the static buffers. Rebuilding
+everything on every wake caused three extra city bakes in the first six
+seconds of the fixed replay. A later bake also captured different LODs.
+
+The `scene_shadow_gpu` regression moves the shell during a 9.8 MiB bake.
+It finds x=39.40 on the next submission, x=-0.60 on the frozen original
+and no cells on removal. Of 21 placements it stores 20 with 16-bit
+indices. The one 65,538-vertex mesh still uses 32 bits. The installed
+`vehicle_contacts_runtime` test puts a 50 kg city prop on the flat pad
+and wakes it with an AI car. It checks that the placement disappears
+from the ordinary batches and only their revision changes.
+
+Smaller depth cells made the index buffers narrower at a high draw cost.
+Six fixed six-second Valo drives used grids of 128, 64, 96, 96, 64 and
+128 m in that order. The 128 m grid took about 582 cascade draws per
+frame. The 64 and 96 m grids took 1,362 and 800. GPU timings varied
+enough that neither smaller grid showed a consistent improvement.
+The builder now splits a cell before the next placement would take
+its vertex count past 65,535. A single larger placement still uses
+32-bit indices.
+
+Keeping movable meshes out of the cells raised the draw count on the
+128 m grid. Eight more fixed drives used 128, 192, 256, 160, 160, 256,
+192 and 128 m cells. Each run built one set of buffers. All seven
+one-second captures and all vehicle fingerprints in each drive matched
+the 128 m control exactly.
+
+| Grid (m) | Static depth cells | Cascade draws per frame |
+|---:|---:|---:|
+| 128 | 390 | 675 |
+| 160 | 264 | 565 |
+| 192 | 205 | 511 |
+| 256 | 135 | 458 |
+
+Six High GTAO repeats (128, 256, 192, 192, 256, 128 m) likewise matched
+the High control byte for byte. AO prepass draws fell from 265 to 209.
+The 256 m grid reduces submissions at the cost of coarser culling.
+The two 128 m runs averaged 37.7 and 38.2 ms per frame, the 256 m runs
+40.7 and 40.5 ms and the 192 m runs 17.4 and 17.8 ms. World GPU time
+also varied from 6.1 to 15.0 ms. These measurements support a draw
+count reduction, with no clear conclusion on frame time.
+
+All four sizes stored 2,593,769 positions and 13,076,190 indices in
+57,277,608 bytes (54.6 MiB). All indices were 16-bit. The new grid uses
+135 cells. The six-second replay kept all seven fingerprints from
+before the moving-prop fix. Up to 24 pixels per capture changed, with a
+maximum channel difference of 12/255.
+
+## HUD and button updates (#746)
+
+The host repeatedly walked the mounted parts, solved their closed CFG
+frames and projected their mesh bounds to lay out the damage gauge.
+The watched chassis now keeps that layout by tree revision. Scripted
+mount changes, render retargeting and body support invalidation discard
+it. A cache hit reads live wear and tear from each installed part.
+The button registry likewise revisits `button.rect.ins` on widget,
+binding, icon or rectangle changes. A clean frame skips the scan.
+Both changes stay on the game thread before the OSD snapshot is copied.
+
+Release, 1920×1080, native Vulkan, seed 3, 23:00. These are the **last
+debug report interval** in ms/frame, one run before and after per cell.
+The 25 s realtime drive uses validation-1 and the recorded city path.
+That path holds the engine off, so the 5 s fixed comparison uses a
+powered stock Baiern in Valo City and stops before its first impact.
+
+| Drive | CPU | Button pictures | Vehicle HUD | Whole OSD snapshot |
+|---|---|---|---|---|
+| 25 s | all | 0.101 → <0.001 | 0.078 → 0.007 | 0.205 → 0.034 |
+| 25 s | e4 | 0.134 → <0.001 | 0.111 → 0.008 | 0.286 → 0.048 |
+| 5 s | all | 0.110 → <0.001 | 0.168 → 0.015 | 0.307 → 0.043 |
+| 5 s | e4 | 0.129 → <0.001 | 0.165 → 0.020 | 0.333 → 0.063 |
+
+All six fixed fingerprints matched. Release tests checked wear, removal,
+the replacement rectangle and a later icon edit after widget compaction.
+The installed catalog matched the earlier captures byte for byte at
+seconds 1–4. The five cans remained visible in the paint strip. The
+garage images differed in the 3D scene after the lighting changes.
+
+## Ownership during scene traversal (#746)
+
+Two passes walked back up the same tree. Reflection collection needed
+to exclude anything under a vehicle, and the light tiles needed to
+exclude their own chassis. The host now carries both values down with
+the matrix and fade, including when refreshing an existing world entry.
+When the render parent differs from the installed parent, the installed
+tree decides chassis ownership. Detached parts keep their vehicle flag
+and lose their chassis. Neither pass needs to query live parts.
+
+Same powered 5 s night comparison as above, after the HUD change. The
+last interval in ms/frame includes the extra work in `Collect posed`.
+
+| Affinity | Collect posed | World snapshot | Car shadow owners | Sum of these timers |
+|---|---:|---:|---:|---:|
+| All | 0.235 → 0.314 | 0.178 → 0.053 | 0.044 → removed | 0.457 → 0.367 |
+| e4 | 0.266 → 0.284 | 0.221 → 0.064 | 0.055 → removed | 0.542 → 0.348 |
+
+All six fixed fingerprints matched. The start capture differed by at
+most 1/255 per channel. The unpowered 25 s drive has no headlight owner
+pass. Its last world snapshot fell from 0.046 to 0.023 ms on all cores
+and 0.053 to 0.015 ms on e4. These are local costs. Overall collection
+varied with the visible set and did not improve consistently.
+
+### Pedestrian draws (#746)
+
+The opaque world, reflection, sun cascade and AO depth passes group
+walkers after their own visibility tests. Four 48-matrix poses use
+12 KiB. Each instance supplies a model matrix and palette offset.
+The cascade uses the same relative origin as a single draw. Materials,
+lighting, fade and texture replacements must match. Blended sections
+keep their original order. A single actor or a failed instance buffer
+allocation uses the individual path. The debug menu's `Instance
+pedestrians` switch disables grouping for comparisons.
+
+In `scene_shadow_gpu`, five poses on the last bone rendered the same
+320 coloured pixels in two draws as in five. A changed light split the
+group. The four shadow tile readbacks also matched with secondary poses.
+Stock and synthetic Vulkan passes succeeded. Median pedestrian draws
+in the 11 one-second samples of the fixed Valo drive at 1080p were
+68 → 41 by day, 50 → 32 by night and 83 → 47 by day with High GTAO.
+These are draw counts. The GPU timings varied with clock speed.
+
+Each pair matched all 12 fingerprints. At t=0 the largest difference
+was 33/255 on a pedestrian edge (two channels above 16). At t=10 the
+day, night and GTAO maxima were 7, 20 and 6. The instanced shader
+applies the view projection after the world transform. Single draws
+use a combined matrix. An 11 s GTAO drive with Vulkan synchronization
+validation produced no warnings or errors.
+
+### Car draw comparison (#746)
+
+`SLRR_CAR_INSTANCING=0` starts with the existing car draw reduction
+switch off, including the associated camera culling. Repeat the same
+fixed drive with the variable unset for the normal path. These comparisons
+use native Vulkan, 1920×1080, seed 3 and [frame-based shadow timing](shadows-ao.md#shadow-timing-in-fixed-replays-746).
+
+| Scene | Seconds | Matched hashes | Captures per run | Median car draws off → on | Most pixels differing by over 16/255 |
+|---|---:|---:|---:|---:|---:|
+| Valo City, validation-1 replay, 06:30 | 16 | 17 | 65 | 557 → 74 | 18 |
+| TestTrack, Baiern, 13:00, full throttle | 14 | 15 | 57 | 304 → 196 | 147 |
+| Valo City, Baiern replay, 23:00, indicators.keys | 8 | 9 | 9 | 487 → 248 | 79 |
+
+The comparison takes the largest absolute RGB channel difference per
+pixel. Quarter-second city frames included moving traffic at the edge
+and cars appearing ahead. A longer instrumented run counted 789 frames
+with visible fading traffic in a batch, including complete one-second
+ramps starting around 11.5 and 13.3 s. The path is kinematic and can
+overlap a taxi. The physical drive hit at about 9.2 s. Both versions
+showed the deformed car, detached wheel and GPS. Smoke varied. The night
+pair sampled the lighting every second. These scenes do not cover every
+vehicle and damage state.
+
+With `SLRR_GC_STATS=1` the 45 s city run took 1.00 ms in finalizers
+at the first collection (25 finalizers, 23 lookups). Four subsequent
+collections used 0.10–0.12 ms each, with 0–21 lookups. This did not
+justify moving script finalizers off the game thread.

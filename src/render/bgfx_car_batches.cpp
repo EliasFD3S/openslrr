@@ -190,4 +190,61 @@ bool LibBgfxBackend::car_instance_data(bgfx::InstanceDataBuffer& idb,
   return true;
 }
 
+// Per encoder and pass. Culling happens first, including the sun split
+// and the six different probe frusta. Never combine blended sections.
+void LibBgfxBackend::collect_skin(std::vector<SkinBatch>& batches, const SceneInstance& skin) {
+  auto eligible = [](const SceneInstance& s) {
+    return !s.vehicle_material && !s.occupant && !s.emissive_overlay && !s.light_flags &&
+           s.opacity == 1.f && s.skin.size() >= 48u * 16u;
+  };
+  if (frame_debug().walker_instancing && eligible(skin)) {
+    for (auto it = batches.rbegin(); it != batches.rend(); ++it) {
+      if (it->count == kSkinBatchSize) continue;
+      const auto& leader = *it->members[0];
+      if (leader.geometry != skin.geometry || !eligible(leader) ||
+          leader.color != skin.color || leader.fade != skin.fade || leader.lod_cut != skin.lod_cut ||
+          !same_car_material(leader, skin)) continue;
+      it->members[it->count++] = &skin;
+      return;
+    }
+  }
+  auto& batch = batches.emplace_back();
+  batch.members[batch.count++] = &skin;
+}
+
+bool LibBgfxBackend::prepare_skin_draw(SkinDraw& draw, const SkinBatch& batch, const float* origin) {
+  const auto& part = instance_meshes_.at(batch.members[0]->geometry.get());
+  if (!bgfx::isValid(part.skin_vbh) || !bgfx::isValid(skin_inst_program_) ||
+      !bgfx::isValid(skin_inst_depth_program_)) return false;
+  struct Member {
+    float model[16];
+    float offset[4];
+  };
+  constexpr uint16_t stride = sizeof(Member);
+  if (bgfx::getAvailInstanceDataBuffer(batch.count, stride) < batch.count) return false;
+  bgfx::allocInstanceDataBuffer(&draw.data, batch.count, stride);
+  if (draw.data.num != batch.count) return false;
+  auto* members = reinterpret_cast<Member*>(draw.data.data);
+  for (uint16_t i = 0; i < batch.count; ++i) {
+    const auto& skin = *batch.members[i];
+    std::copy_n(skin.transform.data(), 16, members[i].model);
+    if (origin)
+      for (int axis = 0; axis < 3; ++axis) members[i].model[12 + axis] -= origin[axis];
+    std::fill_n(members[i].offset, 4, 0.f);
+    members[i].offset[0] = float(i * 48);
+    std::copy_n(skin.skin.data(), 48 * 16, draw.palettes.data() + i * 48 * 16);
+  }
+  return true;
+}
+
+void LibBgfxBackend::bind_skin(const SceneInstance& skin, const float* matrix, const SkinDraw* draw) {
+  if (draw) {
+    enc()->setInstanceDataBuffer(&draw->data);
+    enc()->setUniform(u_skin_palettes_, draw->palettes.data(), uint16_t(draw->data.num * 48));
+  } else {
+    enc()->setTransform(matrix);
+    enc()->setUniform(u_skin_bones_, skin.skin.data(), 48);
+  }
+}
+
 }  // namespace slrr

@@ -37,6 +37,8 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <memory>
 #include <system_error>
 #include <vector>
@@ -262,7 +264,57 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   // Validate the replay before starting a career or opening the recording
   // for writing. A failed load must never fall back to a straight drive.
   DrivePath replay;
-  float bench_seconds = opt.bench_drive_seconds;
+  const bool ui_bench = opt.bench_ui_seconds > 0.f;
+  float bench_seconds = ui_bench ? opt.bench_ui_seconds : opt.bench_drive_seconds;
+  constexpr int kBenchRate = 60;
+  if (!opt.bench_map_changes.empty() &&
+      (opt.bench_map.empty() || opt.bench_realtime || opt.auto_demo || !opt.replay_path.empty() ||
+       !opt.bench_crash.empty() || !(opt.bench_drive_seconds > 0.f) ||
+       opt.bench_map_changes.back().frame >= bench_seconds * kBenchRate)) {
+    std::fprintf(stderr, "[bench] --bench-map-at requires a fixed --bench-map drive without a path or crash\n");
+    return 13;
+  }
+  if (ui_bench && (opt.bench_drive_seconds > 0.f || opt.bench_realtime || opt.auto_demo ||
+                   !opt.bench_map.empty() || !opt.replay_path.empty() ||
+                   !opt.bench_crash.empty() || !opt.record_path.empty())) {
+    std::fprintf(stderr, "[bench] --bench-ui cannot be combined with driving or realtime options\n");
+    return 13;
+  }
+  if (!opt.bench_osd.empty() &&
+      (!ui_bench || opt.bench_osd.back().frame >= bench_seconds * kBenchRate)) {
+    std::fprintf(stderr, "[bench] --bench-osd must be inside a --bench-ui run\n");
+    return 13;
+  }
+  struct BenchKey { int frame, scan, down; };
+  std::vector<BenchKey> key_events;
+  size_t next_key = 0;
+  if (!opt.bench_keys.empty()) {
+    std::ifstream file(opt.bench_keys);
+    if (!file || opt.bench_realtime || bench_seconds <= 0.f) {
+      std::fprintf(stderr, "[bench] --bench-keys requires a readable file and a fixed --bench-drive or --bench-ui\n");
+      return 13;
+    }
+    int line = 0;
+    for (std::string text; std::getline(file, text);) {
+      ++line;
+      std::istringstream fields(text.substr(0, text.find('#')));
+      fields >> std::ws;
+      if (fields.eof()) continue;
+      BenchKey event{};
+      std::string extra;
+      if (!(fields >> event.frame >> event.scan >> event.down) || fields >> extra ||
+          event.frame < 0 || (!key_events.empty() && event.frame < key_events.back().frame) ||
+          event.scan < 1 || event.scan > 255 || (event.down != 0 && event.down != 1)) {
+        std::fprintf(stderr, "[bench] invalid key event on line %d (frame scan down)\n", line);
+        return 13;
+      }
+      key_events.push_back(event);
+    }
+    if (file.bad() || key_events.empty()) {
+      std::fprintf(stderr, "[bench] missing or unreadable key events\n");
+      return 13;
+    }
+  }
   if (!opt.replay_path.empty()) {
     std::string error;
     if (!replay.load(opt.replay_path, &error)) {
@@ -344,6 +396,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   // These callbacks capture the current VM, renderer and section machine.
   // Disarm them on every return path, including an incomplete installation.
   const auto close_game = [&](bool save_options) {
+    host_input().bench_keys.reset();
     host_set_script_pump(nullptr);
     // Free-running physics continues after part_physics_end(), even in
     // an empty scene. Finish the active step before tearing down the VM,
@@ -360,6 +413,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     host_set_render_callbacks({}, {});
   };
 
+  perf::FrameIntervals intervals;
   const bool want_window = !headless &&
       (opt.window || opt.render == RenderBackendKind::Bgfx || opt.auto_new);
   if (want_window || headless) {
@@ -371,17 +425,20 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     bgfx_set_debug_context(render, jvm, sections);
     bgfx_set_debug_startup(render, opt.vsync, opt.debug_overlay);
     osd_set_framebuffer(render.width(), render.height());
-    host_set_render_callbacks([&render]() {
+    host_set_render_callbacks([&render, &intervals]() {
       if (!render.ready() || !bgfx_osd_draw_enabled(render)) return;
       // One swap presents the plate before the synchronous load continues.
       const int passes = scene_transition_active() || osd_loading_dialog() ||
                          !osd_loading_overlay().empty() ? 1 : 7;
-      for (int i = 0; i < passes; ++i) render.flush();
+      for (int i = 0; i < passes; ++i) {
+        render.flush();
+        intervals.finish(passes == 1 ? dbg::FrameSource::Loading : dbg::FrameSource::Present);
+      }
     }, [&render](const std::string& path) { return render.request_screenshot(path) != nullptr; });
     // Click → LoadingScreen.show presents this plate before the rest of the
     // handler (garage enter, track load). Skipped until the splash is up,
     // so Init's own show() cannot flash the clear color.
-    host_set_loading_present([&jvm, &render]() {
+    host_set_loading_present([&jvm, &render, &intervals]() {
       if (!render.ready() || !bgfx_osd_draw_enabled(render)) return;
       const auto pic = game_path(std::filesystem::path(jvm.game_root()) / "frontend/textures/Loading.dds").string();
       osd_set_loading_overlay(pic);
@@ -390,6 +447,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       host_input_cancel_pointer_gestures();
       render.pump(0);
       render.flush();
+      intervals.finish(dbg::FrameSource::Loading);
     });
     // HUD text positions assume Frontend.setFonts for this resolution —
     // SLII17 at 800×600 overflows the garage header (stock uses SLII11).
@@ -405,7 +463,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       osd_clear_widgets();
       slrr_text_clear_all();
       const int32_t cap = (opt.max_frames > 0) ? 2 : 0;
-      if(!headless && opt.spawn_car.empty() && opt.bench_career.empty()) video_fmv_play_boot_intros(cap, [&render]() {
+      if (!headless && !(ui_bench && opt.auto_new) && opt.spawn_car.empty() &&
+          opt.bench_career.empty()) video_fmv_play_boot_intros(cap, [&render]() {
         render.pump(0);
         if (render.quit_requested()) return false;
         render.flush();
@@ -540,6 +599,12 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     std::printf("[boot] SplashScreen timer re-armed after garage preload\n");
   }
 
+  if (ui_bench && opt.bench_hour >= 0.f) {
+    // A dealer checks its opening hours when the garage command runs.
+    const float seconds = std::fmod(opt.bench_hour, 24.f) * 3600.f;
+    jvm.invoke("java.game.GameLogic", "setTime", "(F)V", {Value::make_float(seconds)}, true);
+    scene_sun_set_time(seconds);
+  }
   if (opt.auto_cmd != 0 && sections.actual() &&
       sections.actual()->class_name.find("Garage") != std::string::npos) {
     std::printf("[boot] auto-cmd Garage.osdCommand(%d)\n", opt.auto_cmd);
@@ -581,24 +646,41 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   };
   int32_t frames = 0;
   bool entering_timed_map = false;
+  int ui_pumps = 0;
+  bool ui_timeout = false;
   host_set_script_pump([&jvm, &render, &sections, &frame_step, &frames, &opt,
-                        &entering_timed_map, headless]() -> bool {
+                        &entering_timed_map, &intervals, headless,
+                        ui_bench, &ui_pumps, &ui_timeout]() -> bool {
+    // Dialogs pump frames inside the command, outside the replay clock.
+    // Leave choices unanswered. Bound an unsupported wait on this tick.
+    if (ui_bench && ++ui_pumps > 15 * kBenchRate) {
+      if (!ui_timeout)
+        std::fprintf(stderr, "[bench] UI command still waiting after 15 simulated seconds\n");
+      ui_timeout = true;
+      return false;
+    }
     // A modal script can pump another frame recursively. Without a display
     // nobody can click to end the wait, so reserve each frame before dispatch.
     if (headless) {
       if (frames >= opt.max_frames) return false;
       ++frames;
     }
-    render.pump(16);
-    if (render.quit_requested()) {
-      std::printf("[boot] script pump stop window\n");
-      return false;
+    {
+      static auto& t_pump = dbg::stat("CPU/Main thread/Frame blocks/Window pump and section render sync",
+                                      dbg::Kind::Time);
+      dbg::Timer timer(t_pump);
+      render.pump(16);
+      if (render.quit_requested()) {
+        std::printf("[boot] script pump stop window\n");
+        return false;
+      }
+      if ((entering_timed_map || ui_bench) && sections.acknowledge_drive_notice())
+        std::puts(ui_bench ? "[bench] acknowledged UI notice" : "[bench] acknowledged map notice");
+      mainloop_sync_section_render(render, sections);
     }
-    if (entering_timed_map && sections.acknowledge_drive_notice())
-      std::puts("[bench] acknowledged map notice");
-    mainloop_sync_section_render(render, sections);
     const MainLoopFrameResult fr =
         mainloop_frame(jvm, render, sections, frame_step());
+    intervals.finish(dbg::FrameSource::Pump);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (fr.quit || render.quit_requested()) {
       std::printf("[boot] script pump stop quit=%d window=%d section=%s\n",
@@ -645,14 +727,15 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     if (!opt.physics_trace.empty()) part_physics_trace(opt.physics_trace);
     // Development benchmark: a straight full-throttle run from the spot
     // where the player first drives an outdoor world.
-    bool bench_running = false;
+    bool bench_running = ui_bench;
     bool bench_complete = false;
-    int bench_frames = 0;
+    size_t next_osd = 0;
     double bench_wall=0;bool bench_profile_started=false;
-    constexpr int kBenchRate = 60;
     // The car settles on its wheels, at the fixed step, before the throttle.
     constexpr int kBenchSettle = 2 * kBenchRate;
+    int bench_frames = ui_bench ? -kBenchSettle : 0;
     bool bench_map_started = opt.bench_map.empty();
+    size_t next_map = 0;
     int bench_shot = 0;
     std::vector<std::shared_ptr<const Screenshot>> captures;
     // A track without ground props (Test Track, drag strip) never reports
@@ -672,10 +755,16 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         exit_code = 13;
       }
     }
-    // Debug counters reset at the end of each outer frame. The simulation
-    // clock starts earlier, and nested script pumps also advance it.
-    auto last_stats_frame = Clock::now();
+    intervals.begin();
     while (!exit_code && (until_quit || frames < opt.max_frames)) {
+      ui_pumps = 0;
+      // The window pump latches the keyboard before the drive advances
+      // its frame number. Key replays run on the fixed clock only.
+      while (bench_running && next_key < key_events.size() &&
+             key_events[next_key].frame <= bench_frames + 1) {
+        const auto& event = key_events[next_key++];
+        host_input().bench_keys.set(size_t(event.scan), event.down != 0);
+      }
       // Soft PollWindowQuit adjacency — pump before Input/sim like stock
       // neighbors (Input_tick still inside mainloop_frame).
       {
@@ -688,6 +777,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       const double real_dt = elapsed();
       const double frame_dt = fixed_step ? 1.0 / kBenchRate : real_dt;
+      const int previous_bench_frame = bench_frames;
       if (bench_running) {
         if (opt.bench_realtime) {
           bench_wall += real_dt;
@@ -695,6 +785,28 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         } else
           ++bench_frames;
 
+        if (ui_bench && bench_frames == 0 && opt.perf_log)
+          perf::begin_drive(kBenchRate);
+        while (next_osd < opt.bench_osd.size() && opt.bench_osd[next_osd].frame == bench_frames) {
+          const auto& event = opt.bench_osd[next_osd++];
+          Object* handler = sections.actual();
+          if (!handler || handler->class_name != event.section) {
+            std::fprintf(stderr, "[bench] frame %d expected %s, active %s\n", bench_frames,
+                         event.section.c_str(), sections.actual_name().c_str());
+            exit_code = 13;
+            break;
+          }
+          std::printf("[bench] frame %d %s.osdCommand(%d)\n", bench_frames,
+                      event.section.c_str(), event.command);
+          sections.dispatch_osd_command(handler, event.command);
+          if (ui_timeout) {
+            exit_code = 13;
+            break;
+          }
+          mainloop_adopt_section(jvm, sections);
+          mainloop_sync_section_render(render, sections);
+        }
+        if (exit_code) break;
         // Queue the capture before mainloop_frame submits this frame.
         // The last drive sample has no later flush to service it.
         if (!opt.bench_shots.empty() && bench_frames >= 0 &&
@@ -720,6 +832,16 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       }
       ++frames;
       MainLoopFrameResult fr = mainloop_frame(jvm, render, sections, frame_dt);
+      if (!key_events.empty() && bench_running && bench_frames >= 0 && bench_frames % 15 == 0) {
+        float eye[3], at[3], fov;
+        if (gameref_world_camera(eye, at, &fov, nullptr, nullptr)) {
+          float shake;
+          const char* view = camera_director_view(&shake);
+          std::printf("[camera] frame=%d view=%s sim=%.5f eye=%.3f,%.3f,%.3f fov=%.2f hold=%d shake_deg=%.4f\n",
+                      bench_frames, view, jvm.sim_time(), eye[0], eye[1], eye[2], fov,
+                      int(camera_director_pauses_simulation()), shake);
+        }
+      }
       if (path_writer.is_open() && !bench_running) {
         float local[16];
         if (Object* car = part_controlled_chassis(); car && part_published_local(car, local))
@@ -729,13 +851,23 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         perf::Scope scope(perf::Zone::Gc);
         jvm.gc_safe_point();
       }
-      perf::end_frame();
-      const auto stats_frame = Clock::now();
-      dbg::end_frame(std::chrono::duration<double, std::milli>(stats_frame - last_stats_frame).count());
-      last_stats_frame = stats_frame;
+      intervals.finish(dbg::FrameSource::Host);
+      if (ui_timeout) {
+        exit_code = 13;
+        break;
+      }
       if (fr.quit) break;
-      if (!bench_map_started && sections.actual() &&
-          sections.actual()->class_name.find("Garage") != std::string::npos) {
+      const bool from_garage = !bench_map_started && sections.actual() &&
+                               sections.actual()->class_name.find("Garage") != std::string::npos;
+      const bool change_map = bench_map_started && bench_running &&
+                              next_map < opt.bench_map_changes.size() &&
+                              bench_frames == opt.bench_map_changes[next_map].frame;
+      if (from_garage || change_map) {
+        const auto& requested = change_map ? opt.bench_map_changes[next_map++].map : opt.bench_map;
+        if (change_map && !can_start_map()) {
+          exit_code = 12;
+          break;
+        }
         // --bench-traffic: the city traffic density, without the options menu.
         if (opt.bench_traffic >= 0.f)
           jvm.set_static("java.util.Config", "trafficDensity",
@@ -768,7 +900,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                      ? it->second.v.o->str
                      : std::string{};
         };
-        const std::string wanted = lower(opt.bench_map);
+        const std::string wanted = lower(requested);
         Object* map = nullptr;
         for (int i = 0; entries && i < count && i < static_cast<int>(entries->slots.size()); ++i) {
           const Value& entry = entries->slots[static_cast<size_t>(i)];
@@ -785,14 +917,18 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           // a slope. Hold the car until the benchmark loop has control.
           entering_timed_map = bench_seconds > 0.f;
           host_input().bench_hold_brake = entering_timed_map;
-          jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
-                     {Value::make_obj(map)}, true);
+          {
+            static auto& enter = dbg::stat("CPU/Main thread/Benchmark map entry", dbg::Kind::Time);
+            dbg::Timer timer(enter);
+            jvm.invoke("java.game.MapRegistry", "enter", "(Ljava.game.MapInfo;)V",
+                       {Value::make_obj(map)}, true);
+          }
           entering_timed_map = false;
           mainloop_adopt_section(jvm, sections);
           mainloop_sync_section_render(render, sections);
           host_input().bench_hold_brake = false;
         } else {
-          std::fprintf(stderr, "[bench] no map matches %s\n", opt.bench_map.c_str());
+          std::fprintf(stderr, "[bench] no map matches %s\n", requested.c_str());
           exit_code = 13;
           break;
         }
@@ -824,7 +960,12 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         }
         std::printf("[demo] measuring %.1f s\n", bench_seconds);
       }
-      if (bench_seconds > 0.f) {
+      if (ui_bench && bench_frames >= bench_seconds * kBenchRate) {
+        bench_complete = true;
+        std::printf("[bench] UI done\n");
+        break;
+      }
+      if (!ui_bench && bench_seconds > 0.f) {
         auto& input = host_input();
         Object* bench_car = part_controlled_chassis();
         PartPhysicsState resting;
@@ -998,18 +1139,18 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         // A 10 Hz trace, the interval of the original-game telemetry
         // (EXTERNAL_RESEARCH §4), to compare straight-line acceleration.
         PartPhysicsState trace;
-        if (bench_running && bench_frames >= 0 && bench_frames % (kBenchRate / 10) == 0 &&
-            bench_car && part_physics_state(bench_car, trace))
+        const int tenth = drive_sample_index(previous_bench_frame, bench_frames, kBenchRate / 10);
+        if (bench_running && tenth >= 0 && bench_car && part_physics_state(bench_car, trace))
           std::printf("[bench] t=%.1f speed=%.2f km/h rpm=%.0f gear=%d\n",
-                      bench_frames / double(kBenchRate), trace.speed_kph, trace.rpm,
-                      trace.gear);
+                      tenth / 10., trace.speed_kph, trace.rpm, trace.gear);
         // Once a second, the scene's fingerprint (#772): with --replay-path
         // the bench car is kinematic and its speed reads 0, so the [bench]
         // lines alone prove only the frame count.
-        if (bench_running && bench_frames >= 0 && bench_frames % kBenchRate == 0) {
+        const int second = drive_sample_index(previous_bench_frame, bench_frames, kBenchRate);
+        if (bench_running && second >= 0) {
           const auto print = part_scene_fingerprint();
           std::printf("[fingerprint] t=%.1f cars=%zu hidden=%zu impacts=%llu hash=%016llx\n",
-                      bench_frames / double(kBenchRate), print.cars, print.hidden,
+                      double(second), print.cars, print.hidden,
                       static_cast<unsigned long long>(print.impacts),
                       static_cast<unsigned long long>(print.hash));
         }
@@ -1047,8 +1188,8 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       exit_code = 13;
     }
     if (!exit_code && bench_seconds > 0.f && !bench_complete) {
-      std::fprintf(stderr, "[bench] %s run ended before the drive finished (%d frames)\n",
-                   headless ? "headless" : "windowed", frames);
+      std::fprintf(stderr, "[bench] %s run ended before the %s finished (%d frames)\n",
+                   headless ? "headless" : "windowed", ui_bench ? "UI replay" : "drive", frames);
       exit_code = 13;
     }
     if (!opt.debug_report_path.empty()) {

@@ -23,9 +23,6 @@
 
 namespace slrr {
 namespace {
-// Characters cast into the sun cascades up to this distance from the camera.
-// Past it a pedestrian covers about one texel of the 320 m cascade.
-constexpr float kSkinnedShadowRange = 100.f;
 uint32_t skin_palette_hash(const std::vector<float> &palette) {
   uint32_t hash = 2166136261u;
   for (const float value : palette) {
@@ -53,13 +50,122 @@ bool same_sun_placements(const std::shared_ptr<const std::vector<SceneBatch>>& p
 }
 } // namespace
 
+LibBgfxBackend::InteriorCasters LibBgfxBackend::collect_interior_casters() {
+  InteriorCasters out;
+  out.stamps.reserve(instances_.size());
+  out.objects.reserve(instances_.size());
+  for (const auto& instance : instances_) {
+    if (!instance.geometry || instance.sky || instance.light_flags || instance.emissive_overlay ||
+        (instance.vehicle_material && !debug_overlay_.render_options().shadows)) continue;
+    auto& part = cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
+    if (!bgfx::isValid(part.ibh)) continue;
+    auto vertex = part.vbh;
+    auto revision = instance.geometry->revision;
+    if (instance.gpu_skin) {
+      if (!frame_debug().skinned_casters || instance.skin.size() < 48 * 16 ||
+          !bgfx::isValid(ao_skin_depth_program_) || instance.opacity < .99f) continue;
+      if (!bgfx::isValid(part.skin_vbh)) upload_skin(part);
+      vertex = part.skin_vbh;
+      // The mesh and its placement can stay fixed while the limbs move.
+      revision ^= skin_palette_hash(instance.skin);
+    }
+    if (!bgfx::isValid(vertex)) continue;
+    out.objects.push_back(&instance);
+    out.stamps.push_back({instance.geometry.get(), revision, vertex.idx,
+                          part.ibh.idx, instance.transform});
+  }
+  return out;
+}
+
+void LibBgfxBackend::draw_interior_casters(uint16_t view, const InteriorCasters& casters,
+                                          const SceneFrustum* frustum, const float* origin,
+                                          bool aperture_pass) {
+  float post[16];
+  if (origin) bx::mtxTranslate(post, -origin[0], -origin[1], -origin[2]);
+  const auto relative = [&](const SceneInstance& item) {
+    auto m = item.transform;
+    if (origin)
+      for (int i = 0; i < 3; ++i) m[12+i] -= origin[i];
+    return m;
+  };
+  std::vector<const SceneInstance*> members;
+  for (const auto* item : casters.objects) {
+    // The interior sun uses a separate aperture shader setup on the room.
+    if (aperture_pass && !item->vehicle_material && !item->gpu_skin) continue;
+    const auto& part = instance_meshes_.at(item->geometry.get());
+    const auto* batch = bgfx::isValid(inst_shadow_program_) ? car_batch_of(*item) : nullptr;
+    if (batch && item != &instances_[batch->leader]) continue;
+    members.clear();
+    const auto add = [&](const SceneInstance& candidate) {
+      // A bind-pose box can miss a posed arm or leg.
+      if (frustum && !candidate.gpu_skin &&
+          !shadow_bounds_visible(*candidate.geometry, relative(candidate), *frustum)) return;
+      members.push_back(&candidate);
+    };
+    if (batch) {
+      for (const auto index : batch->members) add(instances_[index]);
+    } else add(*item);
+    if (members.empty()) continue;
+    bgfx::InstanceDataBuffer idb{};
+    const bool instanced = members.size() > 1 &&
+        car_instance_data(idb, members.data(), members.size(), origin ? post : nullptr, false);
+    for (const auto& group : part.shadow_groups) {
+      const auto surface = scx_surface(part.geo.info.version, group);
+      if (surface.blend) continue;
+      const float threshold = !surface.cutout ? -1.f :
+          part.geo.info.version == 4 ? group.alpha_reference / 255.f : .5f;
+      const float params[4] = {0, threshold, float(group.base_map.channel), 0};
+      const auto slot = group.texture_index;
+      const auto texture = slot < part.tex.size() && bgfx::isValid(part.tex[slot])
+          ? part.tex[slot] : white_tex_;
+      for (const auto* member : members) {
+        set_shadow_caster_params(params);
+        enc()->setTexture(0, s_tex_, texture);
+        if (instanced) enc()->setInstanceDataBuffer(&idb, 0, idb.num);
+        else enc()->setTransform(relative(*member).data());
+        if (item->gpu_skin) enc()->setUniform(u_skin_bones_, item->skin.data(), 48);
+        enc()->setVertexBuffer(0, item->gpu_skin ? part.skin_vbh : part.vbh);
+        enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
+        enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
+        set_draw_kind(member);
+        submit_counted(view, instanced ? inst_shadow_program_ :
+            item->gpu_skin ? ao_skin_depth_program_ : static_shadow_program_);
+        if (instanced) break;
+      }
+    }
+  }
+}
+
 void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
   ++light_uniform_revision_;
   bool was_active = fixture_shadow_active_;
   fixture_shadow_active_ = false;
-  if (fixture_lights_.empty() || !garage_ || video.shadows == 0 ||
+  // The open showroom has fixtures but no registered scenery lights.
+  // Never borrow their atlas on a map where they can use it.
+  if (fixture_lights_.empty() || (!garage_ && scene_.scenery_registered) || video.shadows == 0 ||
       !frame_debug().fixture_shadows ||
       !debug_overlay_.render_options().map_shadows) {
+    fixture_shadow_casters_.clear();
+    return;
+  }
+  // Reserve one tile per shadowed spot or rectangle. Additional points
+  // get either all six faces or none, never a partial cube. An unshadowed
+  // light still contributes its direct illumination.
+  fixture_shadow_slots_.fill(-1);
+  std::array<const FixtureLight*, kFixtureTiles> sources{};
+  size_t tiles = 0;
+  for (bool points : {false, true}) {
+    const size_t faces = points ? 6 : 1;
+    for (size_t i = 0; i < fixture_lights_.size() && i < kFixtureLights; ++i) {
+      const auto& light = fixture_lights_[i];
+      if (!light.casts_shadows || (light.kind == FixtureLight::Kind::Point) != points ||
+          tiles + faces > kFixtureTiles) continue;
+      fixture_shadow_slots_[i] = int(tiles);
+      for (size_t face = 0; face < faces; ++face)
+        sources[tiles++] = &light;
+    }
+  }
+  if (!tiles) {
     fixture_shadow_casters_.clear();
     return;
   }
@@ -82,7 +188,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
     }
     fixture_shadow_tex_ = depth;
   }
-  std::array<std::array<float, 16>, kFixtureLights> views{}, projections{};
+  std::array<std::array<float, 16>, kFixtureTiles> views{}, projections{};
   fixture_shadow_matrices_ = {};
   const auto *caps = bgfx::getCaps();
   const float crop[16] = {.5f,
@@ -101,39 +207,34 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
                           .5f,
                           caps->homogeneousDepth ? .5f : 0.f,
                           1};
-  for (size_t i = 0; i < fixture_lights_.size(); ++i) {
-    const auto &light = fixture_lights_[i];
+  const bx::Vec3 axes[] = {{1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}};
+  size_t point_face = 0;
+  for (size_t i = 0; i < tiles; ++i) {
+    const auto &light = *sources[i];
     const bx::Vec3 position{light.position[0], light.position[1],
                             light.position[2]};
-    const bx::Vec3 direction{light.direction[0], light.direction[1],
-                             light.direction[2]};
+    const bool point = light.kind == FixtureLight::Kind::Point;
+    const auto direction = point ? axes[point_face++ % 6] :
+        bx::Vec3{light.direction[0], light.direction[1], light.direction[2]};
     const bx::Vec3 up =
         std::abs(direction.y) > .98f ? bx::Vec3{0, 0, 1} : bx::Vec3{0, 1, 0};
     bx::mtxLookAt(views[i].data(), position, bx::add(position, direction), up);
-    bx::mtxProj(projections[i].data(),
-                2.f * std::acos(light.outer_cos) * 57.2957795f, 1.f, .05f,
-                light.range, caps->homogeneousDepth);
+    // A rectangle uses a single perspective map at its centre.
+    const float fov = point ? 90.f : light.kind == FixtureLight::Kind::Rect ? 170.f :
+        2.f * std::acos(light.outer_cos) * 57.2957795f;
+    bx::mtxProj(projections[i].data(), fov, 1.f, .05f, light.range, caps->homogeneousDepth);
     float clip[16];
     bx::mtxMul(clip, views[i].data(), projections[i].data());
     bx::mtxMul(fixture_shadow_matrices_[i].data(), clip, crop);
   }
-  std::vector<ShadowCasterStamp> stamps;
-  for (const auto &instance : instances_) {
-    if (!instance.geometry || instance.sky || instance.light_flags ||
-        instance.emissive_overlay || instance.gpu_skin ||
-        (instance.vehicle_material && !debug_overlay_.render_options().shadows))
-      continue;
-    cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
-    const auto &part = instance_meshes_.at(instance.geometry.get());
-    stamps.push_back({instance.geometry.get(), instance.geometry->revision,
-                      part.vbh.idx, part.ibh.idx, instance.transform});
-  }
+  auto casters = collect_interior_casters();
+  auto& stamps = casters.stamps;
   fixture_shadow_active_ = true;
   if (was_active && frame_debug().shadow_caching &&
       fixture_cached_matrices_ == fixture_shadow_matrices_ &&
       stamps == fixture_shadow_casters_)
     return;
-  for (size_t i = 0; i < fixture_lights_.size(); ++i) {
+  for (size_t i = 0; i < tiles; ++i) {
     const uint16_t view = uint16_t(128 + i);
     bgfx::setViewFrameBuffer(view, fixture_shadow_fb_);
     bgfx::setViewRect(view, uint16_t(i % 4 * tile), uint16_t(i / 4 * tile),
@@ -142,32 +243,7 @@ void LibBgfxBackend::update_fixture_shadows(const VideoOptions &video) {
     bgfx::setViewTransform(view, views[i].data(), projections[i].data());
     enc()->touch(view);
     const auto frustum = view_frustum(views[i].data(), projections[i].data());
-    for (const auto &stamp : stamps) {
-      const auto &part = instance_meshes_.at(stamp.source);
-      if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh) ||
-          !shadow_bounds_visible(*stamp.source, stamp.transform, frustum))
-        continue;
-      for (const auto &group : part.shadow_groups) {
-        const auto surface = scx_surface(part.geo.info.version, group);
-        const float threshold = !surface.cutout ? -1.f
-                                : part.geo.info.version == 4
-                                    ? group.alpha_reference / 255.f
-                                    : .5f;
-        const float params[4] = {0, threshold, float(group.base_map.channel),
-                                 0};
-        const auto slot = group.texture_index;
-        set_shadow_caster_params(params);
-        enc()->setTexture(0, s_tex_,
-                         slot < part.tex.size() && bgfx::isValid(part.tex[slot])
-                             ? part.tex[slot]
-                             : white_tex_);
-        enc()->setVertexBuffer(0, part.vbh);
-        enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
-        enc()->setTransform(stamp.transform.data());
-        enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
-        submit_counted(view, static_shadow_program_);
-      }
-    }
+    draw_interior_casters(view, casters, &frustum, nullptr);
   }
   fixture_shadow_casters_ = std::move(stamps);
   fixture_cached_matrices_ = fixture_shadow_matrices_;
@@ -730,19 +806,16 @@ void LibBgfxBackend::update_lamp_shadows(const VideoOptions &video) {
 
 // A separate directional field: punctual shadow visibility must never occlude
 // sunlight, nor may the sky's ambient term replace the direct source.
-// Headlight shadows (#283). Every lit headlight beam in the lamp array is a
-// candidate (update_car_lights already applied the #279 rules: installed
-// part, running engine, wear); the followed car's come first, then the
-// others in the array's nearest-first order, up to kHeadlightShadows tiles.
-// One perspective frustum per headlight part, along its beam, 2 x the outer
-// cone half-angle plus a margin wide, from kHeadlightShadowNear to its range.
-// Casters are the main view's: world meshes, vehicles other than the
-// light's own car, characters, and the instanced props in the frustum (a
-// caster outside the camera view but inside a beam casts nothing; the beams
-// point ahead of the followed car, mostly inside the view). Tiles are redrawn
-// every frame: the beams move with their cars.
+// Moving car lights (#283, #746). A perspective frustum per beam, from
+// kHeadlightShadowNear to the light's range. Rebuild the prop lists from
+// the frozen map so a camera turn cannot remove an occluder.
 void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
-  for (auto &lamp : scenery_lamps_) lamp.shadow_tile = -1;
+  for (auto &lamp : scenery_lamps_) {
+    lamp.shadow_tile = -1;
+    lamp.shadow_weight = 0;
+  }
+  const auto previous = car_shadows_;
+  car_shadows_ = {};
   const size_t was = headlight_shadow_count_;
   headlight_shadow_count_ = 0;
   if (was) ++light_uniform_revision_;
@@ -753,15 +826,47 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
       !frame_debug().car_lights || !frame_graphics().local_lights ||
       !bgfx::isValid(static_shadow_program_))
     return;
-  std::vector<size_t> picks;
-  for (int pass = 0; pass < 2 && picks.size() < budget; ++pass)
-    for (size_t i = 0; i < std::min(scenery_lamps_.size(), kSceneryLamps) && picks.size() < budget; ++i) {
+  std::vector<size_t> candidates;
+  for (int pass = 0; pass < 2; ++pass)
+    for (size_t i = 0; i < std::min(scenery_lamps_.size(), kSceneryLamps); ++i) {
       const auto &lamp = scenery_lamps_[i];
-      if (!lamp.headlight || !(lamp.intensity > 0.f) || lamp.cos_outer < -1.f) continue;
+      if ((!lamp.headlight && !lamp.brake) || !(lamp.intensity > 0.f) || lamp.cos_outer < -1.f)
+        continue;
       const bool focus = headlight_focus_car_ && lamp.car == headlight_focus_car_;
       if (focus != (pass == 0)) continue;
-      picks.push_back(i);
+      candidates.push_back(i);
     }
+  if (candidates.empty()) return;
+  // A displaced light keeps its moving tile while the shadow fades.
+  // Reversing the order during a fade continues from the current weight.
+  // A lamp that is no longer emitting needs no tile at all.
+  const float dt = lamp_shadow_dt_override_ >= 0.f ? lamp_shadow_dt_override_
+      : was ? float(std::clamp(env_.seconds - car_shadow_clock_, 0., .1)) : 1.f / 60.f;
+  car_shadow_clock_ = env_.seconds;
+  const float step = std::min(1.f, dt / .15f);
+  std::vector<size_t> picks;
+  const auto keep = [&](size_t i, float weight) {
+    auto &lamp = scenery_lamps_[i];
+    car_shadows_[picks.size()] = {lamp.source, lamp.car, lamp.brake, weight};
+    lamp.shadow_weight = weight;
+    picks.push_back(i);
+  };
+  for (size_t t = 0; t < was && picks.size() < budget; ++t) {
+    const auto &old = previous[t];
+    const auto found = std::find_if(candidates.begin(), candidates.end(), [&](size_t i) {
+      const auto &lamp = scenery_lamps_[i];
+      return lamp.source == old.source && lamp.car == old.car && lamp.brake == old.brake &&
+             std::find(picks.begin(), picks.end(), i) == picks.end();
+    });
+    if (found == candidates.end()) continue;
+    const bool selected = size_t(found - candidates.begin()) < budget;
+    if (selected || old.weight > step)
+      keep(*found, selected ? std::min(1.f, old.weight + step) : old.weight - step);
+  }
+  for (size_t k = 0; k < std::min(budget, candidates.size()) && picks.size() < budget; ++k) {
+    const auto i = candidates[k];
+    if (std::find(picks.begin(), picks.end(), i) == picks.end()) keep(i, step);
+  }
   if (picks.empty()) return;
   perf::Scope perf_scope(perf::Zone::Shadows);
   const uint16_t tile = uint16_t(std::max<int>(64, local_shadow_resolution(frame_debug(), frame_graphics()) / 2));
@@ -785,9 +890,6 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
                           0, 0, caps->homogeneousDepth ? .5f : 1.f, 0,
                           .5f, .5f, caps->homogeneousDepth ? .5f : 0.f, 1};
   const bool conservative = (caps->supported & BGFX_CAPS_CONSERVATIVE_RASTER) != 0;
-  // The chassis of each vehicle instance (collect_frame_scene), to leave a
-  // light's own car out.
-  const auto &owner = scene_.chassis;
   for (size_t t = 0; t < picks.size(); ++t) {
     auto &lamp = scenery_lamps_[picks[t]];
     const bx::Vec3 eye{lamp.position[0], lamp.position[1], lamp.position[2]};
@@ -804,55 +906,51 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
     const float u = 1.f / 3.f, v = .5f;
     headlight_shadow_rects_[t] = {float(t % 3) * u, float(t / 3) * v, u, v};
     const auto frustum = view_frustum(view, proj);
-    auto casters = std::make_shared<std::vector<const SceneInstance *>>();
-    for (size_t i = 0; i < instances_.size(); ++i) {
-      const auto &instance = instances_[i];
+    struct TileDraws {
+      std::vector<SceneInstance> props;
+      std::vector<SceneBatch> batches;
+      std::vector<const SceneInstance *> casters;
+    };
+    auto draws = std::make_shared<TileDraws>();
+    if (frame_debug().map_props) {
+      scene_instances_collect_batches(&frustum, draws->batches);
+      draws->props = scene_instances_collect_prop_casters(&frustum);
+    }
+    const auto consider = [&](const SceneInstance &instance) {
       if (!instance.geometry || instance.sky || instance.light_flags || instance.emissive_overlay ||
           instance.opacity < .99f || instance.geometry->ground_polygons)
-        continue;
-      if (instance.vehicle_material && lamp.car && i < owner.size() && owner[i] == lamp.car) continue;
+        return;
       const auto found = instance_meshes_.find(instance.geometry.get());
-      if (found == instance_meshes_.end() || !bgfx::isValid(found->second.ibh)) continue;
+      if (found == instance_meshes_.end() || !bgfx::isValid(found->second.ibh)) return;
       if (instance.gpu_skin) {
         if (instance.skin.size() < 48u * 16u || !bgfx::isValid(found->second.skin_vbh) ||
             !bgfx::isValid(ao_skin_depth_program_) || !frame_debug().skinned_casters)
-          continue;
+          return;
         const float dx = instance.transform[12] - lamp.position[0];
         const float dy = instance.transform[13] - lamp.position[1];
         const float dz = instance.transform[14] - lamp.position[2];
-        if (dx * dx + dy * dy + dz * dz > (lamp.range + 3.f) * (lamp.range + 3.f)) continue;
+        if (dx * dx + dy * dy + dz * dz > (lamp.range + 3.f) * (lamp.range + 3.f)) return;
       } else if (!bgfx::isValid(found->second.vbh) ||
                  !shadow_bounds_visible(*instance.geometry, instance.transform, frustum)) {
-        continue;
+        return;
       }
-      casters->push_back(&instance);
+      draws->casters.push_back(&instance);
+    };
+    for (const auto &instance : instances_) {
+      if (instance.ground_prop) continue;
+      if (lamp.car && instance.chassis == lamp.car) continue;
+      consider(instance);
     }
-    auto batches = std::make_shared<std::vector<SceneBatch>>();
-    const float reach2 = (lamp.range + 10.f) * (lamp.range + 10.f);
-    for (const auto &batch : prop_batches_) {
-      if (batch.instances.empty() || !batch.geometry) continue;
-      SceneBatch kept;
-      kept.geometry = batch.geometry;
-      kept.lighting = batch.lighting;
-      for (const auto &instance : batch.instances) {
-        const float dx = instance.transform[12] - lamp.position[0];
-        const float dy = instance.transform[13] - lamp.position[1];
-        const float dz = instance.transform[14] - lamp.position[2];
-        if (dx * dx + dy * dy + dz * dz > reach2) continue;
-        if (shadow_bounds_visible(*batch.geometry, instance.transform, frustum))
-          kept.instances.push_back(instance);
-      }
-      if (!kept.instances.empty()) batches->push_back(std::move(kept));
-    }
+    for (const auto &prop : draws->props) consider(prop);
     const uint16_t view_id = uint16_t(kHeadlightShadowView + t);
     bgfx::setViewFrameBuffer(view_id, headlight_shadow_fb_);
     bgfx::setViewRect(view_id, uint16_t(t % 3 * tile), uint16_t(t / 3 * tile), tile, tile);
     bgfx::setViewClear(view_id, BGFX_CLEAR_DEPTH, 0, 1.f);
     bgfx::setViewTransform(view_id, view, proj);
     // One job per tile view (#270): it may run on a worker encoder.
-    queue_or_run([this, view_id, casters, batches, conservative] {
+    queue_or_run([this, view_id, draws, conservative] {
       enc()->touch(view_id);
-      for (const auto *instance : *casters) {
+      for (const auto *instance : draws->casters) {
         const auto &part = instance_meshes_.at(instance->geometry.get());
         const bool skinned = instance->gpu_skin;
         for (const auto &group : part.shadow_groups) {
@@ -879,7 +977,7 @@ void LibBgfxBackend::update_headlight_shadows(const VideoOptions &video) {
           submit_counted(view_id, skinned ? ao_skin_depth_program_ : static_shadow_program_);
         }
       }
-      draw_prop_batches(view_id, *batches, true, conservative);
+      draw_prop_batches(view_id, draws->batches, true, conservative);
     });
     lamp.shadow_tile = int(t);
     ++headlight_shadow_redraws_;
@@ -1042,17 +1140,8 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
       shadow_projection(center, travel, radius, size, caps->homogeneousDepth,
                         caps->originBottomLeft);
   interior_sun_matrix_ = projection.sample;
-  std::vector<ShadowCasterStamp> stamps;
-  for (const auto &instance : instances_) {
-    if (!instance.geometry || instance.sky || instance.light_flags ||
-        instance.emissive_overlay || instance.gpu_skin ||
-        (instance.vehicle_material && !debug_overlay_.render_options().shadows))
-      continue;
-    cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
-    const auto &part = instance_meshes_.at(instance.geometry.get());
-    stamps.push_back({instance.geometry.get(), instance.geometry->revision,
-                      part.vbh.idx, part.ibh.idx, instance.transform});
-  }
+  auto casters = collect_interior_casters();
+  auto& stamps = casters.stamps;
   interior_sun_active_ = true;
   if (was_active && interior_sun_mask_ == window_texture.idx &&
       interior_sun_cached_matrix_ == interior_sun_matrix_ &&
@@ -1072,8 +1161,10 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
     uvs[i] = apertures[i].uv;
     edges[i] = apertures[i].edge;
   }
-  for (const auto &stamp : stamps) {
-    const auto &part = instance_meshes_.at(stamp.source);
+  draw_interior_casters(view, casters, nullptr, nullptr, true);
+  for (const auto* item : casters.objects) {
+    if (item->vehicle_material || item->gpu_skin) continue;
+    const auto &part = instance_meshes_.at(item->geometry.get());
     if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
       continue;
     // The overlay and the wall may be coincident. Cut only the shell within
@@ -1111,7 +1202,7 @@ void LibBgfxBackend::update_interior_sun(const VideoOptions &video) {
                        : slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                            ? part.tex[slot]
                            : white_tex_);
-      enc()->setTransform(stamp.transform.data());
+      enc()->setTransform(item->transform.data());
       enc()->setVertexBuffer(0, part.vbh);
       enc()->setIndexBuffer(part.ibh, group.index_start, group.index_count);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
@@ -1163,22 +1254,40 @@ bool sun_depth_copy(uint16_t size) {
          bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::D32F, kSunDepthFlags | BGFX_TEXTURE_BLIT_DST);
 }
 
+// CPU-posed actors and animated cues share the live depth layer with
+// GPU-skinned walkers. Their transforms or vertices change every frame.
+bool live_sun_caster(const SceneInstance& instance) {
+  return instance.animated_cue || instance.geometry->pose_only;
+}
+
+// A CPU pose can extend beyond the bounds of its bind mesh. Measure
+// the positions sent to the vertex buffer, including the mesh scale.
+float posed_extent(const ScxGeometry& mesh) {
+  float extent = 0.f;
+  for (float v : mesh.positions) {
+    if (!std::isfinite(v)) return -1.f;
+    extent = std::max(extent, std::abs(v));
+  }
+  return extent * std::abs(mesh.position_scale);
+}
+
 // vs_skin normalizes nonnegative weights, so every vertex is inside
 // the union's bounding box, including unweighted rest positions. Bound
 // each bone's image of the rest cube. Account for the instance transform
 // after skinning and fall back to a full restore on unbounded input.
-float skin_shadow_radius(const SceneInstance& skin, float extent) {
+float actor_shadow_radius(const SceneInstance& actor, float extent) {
   constexpr float full = std::numeric_limits<float>::infinity();
-  const auto& m = skin.transform;
+  const auto& m = actor.transform;
   if (!(extent >= 0.f) ||
       m[3] != 0.f || m[7] != 0.f || m[11] != 0.f || m[15] != 1.f) return full;
   const auto row_norm = [](const float* p) {
     return std::abs(p[0]) + std::abs(p[4]) + std::abs(p[8]);
   };
   float local = extent;
-  for (int i = 0; i < 48; ++i) {
+  const int bones = actor.gpu_skin ? 48 : 0;
+  for (int i = 0; i < bones; ++i) {
     for (int axis = 0; axis < 3; ++axis) {
-      const auto* row = skin.skin.data() + 16 * i + axis;
+      const auto* row = actor.skin.data() + 16 * i + axis;
       const float bound = std::abs(row[12]) + extent * row_norm(row);
       if (!std::isfinite(bound)) return full;
       local = std::max(local, bound);
@@ -1217,8 +1326,7 @@ bool ensure_sun_atlas(uint16_t size, bgfx::FrameBufferHandle& fb, bgfx::TextureH
 void LibBgfxBackend::update_shadow_crossfade(const std::array<float, 3>& sun_direction,
                                              const std::array<float, 3>& previous_eye, uint16_t size) {
   const float duration = std::clamp(frame_debug().shadow_crossfade, 0.f, 5.f);
-  const double now =
-      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double now = env_.seconds;
   const bool stepped = atlas_sun_valid_ && sun_direction != atlas_sun_direction_;
   const bool complete = sun_cascade_frame_ == frames_ - 1 && shadow_cached_origin_ == shadow_origin_ &&
                         std::all_of(cascade_tile_valid_.begin(), cascade_tile_valid_.end(),
@@ -1372,17 +1480,36 @@ std::array<float, 3> LibBgfxBackend::shadow_sun_direction(const SceneSun& sun) {
 // Static depth cells (#613). The sun cascades and the AO prepass drew the map
 // props as instanced batches: about one draw per visible distinct mesh, ~900
 // draws a day frame on Valo City. Depth needs no texture for opaque sections,
-// so they are merged once per world, in world space, per 128 m cell, with
-// positions only (Valo City: about 3.6 M vertices, 64 MB). Cutout sections
-// still draw from the batches (draw_prop_batches skip_cell_opaque).
+// so fixed placements are merged by cell in world space, positions only.
+// Cutouts and meshes with movable placements still draw from the batches
+// (draw_prop_batches skip_cell_opaque).
+struct LibBgfxBackend::DepthBuild {
+  struct Placed {
+    const ScxGeometry* geometry;
+    const DepthCellMesh* opaque;
+    const float* transform;
+  };
+  struct Cell {
+    std::vector<Placed> placed;
+    size_t vertices = 0, indices = 0;
+    size_t bytes() const {
+      return vertices * 3 * sizeof(float) +
+             indices * (vertices <= UINT16_MAX ? sizeof(uint16_t) : sizeof(uint32_t));
+    }
+  };
+  std::vector<SceneBatch> batches;
+  std::unordered_map<const ScxGeometry*, DepthCellMesh> meshes;
+  std::vector<Cell> cells;
+  size_t next = 0;
+};
+
 void LibBgfxBackend::destroy_depth_cells() {
   for (auto& cell : depth_cells_) {
     if (bgfx::isValid(cell.vbh)) bgfx::destroy(cell.vbh);
     if (bgfx::isValid(cell.ibh)) bgfx::destroy(cell.ibh);
   }
   depth_cells_.clear();
-  depth_cells_pending_.clear();
-  depth_cells_next_ = 0;
+  depth_build_.reset();
   depth_cell_meshes_.clear();
   depth_cells_world_ = nullptr;
   depth_cell_storage_ = {};
@@ -1390,56 +1517,62 @@ void LibBgfxBackend::destroy_depth_cells() {
 
 void LibBgfxBackend::ensure_depth_cells() {
   void* const world = scene_instances_world();
-  if (world == depth_cells_world_ &&
-      (world == nullptr || !depth_cells_.empty() || !depth_cells_pending_.empty())) {
-    if (!depth_cells_pending_.empty()) create_depth_cells();
+  auto change = scene_instances_refresh_prop_shells(depth_cell_shells_);
+  if (world != depth_cells_world_) change = ScenePropChange::Layout;
+  if (change != ScenePropChange::Unchanged) {
+    sun_batch_cache_.reset();
+    sun_far_batch_cache_.reset();
+    shadow_cache_valid_ = sun_backdrop_valid_ = sun_scenery_stable_ = false;
+    cascade_tile_valid_.fill(false);
+  }
+  // Loose props use ordinary batches. Waking or settling one changes
+  // the sun draws but leaves the static world-space cells intact.
+  if (change != ScenePropChange::Layout) {
+    if (depth_build_) create_depth_cells();
     return;
   }
+  // Even a partial bake must go if its shell moved within the world.
   destroy_depth_cells();
-  depth_cells_world_ = world;
+  ao_history_.valid = false;
   if (!world || !bgfx::isValid(depth_program_)) return;
-  std::vector<SceneBatch> all;
-  scene_instances_collect_batches(nullptr, all);
-  if (all.empty()) {
-    depth_cells_world_ = nullptr;  // the world's props may not be loaded yet
-    return;
+  depth_cells_world_ = world;
+  if (depth_cell_shells_.empty()) return;
+  auto build = std::make_shared<DepthBuild>();
+  auto& all = build->batches;
+  scene_instances_collect_depth_batches(all);
+  if (all.empty()) return;
+  // On Valo, 256 m keeps cascade submissions below the original
+  // 128 m grid even with movable props in separate draws (#746).
+  constexpr float kCell = 256.f;
+  std::unordered_map<uint64_t, DepthBuild::Cell> cells;
+  // Reserve the table before dispatch. Each job writes a distinct mesh.
+  std::vector<std::pair<const ScxGeometry*, DepthCellMesh*>> unique;
+  for (const auto& batch : all) {
+    if (!batch.geometry || batch.instances.empty()) continue;
+    auto [entry, fresh] = build->meshes.try_emplace(batch.geometry.get());
+    if (fresh) unique.emplace_back(entry->first, &entry->second);
   }
-  constexpr float kCell = 128.f;
-  struct Placed {
-    const ScxGeometry* geometry;
-    const DepthCellMesh* opaque;
-    const float* transform;
-  };
-  struct Building {
-    std::vector<Placed> placed;  // in batch and instance order
-    PendingDepthCell cell;
-  };
-  // The cells are keyed in the serial order, so they keep their order; each
-  // is then filled on the job pool. Serially, a city's 130 MB of cells took
-  // about 150 ms of its first submission (#703).
-  std::unordered_map<uint64_t, Building> cells;
-  std::unordered_map<const ScxGeometry*, DepthCellMesh> opaque_of;
+  jobs_parallel_for(unique.size(), [&](size_t i) {
+    const auto& geo = *unique[i].first;
+    std::vector<uint32_t> raw;
+    if (geo.groups.empty()) {
+      raw = geo.indices;
+    } else {
+      for (const auto& group : geo.groups) {
+        const auto surface = scx_surface(geo.info.version, group);
+        if (surface.blend || surface.cutout) continue;
+        if (uint64_t(group.index_start) + group.index_count > geo.indices.size()) continue;
+        raw.insert(raw.end(), geo.indices.begin() + group.index_start,
+                   geo.indices.begin() + group.index_start + group.index_count);
+      }
+    }
+    *unique[i].second = weld_depth_positions(geo.positions, std::move(raw));
+  });
   size_t source_vertices = 0, welded_vertices = 0;
   for (const auto& batch : all) {
     if (!batch.geometry || batch.instances.empty()) continue;
     const auto& geo = *batch.geometry;
-    auto [entry, fresh] = opaque_of.try_emplace(&geo);
-    auto& opaque = entry->second;
-    if (fresh) {
-      std::vector<uint32_t> raw;
-      if (geo.groups.empty()) {
-        raw = geo.indices;
-      } else {
-        for (const auto& group : geo.groups) {
-          const auto surface = scx_surface(geo.info.version, group);
-          if (surface.blend || surface.cutout) continue;
-          if (uint64_t(group.index_start) + group.index_count > geo.indices.size()) continue;
-          raw.insert(raw.end(), geo.indices.begin() + group.index_start,
-                     geo.indices.begin() + group.index_start + group.index_count);
-        }
-      }
-      opaque = weld_depth_positions(geo.positions, std::move(raw));
-    }
+    const auto& opaque = build->meshes.at(&geo);
     if (opaque.indices.empty()) continue;
     source_vertices += batch.instances.size() * opaque.source_vertices;
     welded_vertices += batch.instances.size() * opaque.vertices.size();
@@ -1447,22 +1580,45 @@ void LibBgfxBackend::ensure_depth_cells() {
     for (const auto& instance : batch.instances) {
       const auto& m = instance.transform;
       const auto cx = int32_t(std::floor(m[12] / kCell)), cz = int32_t(std::floor(m[14] / kCell));
-      cells[(uint64_t(uint32_t(cx)) << 32) | uint32_t(cz)].placed.push_back({&geo, &opaque, m.data()});
+      auto& cell = cells[(uint64_t(uint32_t(cx)) << 32) | uint32_t(cz)];
+      // Cut only at placement boundaries. A single larger mesh keeps
+      // 32-bit indices without widening all its neighbours.
+      if (cell.vertices && cell.vertices + opaque.vertices.size() > UINT16_MAX) {
+        build->cells.push_back(std::move(cell));
+        cell = {};
+      }
+      cell.placed.push_back({&geo, &opaque, m.data()});
+      cell.vertices += opaque.vertices.size();
+      cell.indices += opaque.indices.size();
     }
   }
   std::printf("[render] static depth positions: %zu -> %zu vertices, %zu bytes saved\n",
               source_vertices, welded_vertices, (source_vertices - welded_vertices) * 3 * sizeof(float));
-  std::vector<Building*> building;
-  building.reserve(cells.size());
-  for (auto& [key, cell] : cells) building.push_back(&cell);
-  jobs_parallel_for(building.size(), [&](size_t c) {
-    auto& cell = building[c]->cell;
-    const auto& placements = building[c]->placed;
-    size_t vertex_total = 0, index_total = 0;
-    for (const auto& placed : placements) {
-      vertex_total += placed.opaque->vertices.size();
-      index_total += placed.opaque->indices.size();
-    }
+  build->cells.reserve(build->cells.size() + cells.size());
+  for (auto& [key, cell] : cells)
+    if (cell.vertices) build->cells.push_back(std::move(cell));
+  depth_build_ = std::move(build);
+  create_depth_cells();
+}
+
+void LibBgfxBackend::create_depth_cells() {
+  constexpr size_t kBytesPerFrame = 8u << 20;
+  auto& build = *depth_build_;
+  const size_t first = build.next;
+  size_t spent = 0;
+  while (build.next < build.cells.size()) {
+    const auto bytes = build.cells[build.next].bytes();
+    // A single oversized cell must still make progress.
+    if (spent && spent + bytes > kBytesPerFrame) break;
+    spent += bytes;
+    ++build.next;
+  }
+  std::vector<PendingDepthCell> slice(build.next - first);
+  jobs_parallel_for(slice.size(), [&](size_t c) {
+    auto& cell = slice[c];
+    const auto& planned = build.cells[first + c];
+    const auto& placements = planned.placed;
+    const size_t vertex_total = planned.vertices, index_total = planned.indices;
     // The dense remap guarantees base + index < vertex_total. Leave 0xffff
     // unused for restart. A small cell can still have more than 65535 indices.
     const bool narrow = vertex_total <= UINT16_MAX;
@@ -1492,33 +1648,12 @@ void LibBgfxBackend::ensure_depth_cells() {
       }
     }
   });
-  // Handed to bgfx a few megabytes per frame (create_depth_cells), in the
-  // cells' order.
-  depth_cells_pending_.reserve(building.size());
-  for (auto* entry : building)
-    if (!entry->cell.positions.empty()) depth_cells_pending_.push_back(std::move(entry->cell));
-  create_depth_cells();
-}
-
-// Creating all of a city's cells at once (130 MB) kept the render thread
-// 75 ms in the next bgfx::frame, and bgfx::copy took 37 ms more (#703). The
-// cells are created over the next frames, from their own memory
-// (bgfx::makeRef frees it); the passes use them once all exist and draw the
-// props' batches until then.
-void LibBgfxBackend::create_depth_cells() {
-  constexpr size_t kBytesPerFrame = 8u << 20;
-  size_t spent = 0;
   auto& storage = depth_cell_storage_;
-  while (depth_cells_next_ < depth_cells_pending_.size()) {
-    auto& cell = depth_cells_pending_[depth_cells_next_];
+  for (auto& cell : slice) {
     const bool narrow = !cell.indices16.empty();
     const size_t count = narrow ? cell.indices16.size() : cell.indices32.size();
     const size_t bytes = cell.positions.size() * sizeof(float) +
                          count * (narrow ? sizeof(uint16_t) : sizeof(uint32_t));
-    // Keep a cell intact. A single oversized cell must still make progress.
-    if (spent && spent + bytes > kBytesPerFrame) break;
-    ++depth_cells_next_;
-    spent += bytes;
     DepthCell out;
     out.index_count = uint32_t(count);
     out.vbh = bgfx::createVertexBuffer(owned_bgfx_memory(std::move(cell.positions)), depth_layout_);
@@ -1527,7 +1662,11 @@ void LibBgfxBackend::create_depth_cells() {
     if (!bgfx::isValid(out.vbh) || !bgfx::isValid(out.ibh)) {
       if (bgfx::isValid(out.vbh)) bgfx::destroy(out.vbh);
       if (bgfx::isValid(out.ibh)) bgfx::destroy(out.ibh);
-      continue;
+      // Enabling a partial set would hide the missing cell's original
+      // opaque batches. Use them all until the next layout change.
+      destroy_depth_cells();
+      depth_cells_world_ = scene_instances_world();
+      return;
     }
     std::copy(std::begin(cell.lower), std::end(cell.lower), out.lower);
     std::copy(std::begin(cell.upper), std::end(cell.upper), out.upper);
@@ -1540,9 +1679,8 @@ void LibBgfxBackend::create_depth_cells() {
     }
     depth_cells_.push_back(out);
   }
-  if (depth_cells_next_ < depth_cells_pending_.size()) return;
-  depth_cells_pending_.clear();
-  depth_cells_next_ = 0;
+  if (build.next < build.cells.size()) return;
+  depth_build_.reset();
   std::printf("[render] static depth cells: %zu cells, %zu meshes, %.1f MB "
               "(%zu bytes, 16-bit: %zu cells / %zu indices, 32-bit: %zu cells / %zu indices, %zu bytes saved)\n",
               depth_cells_.size(), depth_cell_meshes_.size(), storage.bytes / 1048576., storage.bytes,
@@ -1581,9 +1719,10 @@ void LibBgfxBackend::draw_depth_cells(uint16_t view_id, const SceneFrustum& frus
 
 void LibBgfxBackend::draw_sun_skins(uint16_t view, const std::vector<SunSkinCaster>& skins,
                                     size_t cascade, const std::array<float, 3>& origin, bool conservative) {
-  for (const auto& caster : skins) {
-    if (cascade < caster.first_cascade) continue;
-    const auto& instance = *caster.instance;
+  std::vector<SkinBatch> batches;
+  for (const auto& caster : skins)
+    if (cascade >= caster.first_cascade) collect_skin(batches, *caster.instance);
+  draw_skin_batches(batches, origin.data(), [&](const SceneInstance& instance, const SkinDraw* draw) {
     const auto& part = instance_meshes_.at(instance.geometry.get());
     auto relative = instance.transform;
     for (int axis = 0; axis < 3; ++axis) relative[12 + axis] -= origin[axis];
@@ -1597,16 +1736,15 @@ void LibBgfxBackend::draw_sun_skins(uint16_t view, const std::vector<SunSkinCast
       const auto slot = group.texture_index;
       enc()->setTexture(0, s_tex_, slot < part.tex.size() && bgfx::isValid(part.tex[slot])
                                     ? part.tex[slot] : white_tex_);
-      enc()->setTransform(relative.data());
-      enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
+      bind_skin(instance, relative.data(), draw);
       enc()->setVertexBuffer(0, part.skin_vbh);
       enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
       enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                       (conservative ? BGFX_STATE_CONSERVATIVE_RASTER : 0));
       set_draw_kind(DrawKind::Ped);
-      submit_counted(view, ao_skin_depth_program_);
+      submit_counted(view, draw ? skin_inst_depth_program_ : ao_skin_depth_program_);
     }
-  }
+  });
 }
 
 void LibBgfxBackend::update_static_shadow_inner(const float *eye,
@@ -1658,23 +1796,9 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     }
     shadow_origin_ = light.position;
     shadow_origin_world_ = scene_instances_world();
-    std::vector<const SceneInstance *> casters;
-    std::vector<ShadowCasterStamp> stamps;
-    for (const auto &instance : instances_) {
-      if (!instance.geometry || instance.sky || instance.light_flags ||
-          instance.gpu_skin || instance.emissive_overlay ||
-          (instance.vehicle_material &&
-           !debug_overlay_.render_options().shadows))
-        continue;
-      cache_scene_mesh(instance.geometry, instance.key, false, instance.deformed);
-      const auto &part = instance_meshes_.at(instance.geometry.get());
-      if (!bgfx::isValid(part.vbh) || !bgfx::isValid(part.ibh))
-        continue;
-      casters.push_back(&instance);
-      shadow_meshes_.insert(instance.geometry.get());
-      stamps.push_back({instance.geometry.get(), instance.geometry->revision,
-                        part.vbh.idx, part.ibh.idx, instance.transform});
-    }
+    auto casters = collect_interior_casters();
+    auto& stamps = casters.stamps;
+    for (const auto& stamp : stamps) shadow_meshes_.insert(stamp.source);
     static_shadow_active_ = true;
     static_shadow_local_ = true;
     point_shadow_active_ = true;
@@ -1703,38 +1827,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       bgfx::setViewTransform(view, projection.view.data(),
                              projection.projection.data());
       enc()->touch(view);
-      for (const auto *instance : casters) {
-        auto matrix = instance->transform;
-        for (int axis = 0; axis < 3; ++axis)
-          matrix[12 + axis] -= light.position[axis];
-        if (!shadow_bounds_visible(*instance->geometry, matrix, frustum))
-          continue;
-        const auto &part = instance_meshes_.at(instance->geometry.get());
-        for (const auto &group : part.shadow_groups) {
-          const auto surface = scx_surface(part.geo.info.version, group);
-          if (surface.blend)
-            continue;
-          const auto slot = group.texture_index;
-          const auto texture =
-              slot < part.tex.size() && bgfx::isValid(part.tex[slot])
-                  ? part.tex[slot]
-                  : white_tex_;
-          const float threshold = !surface.cutout ? -1.f
-                                  : part.geo.info.version == 4
-                                      ? group.alpha_reference / 255.f
-                                      : .5f;
-          const float params[4] = {0, threshold, float(group.base_map.channel),
-                                   0};
-          set_shadow_caster_params(params);
-          enc()->setTexture(0, s_tex_, texture);
-          enc()->setTransform(matrix.data());
-          enc()->setVertexBuffer(0, part.vbh);
-          enc()->setIndexBuffer(part.shadow_ibh(), group.index_start, group.index_count);
-          enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
-          set_draw_kind(instance);
-          submit_counted(view, static_shadow_program_);
-        }
-      }
+      draw_interior_casters(view, casters, &frustum, light.position.data());
     }
     static_shadow_matrix_ = point_shadow_matrices_[3];
     cached_point_light_ = point_light_;
@@ -1794,13 +1887,15 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     shadow_origin_ = static_shadow_eye_;
   }
   shadow_rebase_origin(shadow_origin_, focus, direction, resolution);
-  const bool continuous = sun_cascade_frame_ == frames_ - 1 && shadow_cached_origin_ == shadow_origin_;
+  const bool previous_frame = sun_cascade_frame_ == frames_ - 1;
+  const bool continuous = previous_frame && shadow_cached_origin_ == shadow_origin_;
+  const bool gap = !previous_frame && sun_cascade_frame_ != frames_;
   const bool new_layout = new_world || shadow_cached_origin_ != shadow_origin_ ||
                           shadow_cached_settings_.outer_radius != radii.back() ||
                           shadow_cached_settings_.cascades != debug.sun_cascades;
   // A gap or layout change also makes the previous angle unsuitable for
   // blending. A second evaluation in the same frame is not a gap.
-  if (new_layout || (!continuous && sun_cascade_frame_ != frames_)) {
+  if (new_layout || gap) {
     cascade_tile_valid_.fill(false);
     shadow_cache_valid_ = sun_backdrop_valid_ = shadow_blending_ = false;
   }
@@ -1890,14 +1985,12 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     for(const auto& batch:*sun_casters->far_batches) if(batch.geometry) {
       shadow_meshes_.insert(batch.geometry.get());cache_scene_mesh(batch.geometry,nullptr,true);
     }
-  // Skinned pedestrians/drivers cast from the main-view records, whose bone
-  // palettes are already complete. The outer collection deliberately skips
-  // palette completion; recomputing it for off-camera characters would bring
-  // back that CPU cost, so off-screen characters do not cast.
+  // The frozen list also carries secondary poses outside the camera.
+  // The driver stays out of the sun atlas like the other cabin parts.
   auto& skinned_casters=sun_casters->skinned;
   if (bgfx::isValid(ao_skin_depth_program_) && frame_debug().skinned_casters) {
     for (const auto& instance : instances_) {
-      if (!instance.geometry || !instance.gpu_skin || instance.skin.size() < 48u * 16u ||
+      if (!instance.geometry || !instance.gpu_skin || instance.occupant || instance.skin.size() < 48u * 16u ||
           instance.light_flags || instance.emissive_overlay || instance.opacity < .99f) continue;
       const float dx = instance.transform[12] - focus[0], dy = instance.transform[13] - focus[1],
                   dz = instance.transform[14] - focus[2];
@@ -1929,21 +2022,26 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     unchanged[i] = centres[i] == shadow_centres_[i] && projections[i].sample == shadow_cascade_matrices_[i];
     same_projection = same_projection && unchanged[i];
   }
-  // Record a fresh snapshot on the recenter or sun step itself. Fast
-  // jumps retain the direct path without paying for an unused snapshot.
-  const bool record_casters = same_projection || tracking;
+  // First daylight has no preceding camera step. Save its fresh scenery
+  // now so the next pose can reuse it. Fast camera jumps between
+  // consecutive sun frames still take the direct path.
+  const bool start_cache = gap && moving_cache;
+  const bool record_casters = same_projection || tracking || start_cache;
   std::vector<ShadowCasterStamp> stamps;
   std::vector<SunBatchMeshStamp> batch_stamps;
+  std::vector<ShadowCasterStamp> moving;
   const bool use_far_batches = sun_casters->far_batches != sun_casters->batches;
   if (record_casters) {
     stamps.reserve(casters.size());
-    auto stamp=[&](const auto& geo,const auto& matrix) {
-      const auto& part=instance_meshes_.at(geo.get());
-      stamps.push_back({geo.get(),geo->revision,part.vbh.idx,part.ibh.idx,matrix});
-    };
-    for(const auto& instance:casters)
-      if(instance.geometry && !instance.sky && !instance.vehicle_material && !instance.occupant && !instance.gpu_skin &&
-         !instance.light_flags && !instance.emissive_overlay) stamp(instance.geometry,instance.transform);
+    moving.reserve(shadow_cached_moving_.size());
+    for (const auto& instance : casters) {
+      const auto& geo = instance.geometry;
+      if (!geo || instance.sky || instance.vehicle_material || instance.occupant || instance.gpu_skin ||
+          instance.light_flags || instance.emissive_overlay) continue;
+      const auto& part = instance_meshes_.at(geo.get());
+      auto& list = live_sun_caster(instance) ? moving : stamps;
+      list.push_back({geo.get(), geo->revision, part.vbh.idx, part.ibh.idx, instance.transform});
+    }
     batch_stamps.reserve(outer_batches.size() + (use_far_batches ? sun_casters->far_batches->size() : 0));
     const auto stamp_batches = [&](const std::vector<SceneBatch>& batches) {
       for (const auto& batch : batches) {
@@ -1969,9 +2067,12 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
   // pose. Stop seeding if the scenery keeps changing every frame.
   const bool reseed = sun_backdrop_valid_ && sun_scenery_stable_ && tracking;
   sun_scenery_stable_ = same_scene;
-  const bool clean_live = same_scenery && shadow_cached_skins_.empty();
-  const bool no_skins = skinned_casters.empty() && shadow_cached_skins_.empty();
-  bool same_skins = shadow_cached_skins_.size() == skinned_casters.size();
+  const bool was_empty = shadow_cached_skins_.empty() && shadow_cached_moving_.empty();
+  const bool clean_live = same_scenery && was_empty;
+  const bool has_live = !skinned_casters.empty() || !moving.empty();
+  const bool no_actors = !has_live && was_empty;
+  bool same_actors = moving == shadow_cached_moving_ &&
+                     shadow_cached_skins_.size() == skinned_casters.size();
   if (record_casters) {
     shadow_cached_skins_.resize(skinned_casters.size());
     for (size_t i = 0; i < skinned_casters.size(); ++i) {
@@ -1983,7 +2084,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
       const size_t bytes = stamp.bones.size() * sizeof(float);
       if (stamp.mesh != mesh || stamp.first_cascade != skinned_casters[i].first_cascade ||
           std::memcmp(stamp.bones.data(), skin.skin.data(), bytes) != 0) {
-        same_skins = false;
+        same_actors = false;
         stamp.mesh = mesh;
         stamp.first_cascade = skinned_casters[i].first_cascade;
         std::memcpy(stamp.bones.data(), skin.skin.data(), bytes);
@@ -1991,14 +2092,15 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     }
   }
   sun_cascade_frame_ = frames_;
-  if (same_scenery && same_skins) {
+  if (same_scenery && same_actors) {
     static_shadow_active_ = shadow_cascades_active_ = true;
     return;
   }
   // Seed clean depth on a mandatory recenter or sun step. Restore the
   // old silhouettes even when the last character has just disappeared.
-  const bool layered = (same_scenery || reseed || (tracking && !same_projection)) && continuous &&
-      (!skinned_casters.empty() || (same_scene && sun_backdrop_valid_ && !no_skins)) && can_layer &&
+  const bool seed = start_cache || (tracking && !same_projection);
+  const bool layered = (seed || reseed || (continuous && same_scenery)) &&
+      (has_live || (same_scene && sun_backdrop_valid_ && !no_actors)) && can_layer &&
       ensure_sun_atlas(size, sun_backdrop_fb_, sun_backdrop_tex_);
   // The first character can arrive after a recenter without a
   // backdrop. With identical scenery the live atlas is clean. Keep
@@ -2009,7 +2111,7 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     sun_skin_rect_.fill({0, 0, resolution, resolution});
     sun_backdrop_valid_ = true;
   }
-  const bool reuse_tiles = same_scene && (layered ? sun_backdrop_valid_ : no_skins);
+  const bool reuse_tiles = same_scene && (layered ? sun_backdrop_valid_ : no_actors);
   sun_backdrop_valid_ = layered;
   if (layered) {
     // Live depth outside the preceding silhouettes is already clean.
@@ -2030,13 +2132,11 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     // snapped matrices of the tiles it writes. Four extra texels cover
     // floating-point error, rounding and conservative rasterization.
     sun_skin_rect_.fill({});
-    for (const auto& caster : skinned_casters) {
-      const auto& skin = *caster.instance;
-      const auto& part = instance_meshes_.at(skin.geometry.get());
-      const float bound = skin_shadow_radius(skin, part.skin_extent);
-      const float root[4] = {skin.transform[12] - shadow_origin_[0], skin.transform[13] - shadow_origin_[1],
-                             skin.transform[14] - shadow_origin_[2], 1.f};
-      for (size_t i = caster.first_cascade; i < radii.size(); ++i) {
+    const auto include_caster = [&](const SceneInstance& actor, float extent, size_t first) {
+      const float bound = actor_shadow_radius(actor, extent);
+      const float root[4] = {actor.transform[12] - shadow_origin_[0], actor.transform[13] - shadow_origin_[1],
+                             actor.transform[14] - shadow_origin_[2], 1.f};
+      for (size_t i = first; i < radii.size(); ++i) {
         auto& rect = sun_skin_rect_[i];
         float tex[4];
         bx::vec4MulMtx(tex, root, projections[i].sample.data());
@@ -2046,13 +2146,25 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           rect = full;
           continue;
         }
+        // Clamping an off-tile actor first would stretch a visible
+        // actor's restore rectangle all the way to the tile edge.
+        if (x + pad <= 0.f || y + pad <= 0.f || x - pad >= resolution || y - pad >= resolution)
+          continue;
         const auto coord = [resolution](float v) { return int(std::clamp(v, 0.f, float(resolution))); };
         rect.x0 = std::min(rect.x0, coord(x - pad));
         rect.y0 = std::min(rect.y0, coord(y - pad));
         rect.x1 = std::max(rect.x1, coord(std::ceil(x + pad)));
         rect.y1 = std::max(rect.y1, coord(std::ceil(y + pad)));
       }
+    };
+    for (const auto& caster : skinned_casters) {
+      const auto& skin = *caster.instance;
+      const auto& part = instance_meshes_.at(skin.geometry.get());
+      include_caster(skin, part.skin_extent, caster.first_cascade);
     }
+    for (const auto& instance : casters)
+      if (instance.geometry && live_sun_caster(instance))
+        include_caster(instance, posed_extent(*instance.geometry), 0);
   }
   // #361: the direct path can alternate the far tiles for ordinary
   // motion. A teleport, new sun or departure from a held centre needs
@@ -2082,17 +2194,9 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     const auto origin = shadow_origin_;
     const float cascade_radius = radii[cascade];
     const uint16_t live = shadow_views[cascade];
-    if (layered) {
-      setup(live, static_shadow_fb_, BGFX_CLEAR_NONE);
-      queue_or_run([this, sun_casters, live, origin, cascade, conservative] {
-        enc()->touch(live);
-        draw_sun_skins(live, sun_casters->skinned, cascade, origin, conservative);
-      });
-      cascade_tile_valid_[cascade] = true;
-      if (keep) continue;
-    }
+    if (layered) setup(live, static_shadow_fb_, BGFX_CLEAR_NONE);
     const uint16_t view_id = layered ? uint16_t(kSunBackdropView + cascade) : live;
-    setup(view_id, layered ? sun_backdrop_fb_ : static_shadow_fb_, BGFX_CLEAR_DEPTH);
+    if (!keep) setup(view_id, layered ? sun_backdrop_fb_ : static_shadow_fb_, BGFX_CLEAR_DEPTH);
     // Debug toggle (#243): an off cascade stays cleared (fully lit).
     if (!frame_debug().sun_cascades[cascade]) {
       enc()->touch(view_id);
@@ -2109,14 +2213,21 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     const float finer_radius = cascade > 0 && debug.cascade_caster_skip ? radii[cascade - 1] : 0.f;
     const float allowance = travel[cascade];
     const std::array<float,3> sun_at{direction[0],direction[1],direction[2]};
-    queue_or_run([this,sun_casters,frustum,view_id,origin,cascade_radius,conservative,finer_radius,centre,allowance,sun_at,cascade,layered] {
+    queue_or_run([this, sun_casters, frustum, view_id, origin, cascade_radius, conservative,
+                  finer_radius, centre, allowance, sun_at, cascade, layered, live, keep] {
     const auto covered=[&](const ScxGeometry& geometry,const std::array<float,16>& transform) {
       return finer_radius>0.f &&
              shadow_inside_finer_cascade(geometry,transform,centre.data(),sun_at.data(),finer_radius,allowance);
     };
     const auto& casters=sun_casters->casters;
     const auto& outer_batches=cascade>=2 ? *sun_casters->far_batches : *sun_casters->batches;
-    enc()->touch(view_id);
+    // The backdrop views run before the restore blit and the live
+    // views, even when a single encoder submits both sets of draws.
+    if (layered) {
+      enc()->touch(live);
+      draw_sun_skins(live, sun_casters->skinned, cascade, origin, conservative);
+    }
+    if (!keep) enc()->touch(view_id);
     for (const auto &instance : casters) {
       // Vehicles retain their separate nearby depth map. The scenery depth
       // shader has no skin palette; skinned casters need their own path.
@@ -2127,6 +2238,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           instance.gpu_skin || instance.light_flags ||
           instance.emissive_overlay)
         continue;
+      const bool overlay = layered && live_sun_caster(instance);
+      if (keep && !overlay) continue;
       if(!shadow_bounds_visible(*instance.geometry,instance.transform,frustum) ||
          covered(*instance.geometry,instance.transform)) continue;
       const auto found = instance_meshes_.find(instance.geometry.get());
@@ -2172,12 +2285,13 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
           enc()->setState(BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS |
                          coverage);
           set_draw_kind(&instance);
-          submit_counted(view_id, depth_only ? depth_program_ : static_shadow_program_);
+          submit_counted(overlay ? live : view_id, depth_only ? depth_program_ : static_shadow_program_);
         };
         if (ground) part.ground->depth.visible(group.index_start, group.index_count, local, 2048, draw);
         else draw(group.index_start, group.index_count);
       }
     }
+    if (keep) return;
     const bool cells = depth_cells_ready();
     std::vector<SceneBatch> shadow_batches;
     for(const auto& batch:outer_batches) {
@@ -2206,7 +2320,8 @@ void LibBgfxBackend::update_static_shadow_inner(const float *eye,
     });
   }
   ++shadow_atlas_revision_;
-  shadow_cached_casters_=std::move(stamps);
+  shadow_cached_casters_ = std::move(stamps);
+  shadow_cached_moving_ = std::move(moving);
   shadow_cached_batch_meshes_ = std::move(batch_stamps);
   shadow_cached_settings_ = settings;
   shadow_cached_origin_ = shadow_origin_;

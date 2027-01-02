@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <bitset>
 #include <functional>
 #include <unordered_map>
 #include <string>
@@ -94,8 +95,11 @@ struct HostInput {
   // IGNITION (toggled on each press) and STARTER (held) car controls, #504:
   // ControlSet virtual axes 64 and 65.
   bool drive_ignition = false, drive_starter = false;
+  bool camera_audio_hold = false;
   float drive_nitro = 0.f;
   bool drive_reverse = false;
+  // Held turn-signal buttons (CFG channels 16/32, both for hazards).
+  uint8_t drive_signals = 0;
   // Handbrake pull, 0..1: a key or button gives 0 or 1, an analog lever or
   // axis anything between.
   float drive_handbrake = 0.f;
@@ -103,6 +107,7 @@ struct HostInput {
   float bench_throttle = -1.f;
   // A map's scripted entry may advance physics before the drive starts.
   bool bench_hold_brake = false;
+  std::bitset<256> bench_keys;
 };
 
 HostInput& host_input();

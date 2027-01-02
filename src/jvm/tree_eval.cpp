@@ -16,6 +16,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace slrr {
@@ -166,8 +167,9 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
     out.error = "null TreeHost";
     return out;
   }
-  const std::string mname = cls.utf8(method.name);
-  const std::string mdesc = cls.utf8(method.descriptor);
+  const auto& mname = cls.utf8(method.name);
+  const auto& mdesc = cls.utf8(method.descriptor);
+  const auto& class_name = cls.name();
 
   if (method.flags & kNativeFlag) {
     out.error = "native method has no TREE body";
@@ -187,6 +189,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
     return out;
   }
   std::vector<Value> locals;
+  locals.reserve(std::max<size_t>(method.locals, args.size() + 1));
   if (method.flags & kStaticFlag) {
     // Last parameter is local 0. File.delete(path, mask) was reading the
     // mask as the path, so FindFile looked for "*save/carrer/..." .
@@ -274,7 +277,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
 
   auto fail = [&](const std::string& msg) -> TreeEvalResult {
     out.ok = false;
-    out.error = cls.name() + "." + mname + mdesc + ": " + msg;
+    out.error = class_name + "." + mname + mdesc + ": " + msg;
     return out;
   };
   auto pop = [&]() -> Value {
@@ -467,9 +470,9 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
     int argc = argc_unset ? 0 : pending_argc;
     pending_argc = -1;
 
-    std::string owner = pending_method_owner;
-    std::string name = pending_method_name;
-    std::string desc = pending_method_desc;
+    std::string owner = std::move(pending_method_owner);
+    std::string name = std::move(pending_method_name);
+    std::string desc = std::move(pending_method_desc);
     pending_method_owner.clear();
     pending_method_name.clear();
     pending_method_desc.clear();
@@ -484,7 +487,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
     // changeActiveSection(new SplashScreen) has no class prefix; the new
     // object must stay an argument, not become the receiver.
     bool own_static_method = false;
-    if (!pending_super && (owner.empty() || owner == cls.name())) {
+    if (!pending_super && (owner.empty() || owner == class_name)) {
       bool in_static = false;
       bool in_instance = false;
       for (const auto& sm : cls.static_methods)
@@ -565,12 +568,13 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
         if (n >= 0 && n <= 16) argc = n;
       }
     }
-    call_args.reserve(static_cast<size_t>(argc));
-    for (int i = 0; i < argc; ++i) {
-      if (stack.empty()) return fail("call arg underflow calling " + owner + "." + name +
-                                     " argc=" + std::to_string(argc));
-      call_args.insert(call_args.begin(), pop());
-    }
+    if (size_t(argc) > stack.size())
+      return fail("call arg underflow calling " + owner + "." + name + " argc=" + std::to_string(argc));
+    // Arguments are already in source order. Leave room for the receiver
+    // on the name-only path, where it becomes argument zero.
+    call_args.reserve(size_t(argc) + size_t(desc.empty() && !is_static));
+    call_args.assign(stack.end() - argc, stack.end());
+    stack.resize(stack.size() - size_t(argc));
     // createText(chas.ratio[i], ...) and the dyno tick labels pass a number
     // into a String parameter. "Ljava.lang.String;" is 18 characters; a
     // 19-wide compare never matched, so those texts stayed blank.
@@ -650,7 +654,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
     }
     if (is_osd(recv)) last_osd = recv;
     if (recv && owner.empty()) owner = recv->class_name;
-    if (owner.empty()) owner = cls.name();
+    if (owner.empty()) owner = class_name;
     // invokevirtual: MainMenuDialog.addCustomGroups, not the empty
     // OptionsDialog override. invokespecial (call_super) keeps the super owner.
     // Osd.show / Osd.hide stay on Osd. Rewriting them onto the dialog made
@@ -665,7 +669,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
       owner = recv->class_name;
     else if (recv && !is_static && !pending_super && !menu_call && !osd_build &&
              !recv->class_name.empty() && !(osd_decl && is_osd(recv)) &&
-             (owner.empty() || owner == cls.name()))
+             (owner.empty() || owner == class_name))
       owner = recv->class_name;
     // super.show() must be the superclass. A NameAndType ref names the
     // class being compiled, so PlayerSetupDialog.show called itself until
@@ -705,10 +709,9 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
     if (!desc.empty()) {
       r = host->tree_call(owner, name, desc, recv, call_args, as_static);
     } else {
-      std::vector<Value> full = call_args;
       if (recv && !static_call)
-        full.insert(full.begin(), Value::make_obj(recv));
-      r = host->tree_call_by_name(owner, name, full, as_static);
+        call_args.insert(call_args.begin(), Value::make_obj(recv));
+      r = host->tree_call_by_name(owner, name, call_args, as_static);
     }
     if (name == "createMenu" && r.tag == ValueTag::Obj && r.v.o)
       last_menu = r.v.o;
@@ -842,7 +845,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
       if (own_static ||
           (saw_class && path_static && !pending_class.empty())) {
         const std::string owner =
-            !pending_class.empty() ? pending_class : cls.name();
+            !pending_class.empty() ? pending_class : class_name;
         host->tree_set_static(owner, pending_field, val);
       } else if (recv) {
         // Integer literals assigned to float fields (`new Vector3(-2, 1, -4)`)
@@ -1204,7 +1207,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
                   last_ifield_fresh = false;
                 } else {
                   const std::string owner =
-                      ref.owner.empty() ? cls.name() : ref.owner;
+                      ref.owner.empty() ? class_name : ref.owner;
                   host->tree_set_static(owner, ref.name, stored);
                 }
               } catch (...) {
@@ -1327,7 +1330,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           if (on_class || kind == 1) {
             const std::string so = !kind_owner.empty()
                                        ? kind_owner
-                                       : (owner.empty() ? cls.name() : owner);
+                                       : (owner.empty() ? class_name : owner);
             result = host->tree_get_static(so, fname);
             last_sfield_owner = so;
             last_sfield_name = fname;
@@ -1434,31 +1437,21 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           pending_method_owner = ref.owner;
           pending_method_name = ref.name;
           pending_method_desc = ref.descriptor;
-        } catch (const std::exception&) {
-          // Soft sometimes encodes a bare Utf8 method name here.
-          try {
-            pending_method_owner = cls.name();
-            pending_method_name = cls.utf8(n.imm);
-            pending_method_desc.clear();
-          } catch (const std::exception& e) {
-            return fail(std::string("method ref: ") + e.what());
-          }
+        } catch (const std::exception& e) {
+          return fail(std::string("method ref: ") + e.what());
         }
         break;
       }
       case 0x1b: {  // field ref
         last_sfield_fresh = false;
         if (!n.wide) return fail("field missing imm");
-        TufaClass::Ref ref;
+        std::optional<TufaClass::Ref> field;
         try {
-          ref = cls.reference(n.imm);
-        } catch (const std::exception&) {
-          try {
-            ref = TufaClass::Ref{cls.name(), cls.utf8(n.imm), {}};
-          } catch (const std::exception& e) {
-            return fail(std::string("field ref: ") + e.what());
-          }
+          field.emplace(cls.reference(n.imm));
+        } catch (const std::exception& e) {
+          return fail(std::string("field ref: ") + e.what());
         }
+        const auto& ref = *field;
         pending_field = ref.name;
         pending_field_desc = ref.descriptor;
         if (!ref.owner.empty()) pending_class = ref.owner;
@@ -1471,7 +1464,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           // read is null, so exit/enter were looked up on GameLogic. The
           // splash plate stayed up and MainMenu.enter never built the menu.
           bool own_static = false;
-          if (ref.owner.empty() || ref.owner == cls.name()) {
+          if (ref.owner.empty() || ref.owner == class_name) {
             for (const auto& sf : cls.static_fields) {
               if (cls.utf8(sf.name) == ref.name) {
                 own_static = true;
@@ -1482,7 +1475,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           if (own_static || saw_class) {
             const std::string so =
                 ref.owner.empty()
-                    ? (pending_class.empty() ? cls.name() : pending_class)
+                    ? (pending_class.empty() ? class_name : pending_class)
                     : ref.owner;
             call_recv_value = host->tree_get_static(so, ref.name);
             have_call_recv = true;
@@ -1490,14 +1483,14 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
             path_base_on_stack = false;
             pending_field.clear();
             pending_field_desc.clear();
-            if (pending_class == cls.name()) pending_class.clear();
+            if (pending_class == class_name) pending_class.clear();
             saw_class = false;
             path_static = false;
             break;
           }
           Object* base = self;
           const bool foreign =
-              !ref.owner.empty() && ref.owner != cls.name();
+              !ref.owner.empty() && ref.owner != class_name;
           if (have_call_recv) {
             // `label.txt.changeText(arg)`: this segment continues the path.
             // The stack top is the argument, not the receiver.
@@ -1516,7 +1509,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           call_recv_on_stack = false;
           pending_field.clear();
           pending_field_desc.clear();
-          if (pending_class == cls.name()) pending_class.clear();
+          if (pending_class == class_name) pending_class.clear();
           saw_class = false;
           path_static = false;
           break;
@@ -1529,7 +1522,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           // receiver's path, not the field owner's package, distinguishes it
           // from an object value in `this.field = value`.
           const bool foreign =
-              !ref.owner.empty() && ref.owner != cls.name();
+              !ref.owner.empty() && ref.owner != class_name;
           if ((put_recv_from_path || foreign) && !saw_class && !stack.empty() &&
               stack.back().tag == ValueTag::Obj) {
             pending_put_recv = pop().v.o;
@@ -1538,7 +1531,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           put_recv_from_path = false;
         } else if (!is_assign) {
           const bool foreign =
-              !ref.owner.empty() && ref.owner != cls.name();
+              !ref.owner.empty() && ref.owner != class_name;
           // Same-class statics omit path+class (Garage.CMD_HITTHESTREET).
           bool own_static = false;
           if (!foreign) {
@@ -1561,7 +1554,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           if (as_static) {
             const std::string owner =
                 ref.owner.empty()
-                    ? (pending_class.empty() ? cls.name() : pending_class)
+                    ? (pending_class.empty() ? class_name : pending_class)
                     : ref.owner;
             push_static_field(owner, pending_field);
             last_ifield_fresh = false;
@@ -1577,7 +1570,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
             // takes the object already on the stack.
             Object* recv = self;
             const bool foreign_inst =
-                !ref.owner.empty() && ref.owner != cls.name();
+                !ref.owner.empty() && ref.owner != class_name;
             if (foreign_inst && !stack.empty() &&
                 stack.back().tag == ValueTag::Obj && !path_static)
               recv = pop().v.o;
@@ -1591,7 +1584,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
             pending_field_desc.clear();
             path_static = false;
             // Keep pending_class only for static; instance field is not a call owner.
-            if (pending_class == cls.name()) pending_class.clear();
+            if (pending_class == class_name) pending_class.clear();
           }
           if (pending_call) call_recv_on_stack = true;
         }
@@ -1649,7 +1642,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
         }
         if (own_static) {
           const std::string owner =
-              ref.owner.empty() ? cls.name() : ref.owner;
+              ref.owner.empty() ? class_name : ref.owner;
           push_static_field(owner, ref.name);
           last_ifield_fresh = false;
           break;
@@ -1721,7 +1714,7 @@ TreeEvalResult tree_eval(TreeHost* host, const TufaClass& cls,
           stack_args.push_back(pop());
         }
         std::reverse(stack_args.begin(), stack_args.end());
-        std::string typ = cls.name();
+        std::string typ = class_name;
         if (n.op == 0x23) {
           typ = cls.super_name();
           if (typ.empty()) break;

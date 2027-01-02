@@ -5,16 +5,35 @@
 SAMPLER2D(s_aoDepth,0);
 SAMPLER2D(s_aoInput,1);
 // AO geometry (#256), written once per frame at AO resolution by pass 3:
-// linear view depth (0 = no surface) and the reconstructed normal (w = 1 when
-// valid). Every AO texel stands for the full-resolution depth texel under its
+// linear view depth (0 = no surface) and an octahedral normal (0,0 invalid).
+// Every AO texel stands for the full-resolution depth texel under its
 // centre, so positions rebuilt from it match positionAt exactly.
 SAMPLER2D(s_aoLinear,2);
 SAMPLER2D(s_aoNormal,3);
+#ifndef AO_GEOMETRY
+SAMPLER2D(s_aoHistory,4);
+uniform mat4 u_aoReproject;
+#endif
 uniform vec4 u_aoScreen; // inverse depth size, projection scale
 uniform vec4 u_aoProjection; // projection A/B, homogeneous depth, bottom-left texture
 uniform vec4 u_aoConfig; // method, quality, world radius, reference sampling (#256)
-uniform vec4 u_aoParams; // pass (0 AO, 1/2 filters, 3 geometry), inverse AO size
+uniform vec4 u_aoParams; // pass, inverse AO size, temporal phase (0 = spatial only)
 const float PI=3.14159265359;
+// Reserve code zero on each axis for the unsupported-surface sentinel.
+const float normalScale=0.5-1.0/65535.0;
+vec2 encodeNormal(vec3 n) {
+    if(dot(n,n)<0.5) return vec2(0.0,0.0);
+    n/=dot(abs(n),vec3(1.0,1.0,1.0));
+    vec2 signs=step(vec2(0.0,0.0),n.xy)*2.0-1.0;
+    vec2 p=n.z<0.0?(1.0-abs(n.yx))*signs:n.xy;
+    return p*normalScale+0.5;
+}
+vec3 decodeNormal(vec2 packedNormal) {
+    vec2 p=(packedNormal-0.5)/normalScale;
+    vec3 n=vec3(p,1.0-abs(p.x)-abs(p.y));
+    n.xy-=(step(vec2(0.0,0.0),p)*2.0-1.0)*max(-n.z,0.0);
+    return normalize(n);
+}
 float depthAt(vec2 uv) {return texture2DLod(s_aoDepth,uv,0.0).r;}
 float linearDepth(float d) {
     float ndc=u_aoProjection.z>0.5?d*2.0-1.0:d;
@@ -111,7 +130,7 @@ vec3 sampleDelta(vec2 uv,vec3 p,bool fullDepth) {
 }
 float hbao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool fullDepth) {
     // High runs at half resolution like Medium (#248) with more directions.
-    int directions=u_aoConfig.y<0.5?4:u_aoConfig.y<1.5?6:10;
+    int directions=u_aoConfig.y<0.5?4:u_aoConfig.y<1.5?6:u_aoParams.w>0.5?7:10;
     int steps=u_aoConfig.y<0.5?3:u_aoConfig.y<1.5?4:6;
     float sum=0.0,r2=u_aoConfig.z*u_aoConfig.z;
     for(int i=0;i<10;++i) {
@@ -135,10 +154,10 @@ float hbao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool 
 }
 // Ground-truth AO slice integral (Jimenez et al. 2016), independently expressed
 // for bgfx. The projected normal and two horizon angles define each cosine-
-// weighted visible arc. No vendor SDK, temporal history or deinterleaving.
+// weighted visible arc.
 float gtao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool fullDepth) {
     // High runs at half resolution like Medium (#248) with 5 slices x 8 steps.
-    int slices=u_aoConfig.y<0.5?2:u_aoConfig.y<1.5?3:5;
+    int slices=u_aoConfig.y<0.5?2:u_aoConfig.y<1.5 || u_aoParams.w>0.5?3:5;
     int steps=u_aoConfig.y<0.5?4:u_aoConfig.y<1.5?6:8;
     vec3 view=normalize(-p);float visibility=0.0,r2=u_aoConfig.z*u_aoConfig.z;
     for(int i=0;i<5;++i) {
@@ -180,6 +199,24 @@ float gtao(vec2 uv,vec3 p,vec3 n,vec2 radiusUv,float rotation,float jitter,bool 
     }
     return clamp(visibility/float(slices),0.03,1.0);
 }
+#ifndef AO_GEOMETRY
+float accumulatedVisibility(vec3 p,vec2 offset,float current,float lo,float hi) {
+    vec4 clip=mul(u_aoReproject,vec4(p,1.0));
+    if(clip.w<=0.0) return current;
+    vec2 uv=clip.xy/clip.w*0.5+0.5;
+    if(u_aoProjection.w<0.5) uv.y=1.0-uv.y;
+    // The half-res field represents a particular full-res sample (#274).
+    // Undo that subpixel offset so a stationary receiver reads itself.
+    uv+=offset;
+    if(any(lessThan(uv,vec2(0.0,0.0))) || any(greaterThan(uv,vec2(1.0,1.0)))) return current;
+    vec2 history=texture2DLod(s_aoHistory,uv,0.0).rg;
+    if(history.y<=0.0 || abs(history.y-clip.w)>max(0.03,clip.w*0.002)) return current;
+    // A moving occluder can uncover a stationary receiver at the same
+    // depth. Keep only values supported by this frame's filter taps.
+    float reuse=0.7*(1.0-smoothstep(0.06,0.25,abs(history.x-current)));
+    return mix(current,clamp(history.x,lo,hi),reuse);
+}
+#endif
 void main() {
     vec2 uv=v_texcoord0;
     ivec2 texel=aoTexel(uv);
@@ -193,17 +230,17 @@ void main() {
     vec3 p=positionAt(receiverUv);
     vec3 n=surfaceNormal(receiverUv,p);
     gl_FragData[0]=vec4(p.z,0.0,0.0,0.0);
-    gl_FragData[1]=vec4(n,dot(n,n)<0.5?0.0:1.0);
+    gl_FragData[1]=vec4(encodeNormal(n),0.0,0.0);
 #else
     float z=texelFetch(s_aoLinear,texel,0).r;
-    if(z<=0.0) {gl_FragData[0]=vec4(1.0,1.0,1.0,1.0);return;}
-    vec4 stored=texelFetch(s_aoNormal,texel,0);
-    if(stored.w<0.5) {gl_FragData[0]=vec4(1.0,1.0,1.0,1.0);return;}
+    if(z<=0.0) {gl_FragData[0]=vec4(1.0,0.0,0.0,1.0);return;}
+    vec2 stored=texelFetch(s_aoNormal,texel,0).xy;
+    if(stored.x<=0.0) {gl_FragData[0]=vec4(1.0,0.0,0.0,1.0);return;}
     vec3 p=positionFromDepth(receiverUv,z);
-    vec3 n=stored.xyz;
+    vec3 n=decodeNormal(stored);
     if(u_aoParams.x>0.5) {
         vec2 direction=u_aoParams.x<1.5?vec2(u_aoParams.y,0.0):vec2(0.0,u_aoParams.z);
-        float sum=0.0,weight=0.0;
+        float sum=0.0,weight=0.0,lo=1.0,hi=0.0;
         for(int k=-2;k<=2;++k) {
             vec2 q=clamp(uv+direction*float(k),vec2(0.0,0.0),vec2(1.0,1.0));
             ivec2 tq=aoTexel(q);
@@ -219,10 +256,14 @@ void main() {
             // foreground silhouettes are rejected by their plane distance.
             float planeDistance=abs(dot(samplePosition-p,n));
             float w=spatial*exp2(-planeDistance/max(u_aoConfig.z*0.025,0.01));
-            sum+=texture2DLod(s_aoInput,q,0.0).r*w;weight+=w;
+            float value=texture2DLod(s_aoInput,q,0.0).r;
+            if(w>0.01) {lo=min(lo,value);hi=max(hi,value);}
+            sum+=value*w;weight+=w;
         }
         float result=weight>0.0001?sum/weight:1.0;
-        gl_FragData[0]=vec4(result,result,result,1.0);return;
+        if(u_aoParams.x>1.5 && u_aoParams.w>0.5 && hi>=lo)
+            result=accumulatedVisibility(p,aoTexelCentre(texel)-receiverUv,result,lo,hi);
+        gl_FragData[0]=vec4(result,min(z,65504.0),0.0,1.0);return;
     }
     vec2 radiusUv=u_aoConfig.z*u_aoScreen.zw/(2.0*max(p.z,0.05));
     // Radius is in metres: a fixed pixel cap shrinks contact AO as the camera
@@ -236,6 +277,8 @@ void main() {
     float index=dot(cell,vec2(1.0,4.0));
     float rotation=(mod(index*5.0,16.0)+0.5)/16.0;
     float jitter=(mod(dot(cell,vec2(4.0,1.0))+5.0,16.0)+0.5)/16.0;
+    rotation=fract(rotation+0.25*u_aoParams.w);
+    jitter=fract(jitter+0.75*u_aoParams.w);
     // When the entire radius spans at most two AO texels, many rays
     // collapse onto the receiver or miss a distant wall/floor crease.
     // Use the full depth grid for those pixels and for the reference mode.

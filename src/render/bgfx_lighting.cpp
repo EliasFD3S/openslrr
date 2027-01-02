@@ -1186,6 +1186,8 @@ void LibBgfxBackend::upload_light_data() {
   // Only upload rows in use. A stale extra row is never referenced.
   static_assert(HeadlightProfile::cells * HeadlightProfile::cells == kLightDataWidth);
   const auto lamps = std::min(scenery_lamps_.size(), kSceneryLamps);
+  const auto fixtures = std::min(fixture_lights_.size(), kFixtureLights);
+  const uint16_t profiles = kLightDataRows + (fixtures ? 1 : 0);
   std::array<const HeadlightProfile*, kCarLights> patterns{};
   std::array<uint16_t, kSceneryLamps> beam_row{};
   uint16_t count = 0;
@@ -1196,9 +1198,9 @@ void LibBgfxBackend::upload_light_data() {
     while (row < count && patterns[row] != pattern) ++row;
     if (row == kCarLights) continue;
     if (row == count) patterns[count++] = pattern;
-    beam_row[i] = kLightDataRows + row;
+    beam_row[i] = profiles + row;
   }
-  const uint16_t rows = kLightDataRows + count;
+  const uint16_t rows = profiles + count;
   std::vector<float> data(size_t(kLightDataWidth) * rows * 4, 0.f);
   const auto texel = [&](int x, int y) { return data.data() + (size_t(y) * kLightDataWidth + x) * 4; };
   const auto put = [&](int x, int y, float a, float b, float c, float d) {
@@ -1215,7 +1217,7 @@ void LibBgfxBackend::upload_light_data() {
     pack_vehicle_contact(scene_.footprints[i], i, travel, texel(int(i)*4, 4), texel(int(i)*4, 5), texel(0, 6));
   for (int i = 0; i < count; ++i) {
     const auto& values = patterns[i]->corners;
-    std::copy(values.begin(), values.end(), texel(0, kLightDataRows + i));
+    std::copy(values.begin(), values.end(), texel(0, profiles + i));
   }
   static_assert(kSceneryLamps == 64 && kLightDataWidth == 256);
   lamp_grid_ = pack_lamp_grid(scenery_lamps_.data(), lamps, texel(0, 3));
@@ -1230,9 +1232,10 @@ void LibBgfxBackend::upload_light_data() {
     put(128 + x, 0, lamp.attenuation[0], lamp.attenuation[1], lamp.attenuation[2], lamp.cos_inner);
     put(192 + x, 0, lamp.direction[0], lamp.direction[1], lamp.direction[2], lamp.cos_outer);
     // Row 2 from 128 (after the headlight shadow rects): beam shaping.
-    put(128 + x, 2, lamp.above_axis_cut, float(beam_row[i]), lamp.traffic_spot ? 1.f : 0.f, 0.f);
-    if (beam_row[i])
-      put(192 + x, 2, lamp.right[0], lamp.right[1], lamp.right[2], 0.f);
+    put(128 + x, 2, lamp.above_axis_cut, float(beam_row[i]), lamp.traffic_spot ? 1.f : 0.f,
+        lamp.shadow_weight);
+    if (beam_row[i] || lamp.car || lamp.headlight || lamp.brake || lamp.traffic_spot)
+      put(192 + x, 2, lamp.right[0], lamp.right[1], lamp.right[2], 1.f);
   }
   const size_t shadowed = lamp_shadow_atlas_bound_
       ? std::min({lamp_shadow_count_, scenery_lamps_.size(), kLampSpecial}) : size_t(0);
@@ -1245,21 +1248,32 @@ void LibBgfxBackend::upload_light_data() {
     const auto& car = lamp_car_tiles_[s];
     put(216 + x, 1, car[0], car[1], car[2], car[3]);
   }
-  // Headlight shadow tiles (#283), row 2 after the fixtures.
+  // Headlight shadow tiles (#283), row 2.
   for (size_t t = 0; t < std::min(headlight_shadow_count_, kHeadlightShadows); ++t) {
     put_matrix(96 + 4 * int(t), 2, headlight_shadow_matrices_[t].data());
     const auto& rect = headlight_shadow_rects_[t];
     put(120 + int(t), 2, rect[0], rect[1], rect[2], rect[3]);
   }
-  const auto fixtures = std::min(fixture_lights_.size(), kFixtureLights);
+  // Only a frame with fixtures needs their row. Extra lights share
+  // the same shading even when all twelve shadow tiles are in use.
+  constexpr int row = kLightDataRows;
+  static_assert(row == 7 && kFixtureLights == 16 && 80 + 4 * kFixtureTiles <= kLightDataWidth);
   for (size_t i = 0; i < fixtures; ++i) {
     const auto& light = fixture_lights_[i];
     const int x = int(i);
-    put(x, 2, light.position[0], light.position[1], light.position[2], light.range);
-    put(12 + x, 2, light.color[0], light.color[1], light.color[2], light.intensity);
-    put(24 + x, 2, light.direction[0], light.direction[1], light.direction[2], light.outer_cos);
-    put_matrix(36 + 4 * x, 2, fixture_shadow_matrices_[i].data());
+    put(x, row, light.position[0], light.position[1], light.position[2], light.range);
+    put(16 + x, row, light.color[0], light.color[1], light.color[2], light.intensity);
+    put(32 + x, row, light.direction[0], light.direction[1], light.direction[2], light.outer_cos);
+    const float shape = light.kind == FixtureLight::Kind::Point ? -1.f :
+                        light.kind == FixtureLight::Kind::Rect ? -2.f : light.inner_cos;
+    put(48 + x, row, shape, light.width * .5f, light.height * .5f,
+        fixture_shadow_active_ && light.casts_shadows ? float(fixture_shadow_slots_[i] + 1) : 0.f);
+    if (light.kind == FixtureLight::Kind::Rect)
+      put(64 + x, row, light.tangent[0], light.tangent[1], light.tangent[2], 0.f);
   }
+  if (fixtures && fixture_shadow_active_)
+    for (size_t i = 0; i < kFixtureTiles; ++i)
+      put_matrix(80 + 4 * int(i), row, fixture_shadow_matrices_[i].data());
   if (data == light_data_) return;
   light_data_ = std::move(data);
   bgfx::updateTexture2D(light_data_tex_, 0, 0, 0, 0, kLightDataWidth, rows,
@@ -1510,7 +1524,8 @@ bool LibBgfxBackend::bind_point_light(bool enabled) {
 // Blended SCX4 map panes can request an environment layer without a
 // static image. Use a complete outdoor capture, only in the world pass.
 // Leave authored maps, luminous surfaces and all other blends alone.
-bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group) {
+bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group,
+                               float lod_cut) {
   if (view != kWorldView || !group || part.geo.info.version != 4 ||
       !scx_surface(4, *group).blend || group->self_illuminated || group->mix_vertex_color ||
       group->texture_index != 0xffff || group->mix_index != 0xffff ||
@@ -1524,7 +1539,7 @@ bool LibBgfxBackend::bind_pane(uint16_t view, const ScenePart& part, const ScxGr
   const auto slot = group->reflection_index;
   if (slot < part.tex.size() && bgfx::isValid(part.tex[slot]) && part.tex[slot].idx != white_tex_.idx)
     return false;
-  const float settings[4] = {std::min(group->reflection_strength, 1.f), 1.f, 1.f, 0.f};
+  const float settings[4] = {std::min(group->reflection_strength, 1.f), 1.f, 1.f, .25f * lod_cut};
   enc()->setUniform(u_alpha_test_, settings);
   set_texture(4, s_reflection_cube_, reflection_cubes_[reflection_write_ ^ 1]);
   bind_fog(view);
@@ -1614,7 +1629,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
     bind_fog(bind().binding_view);
   }
   void LibBgfxBackend::draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
-                                     const CarBatch* batch, const SceneFrustum* reflection)
+                                     const CarBatch* batch, const SceneFrustum* reflection,
+                                     const SkinDraw* skin_draw)
 {
     set_draw_kind(&instance);
     // The view of this draw: per-view light arrays (#246), uniform values
@@ -1902,8 +1918,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       const bool premultiplied = texture_index != 0xffff && extension != ".dds";
       // SCX4 storefronts use texture alpha to mix their paint colour with
       // the detail texture. Low-alpha texels are solid wall, not holes.
-      const bool material_mix = group && instance.cull_backfaces &&
-          part.geo.info.version == 4 && surface.color_mix;
+      const bool material_mix = group && !preview && !instance.sky && !instance.emissive_overlay &&
+                                part.geo.info.version == 4 && surface.color_mix;
       const bool authored_alpha = instance.cull_backfaces && part.geo.info.version == 4;
       // Script RenderRefs (garage stuff) keep the legacy half-alpha cutout,
       // except on ColorMixTex sections (the ROC tent canvas, #330).
@@ -1921,8 +1937,8 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       const bool fixture_emitter=group && group->self_illuminated;
       // fs_mesh lets the sun light either face of an authored two-sided card.
       const float two_sided = authored_alpha && (flags & 0x02000000u) ? 4.f : 0.f;
-      const float settings[4] = {alpha_test, instance.emissive_overlay ? 2.f : fixture_emitter ? 1.25f : instance.sky || blend || vertex_mix ? 1.f : preview ? .5f : 0.f,
-                                 two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f), material_mix ? -2.f : vertex_mix ? -1.f :
+      float settings[4] = {alpha_test, instance.emissive_overlay ? 2.f : fixture_emitter ? 1.25f : instance.sky || blend || vertex_mix ? 1.f : preview ? .5f : 0.f,
+                                 two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f), material_mix ? mesh_mix_mode(*group) : vertex_mix ? -1.f :
                                  baked_vertex_light(part.geo.ground_polygons && !preview) ? -3.f :
                                  !blend && preview && tex.idx != white_tex_.idx ? 1.f : 0.f};
       const uint32_t color = preview || instance.cull_backfaces ? instance.color : 0xffffffu;
@@ -1938,7 +1954,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
         scx_modulate_blend(part.geo.info.version, *group, tint, premultiplied);
       if (instance.emissive_overlay && group && group->emission_index == 0xffff)
         for (int c = 0; c < 3; ++c) tint[c] *= group->emission_color[c];
-      enc()->setUniform(u_alpha_test_,settings);enc()->setUniform(u_color_,tint);enc()->setTransform(matrix);
+      enc()->setUniform(u_color_,tint);
       {
         const float gain = instance.emissive_overlay || fixture_emitter ? emissive_gain(view_id) : 1.f;
         const float emissive[4] = {gain, 0.f, 0.f, 0.f};
@@ -1946,14 +1962,21 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       }
       const bool skinned = instance.gpu_skin && !instance.sky && bgfx::isValid(part.skin_vbh) &&
           bgfx::isValid(skin_program_) && instance.skin.size() >= 48u * 16u;
-      if (skinned) enc()->setUniform(u_skin_bones_, instance.skin.data(), 48);
+      if (skinned) bind_skin(instance, matrix, skin_draw);
+      else enc()->setTransform(matrix);
       enc()->setVertexBuffer(0, skinned ? part.skin_vbh : part.vbh);
       enc()->setIndexBuffer(part.ibh,first,count);
       const bool pane = blend && !preview && instance.ground_prop && !instance.emissive_overlay &&
           !instance.vehicle_material && !instance.light_flags && instance.texture_replacements.empty() &&
           instance.fade >= .999f && instance.opacity == 1.f && !skinned && !instance.sky &&
-          bind_pane(view_id, part, group);
-      if (!pane) set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
+          bind_pane(view_id, part, group, instance.lod_cut);
+      if (!pane) {
+        // The material selector uses integer values with half-integer
+        // boundaries. Its fractional part carries the single mesh LOD cut.
+        settings[3] += .25f * instance.lod_cut;
+        enc()->setUniform(u_alpha_test_, settings);
+        set_texture(0, s_tex_, tex, preview ? BGFX_SAMPLER_NONE : world_sampler());
+      }
       bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
       if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff) {
         const auto candidate = texture(group->mix_index);
@@ -2003,6 +2026,7 @@ void LibBgfxBackend::bind_baked_light(const ScxGroup* group, bgfx::TextureHandle
       }
       enc()->setState(state);
       const auto program = pane ? pane_program_ : procedural_sky ? sky_program_ :
+                           skin_draw ? skin_inst_program_ :
                            skinned ? skin_program_ : program_;
       submit_bound(view_id, program, count);
     };
@@ -2091,7 +2115,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
     const float settings[4] = {alpha_test,
                                emissive ? 2.f : fixture_emitter ? 1.25f : blend || vertex_mix ? 1.f : 0.f,
                                two_sided + (foliage_coverage ? 2.f : blend ? 1.f : 0.f),
-                               material_mix ? -2.f : vertex_mix ? -1.f :
+                               material_mix ? mesh_mix_mode(*group) : vertex_mix ? -1.f :
                                baked_vertex_light(part.geo.ground_polygons) ? -3.f : 0.f};
     // The tint draw_instance builds from the placement colour, computed in
     // the same order. Its RGB rides per instance (v_tint, with u_color.rgb
@@ -2158,9 +2182,9 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
         dst[i].color[0] = tint[0];
         dst[i].color[1] = tint[1];
         dst[i].color[2] = tint[2];
-        dst[i].color[3] = emissive ? 2.f : 1.f;  // vs_mesh_inst: 2 = overlay offset
+        // The same fractional cut also preserves the overlay flag (>1.5).
+        dst[i].color[3] = (emissive ? 2.f : 1.f) + .25f * placement.lod_cut;
       }
-      enc()->setUniform(u_alpha_test_, settings);
       {
         const float gain = emissive || fixture_emitter ? emissive_gain(view_id) : 1.f;
         const float emissive_u[4] = {gain, 0.f, 0.f, 0.f};
@@ -2172,6 +2196,7 @@ void LibBgfxBackend::draw_props_instanced(uint16_t view_id, const ScenePart& par
       enc()->setIndexBuffer(part.ibh, first, index_count);
       const bool pane = blend && !emissive && bind_pane(view_id, part, group);
       if (!pane) {
+        enc()->setUniform(u_alpha_test_, settings);
         set_texture(0, s_tex_, tex, world_sampler());
         bind_baked_light(group, mix, world_mesh, scene_light ? &lighting : nullptr, nullptr, mask);
         bind_ambient_occlusion(world_mesh && ao_receiver_view(view_id));
@@ -2208,8 +2233,15 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   const auto program = shadow ? caster : inst_program_;
   if (!bgfx::isValid(program) || zone_batches.empty()) return;
   // Submit the array runs even when they leave no ordinary draws (#619).
-  const bool arrays = !shadow && &zone_batches == &prop_batches_ && prop_arrays_this_frame();
-  if (arrays) draw_prop_arrays(view_id);
+  const PropStream* arrays = nullptr;
+  if (!shadow) {
+    if (&zone_batches == &prop_batches_) arrays = &props_.main;
+    else if (view_id >= 72 && view_id < 84 && !(view_id & 1))
+      arrays = &props_.faces[(view_id - 72) / 2];
+    if (arrays && arrays->frame != int64_t(frames_)) arrays = nullptr;
+  }
+  const bool camera_depth = shadow && &zone_batches == &prop_batches_;
+  if (arrays) draw_prop_arrays(view_id, *arrays);
 
   // A placement belongs to one list zone (#264), but each mesh and light
   // needs one contiguous range in the instance buffer (#613). Count the
@@ -2242,7 +2274,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
       // Keep a light change as a boundary even when the array or a depth
       // cell covers this entire range. Later zones may use a different light.
       slot->second = ranges.size();
-      const auto* array = arrays ? prop_array_mesh(mesh, batch.lighting) : nullptr;
+      const auto* array = arrays ? prop_array_mesh(mesh, batch.lighting, *arrays) : nullptr;
       auto& range = ranges.emplace_back(Range{&batch, nullptr, array, false});
       if (array && !array->any_legacy) continue;
       const auto found = instance_meshes_.find(mesh);
@@ -2256,8 +2288,12 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
     }
     auto& range = ranges[slot->second];
     if (!range.part) continue;
-    range.count += batch.instances.size();
-    total += batch.instances.size();
+    const size_t count = camera_depth
+        ? std::count_if(batch.instances.begin(), batch.instances.end(),
+                        [](const auto& placement) { return scene_prop_dominant(placement.lod_cut); })
+        : batch.instances.size();
+    range.count += count;
+    total += count;
     zones.push_back({&batch, slot->second});
   }
   if (!total) return;
@@ -2295,9 +2331,10 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
   auto* dst = reinterpret_cast<PropInstance*>(idb.data);
   for (const auto& zone : zones) {
     auto& range = ranges[zone.range];
-    const size_t count = std::min(zone.batch->instances.size(), range.first + range.count - range.next);
-    for (size_t i = 0; i < count; ++i) {
-      const auto& src = zone.batch->instances[i];
+    const size_t end = range.first + range.count;
+    for (const auto& src : zone.batch->instances) {
+      if (range.next == end) break;
+      if (camera_depth && !scene_prop_dominant(src.lod_cut)) continue;
       auto& out = dst[range.next++];
       std::memcpy(out.matrix, src.transform.data(), sizeof(out.matrix));
       if (shadow && !local)
@@ -2305,7 +2342,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
       out.color[0] = ((src.color >> 16) & 255) / 255.f;
       out.color[1] = ((src.color >> 8) & 255) / 255.f;
       out.color[2] = (src.color & 255) / 255.f;
-      out.color[3] = 1.f;
+      out.color[3] = 1.f + .25f * src.lod_cut;
     }
   }
   for (const auto& range : ranges) {
@@ -2360,7 +2397,7 @@ void LibBgfxBackend::draw_prop_batches(uint16_t view_id,
           const float two_sided = v4 && (flags & 0x02000000u) ? 4.f : 0.f;
           const float settings[4] = {alpha_test, vertex_mix ? 1.f : 0.f,
                                      two_sided + (foliage_coverage ? 2.f : 0.f),
-                                     material_mix ? -2.f : vertex_mix ? -1.f : 0.f};
+                                     material_mix ? mesh_mix_mode(*group) : vertex_mix ? -1.f : 0.f};
           bgfx::TextureHandle mix = BGFX_INVALID_HANDLE;
           if (group && part.geo.position_scale == 1.f && group->mix_index != 0xffff &&
               group->mix_index < part.tex.size() && bgfx::isValid(part.tex[group->mix_index]) &&

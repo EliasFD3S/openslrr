@@ -1,0 +1,29 @@
+# Drive frame (60 Hz), decimal DirectInput scan code, pressed (1) or released (0).
+# V through hood, bumper, interior. F1 through wheel, seats, roof.
+30 47 1
+32 47 0
+90 47 1
+92 47 0
+150 47 1
+152 47 0
+210 59 1
+212 59 0
+270 59 1
+272 59 0
+330 59 1
+332 59 0
+# F2 while moving. W, Space and E raise and roll the camera.
+390 60 1
+392 60 0
+410 17 1
+410 57 1
+410 18 1
+432 17 0
+432 57 0
+432 18 0
+468 60 1
+470 60 0
+510 47 1
+512 47 0
+570 47 1
+572 47 0

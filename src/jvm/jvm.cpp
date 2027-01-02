@@ -601,6 +601,9 @@ bool Jvm::load_class_file(const std::string& input) {
     }
     auto [entry, inserted] = by_name_.try_emplace(name, std::move(cls));
     if (inserted) {
+      numeric_calls_.clear();  // a short class name may now resolve differently
+      typed_calls_.clear();
+      field_kinds_.clear();
       gc_finalizer_cache_.clear();
       seed_static_fields(entry->second);
       enrich_static_fields(entry->second);
@@ -612,7 +615,7 @@ bool Jvm::load_class_file(const std::string& input) {
 }
 
 bool Jvm::load_class(const std::string& fqn_or_path) {
-  if (fqn_or_path.size() >= 6 &&
+  if (fqn_or_path.size() >= 6 && fqn_or_path[fqn_or_path.size() - 6] == '.' &&
       game_lower(fqn_or_path.substr(fqn_or_path.size() - 6)) == ".class")
     return load_class_file(fqn_or_path);
 
@@ -674,18 +677,23 @@ Object* Jvm::new_object(const std::string& class_fqn) {
 int Jvm::tree_field_kind(const std::string& owner, const std::string& field) {
   // `[T.length` is stored on the array object, not on a class.
   if (owner.empty() || field.empty() || owner[0] == '[') return 0;
-  if (!find_class(owner)) load_class(owner);
-  std::string cur = owner;
-  for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
-    const TufaClass* c = find_class(cur);
-    if (!c) break;
+  const auto* root = find_class(owner);
+  if (!root) {
+    load_class(owner);
+    root = find_class(owner);
+  }
+  if (!root) return 0;
+  auto& kinds = field_kinds_[root];
+  if (const auto found = kinds.find(field); found != kinds.end()) return found->second;
+  const auto* c = root;
+  for (int depth = 0; depth < 48 && c; ++depth) {
     for (const auto& sf : c->static_fields)
-      if (c->utf8(sf.name) == field) return 1;
+      if (c->utf8(sf.name) == field) return kinds[field] = 1;
     for (const auto& inf : c->instance_fields)
-      if (c->utf8(inf.name) == field) return 2;
+      if (c->utf8(inf.name) == field) return kinds[field] = 2;
     const std::string next = c->super_name();
-    if (next.empty() || next == cur) break;
-    cur = next;
+    if (next.empty() || next == c->name()) break;
+    c = find_class(next);
   }
   return 0;
 }
@@ -850,7 +858,7 @@ const TufaMember* Jvm::find_method_by_name(
     for (const auto& m : methods) {
       if (cls.utf8(m.name) != method) continue;
       if (argc < 0) return &m;
-      const std::string desc = cls.utf8(m.descriptor);
+      const auto& desc = cls.utf8(m.descriptor);
       const int n = count_args(desc);
       if (n != argc) {
         // Constructors are not inherited and must match arity. A 5-arg
@@ -875,26 +883,23 @@ const TufaMember* Jvm::find_method_by_name(
   return scan(cls.static_methods);
 }
 
-bool Jvm::native_has_alias(const std::string& class_name,
-                           const std::string& method,
-                           const std::string& jni_sig,
-                           std::string* out_registry_key) const {
+const NativeFn* Jvm::find_native(const std::string& class_name, const std::string& method,
+                                 const std::string& jni_sig, std::string* out_registry_key) const {
   auto hit = [&](const std::string& key) {
-    if (!natives_->has(key, method, jni_sig)) return false;
-    if (out_registry_key) *out_registry_key = key;
-    return true;
+    const auto* fn = natives_->find(key, method, jni_sig);
+    if (fn && out_registry_key) *out_registry_key = key;
+    return fn;
   };
-  if (hit(class_name)) return true;
+  if (const auto* fn = hit(class_name)) return fn;
   const auto dot = class_name.find_last_of('.');
   if (dot == std::string::npos) {
     // Short TUFA name → probe classpath packages (GameType → java.lang.GameType).
     for (const auto& root : classpath_) {
-      if (hit(root.second + "." + class_name)) return true;
+      if (const auto* fn = hit(root.second + "." + class_name)) return fn;
     }
-  } else if (hit(class_name.substr(dot + 1))) {
-    return true;
+    return nullptr;
   }
-  return false;
+  return hit(class_name.substr(dot + 1));
 }
 
 bool Jvm::find_native_owner(const std::string& class_fqn,
@@ -905,7 +910,7 @@ bool Jvm::find_native_owner(const std::string& class_fqn,
   // resolve GameType.setEventMask etc. by walking super.
   std::string cur = class_fqn;
   for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
-    if (native_has_alias(cur, method, jni_sig, out_owner_fqn)) return true;
+    if (find_native(cur, method, jni_sig, out_owner_fqn)) return true;
     const_cast<Jvm*>(this)->load_class(cur);
     const TufaClass* c = find_class(cur);
     if (!c) break;
@@ -921,8 +926,8 @@ const TufaMember* Jvm::find_method_inherited(const std::string& class_fqn,
                                              std::string* out_owner_fqn) const {
   std::string cur = class_fqn;
   for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
-    const_cast<Jvm*>(this)->load_class(cur);
     const TufaClass* c = find_class(cur);
+    if (!c && const_cast<Jvm*>(this)->load_class(cur)) c = find_class(cur);
     if (!c) break;
     if (const TufaMember* m = find_method(*c, method, jni_sig, prefer_static)) {
       if (out_owner_fqn) *out_owner_fqn = cur;
@@ -997,10 +1002,8 @@ Object* Jvm::tree_new(const std::string& class_fqn) {
 Value Jvm::tree_call(const std::string& class_fqn, const std::string& method,
                      const std::string& jni_sig, Object* self,
                      const std::vector<Value>& args, bool is_static) {
-  std::vector<Value> full = args;
-  if (!is_static && self)
-    full.insert(full.begin(), Value::make_obj(self));
-  return invoke(class_fqn, method, jni_sig, full, is_static);
+  if (is_static || !self) return invoke(class_fqn, method, jni_sig, args, is_static);
+  return invoke_typed(class_fqn, method, jni_sig, self, args, false);
 }
 
 Value Jvm::tree_call_by_name(const std::string& class_fqn,
@@ -1024,6 +1027,18 @@ Object* Jvm::tree_new_string(const std::string& utf8) {
   return new_string(utf8);
 }
 
+// With no reference arguments the overload score depends only on the
+// argument tags. The leading 1 preserves arity, even for all-int lists.
+static uint32_t numeric_signature(const std::vector<Value>& args, bool prefer_static) {
+  if (args.size() > 30) return 0;
+  uint32_t key = 2u | uint32_t(prefer_static);
+  for (const Value& v : args) {
+    if (v.tag != ValueTag::Int && v.tag != ValueTag::Float) return 0;
+    key = (key << 1) | uint32_t(v.tag == ValueTag::Float);
+  }
+  return key;
+}
+
 Value Jvm::invoke_by_name(const std::string& class_fqn,
                           const std::string& method,
                           const std::vector<Value>& args, bool prefer_static) {
@@ -1032,8 +1047,11 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
   if(script_thread_active(*this))roots.emplace(*this,[&](const GcRootVisitor& visit){
     for(const auto& v:args)if(v.tag==ValueTag::Obj)visit(v.v.o);
   });
-  if (!find_class(class_fqn)) load_class(class_fqn);
   const TufaClass* cls = find_class(class_fqn);
+  if (!cls) {
+    load_class(class_fqn);
+    cls = find_class(class_fqn);
+  }
   if (!cls) {
     if (!prefer_static && !args.empty() && args[0].tag == ValueTag::Obj &&
         args[0].v.o && args[0].v.o->is_array) {
@@ -1047,42 +1065,56 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
     return Value::make_void();
   }
   // Instance args include receiver at [0].
-  int argc = static_cast<int>(args.size());
-  Object* self = nullptr;
-  std::vector<Value> call_args = args;
-  bool is_static = prefer_static;
-  if (!prefer_static && !call_args.empty() &&
-      call_args[0].tag == ValueTag::Obj) {
-    self = call_args[0].v.o;
-    call_args.erase(call_args.begin());
-    argc = static_cast<int>(call_args.size());
-    is_static = false;
-  }
+  const bool has_self = !prefer_static && !args.empty() && args.front().tag == ValueTag::Obj;
+  Object* self = has_self ? args.front().v.o : nullptr;
+  const std::vector<Value> call_args(args.begin() + int(has_self), args.end());
+  const int argc = static_cast<int>(call_args.size());
+  const bool is_static = prefer_static;
 
   // Soft: resolve most-specific method first. Superclass host leaves must not
   // shadow a subclass Java override (Dialog.show void0 ≠ MainMenuDialog.show).
-  std::string owner = class_fqn;
-  const TufaClass* owner_cls = cls;
-  int best_score=-100000;
-  const TufaMember* m =
-      find_method_by_name(*cls, method, argc, is_static, &call_args, &best_score);
-  if (method != "<init>" || !m) {
-    std::string cur = cls->super_name();
-    for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
-      load_class(cur);
-      const TufaClass* c = find_class(cur);
-      if (!c) break;
-      int candidate_score=-100000;
-      const auto* candidate=find_method_by_name(*c,method,argc,is_static,&call_args,&candidate_score);
-      if (candidate && (!m||candidate_score>best_score)) {
-        m=candidate;best_score=candidate_score;
-        owner = cur;
-        owner_cls = c;
-        // Invictus inherits resource constructors; choose the nearest one.
-        if(method=="<init>")break;
-      }
-      cur = c->super_name();
+  std::string owner;
+  const TufaClass* owner_cls = nullptr;
+  const TufaMember* m = nullptr;
+  const uint32_t signature = numeric_signature(call_args, is_static);
+  if (signature) {
+    const auto it = numeric_calls_.find(method);
+    if (it != numeric_calls_.end() && it->second.signature == signature &&
+        it->second.receiver_class == class_fqn) {
+      // Copy the result out before any recursive invocation or class load.
+      owner = it->second.owner;
+      owner_cls = it->second.declaring;
+      m = it->second.member;
     }
+  }
+  if (!m) {
+    const auto definitions = by_name_.size();
+    bool complete = true;
+    owner = class_fqn;
+    owner_cls = cls;
+    int best_score = -100000;
+    m = find_method_by_name(*cls, method, argc, is_static, &call_args, &best_score);
+    if (method != "<init>" || !m) {
+      std::string cur = cls->super_name();
+      for (int depth = 0; depth < 48 && !cur.empty(); ++depth) {
+        const TufaClass* c = find_class(cur);
+        if (!c && load_class(cur)) c = find_class(cur);
+        if (!c) { complete = false; break; }
+        int score = -100000;
+        const auto* candidate = find_method_by_name(*c, method, argc, is_static, &call_args, &score);
+        if (candidate && (!m || score > best_score)) {
+          m = candidate;
+          best_score = score;
+          owner = cur;
+          owner_cls = c;
+          // Invictus inherits resource constructors. Choose the nearest one.
+          if (method == "<init>") break;
+        }
+        cur = c->super_name();
+      }
+    }
+    if (signature && m && complete && by_name_.size() == definitions)
+      numeric_calls_.insert_or_assign(method, NumericCall{class_fqn, owner, owner_cls, m, signature});
   }
   if (!m) {
     if (method == "<init>") return Value::make_void();
@@ -1128,16 +1160,14 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
                  class_fqn.c_str(), method.c_str(), argc);
     return Value::make_void();
   }
-  const std::string jni = owner_cls->utf8(m->descriptor);
+  const auto& jni = owner_cls->utf8(m->descriptor);
   const bool empty_tree =
       m->tree == kTufaNone || m->tree >= owner_cls->trees.size() ||
       owner_cls->trees[m->tree].empty();
   const bool is_native = (m->flags & kNativeFlag) != 0;
 
-  std::string host_key;
   // Host leaf on declaring class (GameLogic.changeActiveSection, WIP Osd.*).
-  if (native_has_alias(owner, method, jni, &host_key))
-    return natives_->invoke(host_key, method, jni, self, call_args);
+  if (const auto* fn = find_native(owner, method, jni)) return (*fn)(self, call_args);
 
   if (is_native || empty_tree) {
     if(empty_tree&&!is_native)return empty_method_result(jni);
@@ -1208,20 +1238,25 @@ Value Jvm::invoke_by_name(const std::string& class_fqn,
 Value Jvm::invoke(const std::string& class_fqn, const std::string& method,
                   const std::string& jni_sig, const std::vector<Value>& args,
                   bool is_static) {
+  const bool has_self = !is_static && !args.empty() && args.front().tag == ValueTag::Obj;
+  Object* self = has_self ? args.front().v.o : nullptr;
+  const std::vector<Value> call_args(args.begin() + int(has_self), args.end());
+  return invoke_typed(class_fqn, method, jni_sig, self, call_args, is_static);
+}
+
+Value Jvm::invoke_typed(const std::string& class_fqn, const std::string& method,
+                        const std::string& jni_sig, Object* self,
+                        const std::vector<Value>& call_args, bool is_static) {
   GcCallScope gc_scope(gc_call_depth_);
-  Object* self = nullptr;
-  std::vector<Value> call_args = args;
   std::optional<RootScope> roots;
   if(script_thread_active(*this))roots.emplace(*this,[&](const GcRootVisitor& visit){
     visit(self);for(const auto& v:call_args)if(v.tag==ValueTag::Obj)visit(v.v.o);
   });
-  if (!is_static && !call_args.empty() && call_args[0].tag == ValueTag::Obj) {
-    self = call_args[0].v.o;
-    call_args.erase(call_args.begin());
-  }
-
-  if (!find_class(class_fqn)) load_class(class_fqn);
   const TufaClass* cls = find_class(class_fqn);
+  if (!cls) {
+    load_class(class_fqn);
+    cls = find_class(class_fqn);
+  }
   if (!cls) {
     if (self && self->is_array) {
       Value hit = array_call(self, method, call_args);
@@ -1237,14 +1272,28 @@ Value Jvm::invoke(const std::string& class_fqn, const std::string& method,
   // Soft PE: resolve most-specific method, then native vs TREE on that owner.
   // Never let a superclass host leaf (Dialog.show) shadow a subclass override.
   std::string owner;
-  const TufaMember* m =
-      find_method_inherited(class_fqn, method, jni_sig, is_static, &owner);
+  const TufaClass* owner_cls = nullptr;
+  const TufaMember* m = nullptr;
+  if (const auto it = typed_calls_.find(method);
+      it != typed_calls_.end() && it->second.receiver_class == class_fqn &&
+      it->second.descriptor == jni_sig && it->second.is_static == is_static) {
+    owner = it->second.owner;
+    owner_cls = it->second.declaring;
+    m = it->second.member;
+  } else {
+    const auto definitions = by_name_.size();
+    m = find_method_inherited(class_fqn, method, jni_sig, is_static, &owner);
+    if (m) {
+      owner_cls = find_class(owner);
+      if (owner_cls && by_name_.size() == definitions)
+        typed_calls_.insert_or_assign(method, TypedCall{class_fqn, owner, jni_sig, owner_cls, m, is_static});
+    }
+  }
   if (!m) {
     std::fprintf(stderr, "[jvm] invoke miss %s.%s %s\n", class_fqn.c_str(),
                  method.c_str(), jni_sig.c_str());
     return Value::make_void();
   }
-  const TufaClass* owner_cls = find_class(owner);
   if (!owner_cls) owner_cls = cls;
 
   const bool empty_tree =
@@ -1252,10 +1301,8 @@ Value Jvm::invoke(const std::string& class_fqn, const std::string& method,
       owner_cls->trees[m->tree].empty();
   const bool is_native = (m->flags & kNativeFlag) != 0;
 
-  std::string host_key;
+  if (const auto* fn = find_native(owner, method, jni_sig)) return (*fn)(self, call_args);
   if (is_native || empty_tree) {
-    if (native_has_alias(owner, method, jni_sig, &host_key))
-      return natives_->invoke(host_key, method, jni_sig, self, call_args);
     if(empty_tree&&!is_native)return empty_method_result(jni_sig);
     if (halt_on_unbound_ && is_native) halt_unbound(owner, method, jni_sig);
     std::fprintf(stderr,
@@ -1265,10 +1312,6 @@ Value Jvm::invoke(const std::string& class_fqn, const std::string& method,
                  class_fqn.c_str());
     return Value::make_void();
   }
-
-  // Java body — same-class host leaf still allowed (WIP Osd.createButton…).
-  if (native_has_alias(owner, method, jni_sig, &host_key))
-    return natives_->invoke(host_key, method, jni_sig, self, call_args);
 
   if (invoke_depth_ > 64) {
     static int logged = 0;

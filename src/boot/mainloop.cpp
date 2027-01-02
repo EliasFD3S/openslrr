@@ -5,6 +5,7 @@
 #include "slrr/frame_profiler.hpp"
 #include "slrr/debug_stats.hpp"
 #include "slrr/mainloop.hpp"
+#include "slrr/camera_director.hpp"
 #include "slrr/script_threads.hpp"
 #include "slrr/script_events.hpp"
 #include "slrr/scene_ambience.hpp"
@@ -540,7 +541,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   const auto mark = [&lap_mark] { lap_mark = dbg::now_ns(); };
   const auto lap = [&lap_mark](dbg::Stat& stat) {
     const int64_t now = dbg::now_ns();
-    stat.add(double(now - lap_mark) * 1e-6);
+    stat.add(double(now - std::max(lap_mark, dbg::interval_start_ns())) * 1e-6);
     lap_mark = now;
   };
   resource_loading_pump();
@@ -1009,8 +1010,12 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
   if(!script_thread_alive(jvm,g_mechanic_thread))apply_mechanic_infoline(jvm, g_spinning_mechanic);
   lap(t_mechanic);
   double sim_seconds = 0.0;
+  // Free camera advances on real frame time. Leave the script's time warp
+  // untouched, even if a dialog opens or closes while the camera is out.
+  const bool camera_hold = camera_director_pauses_simulation();
+  const double simulation_dt = camera_hold ? 0.0 : dt;
   {
-    sim_seconds = jvm.advance_sim_time(dt);
+    sim_seconds = jvm.advance_sim_time(simulation_dt);
     character_set_sim_time(jvm.sim_time());
     // GameRef.EVENT_COLLISION (1) for the car-to-car hits the last physics
     // frame committed; the parameter starts with the other car's id, as City
@@ -1027,7 +1032,7 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
       perf::Scope scope(perf::Zone::Traffic);
       race_traffic_tick(
           jvm, static_cast<float>(std::min(sim_seconds, 4.0 / 60.0)),
-          std::isfinite(dt) && dt > 0 ? dt * jvm.time_warp() : 0.0);
+          std::isfinite(simulation_dt) && simulation_dt > 0 ? simulation_dt * jvm.time_warp() : 0.0);
     }
   }
   mark();
@@ -1051,7 +1056,17 @@ MainLoopFrameResult mainloop_frame(Jvm& jvm, IRenderBackend& render,
     const int mode = field_int(sections.actual(), "cameraMode");
     camera->follow_variant = mode == 3 || mode == 4 ? mode : 0;
   }
-  gameref_advance_world_camera(frame_dt, static_cast<float>(jvm.time_warp()));
+  gameref_advance_world_camera(frame_dt, camera_hold ? 0.f : jvm.time_warp());
+  const bool next_hold = camera_director_pauses_simulation();
+  // Losing the driven car or reloading the settings can also end a hold
+  // between frames. Compare with the last state sent to the audio system.
+  if (host_input().camera_audio_hold != next_hold) {
+    host_input().camera_audio_hold = next_hold;
+    if (jvm.time_warp() != 0.f) {
+      part_pause_engine_audio(next_hold);
+      scene_ambience_pause(next_hold);
+    }
+  }
   update_audio_listener(sections, frame_dt);
   dispatch_mechanic_pointer(jvm);
   dispatch_world_pointer(jvm);

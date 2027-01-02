@@ -43,6 +43,95 @@ void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 using namespace slrr;
 namespace slrr {
 struct SceneShadowRegression {
+  // Drain deferred destroys before relying on HandleAlloc2's first-free
+  // allocation order. Each test must hit the same slot to check #746.
+  static void drain_destroys() {
+    for (int i = 0; i < 4; ++i) bgfx::frame();
+  }
+
+  template <class Handle, class Create>
+  static void recycle(Handle& handle, Create create) {
+    const auto index = handle.idx;
+    bgfx::destroy(handle);
+    drain_destroys();
+    handle = create();
+    SLRR_REQUIRE(bgfx::isValid(handle) && handle.idx == index);
+  }
+
+  // A small inline pass, a worker-sized pass on another target and a
+  // small inline pass again. The crash replay ends the middle pass with
+  // transient 16-bit particles, then the GPS draws a 32-bit mesh (#746).
+  static void mixed_index_widths(LibBgfxBackend& b) {
+    constexpr uint16_t side = 16;
+    constexpr auto format = bgfx::TextureFormat::RGBA8;
+    const auto color = bgfx::createTexture2D(side, side, false, 1, format, BGFX_TEXTURE_RT);
+    const auto primary = bgfx::createFrameBuffer(1, &color, true);
+    const auto secondary = bgfx::createFrameBuffer(side, side, format);
+    const auto readback = bgfx::createTexture2D(side, 2 * side, false, 1, format,
+        BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    const MeshVertex vertices[] = {
+        {-1,-1,.5f, 0,1,0, 0,0}, {1,-1,.5f, 0,1,0, 1,0},
+        {1,1,.5f, 0,1,0, 1,1}, {-1,1,.5f, 0,1,0, 0,1}};
+    const uint16_t small[] = {0,1,2,0,2,3};
+    const uint32_t large[] = {0,1,2,0,2,3};
+    const auto vb = bgfx::createVertexBuffer(bgfx::copy(vertices, sizeof(vertices)), b.layout_);
+    const auto i16 = bgfx::createIndexBuffer(bgfx::copy(small, sizeof(small)));
+    const auto i32 = bgfx::createIndexBuffer(bgfx::copy(large, sizeof(large)), BGFX_BUFFER_INDEX32);
+    bgfx::setViewOrder();
+    for (uint16_t view = 0; view < 3; ++view) {
+      bgfx::setViewFrameBuffer(view, view == 1 ? secondary : primary);
+      bgfx::setViewRect(view, 0, 0, side, side);
+      bgfx::setViewTransform(view, nullptr, nullptr);
+      bgfx::setViewClear(view, BGFX_CLEAR_COLOR, 0x000000ff);
+    }
+    const auto capture = [&](bool wide) {
+      float m[16];
+      bx::mtxIdentity(m);
+      const float settings[] = {0,1,1,0}, tint[] = {0,1,0,1};
+      for (uint16_t view = 0; view < 3; ++view) {
+        for (int i = 0; i < (view == 1 ? 256 : 1); ++i) {
+          b.enc()->setTransform(m);
+          b.enc()->setVertexBuffer(0, vb);
+          const bool use32 = view == 1 ? !wide : wide;
+          b.enc()->setIndexBuffer(use32 ? i32 : i16);
+          b.enc()->setTexture(0, b.s_tex_, b.white_tex_);
+          b.bind_baked_light(nullptr);
+          b.enc()->setUniform(b.u_alpha_test_, settings);
+          b.enc()->setUniform(b.u_color_, tint);
+          b.enc()->setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+          b.enc()->submit(view, b.program_);
+        }
+      }
+      bgfx::TextureRegion dst, src;
+      dst.init(readback, 0, 0, side, side);
+      src.init(color);
+      bgfx::blit(3, dst, src);
+      dst.init(readback, 0, side, side, side);
+      src.init(bgfx::getTexture(secondary));
+      bgfx::blit(3, dst, src);
+      bgfx::frame();
+      dst.init(readback);
+      std::array<uint8_t, side * side * 8> bytes{};
+      const auto ready = bgfx::read(dst, bytes.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) {
+        int green = 0;
+        for (size_t p = 1; p < bytes.size(); p += 4) green += bytes[p] > 240;
+        return green;
+      }
+      throw std::runtime_error("mixed index readback timeout");
+    };
+    const int wide = capture(true), narrow = capture(false);
+    for (uint16_t view = 0; view < 3; ++view) bgfx::resetView(view);
+    bgfx::destroy(vb);
+    bgfx::destroy(i16);
+    bgfx::destroy(i32);
+    bgfx::destroy(primary);
+    bgfx::destroy(secondary);
+    bgfx::destroy(readback);
+    std::printf("INDICES after 16/32-bit passes: %d/%d green pixels\n", wide, narrow);
+    SLRR_REQUIRE(wide == 2 * side * side && narrow == 2 * side * side);
+  }
+
   static void check(LibBgfxBackend& b, const std::function<void()>& test) {
     // All bgfx frame and encoder calls must run on its API thread.
     b.run_submission(test);
@@ -161,6 +250,51 @@ struct SceneShadowRegression {
       }
       SLRR_REQUIRE(filtered[i+3] == 255);
     }
+    // A decoded frame bypasses exposure, both as a menu background
+    // and as an exclusive movie. The latter also blacks out the bars.
+    const auto saved_movie = b.draws_.movie;
+    auto& film = b.draws_.movie;
+    film.playing = true;
+    film.ready = false;
+    SLRR_REQUIRE(!b.direct_to_window(false));
+    film.width = film.height = 2;
+    film.bgra = {27,91,193,255,27,91,193,255,27,91,193,255,27,91,193,255};
+    film.serial = 0;
+    film.letterbox[0] = 8;
+    film.letterbox[1] = 0;
+    film.letterbox[2] = side - 16;
+    film.letterbox[3] = side;
+    film.ready = true;
+    b.frame_graphics_.exposure = 400;
+    b.frame_graphics_.tonemap = 1;
+    for (const bool exclusive : {false, true}) {
+      film.block_osd = exclusive;
+      b.scene_rt_frame_ = !b.direct_to_window(false);
+      SLRR_REQUIRE(!b.scene_rt_frame_ && !b.direct_to_window(true));
+      b.present_scene();
+      const auto id = exclusive ? b.kFmvLayer : b.kWorldView;
+      bgfx::setViewFrameBuffer(id, target);
+      b.draw_fmv(id);
+      bgfx::TextureRegion dst, src;
+      dst.init(readback);
+      src.init(color);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::vector<uint8_t> bytes(pixels.size());
+      const auto ready = bgfx::read(dst, bytes.data());
+      uint32_t frame = 0;
+      for (int attempt = 0; attempt < 16 && frame < ready; ++attempt) frame = bgfx::frame();
+      SLRR_REQUIRE(frame >= ready);
+      for (int x : {3, 32, 60}) {
+        const int offset = (32 * side + x) * 4;
+        const bool bar = exclusive && x != 32;
+        SLRR_REQUIRE(std::abs(int(bytes[offset]) - (bar ? 0 : 193)) <= 1 &&
+                     std::abs(int(bytes[offset+1]) - (bar ? 0 : 91)) <= 1 &&
+                     std::abs(int(bytes[offset+2]) - (bar ? 0 : 27)) <= 1);
+      }
+      bgfx::resetView(id);
+    }
+    film = saved_movie;
     bgfx::resetView(b.kPresentView);
     bgfx::resetView(b.kOsdUnder);
     bgfx::setViewOrder();
@@ -363,6 +497,70 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(differ<=width*height/100);
       SLRR_REQUIRE(contact_fast*10>=contact_ref*8 && contact_fast*10<=contact_ref*12);
     }
+    // #746: exercise actual consecutive submissions. Each capture above
+    // intentionally reuses the same frame number for spatial comparisons.
+    if(bgfx::getCaps()->formats[bgfx::TextureFormat::RG16F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) {
+      for(int method=1;method<=2;++method) {
+        b.destroy_ao_targets();
+        const auto next=[&]{++b.frames_;return capture(method,2);};
+        auto previous=next();
+        SLRR_REQUIRE(b.ao_history_.valid && b.ao_history_.phase==0);
+        const auto contact=[&](const auto &image) {
+          unsigned count=0;
+          for(size_t i=0;i<image.size();i+=4) count+=int(plain[i])-int(image[i])>3;
+          return count;
+        };
+        const unsigned reference=contact(previous);
+        unsigned least=reference,most=reference,worst=0,changed=0;
+        for(int frame=0;frame<8;++frame) {
+          const auto old=b.ao_raw_tex_;
+          auto image=next();
+          SLRR_REQUIRE(b.ao_history_.phase==frame%4+1 && old.idx==b.ao_history_tex_.idx);
+          const unsigned area=contact(image);
+          least=std::min(least,area);most=std::max(most,area);
+          unsigned different=0;
+          for(size_t i=0;i<image.size();i+=4) {
+            const int delta=std::abs(int(previous[i])-int(image[i]));
+            different+=delta>8;changed+=delta>0;
+          }
+          worst=std::max(worst,different);
+          previous=std::move(image);
+        }
+        // Pan past a moving blocker, then uncover the whole floor.
+        blocker.transform[12]=1.5f;
+        b.instances_={receiver,blocker};
+        bx::mtxLookAt(view,{3.1f,3,-4},{0,0,3});
+        const auto moved=next();
+        SLRR_REQUIRE(b.ao_history_.phase==1);
+        const auto spatial=capture(method,2);
+        SLRR_REQUIRE(b.ao_history_.phase==0);
+        unsigned trails=0;
+        for(size_t i=0;i<moved.size();i+=4) trails+=int(spatial[i])-int(moved[i])>8;
+        SLRR_REQUIRE(trails<width*height/500);
+        blocker.transform[12]=0.f;
+        b.instances_={receiver};draw_blocker=false;
+        bx::mtxLookAt(view,{3,3,-4},{0,0,3});
+        const auto uncovered=next();
+        SLRR_REQUIRE(b.ao_history_.phase==1);
+        unsigned stale=0;
+        for(size_t i=0;i<uncovered.size();i+=4) stale+=int(flat_plain[i])-int(uncovered[i])>3;
+        std::printf("AO history method=%d contact %u..%u vs %u, changed %u, worst >8 %u, stale %u\n",
+                    method,least,most,reference,changed,worst,stale);
+        SLRR_REQUIRE(reference>10 && least*10>=reference*8 && most*10<=reference*12);
+        SLRR_REQUIRE(changed>0 && worst<width*height/100 && stale==0);
+        b.instances_={receiver,blocker};draw_blocker=true;
+        bx::mtxLookAt(view,{-3,3,-4},{0,0,3});
+        next();SLRR_REQUIRE(b.ao_history_.phase==0);
+        bx::mtxLookAt(view,{3,3,-4},{0,0,3});
+        next();SLRR_REQUIRE(b.ao_history_.phase==0);
+        next();SLRR_REQUIRE(b.ao_history_.phase==1);
+        ++b.frames_;
+        next();SLRR_REQUIRE(b.ao_history_.phase==0);
+        render_debug().ao_temporal=false;
+        next();SLRR_REQUIRE(!bgfx::isValid(b.ao_history_fb_) && !b.ao_history_.valid);
+        render_debug().ao_temporal=true;
+      }
+    }
     // #248: GPU time of the AO passes at 2560x1440, per method and quality,
     // with High also forced to the old full resolution (scale 2).
     if (timing) {
@@ -374,6 +572,7 @@ struct SceneShadowRegression {
         float big[16];bx::mtxProj(big,60.f,2560.f/1440.f,.05f,100.f,bgfx::getCaps()->homogeneousDepth);
         double pass1=0,all=0;int samples=0;
         for(int frame=0;frame<40;++frame) {
+          ++b.frames_;
           b.capture_frame_options();b.update_ambient_occlusion(view,big,2560,1440,5);
           bgfx::frame();
           const auto* stats=bgfx::getStats();
@@ -390,10 +589,13 @@ struct SceneShadowRegression {
         return std::pair{pass1/std::max(samples,1),all/std::max(samples,1)};
       };
       for(int method=1;method<=2;++method) {
-        const auto medium=ao_ms(method,1,1.f),high=ao_ms(method,2,1.f),old_high=ao_ms(method,2,2.f);
-        std::printf("AO 2560x1440 %s pass1/all ms: Medium %.3f/%.3f, High (half) %.3f/%.3f, "
-                    "High full-res (old) %.3f/%.3f\n",method==1?"HBAO":"GTAO",medium.first,medium.second,
-                    high.first,high.second,old_high.first,old_high.second);
+        const auto low=ao_ms(method,0,1.f),medium=ao_ms(method,1,1.f),high=ao_ms(method,2,1.f);
+        render_debug().ao_temporal=false;
+        const auto spatial=ao_ms(method,2,1.f),old_high=ao_ms(method,2,2.f);
+        render_debug().ao_temporal=true;
+        std::printf("AO 2560x1440 %s pass1/all ms: Low %.3f/%.3f, Medium %.3f/%.3f, High %.3f/%.3f, High spatial %.3f/%.3f, "
+                    "High full-res (old) %.3f/%.3f\n",method==1?"HBAO":"GTAO",low.first,low.second,medium.first,medium.second,
+                    high.first,high.second,spatial.first,spatial.second,old_high.first,old_high.second);
         SLRR_REQUIRE(high.first<old_high.first);
       }
       bgfx::setDebug(BGFX_DEBUG_NONE);
@@ -423,6 +625,7 @@ struct SceneShadowRegression {
       host_enhanced_graphics().ao_radius=300;
       std::map<uint16_t,double> per_view;int samples=0;
       for(int frame=0;frame<60;++frame) {
+        ++b.frames_;
         b.capture_frame_options();b.update_ambient_occlusion(street_view,street_proj,2560,1440,5);
         bgfx::frame();
         const auto* stats=bgfx::getStats();
@@ -988,16 +1191,21 @@ struct SceneShadowRegression {
     const auto readback=bgfx::createTexture2D(width,height,false,1,bgfx::TextureFormat::RGBA8,BGFX_TEXTURE_BLIT_DST|BGFX_TEXTURE_READ_BACK);
     // offset: glass position along +Z (away from the camera) in metres;
     // nan draws no glass. with_wall false draws the glass alone.
-    auto capture=[&](float offset,bool with_wall=true) {
+    auto capture=[&](float offset,bool with_wall=true, int pane=0, float cut=0.f) {
       bgfx::setViewFrameBuffer(5,fb);bgfx::setViewRect(5,0,0,width,height);
       bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
       bgfx::setViewTransform(5,view,render);
       bgfx::setViewMode(5,bgfx::ViewMode::Sequential);  // the wall's depth first, as in the world view
       if(with_wall) b.draw_instance(5,wall,wall.transform.data(),false,0);
       if(!std::isnan(offset)) {
-        SceneInstance glass=wall;glass.geometry=glass_mesh;glass.emissive_overlay=true;
+        SceneInstance glass=wall;glass.geometry=glass_mesh;glass.emissive_overlay=!pane;
         glass.transform[14]=offset;
-        b.draw_instance(5,glass,glass.transform.data(),false,1);
+        glass.cull_backfaces=glass.ground_prop=pane!=0;
+        glass.lod_cut=cut;
+        if(pane==2) {
+          LibBgfxBackend::PropPlacement item{glass.transform.data(),glass.color,cut};
+          b.draw_props_instanced(5,b.instance_meshes_.at(glass_mesh.get()),glass.lighting,false,1,&item,1);
+        } else b.draw_instance(5,glass,glass.transform.data(),false,1);
       }
       bgfx::TextureRegion dst,src;dst.init(readback);src.init(color);bgfx::blit(100,dst,src);bgfx::frame();
       std::vector<uint8_t> bytes(width*height*4);const auto ready=bgfx::read(dst,bytes.data());
@@ -1072,11 +1280,134 @@ struct SceneShadowRegression {
       if (masked[i] < 5 && masked[i+1] >= 200 && masked[i+2] < 5) ++green_pixels;
     SLRR_REQUIRE(green_pixels >= wall_pixels);
     SLRR_REQUIRE(missing == bare && restored == alone);
+    // A reflective facade chooses pane settings in place of mesh settings.
+    // Check the actual probe sampler and LOD masks on both submission paths.
+    const auto saved_group = group;
+    const auto old_graphics = b.frame_graphics_;
+    const auto old_debug = b.frame_debug_;
+    const bool scene = b.reflection_scene_, ready = b.reflection_ready_;
+    auto& cube = b.reflection_cubes_[b.reflection_write_ ^ 1];
+    const auto old_cube = cube;
+    std::array<uint32_t, 6 * 4 * 4> red;
+    red.fill(0xff0000ff);
+    cube = bgfx::createTextureCube(4, false, 1, bgfx::TextureFormat::RGBA8, 0,
+                                   bgfx::copy(red.data(), sizeof(red)));
+    SLRR_REQUIRE(bgfx::isValid(cube));
+    b.frame_graphics_.dynamic_lighting = b.frame_graphics_.dynamic_reflections = true;
+    b.frame_debug_.reflections = b.reflection_scene_ = b.reflection_ready_ = true;
+    group.material_flags = 0x42000000u;
+    group.reflection_index = 0;
+    group.reflection_strength = 1;
+    group.diffuse[3] = .35f;
+    const auto pane = capture(0, false, 1);
+    const auto half = capture(0, false, 1, .5f);
+    const auto other = capture(0, false, 2, -.5f);
+    SLRR_REQUIRE(pane[centre] > pane[centre + 1]);
+    for (size_t i = 0; i < pane.size(); i += 4) {
+      SLRR_REQUIRE((half[i] == 0 || other[i] == 0) && int(half[i]) + int(other[i]) == pane[i]);
+    }
+    bgfx::destroy(cube);
+    cube = old_cube;
+    b.frame_graphics_ = old_graphics;
+    b.frame_debug_ = old_debug;
+    b.reflection_scene_ = scene;
+    b.reflection_ready_ = ready;
+    group = saved_group;
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);b.outdoor_lighting_=false;
     b.instances_.clear();
     b.parts_=std::move(saved_parts);b.prop_batches_=std::move(saved_batches);
     std::puts("PASS emissive overlays sit flush: level glass shows, glass behind the surface stays hidden");
+  }
+
+  // Opaque depth cells are baked over multiple submissions. A move in
+  // that window must restart the bake, including for a frozen old frame.
+  static void depth_cell_cache(LibBgfxBackend& b) {
+    Fixture f;
+    write_pack(f.root / "cells.rpk", {}, {{0, 1, "native object prop.cfg\n"}, {0, 2, "", 14},
+        {0, 3, "", 14}, {0, 4, "native object large.cfg\n"}, {0, 5, "", 14}});
+    std::ofstream(f.root / "prop.cfg") << "render 0x2\n";
+    std::ofstream(f.root / "large.cfg") << "render 0x5\n";
+    const auto pack = f.packs.open_lib("cells.rpk");
+    const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+    scene_instances_set_resources(&f.packs);
+    const auto mesh = [&](uint32_t local, uint32_t vertices) {
+      auto g = std::make_shared<ScxGeometry>();
+      g->info.ok = true;
+      g->info.version = 4;
+      g->position_scale = 1.f;
+      for (uint32_t i = 0; i < vertices; i += 3) {
+        const float z = float(i) / vertices;
+        g->positions.insert(g->positions.end(), {-.6f, 0, z, .6f, 0, z, 0, 1, z});
+        g->indices.insert(g->indices.end(), {i, i + 1, i + 2});
+      }
+      g->groups.emplace_back().index_count = vertices;
+      scene_instances_override_mesh(id(local), g);
+    };
+    // Each pair of ordinary placements exceeds the 16-bit limit.
+    // Only the single oversize placement requires a wide index buffer.
+    constexpr uint32_t vertices = 32769, copies = 20;
+    mesh(2, vertices);
+    mesh(3, 3);
+    mesh(5, vertices * 2);
+    Object world, shell;
+    gameref_upsert(&world)->flags = kWorldTreeRoot;
+    auto* node = gameref_upsert(&shell, GameRefKind::RenderRef);
+    node->empty = false;
+    gameref_set_type(*node, int32_t(id(3)));
+    gameref_set_parent(&shell, &world);
+    scene_instances_select(&world, nullptr, false, SceneEnvironment::Exterior);
+    GroundMapData map;
+    map.render_id = id(3);
+    for (uint32_t i = 0; i < copies; ++i) map.placements.push_back({id(1), 0, {float(i), 0, 0}});
+    map.placements.push_back({id(4), 0, {256, 0, 0}});
+    scene_instances_add_ground_props(map);
+    scene_instances_frame_cache(true);
+    const auto snapshot = scene_instances_freeze_passes();
+    scene_instances_frame_cache(false);
+    SLRR_REQUIRE(snapshot);
+    b.destroy_depth_cells();
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(b.depth_build_ && !b.depth_cells_ready());
+    const auto finish = [&] {
+      for (int i = 0; i < 4 && b.depth_build_; ++i) b.ensure_depth_cells();
+      SLRR_REQUIRE(!b.depth_build_ && b.depth_cells_.size() == copies + 1);
+      const auto& storage = b.depth_cell_storage_;
+      SLRR_REQUIRE(storage.indices16 == copies * vertices && storage.indices32 == vertices * 2);
+      float left = b.depth_cells_.front().lower[0];
+      for (const auto& cell : b.depth_cells_) left = std::min(left, cell.lower[0]);
+      return left;
+    };
+    gameref_set_matrix(&shell, 40, 0, 0, 0, 0, 0);
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(b.depth_build_ && !b.depth_cells_ready());
+    const float moved = finish();
+    const auto vb = b.depth_cells_.front().vbh;
+    b.ao_history_.valid = b.shadow_cache_valid_ = true;
+    b.cascade_tile_valid_.fill(true);
+    b.sun_batch_cache_ = b.sun_far_batch_cache_ = std::make_shared<std::vector<SceneBatch>>();
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(!b.depth_build_ && b.depth_cells_.front().vbh.idx == vb.idx);
+    SLRR_REQUIRE(b.ao_history_.valid && b.shadow_cache_valid_ && b.sun_batch_cache_);
+    const float original = [&] {
+      scene_instances_bind_world(snapshot.get());
+      struct Unbind {
+        ~Unbind() { scene_instances_bind_world(nullptr); }
+      } unbind;
+      b.ensure_depth_cells();
+      SLRR_REQUIRE(!b.ao_history_.valid && !b.shadow_cache_valid_);
+      SLRR_REQUIRE(!b.sun_batch_cache_ && !b.sun_far_batch_cache_);
+      for (bool valid : b.cascade_tile_valid_) SLRR_REQUIRE(!valid);
+      return finish();
+    }();
+    SLRR_REQUIRE(std::abs(moved - original - 40.f) < 1e-4f);
+    gameref_remove(&shell);
+    b.ensure_depth_cells();
+    SLRR_REQUIRE(b.depth_cells_.empty() && !b.depth_build_);
+    b.destroy_depth_cells();
+    gameref_remove(&world);
+    scene_instances_set_resources(nullptr);
+    std::printf("PASS depth cells narrow by placement, x %.2f -> %.2f, removal clears cache\n", original, moved);
   }
 
   // #283: headlight beams cast shadows. A box 8 m ahead of the car darkens
@@ -1124,13 +1455,13 @@ struct SceneShadowRegression {
     const auto readback=bgfx::createTexture2D(width,height,false,1,bgfx::TextureFormat::RGBA8,BGFX_TEXTURE_BLIT_DST|BGFX_TEXTURE_READ_BACK);
     // Tiles are views 145+, after this test's view 5: draw them in the
     // frame before the capture (the game orders them before the world).
-    auto capture=[&]() {
+    auto capture=[&](bool show_block=true) {
       bgfx::frame();
       bgfx::setViewFrameBuffer(5,fb);bgfx::setViewRect(5,0,0,width,height);
       bgfx::setViewClear(5,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,uint32_t(0xff),0.f);
       bgfx::setViewTransform(5,view,render);
       b.draw_instance(5,road,road.transform.data(),false,0);
-      b.draw_instance(5,block,block.transform.data(),false,0);
+      if(show_block) b.draw_instance(5,block,block.transform.data(),false,0);
       bgfx::TextureRegion dst,src;dst.init(readback);src.init(color);bgfx::blit(100,dst,src);bgfx::frame();
       std::vector<uint8_t> bytes(width*height*4);const auto ready=bgfx::read(dst,bytes.data());
       for(int i=0;i<16;++i) if(bgfx::frame()>=ready) return bytes;
@@ -1168,6 +1499,10 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(b.headlight_shadow_count_==0);
     const auto open=capture();
     render_debug().headlight_shadows=true;
+    b.lamp_shadow_dt_override_=.075f;
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.headlight_shadow_count_==2 && b.scenery_lamps_[0].shadow_weight==.5f);
+    const auto halfway=capture();
     update_lights(b);b.update_headlight_shadows(video);
     std::printf("HEADLIGHT SHADOW tiles %zu (lamp tiles %d %d)\n",b.headlight_shadow_count_,
                 b.scenery_lamps_.size()>1?b.scenery_lamps_[0].shadow_tile:-9,b.scenery_lamps_.size()>1?b.scenery_lamps_[1].shadow_tile:-9);
@@ -1180,8 +1515,79 @@ struct SceneShadowRegression {
     std::printf("HEADLIGHT SHADOW road behind the box %ld -> %ld, beside it %ld -> %ld, in front %ld -> %ld\n",
                 behind_open,behind_shadow,beside_open,beside_shadow,front_open,front_shadow);
     SLRR_REQUIRE(behind_shadow<behind_open-(behind_open/3));
+    SLRR_REQUIRE(behind_shadow<patch(halfway,0,14) && patch(halfway,0,14)<behind_open);
     SLRR_REQUIRE(std::abs(beside_shadow-beside_open)<=beside_open/20+15);
     SLRR_REQUIRE(std::abs(front_shadow-front_open)<=front_open/20+15);
+    // A brake spot uses the same moving atlas at short range. Force
+    // competition for a single tile and change focus without extinguishing
+    // either source. The outgoing spot must darken less before replacement.
+    auto tail=headlight(0,6.f,&own_car);
+    tail.kind=CarLightKind::Brake;
+    tail.diffuse={.5f,0,0};
+    b.car_lights_override_=std::vector<CarLight>{tail};
+    render_debug().headlight_shadows=false;
+    update_lights(b);b.update_headlight_shadows(video);
+    // The close brake patch lies behind the box from the camera too.
+    // Keep the occluder in the light pass and read only the road.
+    const auto tail_open=capture(false);
+    render_debug().headlight_shadows=true;
+    const auto saved_tiles=render_debug().headlight_tiles;
+    render_debug().headlight_tiles=1;
+    b.lamp_shadow_dt_override_=.15f;
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.headlight_shadow_count_==1 && b.scenery_lamps_[0].brake);
+    const auto tail_shadow=capture(false);
+    std::printf("BRAKE SHADOW road behind the box %ld -> %ld\n",
+                patch(tail_open,0,10),patch(tail_shadow,0,10));
+    SLRR_REQUIRE(patch(tail_shadow,0,10)<patch(tail_open,0,10));
+    // Move the box entirely out of the camera's draw lists and put it
+    // in a frozen map batch. Only the light frustum can find it now.
+    {
+      write_pack(f.root / "beam.rpk", {}, {{0, 1, "native object box.cfg\n"},
+                                           {0, 2, "", 14}, {0, 3, "", 14}});
+      std::ofstream(f.root / "box.cfg") << "render 0x2\n";
+      const auto pack = f.packs.open_lib("beam.rpk");
+      const auto id = [pack](uint32_t local) { return RpkIndex::make_full_id(pack, local); };
+      scene_instances_override_mesh(id(2),box);
+      scene_instances_override_mesh(id(3),floor);
+      Object shell;
+      auto *node=gameref_upsert(&shell,GameRefKind::RenderRef);
+      node->empty=false;
+      gameref_set_type(*node,int32_t(id(3)));
+      gameref_set_parent(&shell,&world);
+      GroundMapData map;
+      map.render_id=id(3);
+      map.placements.push_back({id(1),0,{0.f,0.f,-8.f}});
+      scene_instances_add_ground_props(map);
+      b.instances_.pop_back();
+      SLRR_REQUIRE(b.prop_batches_.empty());
+      scene_instances_frame_cache(true);
+      const auto snapshot=scene_instances_freeze_passes();
+      scene_instances_frame_cache(false);
+      SLRR_REQUIRE(snapshot);
+      update_lights(b);
+      scene_instances_bind_world(snapshot.get());
+      b.update_headlight_shadows(video);
+      scene_instances_bind_world(nullptr);
+      const auto off_camera=capture(false);
+      std::printf("BRAKE SHADOW outside camera lists %ld\n",patch(off_camera,0,10));
+      SLRR_REQUIRE(patch(off_camera,0,10)<patch(tail_open,0,10));
+      b.instances_.push_back(block);
+      gameref_remove(&shell);
+    }
+    b.lamp_shadow_dt_override_=.075f;
+    b.car_lights_override_->push_back(headlight(0,4.f,&other_car));
+    b.set_headlight_focus(&other_car);
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.scenery_lamps_[1].brake && b.scenery_lamps_[1].shadow_weight==.5f &&
+                 b.scenery_lamps_[0].shadow_tile<0);
+    bgfx::frame();
+    update_lights(b);b.update_headlight_shadows(video);
+    SLRR_REQUIRE(b.scenery_lamps_[1].shadow_tile<0 && b.scenery_lamps_[0].shadow_weight==.5f);
+    bgfx::frame();
+    b.lamp_shadow_dt_override_=.15f;
+    render_debug().headlight_tiles=saved_tiles;
+    b.set_headlight_focus(&own_car);
     // Overfill the 16-light list before choosing six shadow tiles.
     // Every other car is closer to the eye than the two followed beams.
     std::vector<CarLight> crowd;
@@ -1215,6 +1621,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(b.headlight_shadow_count_==0);
     video.shadows=2;
     b.car_lights_override_.reset();b.set_headlight_focus(nullptr);b.scenery_lamps_.clear();b.update_headlight_shadows(video);
+    b.lamp_shadow_dt_override_=-1.f;
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);
     b.instances_.clear();b.fixture_lights_.clear();b.outdoor_lighting_=false;b.car_lamp_count_=0;
@@ -2858,7 +3265,9 @@ struct SceneShadowRegression {
                                           {0, 6, "native object small.cfg\n"}, {0, 7, "", 14},
                                           {0, 8, "native object broken.cfg\n"}, {0, 9, "", 14},
                                           {0, 10, "native object wide.cfg\n"}, {0, 11, "", 14},
-                                          {0, 12, "native object late.cfg\n"}, {0, 13, "", 14}, {0, 14, "", 14}});
+                                          {0, 12, "native object late.cfg\n"}, {0, 13, "", 14}, {0, 14, "", 14},
+                                          {0, 15, "native object fallback.cfg\n"}, {0, 16, "", 14}});
+    std::ofstream(f.root / "fallback.cfg") << "render 0x10\n";
     std::ofstream(f.root / "prop.cfg") << "render 0x2\n";
     std::ofstream(f.root / "wall.cfg") << "render 0x5\n";
     std::ofstream(f.root / "small.cfg") << "render 0x7\n";
@@ -2928,6 +3337,16 @@ struct SceneShadowRegression {
     }
     scene_instances_set_resources(&f.packs);
     scene_instances_override_mesh(id(2), mesh);
+    auto fallback = std::make_shared<ScxGeometry>(*mesh);
+    fallback->textures.push_back((f.root / "absent.tga").string());
+    const auto placeholder = f.root / "paintAuto.dds.tga";
+    fs::copy_file(mesh->textures[1], placeholder);
+    fallback->textures.push_back(placeholder.string());
+    fallback->groups[0].texture_index = 3;
+    fallback->groups[1].mix_index = 3;
+    fallback->groups[2].texture_index = 4;
+    fallback->groups[3].texture_index = 0xffff;
+    scene_instances_override_mesh(id(16), fallback);
     const auto triangle = [&](uint32_t render, float size, uint32_t count) {
       auto g = std::make_shared<ScxGeometry>();
       g->info.ok = true;
@@ -2956,7 +3375,7 @@ struct SceneShadowRegression {
     next.base_map.offset_u = .25f;
     broken->groups.push_back(next);
     // An unloaded map is retried. A loaded map with no usable textures
-    // must release its buffers and keep using ordinary draws until reset.
+    // needs only the shared white array until reset.
     const auto late = triangle(13, 8.f, 1);
     const auto late_path = f.root / "late.tga";
     late->textures.front() = late_path.string();
@@ -2965,17 +3384,19 @@ struct SceneShadowRegression {
     delayed.placements.push_back({id(12), 0, {}});
     const std::vector<uint32_t> delayed_maps{delayed.render_id};
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(b.prop_arrays_maps_.empty());
+    SLRR_REQUIRE(b.props_.maps.empty());
     scene_instances_add_ground_props(delayed);
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(b.prop_arrays_maps_ == delayed_maps && b.prop_arrays_.empty());
+    SLRR_REQUIRE(b.props_.maps == delayed_maps && b.props_.textures.empty());
+    SLRR_REQUIRE(bgfx::isValid(b.props_.vbh) && !b.props_.meshes.at(late.get()).any_legacy);
+    SLRR_REQUIRE(b.props_.keys.size() == 1 && b.props_.keys.front().base == 0xffff);
     fs::copy_file(mesh->textures.front(), late_path);
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(!bgfx::isValid(b.prop_array_vbh_));
+    SLRR_REQUIRE(b.props_.textures.empty() && bgfx::isValid(b.props_.vbh));
     b.ensure_prop_arrays({});
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(bgfx::isValid(b.prop_array_vbh_));
-    b.destroy_prop_arrays();
+    SLRR_REQUIRE(bgfx::isValid(b.props_.vbh) && !b.props_.textures.empty());
+    const auto previous_buffer = b.props_.vbh.idx;
 
     // The array builder caps dimensions at 4096. A larger secondary
     // texture can still be bound to an ordinary draw on this device.
@@ -2995,7 +3416,7 @@ struct SceneShadowRegression {
     }
     GroundMapData map;
     map.render_id = id(3);
-    for (uint32_t kind : {1u, 4u, 6u, 8u}) map.placements.push_back({id(kind), 0, {}});
+    for (uint32_t kind : {1u, 4u, 6u, 8u, 15u}) map.placements.push_back({id(kind), 0, {}});
     if (wide_supported) map.placements.push_back({id(10), 0, {}});
     scene_instances_add_ground_props(map);
     const auto flags = b.reset_flags_;
@@ -3008,8 +3429,23 @@ struct SceneShadowRegression {
     if (msaa) b.reset_flags_ |= x2 ? BGFX_RESET_MSAA_X2 : BGFX_RESET_MSAA_X4;
     b.frame_graphics_.anisotropic_filtering = b.frame_graphics_.volumetric_clouds = false;
     b.frame_graphics_.dynamic_lighting = b.outdoor_lighting_ = true;
-    b.ensure_prop_arrays({map.render_id});
-    SLRR_REQUIRE(b.prop_array_meshes_.at(broken.get()).faces.empty());
+    // City to city. The plate builds B, the first uncovered frame still
+    // shows A, then the selected world changes. No fallback or reupload.
+    const std::vector<uint32_t> city{map.render_id};
+    b.sync_prop_arrays(nullptr, city);
+    SLRR_REQUIRE(bgfx::isValid(b.incoming_props_.vbh));
+    const auto incoming_buffer = b.incoming_props_.vbh.idx;
+    SLRR_REQUIRE(previous_buffer != incoming_buffer);
+    b.sync_prop_arrays(&delayed_maps, city);
+    SLRR_REQUIRE(b.props_.vbh.idx == previous_buffer && b.props_.meshes.contains(late.get()));
+    b.sync_prop_arrays(&city, city);
+    SLRR_REQUIRE(b.props_.vbh.idx == incoming_buffer && b.incoming_props_.maps.empty());
+    // A cancelled trip must not discard the selected world's arrays.
+    b.sync_prop_arrays(nullptr, delayed_maps);
+    SLRR_REQUIRE(bgfx::isValid(b.incoming_props_.vbh));
+    b.sync_prop_arrays(&city, {});
+    SLRR_REQUIRE(!bgfx::isValid(b.incoming_props_.vbh) && b.props_.vbh.idx == incoming_buffer);
+    SLRR_REQUIRE(b.props_.meshes.at(broken.get()).faces.empty());
     b.cache_scene_mesh(mesh, nullptr, true);
     SceneBatch batch;
     batch.geometry = mesh;
@@ -3033,7 +3469,7 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(bgfx::isValid(fb) && bgfx::isValid(readback));
     const auto capture = [&](bool arrays, size_t direct, size_t indirect,
                              const float* projection = nullptr, bool cull = false,
-                             bool expect_base = true) {
+                             bool expect_base = true, bool single = false) {
       ++b.frames_;
       b.frame_debug_.prop_arrays = arrays;
       b.apply_base_view_order();
@@ -3049,20 +3485,30 @@ struct SceneShadowRegression {
       else b.prepare_prop_arrays();
       SLRR_REQUIRE(b.prop_arrays_this_frame() == arrays);
       if (arrays) {
-        SLRR_REQUIRE(b.prop_array_commands_ > 0 && b.prop_array_instances_ == indirect);
-        const auto* entry = b.prop_array_mesh(mesh.get(), batch.lighting);
+        SLRR_REQUIRE(b.props_.main.command_count > 0 && b.props_.main.instance_count == indirect);
+        const auto* entry = b.prop_array_mesh(mesh.get(), batch.lighting, b.props_.main);
         SLRR_REQUIRE(entry && !entry->any_legacy);
         // Only the leaf has its own key with a single base map. The
         // plain strip shares a key with two material colour operations.
-        const auto& keys = b.prop_array_draws_;
+        const auto& keys = b.props_.main.draws;
         const auto base_count = std::count_if(keys.begin(), keys.end(),
             [](const auto& draw) { return draw.base_only; });
-        if (!projection) SLRR_REQUIRE(keys.size() > 1 && base_count == (expect_base ? 1 : 0));
+        if (!projection && b.prop_batches_.front().geometry == mesh)
+          SLRR_REQUIRE(keys.size() > 1 && base_count == (expect_base ? 1 : 0));
       }
       const auto before = b.view_draws_[view];
-      b.draw_prop_batches(view, b.prop_batches_, false);
+      if (single) {
+        SceneInstance prop;
+        prop.ground_prop = prop.cull_backfaces = true;
+        prop.geometry = mesh;
+        prop.lighting = batch.lighting;
+        prop.lod_cut = b.prop_batches_.front().instances.front().lod_cut;
+        b.draw_instance(view, prop, identity, false, 0);
+      } else {
+        b.draw_prop_batches(view, b.prop_batches_, false);
+      }
       const auto draws = b.view_draws_[view] - before;
-      const size_t expected = direct + (arrays ? b.prop_array_draws_.size() : 0);
+      const size_t expected = direct + (arrays ? b.props_.main.draws.size() : 0);
       SLRR_REQUIRE(draws > 0 && draws == expected);
       bgfx::TextureRegion dst, src;
       dst.init(readback);
@@ -3075,8 +3521,93 @@ struct SceneShadowRegression {
       throw std::runtime_error("prop array readback timeout");
     };
     const auto plain = capture(false, mesh->groups.size(), 0);
+    // Independent probe streams. Overwrite the second face and the main
+    // list with off-screen placements before either face is submitted.
+    // Even with MSAA on the window the cube must use alpha cutouts.
+    auto probe = [&](bool arrays, size_t face) {
+      ++b.frames_;
+      b.frame_debug_.prop_arrays = arrays;
+      b.apply_base_view_order();
+      const auto id = uint16_t(72 + 2 * face);
+      b.set_view_sequential(id);
+      bgfx::setViewFrameBuffer(id, fb);
+      bgfx::setViewRect(id, 0, 0, width, height);
+      bgfx::setViewClear(id, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0xff, 0.f);
+      float identity[16];
+      bx::mtxIdentity(identity);
+      bgfx::setViewTransform(id, identity, identity);
+      std::vector<SceneBatch> lists[] = {{batch}, {batch}};
+      lists[1][0].instances[0].transform[12] = 5.f;
+      auto& first = b.props_.faces[0];
+      auto& second = b.props_.faces[1];
+      b.prepare_prop_stream(first, lists[0]);
+      b.prepare_prop_stream(second, lists[1]);
+      b.prepare_prop_stream(b.props_.main, lists[1]);
+      if (arrays) {
+        SLRR_REQUIRE(first.command_count && second.command_count && b.props_.main.command_count);
+        SLRR_REQUIRE(first.indirect.idx != second.indirect.idx &&
+                     first.instances.idx != b.props_.main.instances.idx &&
+                     first.commands.idx != second.commands.idx);
+        if (msaa) SLRR_REQUIRE(bgfx::isValid(b.props_.probe_material_tex));
+      }
+      const auto before = b.view_draws_[id];
+      b.draw_prop_batches(id, lists[face], false);
+      const auto expected = arrays ? b.props_.faces[face].draws.size() : mesh->groups.size();
+      SLRR_REQUIRE(b.view_draws_[id] - before == expected);
+      bgfx::TextureRegion dst, src;
+      dst.init(readback);
+      src.init(color);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::vector<uint8_t> image(width * height * 4);
+      const auto ready = bgfx::read(dst, image.data());
+      for (int i = 0; i < 16; ++i) if (bgfx::frame() >= ready) return image;
+      throw std::runtime_error("probe readback timeout");
+    };
+    const auto direct_face = probe(false, 0);
+    const auto array_face = probe(true, 0);
+    const auto blank_face = probe(true, 1);
+    SLRR_REQUIRE(array_face != blank_face);
+    for (size_t i = 0; i < direct_face.size(); ++i)
+      SLRR_REQUIRE(std::abs(int(array_face[i]) - int(direct_face[i])) <= 1);
+    bgfx::resetView(72);
+    bgfx::resetView(74);
+    // The two chain members may take entirely different shader paths.
+    // Every covered pixel must belong to exactly one of them, also when
+    // an alpha-tested group uses MSAA coverage.
+    auto& lod_cut = b.prop_batches_.front().instances.front().lod_cut;
+    lod_cut = .375f;
+    const auto detailed = capture(true, 0, 1);
+    const auto direct_lod = capture(false, mesh->groups.size(), 0);
+    lod_cut = -.375f;
+    const auto coarse = capture(false, mesh->groups.size(), 0, nullptr, false, true, true);
+    lod_cut = 0;
+    const auto lit = [](const auto& image, size_t pixel) {
+      return image[pixel] || image[pixel + 1] || image[pixel + 2];
+    };
+    int selected = 0, total = 0;
+    for (size_t i = 0; i < plain.size(); i += 4) {
+      SLRR_REQUIRE(lit(detailed, i) == lit(direct_lod, i));
+      SLRR_REQUIRE(int(lit(detailed, i)) + int(lit(coarse, i)) == int(lit(plain, i)));
+      selected += lit(detailed, i);
+      total += lit(plain, i);
+    }
+    SLRR_REQUIRE(total > 1000 && selected > total * .35 && selected < total * .40);
+    {
+      const auto& entry = b.props_.meshes.at(fallback.get());
+      SLRR_REQUIRE(!entry.any_legacy && !entry.runs.empty());
+      b.cache_scene_mesh(fallback, nullptr, true);
+      b.prop_batches_.front().geometry = fallback;
+      const auto direct = capture(false, fallback->groups.size(), 0);
+      const auto indirect = capture(true, 0, 1);
+      for (size_t i = 0; i < direct.size(); ++i)
+        SLRR_REQUIRE(std::abs(int(direct[i]) - int(indirect[i])) <= 1);
+      b.destroy_part(b.instance_meshes_.at(fallback.get()));
+      b.instance_meshes_.erase(fallback.get());
+      b.prop_batches_.front().geometry = mesh;
+    }
     if (wide_supported) {
-      const auto& uploaded = b.prop_array_meshes_.at(wide.get());
+      const auto& uploaded = b.props_.meshes.at(wide.get());
       SLRR_REQUIRE(uploaded.any_legacy && uploaded.legacy.front() && !uploaded.runs.empty());
       b.cache_scene_mesh(wide, nullptr, true);
       b.prop_batches_.front().geometry = wide;
@@ -3118,16 +3649,16 @@ struct SceneShadowRegression {
     b.destroy_part(b.instance_meshes_.at(mesh.get()));
     b.instance_meshes_.erase(mesh.get());
     // Insufficient command space must leave the ordinary path active.
-    const auto capacity = b.prop_indirect_capacity_;
-    b.prop_indirect_capacity_ = 0;
+    const auto capacity = b.props_.capacity;
+    b.props_.capacity = 0;
     b.frame_debug_.prop_arrays = true;
     b.prepare_prop_arrays();
-    SLRR_REQUIRE(!b.prop_arrays_this_frame() && b.prop_array_draws_.empty());
-    b.prop_indirect_capacity_ = capacity;
+    SLRR_REQUIRE(!b.prop_arrays_this_frame() && b.props_.main.draws.empty());
+    b.props_.capacity = capacity;
 
     // The same keys can require different programs in consecutive
     // frames. A general draw must not pin the next frame to its shader.
-    auto& runs = b.prop_array_meshes_.at(mesh.get()).runs;
+    auto& runs = b.props_.meshes.at(mesh.get()).runs;
     const auto original = runs;
     for (auto& run : runs) run.base_only = false;
     const auto general = capture(true, 0, 1, nullptr, false, false);
@@ -3135,6 +3666,20 @@ struct SceneShadowRegression {
     const auto array = capture(true, 0, 1);
     for (size_t i = 0; i < array.size(); ++i)
       SLRR_REQUIRE(std::abs(int(array[i]) - int(general[i])) <= 1);
+    // Rebuild in the lowest free slots, then independently retire each
+    // storage buffer from the cached prop compute dispatch.
+    auto& stream = b.props_.main;
+    stream.release();
+    drain_destroys();
+    SLRR_REQUIRE(capture(true, 0, 1) == array);
+    recycle(stream.commands, [&] {
+      return bgfx::createDynamicIndexBuffer(std::max<uint32_t>(8, capacity * 8),
+          BGFX_BUFFER_INDEX32 | BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_ALLOW_RESIZE);
+    });
+    SLRR_REQUIRE(capture(true, 0, 1) == array);
+    recycle(stream.indirect, [&] { return bgfx::createIndirectBuffer(std::max<uint32_t>(1, capacity)); });
+    SLRR_REQUIRE(capture(true, 0, 1) == array);
+    std::puts("PASS prop descriptors follow recycled command and indirect buffer handles");
     // Repeated small objects behind an opaque triangle. A green one
     // sits in front of it, and another straddles the right edge.
     SceneBatch row = batch, blocker = batch;
@@ -3156,7 +3701,7 @@ struct SceneShadowRegression {
       // Exercise the close-foliage path on the small UV fixture. A
       // nearer pair covers the same pixels as the distant red strip.
       // The first green placement must win every depth tie.
-      auto& uploaded = b.prop_array_meshes_.at(mesh.get());
+      auto& uploaded = b.props_.meshes.at(mesh.get());
       const auto triangles = uploaded.triangles;
       uploaded.triangles = 120;
       auto saved = std::move(b.prop_batches_);
@@ -3182,6 +3727,20 @@ struct SceneShadowRegression {
     const auto sample = [&](int x, int c) { return int(filtered[4 * (width * (height / 2) + x) + c]); };
     SLRR_REQUIRE(sample(130,0) > 80 && sample(160,1) > 80 && sample(227,1) > 80);
     std::puts("PASS prop wall 4097 -> 3 placements, foreground and edge samples match");
+    // A solid triangle in a fading LOD leaves holes. The other level
+    // need not cover them. Put the green foreground prop behind the wall.
+    auto& behind = b.prop_batches_.front().instances.front().transform;
+    behind[0] = behind[5] = 16.f;
+    behind[14] = 40.f;
+    for (float cut : {.375f, -.375f}) {
+      b.prop_batches_.back().instances.front().lod_cut = cut;
+      const auto reference = capture(true, 0, 4097, projection);
+      bool visible = false;
+      for (int x = 155; x < 165; ++x)
+        visible |= reference[4 * (width * (height / 2) + x) + 1] > 80;
+      SLRR_REQUIRE(visible);
+      SLRR_REQUIRE(capture(true, 0, 4097, projection, true) == reference);
+    }
     bgfx::resetView(view);
     b.sequential_views_.reset(view);
     bgfx::setViewOrder();
@@ -3234,7 +3793,12 @@ struct SceneShadowRegression {
     auto saved_parts=std::move(b.parts_);auto saved_batches=std::move(b.prop_batches_);
     b.parts_.clear();b.prop_batches_.clear();
     host_enhanced_graphics().local_lights=host_enhanced_graphics().dynamic_lighting=true;
-    host_enhanced_graphics().ao_method=0;
+    // collect_world freezes options before the passes. Starting with
+    // AO off would shorten only the first run's history by one frame.
+    host_enhanced_graphics().ao_method=day || workers ? 2 : 0;
+    host_enhanced_graphics().ao_quality=2;
+    host_enhanced_graphics().ao_radius=300;
+    host_enhanced_graphics().ao_strength=100;
     b.garage_=false;b.outdoor_lighting_=true;b.fog_enabled_=false;
     b.interior_sun_active_=false;b.static_shadow_active_=false;b.car_depth_active_=false;
     b.fixture_shadow_active_=false;b.point_light_.reset();b.local_light_={};b.fixture_lights_.clear();
@@ -3380,6 +3944,9 @@ struct SceneShadowRegression {
     perf::enable("");
     auto run=[&](bool caches,int frames,int warmup,bool cold=false) {
       b.uniform_cache_=b.texture_cache_=b.residency_cache_=caches;
+      // Each comparison starts the same camera sequence. Do not import
+      // visibility from the final walker poses of the previous run.
+      b.ao_history_.valid=false;
       Run out;int samples=0;
       const auto u0=b.main_bind_.uniform_sets,s0=b.main_bind_.uniform_skips,t0=b.main_bind_.texture_sets,k0=b.main_bind_.texture_skips,r0=b.residency_skips_;
       for(int frame=0;frame<frames;++frame) {
@@ -3414,8 +3981,6 @@ struct SceneShadowRegression {
           b.set_lamp_shadow_focus(car_script);
           b.update_lamp_shadows(video);
           b.update_headlight_shadows(video);  // #283; no car lights unless the cost run sets them
-          host_enhanced_graphics().ao_method=2;host_enhanced_graphics().ao_quality=2;
-          host_enhanced_graphics().ao_radius=300;host_enhanced_graphics().ao_strength=100;
           b.update_ambient_occlusion(view,projection,width,height,view_id);
           b.reflection_scene_=true;
           const float probe[3]={frame_matrix[12]+14.f,frame_matrix[13]+.5f,frame_matrix[14]+1.5f};
@@ -3435,9 +4000,6 @@ struct SceneShadowRegression {
             std::printf("CITY FRAME day lamps: %zu lit, %zu shadow slots, %zu car tiles, atlas bound %d, registered %zu\n",
                         b.scenery_lamps_.size(),b.lamp_shadow_count_,b.car_shadow_tiles_.size(),
                         int(b.lamp_shadow_atlas_bound_),scenery_lights_count());
-          // Elias's settings: GTAO High, 3 m radius.
-          host_enhanced_graphics().ao_method=2;host_enhanced_graphics().ao_quality=2;
-          host_enhanced_graphics().ao_radius=300;host_enhanced_graphics().ao_strength=100;
           b.update_ambient_occlusion(view,projection,width,height,view_id);
         }
         bgfx::setViewFrameBuffer(view_id,fb);bgfx::setViewRect(view_id,0,0,width,height);
@@ -3589,7 +4151,7 @@ struct SceneShadowRegression {
           const auto full = compare(true);
           b.prop_base_program_ = base;
           const auto minimal = compare(true);
-          const auto& draws = b.prop_array_draws_;
+          const auto& draws = b.props_.main.draws;
           const auto simple = std::count_if(draws.begin(), draws.end(),
               [](const auto& draw) { return draw.base_only; });
           const auto [changed, maximum] = error(full.image, minimal.image);
@@ -3630,7 +4192,8 @@ struct SceneShadowRegression {
         SLRR_REQUIRE(tiles==6 && with.draws>without.draws);
       }
     }
-    const auto off=run(false,30,10);
+    // Match the whole pose sequence and final AO sampling phase.
+    const auto off=run(false,40,15);
     const auto on=run(true,40,15);
     const auto cold=run(true,40,15,true);
     for(const auto* r:{&off,&on,&cold})
@@ -3775,7 +4338,8 @@ struct SceneShadowRegression {
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);
     if(day) {b.static_shadow_active_=false;b.shadow_cascades_active_=false;b.shadow_cache_valid_=false;}
-    if(workers) {b.reflection_scene_=false;b.destroy_reflections();b.destroy_ao_targets();b.lamp_shadow_dt_override_=-1.f;}
+    if(day || workers) b.destroy_ao_targets();
+    if(workers) {b.reflection_scene_=false;b.destroy_reflections();b.lamp_shadow_dt_override_=-1.f;}
     for(const auto& walker:walkers) {character_release_animation(walker.render);gameref_remove(walker.render);}
     for(auto* node:extra_nodes) gameref_remove(node);
     if(paint_id) paint_texture_release(paint_id);
@@ -3809,6 +4373,103 @@ struct SceneShadowRegression {
     gameref_remove(root);scene_instances_set_resources(nullptr);
     std::puts("PASS city frame cost recorded");
   }
+  static void reflection_filter(LibBgfxBackend& b) {
+    if (!(bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE) ||
+        !(bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE))
+      return;
+    SLRR_REQUIRE(bgfx::isValid(b.probe_filter_) && bgfx::isValid(b.s_probe_face_));
+    drain_destroys();
+    constexpr auto side = b.kProbeSize;
+    constexpr auto format = bgfx::TextureFormat::RGBA8;
+    const auto old_levels = b.probe_levels_;
+    b.probe_levels_ = bgfx::createTexture2D(side / 2, 3 * side / 4, false, 1, format, BGFX_TEXTURE_COMPUTE_WRITE);
+    const auto cube = bgfx::createTextureCube(side, true, 1, format, BGFX_TEXTURE_BLIT_DST);
+    const auto sheet = bgfx::createTexture2D(side, 6 * side, false, 1, format,
+                                            BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+    SLRR_REQUIRE(bgfx::isValid(b.probe_levels_) && bgfx::isValid(cube) && bgfx::isValid(sheet));
+    // Each face has its own green value. The checkerboard averages to
+    // sqrt(1/2) in red. Blue catches flipped axes and wrong atlas offsets.
+    std::vector<uint8_t> pixels(side * side * 4, 255);
+    std::array<bgfx::TextureHandle, 6> sources;
+    for (uint16_t f = 0; f < 6; ++f) {
+      for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+        auto* rgb = &pixels[4 * (y * side + x)];
+        rgb[0] = ((x ^ y) & 1) * 255;
+        rgb[1] = uint8_t(25 + 40 * f);
+        rgb[2] = uint8_t(4 * (x / 8) + 3 * (y / 8));
+      }
+      sources[f] = bgfx::createTexture2D(side, side, false, 1, format, 0,
+                                         bgfx::copy(pixels.data(), uint32_t(pixels.size())));
+      SLRR_REQUIRE(bgfx::isValid(sources[f]));
+      b.copy_probe_face(uint16_t(73 + 2 * f), f, sources[f], cube);
+    }
+    for (uint16_t f = 0; f < 6; ++f) for (uint8_t level = 1; level <= 3; ++level) {
+      const auto size = uint16_t(side >> level);
+      bgfx::TextureRegion src, dst;
+      src.init(cube, 0, 0, size, size);
+      src.z = f;
+      src.depth = 1;
+      src.mip = level;
+      dst.init(sheet, 0, uint16_t(f * side + side - 2 * size), size, size);
+      bgfx::blit(100, dst, src);
+    }
+    bgfx::frame();
+    pixels.resize(6 * side * side * 4);
+    bgfx::TextureRegion all;
+    all.init(sheet);
+    const auto ready = bgfx::read(all, pixels.data());
+    for (int i = 0; i < 16 && bgfx::frame() < ready; ++i) {}
+    int error = 0;
+    for (int f = 0; f < 6; ++f) for (int level = 1; level <= 3; ++level) {
+      const int size = side >> level;
+      for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+        const auto* rgb = &pixels[4 * (((f + 1) * side - 2 * size + y) * side + x)];
+        const int blue = 4 * ((x << level) / 8) + 3 * ((y << level) / 8);
+        error = std::max({error, std::abs(rgb[0] - 180), std::abs(rgb[1] - (25 + 40 * f)),
+                          std::abs(rgb[2] - blue)});
+      }
+    }
+    std::printf("PROBE six faces, three linear-light levels, max error %d\n", error);
+    SLRR_REQUIRE(error <= 1);
+
+    // Reuse each side of a compute binding independently (#746).
+    // A cached descriptor for that index must never see the old view.
+    const auto check_face = [&](uint8_t value) {
+      std::fill(pixels.begin(), pixels.end(), value);
+      bgfx::updateTexture2D(sources[0], 0, 0, 0, 0, side, side,
+                            bgfx::copy(pixels.data(), side * side * 4));
+      b.copy_probe_face(73, 0, sources[0], cube);
+      bgfx::TextureRegion src, dst;
+      src.init(cube, 0, 0, side / 2, side / 2);
+      src.z = 0;
+      src.depth = 1;
+      src.mip = 1;
+      dst.init(sheet, 0, 0, side / 2, side / 2);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::fill(pixels.begin(), pixels.end(), 0);
+      const auto done = bgfx::read(all, pixels.data());
+      for (int i = 0; i < 16 && bgfx::frame() < done; ++i) {}
+      for (int y = 0; y < side / 2; ++y) for (int x = 0; x < side / 2; ++x)
+        SLRR_REQUIRE(std::abs(int(pixels[4 * (y * side + x) + 1]) - value) <= 1);
+    };
+    // The six initial sources have immutable creation data. Only update
+    // the replacement created without initial data.
+    recycle(sources[0], [&] { return bgfx::createTexture2D(side, side, false, 1, format); });
+    check_face(43);
+    check_face(107);
+    recycle(b.probe_levels_, [&] {
+      return bgfx::createTexture2D(side / 2, 3 * side / 4, false, 1, format, BGFX_TEXTURE_COMPUTE_WRITE);
+    });
+    check_face(211);
+    std::puts("PASS probe descriptors follow recycled source and storage image handles");
+    for (auto source : sources) bgfx::destroy(source);
+    bgfx::destroy(sheet);
+    bgfx::destroy(cube);
+    bgfx::destroy(b.probe_levels_);
+    b.probe_levels_ = old_levels;
+  }
+
   static void reflection_size() {
     auto mesh = std::make_shared<ScxGeometry>();
     mesh->position_scale = .01f;
@@ -3849,6 +4510,20 @@ struct SceneShadowRegression {
     m[12] = 13.f;
     SLRR_REQUIRE(!reflection_bounds(object, origin, bounds));
     m[12] = 12.f;
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    // A 10 m sign just qualifies at 200 m, with the same radial
+    // cutoff on both sides of a cube seam. A 20 m wall reaches 300 m.
+    bx::mtxIdentity(m.data());
+    m[0] = 5.f;
+    m[12] = 200.f;
+    m[14] = origin[2];
+    SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
+    m[12] = 160.f;
+    m[14] = origin[2] + 160.f;
+    SLRR_REQUIRE(!reflection_bounds(object, origin, bounds));
+    m[0] = 10.f;
+    m[12] = 0.f;
+    m[14] = origin[2] - LibBgfxBackend::kReflectionFar;
     SLRR_REQUIRE(reflection_bounds(object, origin, bounds));
     std::puts("PASS probe size follows the transformed mesh across offset pivots, Z and scaling");
   }
@@ -3954,6 +4629,19 @@ struct SceneShadowRegression {
     caster.geometry = car;
     caster.vehicle_material = true;
     bx::mtxIdentity(caster.transform.data());
+    const auto posed_caster = [&](const SceneInstance& placement) {
+      auto mesh = std::make_shared<ScxGeometry>(*car);
+      mesh->skin_bones.resize(32);
+      mesh->skin_weights.resize(32);
+      for (int vertex = 0; vertex < 8; ++vertex) mesh->skin_weights[vertex*4] = 1.f;
+      SceneInstance actor;
+      actor.geometry = mesh;
+      actor.transform = placement.transform;
+      actor.gpu_skin = actor.secondary_only = true;
+      actor.skin.resize(48 * 16);
+      for (int bone = 0; bone < 48; ++bone) bx::mtxIdentity(actor.skin.data() + bone * 16);
+      return actor;
+    };
     b.instances_ = {caster};
     b.garage_ = false;
     b.outdoor_lighting_ = true;
@@ -4076,6 +4764,29 @@ struct SceneShadowRegression {
         auto reflection = capture(true);
         SLRR_REQUIRE(reflection == occluded);
         view = 5;
+        const auto original = b.instances_.front();
+        // Coincident copies should cast the same depth with a single
+        // instanced submission. A skin in its rest pose should agree too.
+        b.instances_.push_back(original);
+        b.build_car_batches(nullptr);
+        SLRR_REQUIRE(b.car_batch_at(0) && b.car_batch_at(0)->members.size() == 2);
+        b.update_static_shadow(centre, video);
+        b.draw_previews();
+        bgfx::frame();
+        SLRR_REQUIRE(capture(true) == occluded);
+        b.instances_ = {posed_caster(original)};
+        b.build_car_batches(nullptr);
+        b.update_static_shadow(centre, video);
+        b.draw_previews();
+        bgfx::frame();
+        SLRR_REQUIRE(capture(true) == occluded);
+        const auto rest = b.shadow_atlas_revision_;
+        b.instances_[0].skin[13] = 5.f;
+        b.update_static_shadow(centre, video);
+        b.draw_previews();
+        bgfx::frame();
+        SLRR_REQUIRE(b.shadow_atlas_revision_ == rest + 1 && capture(true) == plain);
+        b.instances_ = {original};
       }
       // This must be a moving occluder, not a dark atlas or an unlit wall.
       for (int row = 0; row < 3; ++row)
@@ -4157,6 +4868,29 @@ struct SceneShadowRegression {
       if(int(bare_wall[i])-int(car_wall[i])>8) ++wall_pixels;
     std::printf("NEON vehicle shadow on vertical wall=%u pixels\n",wall_pixels);
     SLRR_REQUIRE(wall_pixels>100);
+    b.instances_.push_back(caster);
+    b.build_car_batches(nullptr);
+    SLRR_REQUIRE(b.car_batch_at(1) && b.car_batch_at(1)->members.size() == 2);
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
+    SLRR_REQUIRE(capture(false) == car_wall);
+    b.instances_ = {receiver, posed_caster(caster)};
+    b.build_car_batches(nullptr);
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
+    SLRR_REQUIRE(capture(false) == car_wall);
+    const auto fixture_rest = b.fixture_shadow_revision_;
+    b.instances_[1].skin[14] = 5.f;
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
+    SLRR_REQUIRE(b.fixture_shadow_revision_ == fixture_rest + 1 && capture(false) != car_wall);
+    b.instances_ = {receiver, caster};
+    b.update_fixture_shadows(video);
+    b.draw_previews();
+    bgfx::frame();
     const auto saved_shadow_options=host_enhanced_graphics();
     for(int quality=0;quality<3;++quality) {
       host_enhanced_graphics().shadow_quality=quality;
@@ -4186,6 +4920,98 @@ struct SceneShadowRegression {
     for(size_t i=0;i<bare_wall.size();i+=4)
       if(int(bare_wall[i])-int(cleared_wall[i])>8) ++remaining_wall;
     SLRR_REQUIRE(remaining_wall<wall_pixels/10);
+    // The same vertical wall sees the emitter head-on. Probe the light
+    // texture through the real receiver shader, including a hard-edged spot.
+    {
+      auto brighter = [](const auto& a, const auto& b) {
+        size_t pixels = 0;
+        for (size_t i = 0; i < a.size(); i += 4)
+          if (int(a[i]) > int(b[i]) + 5) ++pixels;
+        return pixels;
+      };
+      FixtureLight light;
+      light.position = {1,1.5f,0};
+      light.direction = {-1,0,0};
+      light.tangent = {0,0,1};
+      light.intensity = 2.f;
+      light.casts_shadows = false;
+      auto illuminate = [&](const FixtureLight& emitter) {
+        b.fixture_lights_ = {emitter};
+        b.update_fixture_shadows(video);
+        SLRR_REQUIRE(!b.fixture_shadow_active_);
+        return capture(false);
+      };
+      const auto broad = illuminate(light);
+      light.outer_cos = light.inner_cos = std::cos(.22f);
+      SLRR_REQUIRE(light.valid());
+      const auto hard = illuminate(light);
+      light.inner_cos = 1.f;
+      const auto soft = illuminate(light);
+      SLRR_REQUIRE(brighter(broad, hard) > 100 && brighter(hard, soft) > 10);
+      light.kind = FixtureLight::Kind::Rect;
+      light.width = 3.f;
+      light.height = .2f;
+      const auto wide = illuminate(light);
+      std::swap(light.width, light.height);
+      const auto tall = illuminate(light);
+      SLRR_REQUIRE(brighter(wide, tall) > 10 && brighter(tall, wide) > 10);
+      light.direction = {1,0,0};
+      const auto back = illuminate(light);
+      SLRR_REQUIRE(brighter(tall, back) > 100);
+
+      // An extra point radiates on both sides. Occupy its six tiles after
+      // a spot, skipping a non-shadowing fixture at the front of the list.
+      light.kind = FixtureLight::Kind::Point;
+      const auto omni = illuminate(light);
+      SLRR_REQUIRE(brighter(omni, back) > 100);
+      light.casts_shadows = true;
+      auto unshadowed = lamp;
+      unshadowed.casts_shadows = false;
+      unshadowed.intensity = 0.f;
+      auto spot = lamp;
+      spot.intensity = 0.f;
+      b.fixture_lights_ = {unshadowed, light, spot};
+      caster.transform[14] = 0;
+      b.instances_ = {receiver, caster};
+      b.update_fixture_shadows(video);
+      b.draw_previews();
+      bgfx::frame();
+      SLRR_REQUIRE(b.fixture_shadow_active_ && b.fixture_shadow_slots_[0] == -1 &&
+                   b.fixture_shadow_slots_[1] == 1 && b.fixture_shadow_slots_[2] == 0);
+      const auto shadowed = capture(false);
+      SLRR_REQUIRE(brighter(omni, shadowed) > 100);
+      b.fixture_lights_[1].casts_shadows = false;
+      b.update_fixture_shadows(video);
+      b.draw_previews();
+      bgfx::frame();
+      SLRR_REQUIRE(b.fixture_shadow_active_ && b.fixture_shadow_slots_[1] == -1);
+      SLRR_REQUIRE(brighter(capture(false), shadowed) > 100);
+      b.fixture_lights_ = {light, light, light};
+      b.update_fixture_shadows(video);
+      SLRR_REQUIRE(b.fixture_shadow_slots_[0] == 0 && b.fixture_shadow_slots_[1] == 6 &&
+                   b.fixture_shadow_slots_[2] == -1);
+      b.draw_previews();
+      bgfx::frame();
+      // The last source must still illuminate the receiver after the
+      // 4x3 atlas is full. An outdoor showroom must yield the atlas
+      // when a scenery-light map takes its place.
+      const auto registered = b.scene_.scenery_registered;
+      b.scene_.scenery_registered = false;
+      b.garage_ = false;
+      b.fixture_lights_.assign(15, spot);
+      b.fixture_lights_.push_back(light);
+      b.update_fixture_shadows(video);
+      b.draw_previews();
+      bgfx::frame();
+      SLRR_REQUIRE(b.fixture_shadow_active_ && b.fixture_shadow_slots_[11] == 11 &&
+                   b.fixture_shadow_slots_[12] == -1 && b.fixture_shadow_slots_[15] == -1);
+      SLRR_REQUIRE(brighter(capture(false), back) > 100);
+      b.scene_.scenery_registered = true;
+      b.update_fixture_shadows(video);
+      SLRR_REQUIRE(!b.fixture_shadow_active_);
+      b.scene_.scenery_registered = registered;
+      std::puts("PASS spot angles, rectangular extent, extra point faces and independent fixture shadows");
+    }
     b.fixture_lights_.clear();b.fixture_shadow_active_=false;b.garage_=false;
     b.point_light_.reset();
     b.point_shadow_active_ = false;
@@ -4514,6 +5340,31 @@ struct SceneShadowRegression {
       update_lights(b);
       SLRR_REQUIRE(b.point_light_ && b.point_light_->owner==&bulb && b.point_light_->intensity==24);
       SLRR_REQUIRE(std::abs(b.point_light_->position[1]-3)<1e-4f);
+      Object bulb2, area;
+      SLRR_REQUIRE(script_lights_create(&bulb2,&stuff,ScriptLightKind::Point));
+      SLRR_REQUIRE(script_lights_create(&area,&stuff,ScriptLightKind::Rect));
+      auto* rect = script_lights_get(&area);
+      rect->width = 4.f;
+      rect->height = .75f;
+      rect->direction = {1,0,0};
+      rect->shadows = false;
+      auto* cone = script_lights_get(&scripted[0]);
+      cone->enabled = true;
+      cone->inner_degrees = 10;
+      cone->outer_degrees = 25;
+      update_lights(b);
+      SLRR_REQUIRE(b.fixture_lights_.size() == 3 && b.point_light_->owner == &bulb);
+      const auto& narrow = b.fixture_lights_[0];
+      SLRR_REQUIRE(std::abs(narrow.inner_cos-.984808f)<1e-5f &&
+                   std::abs(narrow.outer_cos-.906308f)<1e-5f);
+      SLRR_REQUIRE(b.fixture_lights_[1].kind == FixtureLight::Kind::Point &&
+                   b.fixture_lights_[1].owner == &bulb2);
+      const auto& panel = b.fixture_lights_[2];
+      SLRR_REQUIRE(panel.kind == FixtureLight::Kind::Rect && !panel.casts_shadows &&
+                   panel.width == 4.f && panel.height == .75f &&
+                   std::abs(panel.tangent[2]) > .99f);
+      script_lights_destroy(&area);
+      script_lights_destroy(&bulb2);
       for(auto& light:scripted) script_lights_destroy(&light);
       script_lights_destroy(&bulb);
       update_lights(b);
@@ -4951,14 +5802,25 @@ struct SceneShadowRegression {
     VideoOptions video;
     video.shadows = 2;
     float eye[3] = {0, 5, 0};
-    struct Pose { float root_x, bone_x, floor_x; bool visible; float floor_z = 0.f; };
+    struct Pose {
+      float root_x, bone_x, floor_x;
+      bool visible;
+      float floor_z = 0.f;
+      unsigned copies = 1;
+    };
     enum class Layer { Live, Backdrop, Previous };
     const auto capture = [&](Pose pose, Layer layer = Layer::Live) {
       floor->local_matrix[12] = pose.floor_x;
       floor->local_matrix[14] = pose.floor_z;
       skin.transform[12] = pose.root_x;
       skin.skin[12] = pose.bone_x;
-      b.instances_.assign(pose.visible ? 1 : 0, skin);
+      b.instances_.assign(pose.visible ? pose.copies : 0, skin);
+      for (size_t i = 1; i < b.instances_.size(); ++i) {
+        auto& walker = b.instances_[i];
+        walker.secondary_only = true;
+        walker.transform[14] += i > 2 ? 6.f : 0.f;
+        walker.skin[12] += 6.f * float(i % 3);
+      }
       ++b.frames_;
       b.capture_frame_options();
       b.update_static_shadow(eye, video);
@@ -4990,6 +5852,14 @@ struct SceneShadowRegression {
     const Pose poses[] = {{-6, 0, 0, true}, {0, 0, 0, true}, {0, 12, 0, true},
                           {0, 12, 0, false}, {0, 12, 0, true}, {0, 12, 5, true}};
     debug.shadow_caching = false;
+    // Different palettes, including poses outside the main view. The four
+    // instanced silhouettes and one leftover must match all four splits.
+    const Pose crowd = {-6, 0, 0, true, 0, 5};
+    debug.walker_instancing = false;
+    const auto singles = capture(crowd);
+    debug.walker_instancing = true;
+    SLRR_REQUIRE(capture(crowd) == singles);
+    SLRR_REQUIRE(capture(poses[0]) != singles);
     std::vector<std::vector<uint32_t>> reference;
     for (const auto& pose : poses) {
       auto depth = capture(pose);
@@ -5032,6 +5902,81 @@ struct SceneShadowRegression {
     SLRR_REQUIRE(capture(poses[2]) == reference[2]);
     SLRR_REQUIRE(capture(poses[3]) == reference[3]);
     no_backdrop_draws(empty_draws);
+
+    // A CPU pose changes the uploaded vertices, not the bind bounds or
+    // the world matrix. Move it beyond those bounds, add a GPU walker,
+    // then remove both. Every tile must recover the original floor.
+    Object performer;
+    auto* node = gameref_upsert(&performer, GameRefKind::RenderRef);
+    const auto posed = square(2.f);
+    posed->pose_only = true;
+    node->line_geometry = posed;
+    node->matrix_override = true;
+    bx::mtxIdentity(node->local_matrix);
+    node->local_matrix[13] = 4.f;
+    gameref_set_parent(&performer, &world);
+    const auto bend = [&](float x) {
+      for (size_t i = 0; i < 4; ++i) posed->positions[3 * i] = x + (i % 2 ? 2.f : -2.f);
+      ++posed->revision;
+    };
+    debug.shadow_caching = false;
+    bend(-12.f);
+    const auto left_pose = capture(poses[3]);
+    bend(12.f);
+    const auto right_pose = capture(poses[3]);
+    const auto both = capture(poses[1]);
+    SLRR_REQUIRE(left_pose != right_pose && right_pose != reference[3] && right_pose != both);
+    gameref_set_parent(&performer, nullptr);
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    debug.shadow_caching = true;
+    const auto before_pose = b.view_draws_;
+    gameref_set_parent(&performer, &world);
+    bend(-12.f);
+    SLRR_REQUIRE(capture(poses[3]) == left_pose);
+    SLRR_REQUIRE(b.sun_backdrop_valid_);
+    const auto unchanged_pose = b.shadow_atlas_revision_;
+    SLRR_REQUIRE(capture(poses[3]) == left_pose && b.shadow_atlas_revision_ == unchanged_pose);
+    bend(12.f);
+    SLRR_REQUIRE(capture(poses[3]) == right_pose);
+    SLRR_REQUIRE(capture(poses[1]) == both);
+    SLRR_REQUIRE(capture(poses[1], Layer::Backdrop) == reference[3]);
+    gameref_remove(&performer);
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    no_backdrop_draws(before_pose);
+
+    // The flags-640 resource cue rotates and bobs without changing its
+    // mesh. It casts into the live layer even with no walkers present.
+    write_pack(f.root / "cue.rpk", {}, {{0, 1, "flags 640\n", 14}});
+    const auto cue_pack = f.packs.open_lib("cue.rpk");
+    SLRR_REQUIRE(cue_pack > 0);
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    const auto walker_rect = b.sun_skin_rect_.front();
+    Object cue;
+    auto* marker = gameref_upsert(&cue, GameRefKind::RenderRef);
+    marker->type_id = RpkIndex::make_full_id(cue_pack, 1);
+    marker->line_geometry = square(2.f);
+    marker->matrix_override = true;
+    bx::mtxIdentity(marker->local_matrix);
+    marker->local_matrix[12] = -8.f;
+    marker->local_matrix[13] = 3.f;
+    gameref_set_parent(&cue, &world);
+    const auto before_marker = b.view_draws_;
+    const auto cue_left = capture(poses[3]);
+    SLRR_REQUIRE(cue_left != reference[3]);
+    marker->local_matrix[12] = 8.f;
+    SLRR_REQUIRE(capture(poses[3]) != cue_left);
+    SLRR_REQUIRE(capture(poses[3], Layer::Backdrop) == reference[3]);
+    // A marker beyond the nearest tile must not extend the walker's
+    // restore region to a tile edge.
+    marker->local_matrix[12] = 350.f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    const auto mixed = b.sun_skin_rect_.front();
+    SLRR_REQUIRE(mixed.x0 == walker_rect.x0 && mixed.x1 == walker_rect.x1 &&
+                 mixed.y0 == walker_rect.y0 && mixed.y1 == walker_rect.y1);
+    gameref_remove(&cue);
+    SLRR_REQUIRE(capture(poses[3]) == reference[3]);
+    no_backdrop_draws(before_marker);
 
     // With a held sun and moving reuse, an isolated prop change
     // followed by a new pose should draw the scenery just once.
@@ -5112,6 +6057,18 @@ struct SceneShadowRegression {
     debug.shadow_caching = true;
     b.env_.light.direction[0] = 0.f;
     SLRR_REQUIRE(capture(poses[1]) == reference[1] && !b.shadow_blending_);
+    // At first daylight after a gap the old atlas is stale. Draw a new
+    // floor once, then move the camera and walker without redrawing it.
+    ++b.frames_;
+    const auto before_daylight = b.view_draws_;
+    SLRR_REQUIRE(capture(poses[2]) == reference[2] && b.sun_backdrop_valid_);
+    const auto daylight = b.view_draws_;
+    for (size_t v = kSunBackdropView; v < kSunBackdropView + kSunBackdropViews; ++v)
+      SLRR_REQUIRE(daylight[v] > before_daylight[v]);
+    eye[0] = .25f;
+    SLRR_REQUIRE(capture(poses[1]) == reference[1]);
+    SLRR_REQUIRE(capture(poses[1], Layer::Backdrop) == reference[3]);
+    no_backdrop_draws(daylight);
     const auto held = b.shadow_cascade_matrices_;
     const auto still = b.shadow_atlas_revision_;
     eye[0] = .5f;
@@ -5528,9 +6485,17 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(b.shadow_blending_ && b.shadow_blend_ > .5f);
       SLRR_REQUIRE(b.static_shadow_prev_tex_.idx == old_texture.idx && b.static_shadow_tex_.idx != old_texture.idx);
       SLRR_REQUIRE(b.shadow_cascade_prev_matrices_ == old_matrices && b.shadow_cascade_matrices_ != old_matrices);
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-      ++b.frames_;
-      update_sun_shadows(b, eye, video);bgfx::frame();
+      // A slow submission or a fast replay must see the host's frame
+      // time. Repeating a presentation without a step keeps its weight.
+      const auto advance_fade = [&](double elapsed) {
+        b.env_.seconds = b.shadow_blend_start_ + elapsed;
+        b.update_shadow_crossfade(b.atlas_sun_direction_, b.shadow_prev_eye_, b.static_shadow_size_);
+      };
+      advance_fade(.1);
+      SLRR_REQUIRE(std::abs(b.shadow_blend_ - .5f) < .001f);
+      advance_fade(.1);
+      SLRR_REQUIRE(std::abs(b.shadow_blend_ - .5f) < .001f);
+      advance_fade(.25);
       SLRR_REQUIRE(!b.shadow_blending_ && b.shadow_blend_ == 0.f);
       // Crossfade 0: the step lands at once, without a second atlas swap.
       render_debug().shadow_crossfade = 0.f;
@@ -5696,6 +6661,54 @@ struct SceneShadowRegression {
       const auto pos = (size / 2 * size + size / 2) * 4;
       return int(bytes[pos]) + bytes[pos + 1] + bytes[pos + 2];
     };
+    // Five actors share one triangle. Only the last matrix of each pose
+    // moves it to the right screen position. This covers the upper index
+    // of the fourth palette as well as a single remaining actor.
+    {
+      auto actor = std::make_shared<ScxGeometry>(*geo);
+      actor->skin_bones.assign(12, 47);
+      actor->skin_weights.resize(12);
+      for (size_t i = 0; i < 3; ++i) actor->skin_weights[4*i] = 1.f;
+      b.upload_skin(b.cache_scene_mesh(actor, nullptr, false));
+      auto walker = instance;
+      walker.geometry = actor;
+      walker.gpu_skin = true;
+      walker.skin.resize(48 * 16);
+      for (size_t i = 0; i < 48; ++i) bx::mtxIdentity(walker.skin.data() + 16*i);
+      b.instances_.assign(5, walker);
+      for (int i = 0; i < 5; ++i) {
+        auto& member = b.instances_[i];
+        bx::mtxScale(member.transform.data(), .0625f, .125f, 1.f);
+        member.transform[13] = (i % 2 == 0 ? -.25f : .25f);
+        member.skin[47*16 + 12] = float(6*i - 12);
+      }
+      const bool saved = render_debug().walker_instancing;
+      auto crowd = [&](bool grouped, unsigned expected) {
+        render_debug().walker_instancing = grouped;
+        b.capture_frame_options();
+        constexpr uint16_t view = 2;
+        bgfx::setViewFrameBuffer(view, output);
+        bgfx::setViewRect(view, 0, 0, size, size);
+        bgfx::setViewClear(view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000ff, 0.f);
+        bgfx::setViewTransform(view, identity, identity);
+        const auto before = b.view_draws_[view];
+        b.draw_world_pass(view, 0, 0, b.instances_.size(), false);
+        SLRR_REQUIRE(b.view_draws_[view] - before == expected);
+        return read_image();
+      };
+      const auto singles = crowd(false, 5);
+      unsigned pixels = 0;
+      for (size_t i = 0; i < singles.size(); i += 4) pixels += singles[i] > 0;
+      SLRR_REQUIRE(pixels > 200 && crowd(true, 2) == singles);
+      // A changed material must split the group.
+      b.instances_.front().lighting.ambient[0] = .5f;
+      b.instances_.back().secondary_only = true;
+      SLRR_REQUIRE(crowd(true, 2) == crowd(false, 4));
+      std::printf("PASS walker colour: %u pixels, five poses in two draws\n", pixels);
+      b.instances_.clear();
+      render_debug().walker_instancing = saved;
+      b.capture_frame_options();
+    }
     uint32_t clear_colour = 0x000000ff;
     float receiver_x = 0.f;
     auto pixel = [&](bool vehicle, bool enabled, float shadowDepth,
@@ -6074,6 +7087,80 @@ struct SceneShadowRegression {
     bgfx::setViewFrameBuffer(b.kWorldOpaqueView, BGFX_INVALID_HANDLE);
     std::puts("PASS vehicle, glass and wall fog follows the world view and both fog toggles");
     {
+      // Opaque specular ColorMixTex on a script render and a placed
+      // mesh. Even a grey texel keeps its RGB. Alpha controls the
+      // colour mix, independently of coverage and backface culling.
+      auto& part = b.instance_meshes_.at(geo.get());
+      const auto saved = surface;
+      const auto cull = instance.cull_backfaces;
+      const int white = pixel(false, false, .9f, b.kWorldView);
+      const uint8_t ink[] = {0, 0, 0, 64};
+      surface.texture_index = uint16_t(part.tex.size());
+      surface.material_type = 7;
+      part.geo.textures.emplace_back("fabric.dds");
+      part.tex.push_back(bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, 0,
+                                               bgfx::copy(ink, sizeof(ink))));
+      SLRR_REQUIRE(bgfx::isValid(part.tex.back()));
+      instance.cull_backfaces = false;
+      const int script = pixel(false, false, .9f, b.kWorldView);
+      instance.cull_backfaces = true;
+      const int placed = pixel(false, false, .9f, b.kWorldView);
+      bgfx::destroy(part.tex.back());
+      part.tex.pop_back();
+      part.geo.textures.pop_back();
+      surface = saved;
+      instance.cull_backfaces = cull;
+      std::printf("FABRIC white %d script %d map %d\n", white, script, placed);
+      SLRR_REQUIRE(white > 100 && std::abs(script - white * (191.f / 255.f)) < 4 && placed == script);
+    }
+    {
+      // A vertical card at Z=.5 faces +Z. Light it from the other side,
+      // including a horizontal car beam that would miss a ground normal.
+      const auto saved = instance;
+      const auto flags = surface.material_flags;
+      const auto lamps = b.scenery_lamps_;
+      const auto local = b.local_light_;
+      const auto fixtures = b.fixture_lights_;
+      instance.cull_backfaces = true;
+      std::fill_n(instance.lighting.diffuse, 3, 0.f);
+      surface.material_flags = 0x22000000u;
+      const auto card = [&] { return pixel(false, false, .9f, b.kWorldView); };
+      const auto dark = card();
+      b.local_light_ = {0, 0, -2, 8};
+      const auto point = card();
+      b.local_light_ = local;
+      FixtureLight fixture;
+      fixture.position = {0, 0, -2};
+      fixture.direction = {0, 0, 1};
+      fixture.intensity = 1.f;
+      b.fixture_lights_ = {fixture};
+      const auto rear = card();
+      b.fixture_lights_[0].position[2] = 3;
+      b.fixture_lights_[0].direction[2] = -1;
+      const auto front = card();
+      b.fixture_lights_ = fixtures;
+      LampLight source;
+      source.position = {0, 0, -2};
+      source.intensity = .25f;
+      b.scenery_lamps_ = {source};
+      const auto street = card();
+      source.headlight = true;
+      source.direction = {0, 0, 1};
+      source.cos_inner = .95f;
+      source.cos_outer = .8f;
+      b.scenery_lamps_ = {source};
+      const auto headlight = card();
+      surface.material_flags = 0x20000000u;
+      const auto one_side = card();
+      surface.material_flags = flags;
+      instance = saved;
+      b.scenery_lamps_ = lamps;
+      std::printf("CARD dark %d point %d rear %d front %d street %d headlight %d one %d\n",
+                  dark, point, rear, front, street, headlight, one_side);
+      SLRR_REQUIRE(point > dark + 20 && rear > dark + 20 && std::abs(front - rear) <= 3);
+      SLRR_REQUIRE(headlight > dark + 20 && street <= dark + 3 && one_side <= dark + 3);
+    }
+    {
       // Compare the light transmitted through a pane over a grey backdrop.
       // With the emitter off, absorption should not brighten the tint.
       const auto saved_instance = instance;
@@ -6284,6 +7371,21 @@ struct SceneShadowRegression {
         probe = white_probe;
         std::printf("BODY COAT striped probe %d\n", reflection);
         SLRR_REQUIRE(std::abs(reflection - 3 * 255 * std::sqrt(.04f / 3.f)) <= 4.f);
+        // Only mip two is white. A rough panel samples the broad
+        // reflection, a polished one stays on the two black levels.
+        std::array<uint32_t, 6 * (16 + 4 + 1)> levels{};
+        for (size_t i = 20; i < levels.size(); i += 21) levels[i] = 0xffffffffu;
+        probe = bgfx::createTextureCube(4, true, 1, bgfx::TextureFormat::RGBA8, 0,
+                                        bgfx::copy(levels.data(), sizeof(levels)));
+        SLRR_REQUIRE(bgfx::isValid(probe));
+        const int rough = pixel(true, false, .9f, b.kWorldView);
+        surface.shininess = 128.f;
+        const int polished = pixel(true, false, .9f, b.kWorldView);
+        surface.shininess = 1.f;
+        bgfx::destroy(probe);
+        probe = white_probe;
+        std::printf("BODY COAT rough %d polished %d\n", rough, polished);
+        SLRR_REQUIRE(std::abs(rough - 3 * 255 * .2f) <= 3.f && polished == 0);
         // Project a ray parallel to the right wall, starting on it.
         // The room probe is near the back wall so the same point that
         // reads a black face without parallax now reads the bright +X.
@@ -6618,6 +7720,29 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(std::abs(blocked - meshShadow) <= 3);
       darkTile = -1;
     }
+    // #746: half a metre of normal bias can put the receiver in front
+    // of a close caster in a coarse cascade. Use a flat depth tile (its
+    // resolution is immaterial) with a 45-degree light at the far range.
+    {
+      auto m=flat_matrix;
+      const float depth_scale=.5f/(1.1f*shadow_radii.back()+768.f);
+      m[2]=m[10]=.70710678f*depth_scale;
+      m[14]=.5f-.5f*m[10];
+      b.shadow_cascade_matrices_.fill(m);
+      b.static_shadow_eye_={0,0,-650.f};
+      darkTile=3;
+      for(int resolution:{1024,2048,4096}) {
+        b.static_shadow_size_=uint16_t(2*resolution);
+        b.forget_uniforms();
+        const int self=pixel(false,true,.5f,5);
+        const int blocked=pixel(false,true,.5f-.30f*depth_scale,5);
+        std::printf("Far cascade %d self %d, 30 cm blocker %d (lit %d, dark %d)\n",
+                    resolution,self,blocked,meshLit,meshShadow);
+        SLRR_REQUIRE(std::abs(self-meshLit)<=3 && std::abs(blocked-meshShadow)<=3);
+      }
+      darkTile=-1;
+      b.static_shadow_size_=size*2;
+    }
     // Opposite depth slopes in the overlap require a separate gradient per
     // tile. Sample half a texel off centre so even Sharp needs both taps.
     b.static_shadow_eye_ = {-.925f * shadow_radii[0], 0, 0};
@@ -6857,8 +7982,9 @@ struct SceneShadowRegression {
 int main(int argc, char** argv) {
   const std::string_view mode = argc > 1 ? argv[1] : "";
   const bool synthetic = mode == "--synthetic";
-  if (argc > 2 || (argc == 2 && !synthetic && mode != "--skip-light-timings")) {
-    std::fputs("usage: scene_shadow_gpu [--synthetic | --skip-light-timings]\n", stderr);
+  const bool ao_timing = mode == "--ao-timing";
+  if (argc > 2 || (argc == 2 && !synthetic && !ao_timing && mode != "--skip-light-timings")) {
+    std::fputs("usage: scene_shadow_gpu [--synthetic | --skip-light-timings | --ao-timing]\n", stderr);
     return 2;
   }
   const bool time_lights = argc == 1;
@@ -6893,8 +8019,15 @@ int main(int argc, char** argv) {
       }
     };
 #define SLRR_CASE(call) run_case(#call, [&] { SceneShadowRegression::call; })
+    if (ao_timing) {
+      SLRR_CASE(ambient_occlusion(backend, true));
+      backend.close();
+      return failed ? 1 : 0;
+    }
     SLRR_CASE(present_diagonals(backend));
+    SLRR_CASE(mixed_index_widths(backend));
     SLRR_CASE(prop_shadow_depth(backend));
+    SLRR_CASE(depth_cell_cache(backend));
     SLRR_CASE(prop_array_materials(backend, false));
     SLRR_CASE(prop_array_materials(backend, true));
     SLRR_CASE(run(backend));
@@ -6905,6 +8038,7 @@ int main(int argc, char** argv) {
     SLRR_CASE(scene_environment(backend));
     SLRR_CASE(sun_skin_overlay(backend));
     SLRR_CASE(reflection_size());
+    SLRR_CASE(reflection_filter(backend));
     SLRR_CASE(reflection_occupants());
     if (!synthetic) {
       SLRR_CASE(garage_geometry(backend));

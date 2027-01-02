@@ -1,18 +1,17 @@
 #include "slrr/native_registry.hpp"
 
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 namespace slrr {
 namespace {
 
 // Only the omitted void return is an alias; keep exact registrations first.
-std::string alternate_descriptor(const std::string& sig) {
-  if (sig.empty() || sig.front() != '(') return {};
-  const auto rp = sig.find(')');
-  if (rp == std::string::npos) return {};
-  if (rp + 1 == sig.size()) return sig + "V";
-  if (rp + 2 == sig.size() && sig.back() == 'V') return sig.substr(0, rp + 1);
-  return {};
+bool omitted_void(std::string_view a, std::string_view b) {
+  if (a.size() > b.size()) std::swap(a, b);
+  return a.size() >= 2 && a.front() == '(' && b.size() == a.size() + 1 && b.back() == 'V' &&
+         a.find(')') == a.size() - 1 && b.substr(0, a.size()) == a;
 }
 
 }  // namespace
@@ -20,44 +19,57 @@ std::string alternate_descriptor(const std::string& sig) {
 std::string NativeRegistry::key(const std::string& class_fqn,
                                 const std::string& method,
                                 const std::string& java_sig) {
-  return class_fqn + "#" + method + "#" + java_sig;
+  std::string result;
+  result.reserve(class_fqn.size() + method.size() + java_sig.size() + 2);
+  result.append(class_fqn).append("#").append(method).append("#").append(java_sig);
+  return result;
 }
 
 void NativeRegistry::register_method(const std::string& class_fqn,
                                      const std::string& method,
                                      const std::string& java_sig, NativeFn fn) {
-  const std::string k = key(class_fqn, method, java_sig);
-  if (methods_.count(k))
-    throw std::runtime_error("Native already registered: " + k);
-  methods_.emplace(k, std::move(fn));
+  auto& methods = classes_[class_fqn];
+  const auto [first, last] = methods.equal_range(method);
+  for (auto it = first; it != last; ++it)
+    if (it->second.descriptor == java_sig)
+      throw std::runtime_error("Native already registered: " + key(class_fqn, method, java_sig));
+  methods.emplace(method, Binding{java_sig, std::move(fn)});
+  ++method_count_;
 }
 
 bool NativeRegistry::has(const std::string& class_fqn, const std::string& method,
                          const std::string& java_sig) const {
-  if (methods_.count(key(class_fqn, method, java_sig)) != 0) return true;
-  const auto alternate = alternate_descriptor(java_sig);
-  return !alternate.empty() && methods_.count(key(class_fqn, method, alternate)) != 0;
+  return find(class_fqn, method, java_sig) != nullptr;
+}
+
+const NativeFn* NativeRegistry::find(const std::string& class_fqn, const std::string& method,
+                                      const std::string& java_sig) const {
+  const auto owner = classes_.find(class_fqn);
+  if (owner == classes_.end()) return nullptr;
+  const auto [first, last] = owner->second.equal_range(method);
+  const NativeFn* alias = nullptr;
+  for (auto it = first; it != last; ++it) {
+    const auto& binding = it->second;
+    if (binding.descriptor == java_sig) return &binding.fn;
+    if (omitted_void(binding.descriptor, java_sig)) alias = &binding.fn;
+  }
+  return alias;
 }
 
 Value NativeRegistry::invoke(const std::string& class_fqn,
                              const std::string& method,
                              const std::string& java_sig, Object* self,
                              const std::vector<Value>& args) const {
-  auto it = methods_.find(key(class_fqn, method, java_sig));
-  if (it == methods_.end()) {
-    const auto alternate = alternate_descriptor(java_sig);
-    if (!alternate.empty()) it = methods_.find(key(class_fqn, method, alternate));
-  }
-  if (it == methods_.end())
-    throw std::runtime_error("Missing native: " + class_fqn + "#" + method +
-                             "#" + java_sig);
-  return it->second(self, args);
+  if (const auto* fn = find(class_fqn, method, java_sig)) return (*fn)(self, args);
+  throw std::runtime_error("Missing native: " + key(class_fqn, method, java_sig));
 }
 
 std::vector<std::string> NativeRegistry::signatures() const {
   std::vector<std::string> out;
-  out.reserve(methods_.size());
-  for (const auto& kv : methods_) out.push_back(kv.first);
+  out.reserve(method_count_);
+  for (const auto& [owner, methods] : classes_)
+    for (const auto& [name, binding] : methods)
+      out.push_back(key(owner, name, binding.descriptor));
   return out;
 }
 

@@ -815,6 +815,9 @@ void ai_wakes_and_hits_promoted_map_prop_without_nearby_player() {
     isolated.placements.push_back(placement);
     // Keep the real map shell identity/frame but re-place only one real prop
     // on our flat pad. This traverses dormant wake -> promotion -> loose body.
+    // Install the render mesh as spawn_ground_shell does. The pad still
+    // supplies collision under the car.
+    scene_instances_override_mesh(source.render_id, source.poly);
     scene_instances_add_ground_props(isolated);
     Object shell;
     auto *s = gameref_upsert(&shell, GameRefKind::RenderRef);
@@ -822,6 +825,21 @@ void ai_wakes_and_hits_promoted_map_prop_without_nearby_player() {
     gameref_set_type(*s, static_cast<int32_t>(source.render_id));
     gameref_set_parent(&shell, &f.map);
     f.map.fields["_ground_shell"] = Value::make_obj(&shell);
+    // Waking the prop changes the sun batches without invalidating the
+    // static bake. A loose body casts its own shadow.
+    std::vector<ScenePropShell> shells;
+    const auto refresh = [&] { return scene_instances_refresh_prop_shells(shells); };
+    SLRR_REQUIRE(refresh() == ScenePropChange::Layout && shells.size() == 1);
+    const auto has_placement = [] {
+      std::vector<SceneBatch> draws;
+      scene_instances_collect_batches(nullptr, draws);
+      return std::any_of(draws.begin(), draws.end(),
+                         [](const auto &draw) { return !draw.instances.empty(); });
+    };
+    SLRR_REQUIRE(has_placement());
+    std::vector<SceneBatch> fixed;
+    scene_instances_collect_depth_batches(fixed);
+    SLRR_REQUIRE(fixed.empty());
     auto *ai = f.car(player_far ? kWagon : kBaiern);
     f.brain(ai);
     f.place(ai, -8, 0);
@@ -844,6 +862,8 @@ void ai_wakes_and_hits_promoted_map_prop_without_nearby_player() {
           if (node->dynamic_native && node->parent == &f.map) {
             dynamic = static_cast<Object *>(node->key);
             SLRR_REQUIRE(scene_instances_script_matrix(dynamic, initial.data()));
+            SLRR_REQUIRE(refresh() == ScenePropChange::Batches);
+            SLRR_REQUIRE(!has_placement() && refresh() == ScenePropChange::Unchanged);
             break;
           }
       if (dynamic) {

@@ -110,15 +110,22 @@ per-mesh remap runs before placement transforms and preserves triangle
 order, winding and repeated faces. The textured mesh is untouched.
 
 A cell with up to 65,535 unique placed vertices stores 16-bit indices and leaves
-the restart value unused. Larger cells keep 32-bit indices. Draw counts
-remain 32-bit on both paths. The upload budget counts the actual bytes
-and permits a single oversized cell to progress by itself.
+the restart value unused. Each 256 m cell can emit several buffers, split
+between whole placements. Only a single placement larger than the limit
+needs 32-bit indices. Both paths keep 32-bit draw counts. The upload
+budget counts the actual bytes and permits a single oversized cell to
+progress by itself. [Moving or replacing a ground shell](performance.md#moving-ground-shells-746)
+invalidates the buffers, including a bake still in progress.
 
 On the Valo City drive the same 497 meshes kept 13,845,504 indices
 across 390 cells. Narrow indices alone reduced the buffers from
 110.5 to 86.9 MiB. Joining seams reduced the placed position count
 from 5,037,025 to 2,739,842 and let 389 cells use narrow indices.
-Together the buffers now use 58.5 MiB. The mesh test checks the bits
+The buffers used 58.5 MiB before the placement split. With movable
+meshes in the ordinary batches, the new grid uses 54.6 MiB in 135
+buffers of positions and as many buffers of 16-bit indices. A promoted
+prop invalidates the cached sun draw list without rebuilding the city.
+The mesh test checks the bits
 of every referenced position, invalid indices and the 65,535 boundary.
 The real city readback with sun, AO and six cube
 faces matched the full-range reference and worker submission matched
@@ -275,14 +282,74 @@ is available.
 Pitfalls: rest-pose bounds of skinned meshes do not cover animated limbs, so
 cull by distance, not `shadow_bounds_visible`. `u_skinBones` reads 48 matrices;
 only pass a palette of at least 48x16 floats, as the main draw does.
-Off-screen characters, point lights, interior daylight and the car-depth map
-still ignore skinned casters.
+See the [secondary passes](#interior-and-off-camera-casters-746) below.
 
 Validated in game by the user together with the AO tile fix: pedestrians cast
 sun shadows in ValoCity and no AO streaks appear around them or the car. A
 build without the AO fix showed the streaks again, which is a quick way to tell
 the two problems apart. The synthetic `sun_skin_overlay` case checks the
 depth of moving characters against uncached draws.
+
+### CPU poses and animated cues (#746)
+
+The [sun depth cache](performance.md#stationary-sun-depth-and-moving-characters-713)
+kept GPU walkers separate from the scenery. CPU-skinned characters still
+replaced a vertex buffer every frame. A rotating race marker changed its
+transform as well. Both changes forced a redraw of all four city tiles.
+
+The game thread now marks a cue when it animates it. Submission checks
+these cues and CPU pose buffers separately from the static casters. They
+keep their existing depth programs, alpha tests and cascade selection.
+When a clean backdrop is available, the same worker records the scenery
+and live draws for a tile. View order puts the scenery first, then the
+depth restore and finally the live casters. Direct draws still include
+every eligible caster on renderers without depth copies.
+
+The first sun frame after a gap discards the previous depth. With a
+stepped sun and moving reuse enabled, that frame records its new
+projection and casters. If a character or marker is present, it draws
+the clean scenery before adding the live silhouettes. The second frame
+can then restore the first silhouettes without redrawing the city.
+Fast camera movement in consecutive sun frames keeps the direct path.
+
+The restore rectangle includes the current CPU vertices. The bind bounds
+alone can miss a moving limb. Reject a projected sphere that misses the
+tile before clamping the rectangle. Otherwise a distant actor extends a
+nearby silhouette to a tile edge.
+
+The Vulkan test moves a mesh past both sides
+of its bind box, adds a GPU walker and removes both. It compares each
+tile with a full redraw and checks that the backdrop remains unchanged.
+It also moves a flags-640 marker, checks the nearest restore rectangle
+with the marker 350 m away and checks the floor again after removal.
+After a frame without sun, the test checks that all four tiles redraw
+the floor once. It then moves the eye and a walker, compares the live
+and clean depths with uncached draws and checks the scenery draw counts.
+See the [city drive comparison](performance.md#animated-casters-at-city-entry-746).
+
+### Interior and off-camera casters (#746)
+
+The main camera used to decide which walkers got a palette. After light
+selection the game thread now completes missing poses in range of shadows
+or large enough for a probe. These stay out of the main colour and AO
+draws. Secondary collections read the same frozen palette map as before.
+No worker reads a live skeleton. The 100 m limit remains for outdoor sun
+shadows. This does not add walkers to the car-only depth map.
+
+The fixture atlas, dedicated point cube and interior daylight use one
+caster selection. A pose change invalidates cached depth even at a fixed
+world transform. Identical car parts draw together after culling their
+individual placements against the light. The room keeps its aperture
+test. A transient buffer shortage falls back to individual submissions.
+
+Windows Release Vulkan, synthetic and MWM `scene_shadow_gpu` passed.
+For the fixture wall and a face of the point cube, coincident car parts
+in one instanced draw matched the original single draw byte for byte.
+An identity palette matched that shadow. Moving only the first bone
+changed the depth cache revision and cleared the silhouette. The garage
+window mask still gated the directional sunlight. In two fixed 11 s city
+captures the extra pose step measured .027 ms/frame at 13:00 and .025
+at 23:00 in the final report. Those runs also tested a 300 m probe range.
 
 ## AO silhouette streaks around cars and pedestrians (#201)
 
@@ -388,6 +455,88 @@ contact darkening under them comes only from AO.
   the new geometry pass costs 0.02–0.03 ms and the filters 0.09–0.15 ms.
   The old numbers match the 1.8 ms Elias measured in game.
 
+## Compact AO normals (#746)
+
+The geometry pass used 16 bytes per half-resolution texel for the normal
+and a validity flag. It now folds the two hemispheres onto a square and
+stores two 16-bit normalized components. Reserve zero for invalid geometry.
+The reconstructed view depth stays R32F. Devices without a renderable
+RG16 target retain RGBA32F storage. At 2560×1440 this saves 10.55 MiB.
+The two spatial R8 fields, normals and linear depth together occupy
+8.79 MiB, excluding the full-resolution depth prepass.
+
+`scene_shadow_gpu --ao-timing` runs the asset-free AO checks and measures
+both methods at each tier. The original 1440p street case (GTAO High,
+3 m) took 0.267 ms for geometry and 11.995 ms for horizon evaluation.
+Compact storage took 0.195 and 11.693 ms in a repeat. The flat floor,
+grazing wall and blocker tests passed. The 11 s validation-1 city drives
+at 1080p matched 12/12 fingerprints for each method, with differences
+of at most 4/255 in captures at seconds 0 and 10.
+
+Grouping the horizon evaluations by the 16 phases of the rotation tile
+made them slower. Median GPU AO time in the city was 2.99 ms for GTAO
+and 2.85 ms for HBAO, against 2.01 and 2.12 ms with compact normals in
+raster order (2.04 and 2.06 ms originally). The renderer keeps raster
+order. These measurements isolate spatial AO before temporal filtering.
+
+## Shadow timing in fixed replays (#746)
+
+TestTrack exposed a wall shadow of different widths in two captures
+with the same vehicle positions. It changed with the wall time spent
+during the two-second settling period, even with serial recording.
+Submission now uses the host clock captured in the frame environment
+for the previous sun atlas, headlight and brake tile fades and exposure.
+Ordinary play and realtime drives still use elapsed real time. No
+submission task reads the host's live replay counter.
+
+The GPU test advances a 200 ms fade by 100 ms, checks the half weight
+again without advancing and then checks expiry. In five fixed Baiern
+runs at 13:00, wall time to t=0 ranged from 1.98 to 4.15 s over the
+settling frames. At x=1820 on the 1920×1080 image the wall's shadow
+edge (first green value over 115 below y=200) was at y=538 in every
+run. It had ranged from 467 to 538 in the original comparison. All
+five runs also agreed at 0.5, 1 and 1.25 s.
+
+## Temporal AO (#746)
+
+High keeps the previous filtered visibility and view depth in RG16F.
+View 142 writes the other RG16F target, 143 filters into R8, and 144
+writes the new pair over the raw field. Only 144 reads the old pair.
+These fields and the compact geometry data occupy 14.94 MiB at 1440p.
+Low, Medium, reference sampling and hardware without renderable RG16F
+use the spatial R8 pair. AO off needs only the depth prepass while
+soft particles are present.
+
+The first frame uses all 10 HBAO directions or 5 GTAO slices. Consecutive
+frames cycle four rotation and step offsets, with 7 directions or 3 slices.
+Project the receiver from its current view space through the previous
+camera, compensating for the full-resolution texel selected by the depth
+pass. Reject off-screen samples, negative clip w and depth disagreements
+over the larger of 3 cm and 0.2% of view depth. Clip the old visibility
+to the current filter neighbourhood, reducing the history weight from
+70% to zero for a large change. This also limits trails where a moving
+occluder reveals a stationary road. There are no per-object motion vectors.
+
+A skipped frame, new view, resize, method or radius change, large lens
+change, camera cut or incomplete pass restarts spatial sampling. Compare
+using **Temporal AO (High)** in the renderer debug menu.
+
+On the 1080p validation-1 drive the median AO time for GTAO High fell
+from 2.01 to 1.39 ms and for HBAO High from 2.12 to 1.33 ms. Both
+11 s runs matched all 12 spatial replay fingerprints. The largest
+channel change in the captures at seconds 0 and 10 was 9/255. Both
+camera-key replays passed Vulkan synchronization validation. The GPU
+test pans past a moving box, removes it and checks for stale shading,
+then tests a cut, a frame gap and the spatial override.
+
+At 1440p with the 400 boxes, view 142 took 7.78 ms with history,
+down from 11.69 ms with the compact spatial path. For the city cache
+comparison, set the graphics options before collecting the first frame
+and restart the same 40-frame pose sequence for each sample. Previously
+the first run enabled AO a frame late and used a shorter warmup. With
+history this compared different sampling phases. After alignment the
+largest cache or worker difference was 1/255 in four bytes or fewer.
+
 ## AO darkens large walls seen at a grazing angle (#274)
 
 - Symptom (Elias, Valo City suburb, daytime): a house facade very dark with
@@ -448,8 +597,19 @@ shadows off removed all three.
   defined in `shaders/scene_shadow.sh`), scaled by the sine of the sun angle,
   so a receiver facing the sun is not moved. `sceneShadowVisibility` builds
   the face normal from `cross(dFdx(world), dFdy(world))`. The receiver
-  gradients still come from the unmoved position. The offset reaches
-  about 7 cm in the first cascade and 1 m in the last at 2K.
+  gradients still come from the unmoved position. At 2K the original
+  offset reached about 7 cm in the first cascade and 1 m in the last.
+- Distant contact (#746). A 30 cm gap to a blocker at 650 m gave the
+  fully lit result with the old offset in the 1K GPU test. Cap the offset
+  before angular scaling at the larger of 14 cm (one near texel at 1K)
+  and the actual first cascade texel. The filter still corrects for slope
+  over the full kernel. At 1K, 2K and 4K the blocker now yields the
+  shadowed RGB sum of 75 and the unblocked plane stays at 534. The
+  grazing-plane, opposing gradients, backlit card and probe tests pass.
+  The validation-1 replays at 06:30, 13:00 and 17:45 matched all 12
+  simulation fingerprints each. The changed midday pixels include distant
+  scaffold and facade edges. No new bands were visible on the street
+  in the samples. A coarse tile can still miss a sub-texel caster.
 - Receiver orientation (#713). A reflection can see the opposite side
   of a wall from the camera. Biasing toward the camera pushed those
   samples into the wall. Solid receivers now orient the offset toward

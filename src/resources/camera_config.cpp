@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <sstream>
+#include <string_view>
 
 namespace slrr {
 namespace {
@@ -124,7 +125,18 @@ bool view_key(const std::vector<std::string>& w, CameraView& view) {
     return true;
   }
   if (key == "fov") return one(view.fov, .1f, 4.f);
-  if (key == "dynamic") return flag(view.dynamic);
+  if (key == "dynamic") {
+    if (!flag(view.dynamic)) return false;
+    view.dynamic_explicit = true;
+    return true;
+  }
+  if (key == "dynamic_model" && w.size() == 2) {
+    const auto model = lower(w[1]);
+    if (model == "longitudinal") view.speed_model = CameraSpeed::Longitudinal;
+    else if (model == "curve") view.speed_model = CameraSpeed::Curve;
+    else return false;
+    return true;
+  }
   if (key == "roll") return one(view.roll, 0, 1);
   if (key == "level") return flag(view.level);
   if (key == "znear") return one(view.znear, .01f, 2.f);
@@ -147,9 +159,32 @@ bool view_key(const std::vector<std::string>& w, CameraView& view) {
 bool free_key(const std::vector<std::string>& w, FreeCameraConfig& free) {
   if (w.size() < 3) return false;
   const auto key = lower(w[1]);
+  if (key == "bind" && (w.size() == 4 || w.size() == 5)) {
+    static constexpr std::array<std::string_view, FreeCameraConfig::Count> actions{
+        "forward", "backward", "left", "right", "up", "down", "roll_left", "roll_right",
+        "fast", "slow", "reset"};
+    const auto found = std::find(actions.begin(), actions.end(), lower(w[2]));
+    if (found == actions.end()) return false;
+    const auto scan = [](const std::string& token, int& result) {
+      char* end = nullptr;
+      const auto code = std::strtol(token.c_str(), &end, token.starts_with("0x") ? 16 : 10);
+      if (end == token.c_str() || *end || code < 0 || code > 255) return false;
+      result = int(code);
+      return true;
+    };
+    FreeCameraConfig::Binding binding;
+    if (!scan(w[3], binding.primary) || (w.size() == 5 && !scan(w[4], binding.alternate)))
+      return false;
+    free.keys[size_t(found - actions.begin())] = binding;
+    return true;
+  }
   float a = 0, b = 0;
   const bool first = number(w[2], a);
   if (!first) return false;
+  if (key == "pause" && w.size() == 3 && (a == 0.f || a == 1.f)) {
+    free.pause = a == 1.f;
+    return true;
+  }
   if (key == "fov") {
     if (w.size() != 4 || !number(w[3], b) || a < 1.f || b > 170.f || b <= a) return false;
     free.fov_min = a;
@@ -240,6 +275,15 @@ CameraConfig parse_camera_config(const std::string& text) {
     }
   }
   if (view) config.errors.push_back("camera.cfg: view " + view->name + " has no end");
+  // Resolve defaults after all amendment blocks. Even a renamed interior
+  // uses the fixed lens unless the author has explicitly requested motion.
+  for (auto& v : config.views) {
+    if (!v.dynamic_explicit && v.rig == CameraRig::Mounted)
+      v.dynamic = v.anchor != CameraAnchor::Seat && v.anchor != CameraAnchor::Seats &&
+                  v.anchor != CameraAnchor::Camera;
+    if (v.speed_model == CameraSpeed::Automatic)
+      v.speed_model = v.rig == CameraRig::Chase ? CameraSpeed::Longitudinal : CameraSpeed::Curve;
+  }
   // A list names only views that exist.
   for (auto* list : {&config.cycle, &config.special}) {
     for (const auto& name : *list)
@@ -252,6 +296,21 @@ CameraConfig parse_camera_config(const std::string& text) {
     if (!v.back.empty() && v.back != "turn" && !config.find(v.back))
       config.errors.push_back("camera.cfg: view " + v.name + " looks back at no view " + v.back);
   return config;
+}
+
+void camera_math::apply_attach(float* eye, const float* at, const float* attach, float roll) {
+  if (attach[0] == 0.f && attach[1] == 0.f && attach[2] == 0.f) return;
+  const float x = at[0] - eye[0], y = at[1] - eye[1], z = at[2] - eye[2];
+  const float flat = std::hypot(x, z), length = std::hypot(flat, y);
+  if (!(length > 1e-6f)) return;
+  const float rx = flat > 1e-6f ? -z / flat : 1.f, rz = flat > 1e-6f ? x / flat : 0.f;
+  const float forward[] = {x / length, y / length, z / length};
+  const float right[] = {rx, 0, rz};
+  const float up[] = {-rz * forward[1], flat / length, rx * forward[1]};
+  const float lateral = attach[0] * std::cos(roll) + attach[1] * std::sin(roll);
+  const float height = attach[1] * std::cos(roll) - attach[0] * std::sin(roll);
+  for (int i = 0; i < 3; ++i)
+    eye[i] += forward[i] * attach[2] - right[i] * lateral - up[i] * height;
 }
 
 }  // namespace slrr

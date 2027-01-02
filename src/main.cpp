@@ -15,12 +15,18 @@
 #include <SDL3/SDL_filesystem.h>
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
 namespace {
+bool bench_integer(const char* value, int32_t& result) {
+  const auto end = value + std::strlen(value);
+  const auto read = std::from_chars(value, end, result);
+  return read.ec == std::errc{} && read.ptr == end;
+}
 
 void usage() {
   std::printf(
@@ -37,8 +43,10 @@ void usage() {
       "           [--spawn-car cars/racers/Baiern.rpk:0x6]\n"
       "           [--vehicle-osd PATH]\n"
       "           [--perf-log CSV|-] [--debug-report FILE] [--bench-map TRACK] [--bench-drive SECONDS]\n"
+      "           [--bench-map-at FRAME TRACK]...\n"
       "           [--bench-career SAVE_DIRECTORY] [--bench-realtime] [--bench-traffic 0..1]\n"
-      "           [--bench-time HOUR] [--bench-shots DIR]\n"
+      "           [--bench-time HOUR] [--bench-shots DIR] [--bench-keys FILE]\n"
+      "           [--bench-ui SECONDS [--bench-osd FRAME SECTION COMMAND]...]\n"
       "           [--weather clear|few|scattered|broken|overcast|mist|fog]\n"
       "           [--record-path FILE] [--replay-path FILE]\n"
       "           [--wind M/S[,HEADING]]\n"
@@ -200,6 +208,10 @@ int main(int argc, char** argv) {
       if (!known) std::fprintf(stderr, "Unknown --weather %s\n", name.c_str());
       continue;
     }
+    if (std::strcmp(a, "--bench-keys") == 0 && i + 1 < argc) {
+      opt.bench_keys = argv[++i];
+      continue;
+    }
     if (std::strcmp(a, "--bench-shots") == 0 && i + 1 < argc) {
       opt.bench_shots = argv[++i];
       continue;
@@ -237,8 +249,44 @@ int main(int argc, char** argv) {
       opt.bench_map = argv[++i];
       continue;
     }
+    if (std::strcmp(a, "--bench-map-at") == 0) {
+      slrr::BootOptions::BenchMapChange event{};
+      if (i + 2 >= argc || !bench_integer(argv[i + 1], event.frame) || event.frame < 0 ||
+          (!opt.bench_map_changes.empty() && event.frame <= opt.bench_map_changes.back().frame) ||
+          !*argv[i + 2]) {
+        std::fprintf(stderr, "--bench-map-at requires increasing FRAME TRACK events\n");
+        return 1;
+      }
+      event.map = argv[i + 2];
+      opt.bench_map_changes.push_back(event);
+      i += 2;
+      continue;
+    }
     if (std::strcmp(a, "--bench-drive") == 0 && i + 1 < argc) {
       opt.bench_drive_seconds = static_cast<float>(std::atof(argv[++i]));
+      continue;
+    }
+    if (std::strcmp(a, "--bench-ui") == 0 && i + 1 < argc) {
+      const char* value = argv[++i];
+      char* end = nullptr;
+      opt.bench_ui_seconds = std::strtof(value, &end);
+      if (*end || !std::isfinite(opt.bench_ui_seconds) || opt.bench_ui_seconds <= 0.f) {
+        std::fprintf(stderr, "--bench-ui requires a positive duration\n");
+        return 1;
+      }
+      continue;
+    }
+    if (std::strcmp(a, "--bench-osd") == 0 && i + 3 < argc) {
+      slrr::BootOptions::BenchOsdCommand event{};
+      event.section = argv[i + 2];
+      if (!bench_integer(argv[i + 1], event.frame) || event.frame < 0 ||
+          (!opt.bench_osd.empty() && event.frame < opt.bench_osd.back().frame) ||
+          event.section.empty() || !bench_integer(argv[i + 3], event.command)) {
+        std::fprintf(stderr, "--bench-osd requires ordered FRAME SECTION COMMAND events\n");
+        return 1;
+      }
+      opt.bench_osd.push_back(event);
+      i += 3;
       continue;
     }
     if (std::strcmp(a, "--wind") == 0 && i + 1 < argc) {

@@ -255,7 +255,12 @@ teams are sized on the processors the process may run on
 (`jobs_logical_processors`, which honours the process affinity), not on the
 machine's (#691). bgfx
 presents from its own render thread, whose Vulkan backend (the bgfx fork)
-records offscreen views on up to four threads of its own (#719), pedestrians
+shares offscreen views and ordered static uploads with up to four helpers
+(#719, [#746](../rendering/backend.md#vulkan-upload-and-recording-workers-746)). The
+render thread reserves handles, joins the helpers and submits their commands.
+On Windows the optional `SLRR_PERFORMANCE_CORES=1` preference applies to
+the host, submission, render and physics threads including the step team.
+Explicit affinity and CPU sets take precedence. Pedestrians
 step on their own worker (`PedSim` in `part_runtime.cpp`), the Vulkan pipeline
 cache reads and writes its folder on its own thread and the pipelines a previous
 run used are built on another (#737), and audio and video
@@ -288,6 +293,11 @@ frame-locked mode: one batch per frame of the 60 Hz host ticks the frame
 owes, each as `VehicleDynamics::steps_in_host_tick` solver substeps (2 at
 120 Hz, 16 or 17 at 1000 Hz); `part_physics_begin` starts it before
 `render.flush()` and `part_physics_end` waits for it and publishes it.
+The unsimulated fraction of that last host tick drives draw-only poses for
+the chassis, running gear, steering column and loose bodies. The live
+script and collision poses stay at the published tick. Reparenting or
+setting a fresh state invalidates an old drawn pose. The free-running
+clock draws its latest step. See [drawing between ticks](../vehicles/physics-tick.md#drawing-between-ticks-746).
 
 A batch works on copies taken while the host owns everything: bodies, drive
 and steering inputs, options, nitrous capacity, crush-cage probe shifts, car
@@ -1031,9 +1041,11 @@ the submission waits in `bgfx::frame`. The collection makes the frame's
 choices the submission acts on (`FrameCollect::debug_active` for the debug
 menu, toggled by F12 in the window procedure). The reflection faces run on
 pool workers during the submission, so their filter reads
-`SceneInstance::vehicle_subtree`, which `scene_instances_freeze_world` sets
-from the live parts, and not the parts or GameRef maps the game thread is
-changing. Its collections build no walker palette either: they copy the
+`SceneInstance::vehicle_subtree`. The host propagates vehicle membership
+and the installed chassis with the pose in `collect_posed` (#746). These
+values are frozen for reflection and light passes. Treat the chassis
+as an opaque identity and never look it up from a worker. The reflection
+collections build no walker palette either. They copy the
 palettes the collection built, frozen with the world snapshot
 (`SceneWorldSnapshot::characters`), because the host thread clears the
 frame's palette cache when `flush` returns (#689). A new pass reads the

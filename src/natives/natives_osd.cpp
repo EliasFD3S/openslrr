@@ -685,15 +685,15 @@ void register_osd_natives(Jvm& jvm, RpkIndex& rpk, SectionMachine& sections) {
       v = static_cast<float>(it->second.v.i);
     return v > 0.02f ? v : 1.f;
   };
-  // Text.java divides by Config.video_*, the logical mode, not the
-  // window. A 1920 back buffer with video_x still at 800 made every token
-  // look narrow, so the 10-line catalog box never inserted " (...)".
+  // The live framebuffer already wins over the configured fallback. Avoid
+  // asking the VM to resolve a legacy Config alias for every measured word
+  // (including every line of a dialog shown during city entry).
   auto video_axis = [&jvm](const char* field, int32_t fb, int32_t fallback) {
+    if (fb > 2) return static_cast<float>(fb);
     Value v = jvm.get_static("java.game.Config", field);
     int32_t n = 0;
     if (v.tag == ValueTag::Int) n = v.v.i;
     else if (v.tag == ValueTag::Float) n = static_cast<int32_t>(v.v.f);
-    if (fb > 2) return static_cast<float>(fb);
     if (n > 2) return static_cast<float>(n);
     return static_cast<float>(fallback);
   };

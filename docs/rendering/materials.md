@@ -29,13 +29,50 @@ Lit exterior paint now reflects the sky and city through a dielectric
 clear coat. The original paint, diffuse and detail maps supply the base
 colour. The SCX reflection strength and complemented detail alpha control
 the coverage. View-dependent Fresnel increases reflection at grazing
-angles. The dynamic probe has no mip chain, so painted panels filter a
-small footprint in direction space across cube edges. Average the five
-samples in approximate linear light to keep narrow highlights bright.
+angles. Painted panels use [filtered reflection faces](#filtered-reflection-faces-746)
+and five taps in direction space across cube edges. The taps are averaged
+in approximate linear light to keep narrow highlights bright.
 In a garage, intersect the reflected ray with the room bounds. Ignore
 parallel axes and retain the original direction if the hit coincides
 with the probe. The readback checks alternating black and white stripes
 and a ray that starts on a wall and runs along it.
+
+### Filtered reflection faces (#746)
+
+The original five taps could miss a narrow glint between them. On a
+device with compute and writable RGBA8 images, `cs_probe_filter.sc`
+reduces a 256×256 face to 128², 64² and 32² in one dispatch. Each work
+group reads an 8×8 block. It averages squared RGB and takes a square
+root only for storage, like the paint shader. The intermediate texture
+packs all three levels into 128×192 pixels. Together with the two cubes'
+extra levels this costs about 1.09 MiB before allocation padding.
+
+After each face draw the next view copies level zero and filters the
+source. The following view copies the three rectangles to that face
+before the next dispatch can reuse the intermediate texture. A reader
+keeps the previous complete six-face probe and origin until publication.
+Paint selects a fractional level from the lobe diameter in texels, capped
+at three. Glass, chrome and uncoated surfaces explicitly read level zero.
+Smaller levels are unused. Without compute the single-level sampler
+clamps all taps to level zero. This is a box filter with directional
+taps. A full microfacet convolution and linear scene pipeline remain
+part of #287.
+
+Release `scene_shadow_gpu` checked every filtered texel of a six-face
+pattern. A black and white checker gave 180/255, and the face and
+orientation channels matched exactly. A probe lit only on level two gave
+an RGB sum of 153 on rough paint and zero on polished paint. The old
+single-level stripe and room parallax cases also passed.
+
+On the 1080p fixed Valo City comparison (validation-1, native Vulkan,
+11 s, 13:00) average reflection GPU time went from 2.660 to 2.752 ms.
+The garage at 20:00 went from 1.533 to 1.557 ms over 5 s. The night drive
+changed GPU operating point (world time 18.10 to 8.22 ms), so its timing
+is inconclusive. Both drives matched 12/12 scene fingerprints. Reflected
+highlights changed as expected. A separate 7 s synchronization validation
+run logged no messages.
+
+### Glass and panel response
 
 Enhanced cabin glass uses the same Fresnel angle on the front and back.
 Light both sides of a two-sided pane with the normal facing the viewer.
@@ -222,9 +259,9 @@ not negative.
 Authored two-sided SCX4 surfaces (flag 0x02000000 on map placements, single
 and batched) now add 4 to `u_alphaTest.z`. When the sun is on the other side
 of the card than the normal, `fs_mesh` mirrors the normal through the card's
-geometric plane (screen-space derivatives of the world position) for the sun
-term only. Single-sided surfaces, lightmapped maps, local lights, lamps and
-fixtures are unchanged; sun shadows between crossing cards remain.
+geometric plane (screen-space derivatives of the world position). The
+[local lights](lighting.md#two-sided-local-receivers-746) use this same
+pair of normals. Sun shadows between crossing cards remain.
 
 Validation: in game on a copy of `game/` with the addon (bench drive, 13:00,
 MSAA on), the dark half-planes are lit; clumps in tree shadow stay dark.
@@ -264,6 +301,19 @@ consulted; the local CarBuilder scxWrite.ts documents the same 0x02000000
 Backface-cull-off bit. User validation is required separately for the MC
 roof/cabin, Enula trunk, and the #116 under-car spike, plus glass opacity
 and reflections. Do not claim #116 confirmed from the trunk diagnostic.
+
+## Opaque canvas (#746)
+
+The ROC canopy stayed grey after #330 restored its coverage. The renderer
+only mixed plain type 3 on map placements. A script render can also use
+the colour operation, and specular type 7 uses the same diffuse base.
+On opaque type 7, interpolate from the diffuse colour to the sampled RGB
+with texture alpha. Keep grey details in this mix. The type 3 storefront
+atlas still has its seam correction. Authored blend and cutout flags take
+precedence. Individual, batched and texture-array draws share the mode.
+The GPU test covers a black texel with alpha 64 over white. The opaque
+script and placed mesh both returned a summed RGB of 402 against the
+lit white reference of 534.
 
 ## Authored map alpha versus colour mixing (#50)
 

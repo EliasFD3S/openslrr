@@ -550,6 +550,7 @@ void draw_render_passes(DebugOverlay::RenderOptions& options) {
   ImGui::Checkbox("Far LOD meshes in the coarse cascades", &o.cascade_far_lod);
   ImGui::Checkbox("Map props from texture arrays (indirect)", &o.prop_arrays);
   ImGui::Checkbox("Car draw reduction (instanced parts, camera culling)", &o.car_instancing);
+  ImGui::Checkbox("Instance pedestrians", &o.walker_instancing);
   ImGui::Checkbox("Worker encoders (AO prepass, car tiles, sun cascades, reflections)", &o.worker_encoders);
   ImGui::Checkbox("Headlight shadows", &o.headlight_shadows);
   ImGui::Checkbox("Map shadows", &options.map_shadows);
@@ -610,6 +611,7 @@ void draw_render_budgets(DebugOverlay::RenderOptions& options) {
   ImGui::SliderFloat("Shadow crossfade after a step (0: jump)", &o.shadow_crossfade, 0.f, 3.f, "%.2f s");
   ImGui::SliderFloat("AO resolution scale (2 = full res)", &o.ao_resolution_scale, .25f, 2.f, "%.2fx");
   ImGui::Checkbox("AO reference sampling (full-res depth)", &o.ao_reference);
+  ImGui::Checkbox("Temporal AO (High)", &o.ao_temporal);
   ImGui::SliderInt("Reflection faces per frame (0 freezes)", &options.reflection_faces, 0, 6);
   ImGui::SliderFloat("Prop LOD bias", &o.lod_bias, .25f, 4.f, "%.2fx");
   ImGui::Checkbox("Force highest prop LOD", &o.force_highest_lod);

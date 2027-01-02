@@ -142,6 +142,9 @@ bool character_linked_bone(void* child, void** parent, int* bone);
 // Bone model matrix in metres, for a render parented to that bone.
 bool character_bone_metres(void* owner, int bone, float out[16]);
 
+// Fill only the shared asset caches, without creating an animation or
+// character, advancing a clock or invalidating existing animation slots.
+void character_preload_animation(int32_t type_id, int32_t clip_id, const RpkIndex& packs);
 void character_bind_animation(void* animation, void* render, int32_t clip_id,
                               const RpkIndex& packs);
 void character_release_animation(void* animation);

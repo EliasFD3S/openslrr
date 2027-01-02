@@ -219,6 +219,10 @@ void host_input_poll_keys() {
   const bool focused = SDL_GetKeyboardFocus() && !host_clock_frame_locked();
 #endif
   if (!focused) host_input_clear_keys();
+  // The real keyboard stays disconnected. Feed only the requested
+  // simulated keys to controller mappings and physical camera axes.
+  if (host_clock_frame_locked() && in.bench_keys.any())
+    for (size_t i = 1; i < keys.size(); ++i) keys[i] = in.bench_keys[i];
   frame_pressed = pressed;
   pressed.fill(false);
   in.keys_pgup = keys[0xc9];
@@ -478,11 +482,22 @@ void host_input_update_controller(Object* controller, float dt) {
       std::any_of(controller->input->bindings.begin(), controller->input->bindings.end(),
                   [](const InputBinding& b) { return b.device == kPad && b.physical == 23; });
   in.drive_reverse = keys[0x13] || (!pad_y_mapped && pad[23] > .5f);
+  // Fallbacks only. A binding in the active ControlSet owns its key.
+  const auto signal = [&](int scan) {
+    return (keys[scan] || frame_pressed[scan]) &&
+        (!controller || !controller->input ||
+         std::none_of(controller->input->bindings.begin(), controller->input->bindings.end(),
+             [scan](const InputBinding& b) { return b.device == 0 && b.physical == scan; }));
+  };
+  in.drive_signals = signal(0x35) ? 48 : (signal(0x1a) ? 16 : 0) | (signal(0x1b) ? 32 : 0);
   if (camera_director_free_camera()) {
     // The free camera (#561) uses the driving keys: the car coasts.
     in.drive_throttle = in.drive_brake = in.drive_steer = in.drive_nitro = 0.f;
-    in.drive_clutch = in.drive_shift = 0.f;
-    in.drive_horn = in.drive_reverse = false;
+    in.drive_clutch = in.drive_shift = in.drive_handbrake = 0.f;
+    in.drive_horn = in.drive_reverse = in.drive_ignition = in.drive_starter = false;
+    in.drive_signals = 0;
+    in.drive_steer_analog = false;
+    in.drive_steer_kind = InputKind::None;
   }
   if (in.bench_hold_brake || in.bench_throttle >= 0.f) {
     in.drive_throttle = in.bench_hold_brake ? 0.f : in.bench_throttle;

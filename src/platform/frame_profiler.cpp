@@ -1,5 +1,6 @@
 #include "slrr/frame_profiler.hpp"
 #include "slrr/debug_stats.hpp"
+#include "slrr/thread_placement.hpp"
 
 #include <algorithm>
 #include <array>
@@ -151,6 +152,28 @@ void enable(const std::string &csv_path) {
 
 bool enabled() { return state().enabled; }
 Snapshot snapshot() { return state().last; }
+
+Scope::Scope(Zone zone) {
+  if (enabled() && !worker_thread())
+    timer_.emplace(zone_stat(zone), &state().frame_zones[static_cast<size_t>(zone)]);
+}
+
+void FrameIntervals::begin() {
+  last_ = now_ticks();
+  dbg::begin_intervals(last_);
+  for (auto& zone : state().frame_zones) zone.store(0, std::memory_order_relaxed);
+}
+
+void FrameIntervals::finish(dbg::FrameSource source) {
+  if (!last_) return;  // Intro and setup, before the main loop starts.
+  sample_thread(ThreadRole::Host);
+  const int64_t now = now_ticks();
+  const double ms = to_ms(now - last_);
+  last_ = now;
+  dbg::Timer::split(now);
+  end_frame();
+  dbg::end_frame(ms, source);
+}
 
 void restart(int frames_per_window) {
   auto &s = state();

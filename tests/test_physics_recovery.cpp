@@ -2,6 +2,7 @@
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/scene_instances.hpp"
+#include "../src/resources/drawn_motion.hpp"
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -273,6 +274,64 @@ void free_bodies_collide_and_set_state_gives_velocity(){
  std::printf("PASS free bodies collide: thrown x %.2f, hit x %.2f vx %.2f\n",state->pos[0],hit->pos[0],hit->vel[0]);
 }
 
+void drawn_wheels_and_walkers_follow_their_own_clocks() {
+  for (double direction : {-1., 1.}) {
+    drawn_motion::Wheel wheel;
+    physics::WheelState state, drawn;
+    state.rotation = direction * 2.9;
+    state.spin = direction * 300;
+    state.length = .2;
+    state.compliance_offset = {0, 0, .01};
+    wheel.start(state, -.1);
+    for (int i = 0; i < 2; ++i) {
+      state.rotation = std::remainder(state.rotation + state.spin / 120, 6.283185307179586);
+      wheel.step(state, 1. / 120);
+    }
+    state.length = .4;
+    state.axle_shift = {.04, 0, 0};
+    state.axle_steer = .1;
+    const double angle = wheel.sample(state, .3, .5, drawn);
+    SLRR_REQUIRE(std::abs(drawn.rotation - direction * 5.4) < 1e-6);
+    SLRR_REQUIRE(std::abs(drawn.length - .3) < 1e-6 && std::abs(drawn.compliance_offset.x - .02) < 1e-6);
+    SLRR_REQUIRE(std::abs(physics::steer_total(drawn, angle) - .15) < 1e-6);
+  }
+  drawn_motion::Walker walker;
+  walker.advance({2, 0, 0, 3.1f}, .01f, true);
+  walker.retarget(.04f);
+  const drawn_motion::Walker::Point to{4, 1, 0, -3.1f};
+  const auto half = walker.advance(to, .02f, false);
+  SLRR_REQUIRE(half.x == 3 && half.y == .5f && std::abs(half.yaw - 3.141593f) < 1e-5f);
+  SLRR_REQUIRE(walker.advance(to, 0, false).x == 3);
+  walker.retarget(.02f);
+  SLRR_REQUIRE(walker.advance(to, .01f, false).x == 3.5f);
+  SLRR_REQUIRE(walker.advance({100, 0, 0, 0}, 0, true).x == 100);
+}
+
+void drawn_motion_tracks_only_the_last_tick() {
+  BodyFixture f;
+  Object box;
+  f.body(box);
+  f.launch(box, 0, 10, 6, 2);
+  auto* state = gameref_get(&box);
+  // Two whole 60 Hz ticks, followed by a frame with half a tick left.
+  part_physics_advance(2. / 60);
+  const float x = state->pos[0], yaw = state->ypr[0];
+  const auto* previous = gameref_render_matrix(*state);
+  SLRR_REQUIRE(x > .18f && yaw > .06f && previous && previous[12] > .08f && previous[12] < .11f);
+  const float from = previous[12], first_yaw = std::atan2(previous[8], previous[10]);
+  SLRR_REQUIRE(first_yaw > .02f && first_yaw < yaw);
+  part_physics_advance(1. / 120);
+  const auto* drawn = gameref_render_matrix(*state);
+  SLRR_REQUIRE(drawn && std::abs(drawn[12] - .5f * (x + from)) < .0001f);
+  SLRR_REQUIRE(std::abs(std::atan2(drawn[8], drawn[10]) - .5f * (yaw + first_yaw)) < .0001f);
+  SLRR_REQUIRE(state->pos[0] == x && state->ypr[0] == yaw && !state->matrix_override);
+  // Even an identical-pose teleport must discard the old trajectory.
+  gameref_set_matrix(&box, x, state->pos[1], state->pos[2], yaw, state->ypr[1], state->ypr[2]);
+  SLRR_REQUIRE(!gameref_render_matrix(*state));
+  part_physics_advance(1. / 600);
+  SLRR_REQUIRE(!gameref_render_matrix(*state));
+}
+
 void set_state_respects_motion_changes_between_batches() {
   BodyFixture f;
   Object box, pos;
@@ -287,6 +346,7 @@ void set_state_respects_motion_changes_between_batches() {
   f.launch(box, x, y, -4);
   part_physics_end();
   SLRR_REQUIRE(state->pos[0] == x && state->vel[0] == -4);
+  SLRR_REQUIRE(!gameref_render_matrix(*state));
   part_physics_advance(1. / 60);
   SLRR_REQUIRE(state->pos[0] < x && state->vel[0] < -3.9f);
   f.launch(box, 99, 10, nan_value);
@@ -345,9 +405,12 @@ void generic_set_state_releases_only_dynamic_resources() {
   part_physics_advance(1. / 60);
   SLRR_REQUIRE(state->pos[0] > .08f && std::fabs(state->pos[2]) < .001f && state->pos[1] < 10);
   SLRR_REQUIRE(state->vel[0] > 5.9f && state->angular_vel[1] > 1.9f && state->ypr[0] > .02f);
+  const auto* drawn = gameref_render_matrix(*state);
+  SLRR_REQUIRE(drawn && std::abs(drawn[12]) < .0001f && std::abs(drawn[14]) < .0001f);
   SLRR_REQUIRE(gameref_simulated_bodies().size() == 1);
   gameref_set_type(*state, RpkIndex::make_full_id(pack, 2));
   SLRR_REQUIRE(!state->physics_simulated && state->physics_shape == PhysicsShape::None);
+  SLRR_REQUIRE(!gameref_render_matrix(*state));
   f.launch(prop, 4, 10, 6);
   part_physics_advance(1. / 60);
   SLRR_REQUIRE(state->pos[0] == 4 && state->pos[1] == 10 && gameref_simulated_bodies().empty());
@@ -379,7 +442,9 @@ int main(){
   corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,
   numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,
   malformed_dynamic_native_creation_is_transactional,free_bodies_collide_and_set_state_gives_velocity,
-  set_state_respects_motion_changes_between_batches,generic_set_state_releases_only_dynamic_resources,
+  drawn_wheels_and_walkers_follow_their_own_clocks,
+  drawn_motion_tracks_only_the_last_tick,set_state_respects_motion_changes_between_batches,
+  generic_set_state_releases_only_dynamic_resources,
   lane_car_pushes_a_free_body_without_losing_its_motion
  };
  return standalone::run("physics_recovery",tests);

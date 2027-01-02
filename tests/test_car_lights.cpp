@@ -5,6 +5,7 @@
 // while the car brakes. Uses the installed game data, read-only.
 #include "save_io_fixture.hpp"
 #include "slrr/gameref.hpp"
+#include "slrr/host_input.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/scene_instances.hpp"
@@ -180,6 +181,14 @@ void stock_baiern_lights() {
   const size_t brakes = count(all, CarLightKind::Brake);
   std::printf("CAR LIGHTS Baiern: %zu headlights, %zu brake lights (all parts)\n", heads, brakes);
   SLRR_REQUIRE(heads == 2 && brakes == 2);
+  SLRR_REQUIRE(count(all, CarLightKind::Reverse) == 2);
+  SLRR_REQUIRE(count(all, CarLightKind::Indicator) == 4);
+  for (auto kind : {CarLightKind::Reverse, CarLightKind::Indicator}) {
+    const auto &source = *find(all, kind);
+    std::printf("CAR LIGHTS %s: 0x%x diffuse %.3f %.3f %.3f\n",
+                kind == CarLightKind::Reverse ? "reverse" : "indicator",
+                source.resource, source.diffuse[0], source.diffuse[1], source.diffuse[2]);
+  }
   const CarLight left = *find(all, CarLightKind::Headlight, 0);
   const CarLight right = *find(all, CarLightKind::Headlight, 1);
   SLRR_REQUIRE(left.part != right.part && left.car == car && right.car == car);
@@ -205,6 +214,14 @@ void stock_baiern_lights() {
     SLRR_REQUIRE(up_y > .95f);
   }
   SLRR_REQUIRE(find(all, CarLightKind::Brake, 0)->part != find(all, CarLightKind::Brake, 1)->part);
+  size_t mounted = 0;
+  for (const auto &draw : scene_instances_collect_root(car)) {
+    if (!draw.vehicle_material) continue;
+    SLRR_REQUIRE(draw.vehicle_subtree && draw.chassis == car);
+    SLRR_REQUIRE(draw.chassis == part_debug_chassis(part_render_owner(draw.key)));
+    ++mounted;
+  }
+  SLRR_REQUIRE(mounted >= 4);
   for (const auto &light : all) {
     SLRR_REQUIRE(light.part != car);
     // The light's housing is an installed part. The headlight shadow
@@ -311,10 +328,73 @@ void stock_baiern_lights() {
   SLRR_REQUIRE(part_lamp_lit(rear.part, 1u, false) && !part_lamp_lit(rear.part, 1u, true));
   set_time(f.vm, 12 * 3600.f);
   SLRR_REQUIRE(count(part_car_lights(true), CarLightKind::Brake) == 2);
+  // The player takes the wheel. The gear, lenses and projected lights
+  // change together, even at noon. Blink time follows simulation ticks.
+  Object controller;
+  controller.class_name = "java.io.Controller";
+  gameref_upsert(&controller);
+  const auto vehicle_id = std::to_string(gameref_make_live(car));
+  SLRR_REQUIRE(part_command(&controller, "controllable " + vehicle_id));
+  SLRR_REQUIRE(part_command(car, "engine auto"));
+  auto &input = host_input();
+  input.drive_clutch = 1;
+  input.drive_brake = 1;
+  input.drive_reverse = true;
+  auto turn = [&](uint8_t buttons, int ticks) {
+    input.drive_signals = buttons;
+    for (int i = 0; i < ticks; ++i) part_physics_advance(1. / 60.);
+    lit = part_car_lights(true);
+    return count(lit, CarLightKind::Indicator);
+  };
+  SLRR_REQUIRE(turn(16, 2) == 2);
+  SLRR_REQUIRE(part_physics_state(car, state) && state.gear == 7);
+  SLRR_REQUIRE(count(lit, CarLightKind::Reverse) == 2);
+  SLRR_REQUIRE(part_lamp_lit(rear.part, 2u, false) && !part_lamp_lit(rear.part, 2u, true));
+  const auto *left_signal = find(lit, CarLightKind::Indicator)->part;
+  SLRR_REQUIRE(part_lamp_lit(rear.part, 16u, false) && !part_lamp_lit(rear.part, 32u, false));
+  SLRR_REQUIRE(!part_lamp_lit(rear.part, 48u, true));
+  input.drive_reverse = false;
+  SLRR_REQUIRE(turn(16, 30) == 0 && count(lit, CarLightKind::Reverse) == 0);
+  SLRR_REQUIRE(turn(0, 30) == 2);
+  SLRR_REQUIRE(turn(32, 1) == 2);
+  SLRR_REQUIRE(!part_lamp_lit(rear.part, 16u, false) && part_lamp_lit(rear.part, 32u, false));
+  for (const auto &light : lit)
+    if (light.kind == CarLightKind::Indicator) SLRR_REQUIRE(light.part != left_signal);
+  SLRR_REQUIRE(turn(0, 1) == 2 && turn(48, 1) == 4);
+  SLRR_REQUIRE(turn(0, 1) == 4 && turn(48, 1) == 0);
+  input.drive_signals = 0;
+  input.drive_clutch = input.drive_brake = 0;
+  Object player, hud;
+  player.fields["_hostVehicleHud"] = Value::make_int(1);
+  player.fields["osd"] = Value::make_obj(&hud);
+  f.vm.set_static("java.game.GameLogic", "player", Value::make_obj(&player));
+  VehicleHudState before, after;
+  SLRR_REQUIRE(part_vehicle_hud(before) && before.part_count > 0);
+  const auto wear = [&](Object *part, float value) {
+    f.vm.natives().invoke("java.game.parts.Part", "setWear", "(F)V", part,
+                          {Value::make_float(value)});
+  };
+  wear(left.part, .73f);
+  SLRR_REQUIRE(part_vehicle_hud(after) && after.part_count == before.part_count);
+  size_t changes = 0;
+  for (size_t i = 0; i < before.part_count; ++i) {
+    const auto &a = before.parts[i], &b = after.parts[i];
+    SLRR_REQUIRE(a.x == b.x && a.z == b.z && a.kind == b.kind);
+    if (a.condition != b.condition) {
+      SLRR_REQUIRE(std::abs(b.condition - .73f * a.condition) < .001f);
+      ++changes;
+    }
+  }
+  SLRR_REQUIRE(changes == 1);
+  SLRR_REQUIRE(part_destroy(left.part));
+  after = {};
+  SLRR_REQUIRE(part_vehicle_hud(after) && after.part_count + 1 == before.part_count);
+  SLRR_REQUIRE(part_command(&controller, "leave " + vehicle_id));
+  part_physics_advance(1. / 60.);
+  std::puts("PASS reverse, independent blinkers, hazard toggles and preview gates");
   set_time(f.vm, 23 * 3600.f);
 
   // A lost headlight takes only its own beam away.
-  SLRR_REQUIRE(part_destroy(left.part));
   all = part_car_lights(false);
   lit = part_car_lights(true);
   std::printf("CAR LIGHTS one headlight removed: %zu headlights (%zu lit), %zu brake lights\n",
@@ -327,12 +407,9 @@ void stock_baiern_lights() {
   // Wear: condition = wear x tear. Past kLampBrokenCondition the lamp is
   // broken (no beam, no lit glass); between it and kLampFullCondition it
   // dims from 40 %; a repaired lamp is at full power again.
-  const auto wear = [&](Object *part, float value) {
-    f.vm.natives().invoke("java.game.parts.Part", "setWear", "(F)V", part,
-                          {Value::make_float(value)});
-  };
   const auto beam = [&]() -> float {
-    const auto *head = find(part_car_lights(true), CarLightKind::Headlight);
+    const auto visible = part_car_lights(true);
+    const auto *head = find(visible, CarLightKind::Headlight);
     return head ? head->power : 0.f;
   };
   SLRR_REQUIRE(beam() == 1.f);
@@ -350,7 +427,8 @@ void stock_baiern_lights() {
   SLRR_REQUIRE(repaired == 1.f && part_lamp_power(kLampBrokenCondition) == 0.f &&
                part_lamp_power(kLampFullCondition) == 1.f);
   // The same rule for brake lights, through tear.
-  const auto *taillight = find(part_car_lights(true), CarLightKind::Brake);
+  lit = part_car_lights(true);
+  const auto *taillight = find(lit, CarLightKind::Brake);
   SLRR_REQUIRE(taillight);
   Object *const torn_tail = taillight->part;
   f.vm.natives().invoke("java.game.parts.Part", "setTear", "(F)V", torn_tail,
@@ -362,6 +440,10 @@ void stock_baiern_lights() {
 
   // A headlight torn off and lying loose on the ground gives no light.
   SLRR_REQUIRE(part_tear_off(right.part));
+  const auto detached = scene_instances_collect_root(right.part);
+  SLRR_REQUIRE(!detached.empty());
+  for (const auto &draw : detached)
+    SLRR_REQUIRE(draw.chassis == nullptr);
   for (int i = 0; i < 60; ++i)
     part_physics_advance(1. / 60.);
   all = part_car_lights(false);

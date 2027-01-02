@@ -115,6 +115,19 @@ void multi_peripheral_input() {
                  {I(logical), I(device), I(physical), F(from), F(to), F(low), F(high)}).v.i == 1);
   };
   add(1, w, 0, -1, 1, 1, -1); // Positive logical steering is left.
+  // Turn signals are fallbacks. A mapped bracket still belongs to the
+  // player's binding, and a held key stays down across polls.
+  host_input_clear_keys();
+  auto signal = [&](int scan, bool down) {
+    host_input_key(scan, down);
+    host_input_update_controller(&controller, 1.f / 60);
+    return host_input().drive_signals;
+  };
+  SLRR_REQUIRE(signal(0x1a, true) == 16 && signal(0x1a, true) == 16);
+  SLRR_REQUIRE(signal(0x1a, false) == 0 && signal(0x1b, true) == 32);
+  SLRR_REQUIRE(signal(0x1b, false) == 0 && signal(0x35, true) == 48);
+  add(61, 0, 0x1a, 0, 1, 0, 1);
+  SLRR_REQUIRE(signal(0x35, false) == 0 && signal(0x1a, true) == 0);
   // Stock AXIS_NITRO (31) uses N (scan 0x31), with no implicit pad binding.
   host_input_clear_keys();
   add(31, 0, 0x31, 0, 1, 0, 1);

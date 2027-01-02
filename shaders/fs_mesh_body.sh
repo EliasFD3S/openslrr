@@ -3,6 +3,7 @@
 // from texture arrays; otherwise from the draw's uniforms.
 
 #include <bgfx_shader.sh>
+#include "prop_lod.sh"
 
 #ifdef PROP_ARRAY
 // Map props drawn from texture arrays (#619): the base and mix maps are
@@ -257,11 +258,17 @@ void main()
 #if defined(PROP_ARRAY) && !defined(PROP_ARRAY_BASE_ONLY)
 	if (alphaTest.w < -1.5) matColor = texelFetch(s_propMaterials, ivec2(4, material), 0);
 #endif
+	applyPropLod(v_tint.w, gl_FragCoord.xy);
 	vec3 tint = matColor.rgb;
 	// The instanced prop path carries the placement colour here (1 elsewhere).
 	vec3 placement = v_tint.rgb;
 #ifndef PROP_ARRAY_BASE_ONLY
-	if (alphaTest.w < -2.5) {
+	if (alphaTest.w < -4.5) {
+		// Specular ColorMixTex, including an opaque fabric with lettering.
+		tex.rgb = mix(tint * placement, tex.rgb, tex.a);
+		tint = vec3(1.0, 1.0, 1.0);
+		placement = vec3(1.0, 1.0, 1.0);
+	} else if (alphaTest.w < -2.5) {
 		tex.rgb *= v_color0.rgb;
 	} else if (alphaTest.w < -1.5) {
 		// ColorMixTex. A wall atlas is a flat field plus the courses in alpha.
@@ -317,20 +324,15 @@ void main()
 	}
 	vec3 sun = vec3(0.0, 1.0, 0.0);
 	float sunCosine = 1.0;
+	vec3 back = n;
+	float faceLength = length(face);
+	if (twoSided && faceLength > 1e-12) {
+		vec3 f = face / faceLength;
+		back = n - 2.0 * dot(n, f) * f;
+	}
 	if (u_sunDir.w > 0.5) {
 		sun = normalize(u_sunDir.xyz);
-		// A two-sided card (Track Wizard foliage) has one normal, bent up
-		// toward its authored front. With the sun behind that front, the
-		// card went dark while its crossing card stayed lit. The sun lights
-		// whichever face it reaches: mirror the normal through the card.
-		vec3 sunNormal = n;
-		float faceLength = length(face);
-		if (twoSided && faceLength > 1e-12) {
-			vec3 f = face / faceLength;
-			float across = dot(n, f);
-			if (across * dot(sun, f) < 0.0) sunNormal = n - 2.0 * across * f;
-		}
-		sunCosine = max(dot(sunNormal, sun), 0.0);
+		sunCosine = surfaceFacing(n, back, sun);
 	}
 	// Direct light vanishes on a back-facing receiver. Positional lights
 	// and the fallback shading still need their own visibility terms.
@@ -394,19 +396,17 @@ void main()
 	if (u_localLight.w > 0.0) {
 		vec3 delta = u_localLight.xyz - v_worldPos;
 		float d2 = dot(delta, delta);
-		float facing = max(dot(n, delta * inversesqrt(max(d2, 0.001))), 0.0);
+		float facing = surfaceFacing(n, back, delta * inversesqrt(max(d2, 0.001)));
 		illumination += localLightRadiance(delta,u_localLight.w,u_sunDir.w < -0.5)*facing*localVisibility;
 	}
     vec3 fixtureDiffuse,fixtureHighlight;
-    fixtureLighting(n,vec3(0.0,1.0,0.0),v_worldPos,1.0,false,0.0,fixtureDiffuse,fixtureHighlight);
+    fixtureLighting(n,back,vec3(0.0,1.0,0.0),v_worldPos,worldDx,worldDy,1.0,false,0.0,fixtureDiffuse,fixtureHighlight);
     illumination+=fixtureDiffuse;
-    // Cutout cards (grass, bushes, leaves) have normals that face a side of
-    // the card, not the plant: a headlight at bumper height lit them like a
-    // wall while the ground beside them stayed grazing-dark. Lamps light them
-    // as the ground they stand on.
+    // Keep the ground approximation for street lamps and one-sided
+    // cutouts. Vehicle lights can illuminate either side of a card.
     bool cutoutCard=alphaTest.x>0.5 || alphaTest.x<0.0;
 	vec3 lampSpecular;
-	vec3 lamps = lampLighting(cutoutCard ? vec3(0.0, 1.0, 0.0) : n, v_worldPos,
+	vec3 lamps = lampLighting(cutoutCard ? vec3(0.0, 1.0, 0.0) : n, n, back, twoSided, v_worldPos,
 	                           worldDx, worldDy, roadView, paving > 0.0 ? 0.5 : 0.0, true, lampSpecular);
 	illumination += lamps;
 	illumination += interiorSunDiffuse(n,v_worldPos);
@@ -422,7 +422,7 @@ void main()
 		shaded = sqrt(energy + 0.24 * paving * highlights);
 	}
 	shaded *= footprint.x;
-	if (alphaTest.w < -3.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
+	if (abs(alphaTest.w + 4.0) < 0.5) shaded *= interiorSunVisibility(u_cloudSky.xyz);
 	// Self-lit fixtures use their authored HDR gain.
 	if (abs(alphaTest.y - 1.25) < 0.05) shaded *= u_emissive.x;
 #endif

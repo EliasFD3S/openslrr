@@ -4,8 +4,11 @@
 // one branch. Enabled, each second prints one `[perf]` line to stdout and, if
 // a path was given, appends the same fields as one CSV row.
 
+#include "slrr/debug_stats.hpp"
+
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace slrr::perf {
@@ -113,18 +116,23 @@ bool &worker_thread();
 
 class Scope {
 public:
-  explicit Scope(Zone zone)
-      : zone_(zone), start_(enabled() && !worker_thread() ? now_ticks() : 0) {}
-  ~Scope() {
-    if (start_)
-      add(zone_, now_ticks() - start_);
-  }
+  explicit Scope(Zone zone);
   Scope(const Scope &) = delete;
   Scope &operator=(const Scope &) = delete;
 
 private:
-  Zone zone_;
-  int64_t start_;
+  std::optional<dbg::Timer> timer_;
+};
+
+// One host interval clock, independent of the simulation clock and shared
+// by the outer loop, script pumps and synchronous loading presentations.
+class FrameIntervals {
+public:
+  void begin();
+  void finish(dbg::FrameSource source);
+
+private:
+  int64_t last_ = 0;
 };
 
 } // namespace slrr::perf

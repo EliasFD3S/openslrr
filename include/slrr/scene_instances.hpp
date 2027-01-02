@@ -41,8 +41,7 @@ struct SceneInstance {
   // block its shadow, which then lands on the outside of its own car.
   bool occupant = false;
   // Part of a vehicle: a part's render, or a node at or under a vehicle
-  // node (scene_instances_vehicle_subtree). Set only in the frozen world
-  // which the reflection faces read (#676).
+  // node (scene_instances_vehicle_subtree). Inherited with the pose.
   bool vehicle_subtree = false;
   bool ground_prop = false;  // a map placement (debug toggle, #243)
   uint32_t light_flags = 0;
@@ -53,10 +52,18 @@ struct SceneInstance {
   // Render-object id. Carries `flags` (dynamic shadow caster) and `shd_*`.
   int32_t type_id = 0;
   // Upload-space bone palette (scaled, Z flipped). Empty keeps the CPU pose.
-  // Inside a renderer frame, a walker outside the collecting view has
-  // gpu_skin set and an empty palette; it is kept for residency, not drawn.
+  // A walker outside the collecting view starts with an empty palette.
+  // Secondary passes can request the pose without making it visible to
+  // the main colour or AO passes.
   bool gpu_skin = false;
+  bool secondary_only = false;
+  bool animated_cue = false; // spins and bobs independently of its script transform
   std::vector<float> skin;
+  // Screen-door LOD transition. Positive keeps samples below the cut,
+  // negative keeps the complement. Zero is a complete placement.
+  float lod_cut = 0;
+  // Identity only. Submission never dereferences a script object.
+  const void *chassis = nullptr;
 };
 
 // Flat blob under a traffic car (kocsiarnyek). Vectors are metres in the
@@ -64,7 +71,12 @@ struct SceneInstance {
 struct SceneBatchInstance {
   std::array<float, 16> transform{};
   uint32_t color = 0xffffff;
+  float lod_cut = 0;
 };
+// A depth-only pass that reuses the main list draws one silhouette.
+inline bool scene_prop_dominant(float cut) {
+  return cut == 0 || (cut > 0 ? cut >= .5f : cut > -.5f);
+}
 struct SceneBatch {
   std::shared_ptr<const ScxGeometry> geometry;
   SceneSun lighting{};
@@ -105,6 +117,18 @@ bool scene_instances_has_ground_props();
 // Render ids of the maps with a shell in the world (the bound one on a
 // submission), sorted.
 void scene_instances_world_map_ids(std::vector<uint32_t>& out);
+// One entry per shell in the bound frame. The same map can appear twice
+// at different positions. A map bake has a unique generation. Its batch
+// revision changes when a loose prop enters or leaves the batches.
+struct ScenePropShell {
+  std::array<float, 16> transform{};
+  uint64_t generation = 0;
+  uint64_t revision = 0;
+  bool operator==(const ScenePropShell&) const = default;
+};
+enum class ScenePropChange { Unchanged, Batches, Layout };
+// Only a layout change requires rebuilding static world-space depth buffers.
+ScenePropChange scene_instances_refresh_prop_shells(std::vector<ScenePropShell>& previous);
 // The batchable meshes of these maps (their batch layouts, #260), each once,
 // in map and slot order. The prop texture arrays are built from them.
 void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
@@ -115,6 +139,12 @@ void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
 // keep resident) while the screen is up. Game thread only.
 void scene_instances_note_ground_shell(uint32_t render_id);
 void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out);
+// Unposed render meshes already placed in an incoming world. These keep
+// their original draw groups, unlike map props. Loading plate only.
+// Active preview roots can also have immutable texture replacements
+// outside the incoming scene. Copy their paths while the tree is stable.
+void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out,
+                                           std::vector<std::string>& preview_files);
 // Their render ids, sorted (the prop arrays' key).
 void scene_instances_spawned_map_ids(std::vector<uint32_t>& out);
 // Drops the maps with a shell in the selected world; true when none is left.
@@ -137,6 +167,7 @@ struct ScenePropLodView {
   std::array<float, 3> eye{};
   float bias = 1.f;
   bool force_highest = false, update = false, valid = false;
+  bool crossfade = false;  // main colour collection only
 };
 void scene_instances_set_lod_view(const ScenePropLodView& view);
 // LOD level for size ratio `size` with ascending `thresholds`: the number of
@@ -161,12 +192,17 @@ std::vector<SceneInstance> scene_instances_collect(
 // Same order as the full collection with those entries removed; the frame's
 // world list is filtered instead of copied whole.
 std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* frustum);
+// Unbatched map casters only. Car lights already hold the world's meshes
+// but need the props inside their cones, independent of the camera.
+std::vector<SceneInstance> scene_instances_collect_prop_casters(const SceneFrustum* frustum);
 // Repeated opaque props already grouped per cell. reflection_origin, in
 // render metres, drops placements that cover fewer than about four pixels
 // of a 256² reflection face.
 void scene_instances_collect_batches(const SceneFrustum* frustum,
                                      std::vector<SceneBatch>& out,
                                      const float* reflection_origin = nullptr);
+// All placements of meshes that can be baked into static depth buffers.
+void scene_instances_collect_depth_batches(std::vector<SceneBatch>& out);
 std::vector<SceneInstance> scene_instances_collect_root(void *root);
 // The renderer encloses one flush in this scope. Inside it, collections of
 // the active world reuse a single snapshot of its render objects instead of
@@ -174,20 +210,19 @@ std::vector<SceneInstance> scene_instances_collect_root(void *root);
 // Nothing in a flush changes the scene graph. Pedestrian bone palettes are
 // built only for walkers inside the frustum passed to scene_instances_collect.
 void scene_instances_frame_cache(bool enabled);
+// Host collection only, before freeze_passes. Publish an off-camera
+// character pose to this frame's shadow and reflection snapshot.
+void scene_instances_prepare_secondary_pose(SceneInstance& instance);
 // A frame's world frozen for the submission (#676): its world list, its
 // ground prop shells (script matrix, signal glow, night flag) and the prop LOD
 // view. scene_instances_freeze_world (collection side, inside the frame cache)
 // builds and copies them; null outside a frame cache.
 struct SceneWorldSnapshot;
-// With `vehicle_focus` (render coordinates), instances whose origin lies
-// within `vehicle_reach` of it on every axis get SceneInstance::vehicle_subtree.
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(
-    const float* vehicle_focus = nullptr, float vehicle_reach = 0.f);
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world();
 // For the renderer's static shadow and reflection passes only. Both reject
 // vehicle materials, so omit those copies while keeping the sky marker and
 // all ground shells. Main and preview draws use their own full collections.
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes(
-    const float* vehicle_focus = nullptr, float vehicle_reach = 0.f);
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes();
 // The world queries of the calling thread read `world` (null: the live
 // world). The submission binds its frame's snapshot (#676, step 2b).
 void scene_instances_bind_world(const SceneWorldSnapshot* world);

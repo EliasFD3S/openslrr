@@ -1,5 +1,6 @@
 #include "save_io_fixture.hpp"
 #include "slrr/scx_mesh.hpp"
+#include "slrr/legacy_neon.hpp"
 #include <string_view>
 using namespace slrr;
 void cutout_assets() {
@@ -36,7 +37,7 @@ void opaque_paint_and_legacy() {
  ScxGroup group;group.material_type=3;group.material_flags=0x80000000u;
  auto surface=scx_surface(4,group);
  SLRR_REQUIRE(surface.color_mix && !surface.cutout && !surface.blend);
- for(uint32_t kind:{0u,3u,4u,0x33u}) {
+ for(uint32_t kind:{0u,3u,4u,7u,0x33u}) {
   group.material_type=kind;group.material_flags=0xa0000000u;surface=scx_surface(4,group);
   SLRR_REQUIRE(surface.cutout && !surface.blend && !surface.color_mix);
   group.material_flags=0xc0000000u;surface=scx_surface(4,group);
@@ -91,7 +92,7 @@ void roc_tent_canvas_is_not_cut(){
  for(const auto& group:mesh.groups){
   const auto surface=scx_surface(4,group);
   if(group.name=="satorteto"){
-   SLRR_REQUIRE(group.material_type==7 && !surface.blend && !surface.cutout);
+   SLRR_REQUIRE(group.material_type==7 && surface.color_mix && !surface.blend && !surface.cutout);
    SLRR_REQUIRE(scx_color_mix_function(group.material_type));
    SLRR_REQUIRE(!scx_legacy_cutout(4,&group,group.material_flags));++canvas;
   }else if(group.material_type==0 && !surface.blend && !surface.cutout){
@@ -113,12 +114,51 @@ void roc_tent_canvas_is_not_cut(){
  for(uint32_t kind:{0x00u,0x04u,0x0cu,0x30u,0x31u,0x33u})SLRR_REQUIRE(!scx_color_mix_function(kind));
  std::printf("PASS ROC tent canvas (ColorMixTex) is not cut; %zu plain Tex sections keep the legacy cutout\n",plain);
 }
+void room_fixture_geometry() {
+  using Fitting = ScxGeometry::Fitting;
+  auto dealer = load_scx_geometry("game/misc/dealer/meshes/marketkulso.scx");
+  SLRR_REQUIRE(dealer.info.ok);
+  dealer.textures.resize(26);
+  dealer.textures[23] = "misc/dealer/textures/plafonlampa.dds";
+  const size_t indices = dealer.indices.size();
+  adapt_legacy_neon_fixtures(dealer);
+  SLRR_REQUIRE(dealer.fitting == Fitting::Recessed && dealer.ceiling_light_anchors.size() == 15);
+  SLRR_REQUIRE(dealer.indices.size() == indices);
+  size_t lower = 0, upper = 0, lit = 0;
+  for (const auto& p : dealer.ceiling_light_anchors) {
+    if (std::abs(p[1] - 4.292f) < .005f) ++lower;
+    if (std::abs(p[1] - 5.592f) < .005f) ++upper;
+  }
+  for (const auto& group : dealer.groups) if (group.self_illuminated) {
+    SLRR_REQUIRE(group.name == "spot");
+    ++lit;
+  }
+  SLRR_REQUIRE(lower == 6 && upper == 9 && lit == 1);
+  auto bay = load_scx_geometry("game/misc/garage/g4/roc_g_egyeb.SCX");
+  SLRR_REQUIRE(bay.info.ok);
+  bay.textures.resize(30);
+  bay.textures[28] = "maps/textures/satortetoanyag.dds";
+  adapt_legacy_neon_fixtures(bay);
+  SLRR_REQUIRE(bay.fitting == Fitting::Canopy && bay.ceiling_light_anchors.size() == 4);
+  for (const auto& p : bay.ceiling_light_anchors) {
+    SLRR_REQUIRE(std::abs(std::abs(p[0]) - 1.37f) < .02f && std::abs(p[1] - 1.836f) < .01f);
+    SLRR_REQUIRE(std::abs(std::abs(p[2]) - 1.56f) < .02f);
+  }
+  for (const auto& group : bay.groups) SLRR_REQUIRE(!group.self_illuminated);
+  auto tent = load_scx_geometry("game/objects/meshes/sator/sator.scx");
+  SLRR_REQUIRE(tent.info.ok);
+  tent.textures = {"", bay.textures[28]};
+  adapt_legacy_neon_fixtures(tent);
+  SLRR_REQUIRE(tent.ceiling_light_anchors.empty());
+  std::puts("PASS 15 dealer fittings, four service lights and no lamps on single tents");
+}
 int main(int argc, char **argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--synthetic") {
     const standalone::Test tests[] = {opaque_paint_and_legacy};
     return standalone::run("map_alpha", tests);
   }
   const standalone::Test tests[] = {cutout_assets, dealer_rail_alpha, opaque_paint_and_legacy,
-                                    storefront_material_opacity, roc_tent_canvas_is_not_cut};
+                                    storefront_material_opacity, roc_tent_canvas_is_not_cut,
+                                    room_fixture_geometry};
   return standalone::run("map_alpha", tests);
 }

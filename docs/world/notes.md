@@ -761,6 +761,22 @@ Not fixed:
 - The two `traffic_runtime` failures above are historical. See the
   [desktop checks](#desktop-game-checks-55) for the updated fixtures.
 
+### Realtime samples (#746)
+
+The realtime bench maps elapsed time to a nominal 60 Hz frame number.
+Testing that number for an exact multiple could miss a checkpoint on a
+slow frame or print it several times on fast frames. In a 42 s stationary
+drive, 63 fingerprint lines covered only 35 of the 43 timestamps.
+
+The host now reports the first frame of each new interval it observes.
+The 10 Hz vehicle trace follows the same rule. It leaves a gap if a stall
+spans a whole interval. `frame_profiler` covers skipped and repeated
+frames, settling and the fixed 60 Hz schedule. The two
+[stationary runs](../rendering/performance.md#stationary-city-view-746)
+each logged exactly one fingerprint at each of the 43 timestamps
+and one vehicle sample at each of the 421 tenths, including time zero.
+The pose hash stayed constant.
+
 ## Maps as scenes (#765)
 
 Cause: maps loaded three different ways. `GameLogic` built each add-on's

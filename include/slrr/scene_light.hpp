@@ -6,8 +6,8 @@ namespace slrr {
 struct HeadlightProfile;
 // Renderer light contract, independent of legacy meshes and material formats.
 // Position is render-space metres; intensity uses engine units (not calibrated
-// lumens). This first implementation budgets one shadowed point source per
-// interior.
+// lumens). One interior point gets a dedicated cube. Additional points
+// share the fixture budget.
 struct PointLight {
   void *owner = nullptr;
   std::array<float, 3> position{}, color{1, 1, 1}, ambient{.04f, .04f, .04f};
@@ -45,8 +45,10 @@ struct LampLight {
   // a headlight beam, and its tile in the headlight shadow atlas (-1: none).
   const void *car = nullptr;
   bool headlight = false;
+  bool brake = false;
   bool traffic_spot = false;  // Short road pool without a shadow tile.
   int shadow_tile = -1;
+  float shadow_weight = 0;
   const void *source = nullptr; // stable identity (the registry entry)
   bool valid() const {
     for (int i = 0; i < 3; ++i)
@@ -58,14 +60,18 @@ struct LampLight {
            std::isfinite(range) && range > .1f;
   }
 };
-// Broad fixture source with an explicit hood/cone, separate from point
-// fallback.
-struct SpotLight {
+// Interior emitters share one array. An area light's width runs along its
+// parent's projected X axis, with the second axis perpendicular to both.
+struct FixtureLight {
+  enum class Kind { Spot, Rect, Point };
   void *owner = nullptr;
   std::array<float, 3> position{}, direction{0, -1, 0}, color{1, 1, 1};
   float intensity = 24.f, range = 20.f;
-  float outer_cos =
-      .173648f; // Fixed 65-degree inner / default 80-degree outer half-angle
+  float inner_cos = .422618f, outer_cos = .173648f;  // 65° and 80°
+  Kind kind = Kind::Spot;
+  std::array<float, 3> tangent{1, 0, 0};
+  float width = 0.f, height = 0.f;
+  bool casts_shadows = true;
   bool valid() const {
     float n = 0;
     for (int i = 0; i < 3; ++i) {
@@ -76,7 +82,10 @@ struct SpotLight {
     }
     return n > .99f && n < 1.01f && std::isfinite(intensity) &&
            intensity >= 0 && std::isfinite(range) && range > .1f &&
-           std::isfinite(outer_cos) && outer_cos > 0 && outer_cos < .422618f;
+           std::isfinite(outer_cos) && outer_cos > 0 && outer_cos < 1.f &&
+           std::isfinite(inner_cos) && inner_cos >= outer_cos && inner_cos <= 1.f &&
+           std::isfinite(width) && width >= 0.f && std::isfinite(height) && height >= 0.f;
   }
 };
+using SpotLight = FixtureLight;
 } // namespace slrr

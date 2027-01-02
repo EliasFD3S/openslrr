@@ -141,15 +141,16 @@ vehicle programs use fixture sampler 7. Unchanged projection/caster state reuses
 all tiles; position, direction, range or caster changes refresh depth, while
 colour/intensity updates only affect shading. Fixture PCF aligns four comparisons
 with depth texel centres and evaluates each reference depth on the local receiver
-plane (derivatives taken before bounds branches). This avoids grazing-angle
+plane (world derivatives taken before discard and projected through the
+light matrix after range rejection). This avoids grazing-angle
 self-shadow stripes without a large constant bias, disabling vehicle occlusion,
 or increasing atlas resolution/tap count. Bilinear weights reconstruct visibility;
 the small residual depth bias is .000005. The fallback cube atlas is inactive
 when the paired fixtures are active. Close destroys the extra atlas/uniforms.
 
-Generic fixture authoring, adapters for other garages, outdoor punctual sources,
-projector headlights, PBR, HDR/tonemapping, area lights and removal of baked
-detail in diffuse textures are still separate work.
+The [work bay and dealer](lighting.md#work-bay-and-dealer-746) use stock
+mesh adapters. The showroom can use the fixture atlas when there are no
+registered scenery lamps. Keep the two sets of shadow writes exclusive.
 
 Interior daylight uses a separate 1024-square D32F directional shadow map
 (4 MiB), on reserved view 65 ordered before world 5/6, alongside the point atlas.
@@ -187,8 +188,8 @@ Interior flare artwork resolves through the active root's skydome resource; all
 rays/ghosts use camera-to-sun shadow visibility, including window alpha and frames.
 It draws as a lens overlay only when that visibility permits it. Preview/emission
 passes disable daylight reception, and backend close destroys the extra resources.
-Stock g1 fixture placement and white tube emission are implemented above;
-other interiors retain the point fallback until they have fixture metadata.
+Stock g1, g2 and g3 have script lights and white tube emission. A neon
+point remains the fallback for rooms without fixture metadata.
 
 Outdoor receivers now use four camera-centred distance cascades (32/100/320/
 1,000 m) in a 4096-square depth atlas, with 2048-square tiles. Projection
@@ -285,13 +286,16 @@ Startup reports each failed program as `[bgfx] program <name> failed to link`.
 
 Ambient occlusion uses a separate camera-matched reversed-Z D32F prepass in view
 140, an AO-resolution geometry pass (linear depth and normal) in view 141,
-then R8 horizon evaluation and separable depth-aware filtering in views
+then horizon evaluation and separable depth-aware filtering in views
 142–144 before the main world draw. It does not replace the swapchain or require
 a colour post-process chain; the world itself draws into the HDR scene target
 (#598, `scene_fb_`, presented in view 69 before the under-world UI, the
 previews and the OSD, which get no post-process since #697, see
-[backend.md](backend.md)). Every AO quality runs at half resolution (#248); high
-uses more directions/slices (HBAO 10×6, GTAO 5×8) instead of full resolution.
+[backend.md](backend.md)). Every AO quality runs at half resolution (#248).
+High starts with HBAO 10×6 or GTAO 5×8. With valid history it rotates
+7×6 or 3×8 samples across four frames (#746). Reproject only consecutive
+frames of the same view and reject cuts, disocclusions and unsupported
+history. The reference mode always takes the full spatial sample count.
 HBAO and GTAO are independent horizon/slice implementations, not vendor SDKs.
 Reconstruct sample positions at the exact depth texel centres, including the
 centre used by normal reconstruction; otherwise flat receivers develop false AO.
@@ -316,9 +320,10 @@ hash (such as interleaved gradient noise) without temporal accumulation: both
 leave occluder silhouettes stamped on the ground as parallel streaks.
 Only main-view opaque indirect diffuse is attenuated. Direct sun/lamps, emission,
 transparent glass, preview/inset views, cubemap captures and UI opt out. Off or
-zero strength destroys the AO targets; resizing/quality changes recreate them.
+zero strength releases the AO fields. Soft particles may still need the
+depth prepass. Resizing or changing the field format invalidates history.
 Do not sample an earlier camera's field in another view. Samplers 9/10 are AO/depth.
-No temporal accumulation, depth pyramid, bent normals or HDR is implied.
+AO uses one depth layer and no bent normals.
 
 Host shadow quality selects local projection tiles 256/512/1024, interior sun
 512/1024/2048, and vehicle depth/exterior cascade tiles 1024/2048/2048.
@@ -441,11 +446,11 @@ takes a shadow tile. Fake spots remain optical only.
 | `LightSource.setColor` | `(I)V` | `0xRRGGBB`; alpha ignored. |
 | `LightSource.setIntensity` | `(F)V` | Engine units, clamped to 0–1000. |
 | `LightSource.setRange` | `(F)V` | Metres, clamped to 0.2–500. |
-| `LightSource.setShadows` | `(I)V` | Stored for every kind; only the point light honours it today. |
+| `LightSource.setShadows` | `(I)V` | Requests shadows for this emitter, subject to the atlas budget below. |
 | `LightSource.setEnabled` | `(I)V` | Enables or disables the light. |
 | `LightSource.destroy` | `()V` | Removes the light; later calls on the object are ignored. |
 | `SpotLight.setCone` | `(FF)V` | Inner/outer half-angles in degrees; outer clamped to 1–89, inner to 0–outer. |
-| `RectLight.setSize` | `(FF)V` | Width and height in metres, clamped to 0–100. Stored only. |
+| `RectLight.setSize` | `(FF)V` | Width and height in metres, clamped to 0–100. Width follows the parent's X axis projected into the emitting plane. |
 
 Every setter ignores non-finite or mistagged arguments and keeps the previous
 value. Defaults: position 0, direction (0,-1,0), white, intensity 24, range
@@ -461,12 +466,17 @@ Rendering. `LibBgfxBackend::update_local_light` reads the registry every frame,
 only in the garage with Local lights (option 4) on (scenery lights outside
 garages are described under "Scenery lights (#237)"). The parent's drawn
 script matrix M gives the render-space position S·M·p (S flips Z), the same
-convention as the instance transform S·M·S applied to mesh vertices. Spot and
-rect lights become fixture `SpotLight`s, at most 12, in creation order; the
-outer angle is clamped to 65.5–89° because the shader's inner edge is fixed at
-65°, and every fixture shares the fixture shadow atlas. A rect light is drawn as
-a spot. The first enabled point light becomes the point record and keeps the
-neon's ambient fill. Any registered light whose parent is in the drawn world,
+convention as the instance transform S·M·S applied to mesh vertices.
+The first enabled point uses the dedicated point record and keeps the
+neon's ambient fill. Up to 16 spots, rectangles and additional points in
+creation order share the [fixture path](lighting.md#script-fixtures-746).
+Spots use both angles. Equal angles give a hard edge. Rectangles are
+one-sided and their intensity is divided across the emitting surface.
+Of the 12 shadow tiles, enabled spot and rectangle shadows get one each.
+Additional point shadows need six free tiles apiece. A light with no
+available tile still illuminates the scene.
+
+Any registered light whose parent is in the drawn world,
 enabled or not, disables the stock g1 anchor adapter (`legacy_neon.hpp`), so a
 script can turn the garage dark. Without registry lights the adapter path is
 unchanged. While script lights own the scene, including when all of them are
@@ -495,7 +505,7 @@ Outside garages, with Local lights (option 4) on, lights of the city group
 off. The renderer keeps lamps whose capped light sphere meets the view
 frustum, the nearest 64 within 500 m, and fades each to zero before the cut,
 so no lamp appears or disappears with power. They have their own unshadowed
-lamp array (64 entries, separate from the 12 garage fixtures) with the stock
+lamp array (64 entries, separate from the 16 garage fixtures) with the stock
 D3D attenuation 1/(c + l·d + q·d²), range capped at 45 m and intensity 0.8 ×
 diffuse, evaluated in the mesh and vehicle shaders. Scenery spots are drawn as
 omni lights, and flares are not drawn. Garages keep the fixture path of #235

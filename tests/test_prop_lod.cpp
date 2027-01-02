@@ -139,26 +139,105 @@ SLRR_TEST(batch_workers_use_the_callers_view) {
   scene_instances_frame_cache(true);
   const auto snapshot = scene_instances_freeze_world();
   SLRR_REQUIRE(snapshot);
+  std::vector<ScenePropShell> sources;
+  const auto refresh = [&] { return scene_instances_refresh_prop_shells(sources); };
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources.size() == 1);
+  const auto original = sources;
+  SLRR_REQUIRE(refresh() == ScenePropChange::Unchanged);
+  // Build another frame of the same map after moving its shell. The
+  // previous submission must keep its own culling centres and transforms.
+  scene_instances_frame_cache(false);
+  gameref_set_matrix(&shell, 40, 0, 0, 0, 0, 0);
+  scene_instances_frame_cache(true);
+  std::vector<SceneBatch> moved;
+  scene_instances_collect_batches(nullptr, moved);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources != original);
+  size_t shifted = 0;
+  for (const auto &batch : moved)
+    for (const auto &item : batch.instances) {
+      SLRR_REQUIRE(item.transform[12] == 48.f || item.transform[12] == 64.f);
+      ++shifted;
+    }
+  SLRR_REQUIRE(shifted == 2 * cells);
   // The host's next camera selects the low mesh. The frozen submission must
   // still select the high mesh even on a worker that has no bound world.
   view.force_highest = false;
   view.eye[1] = 10000.f;
   scene_instances_set_lod_view(view);
   scene_instances_bind_world(snapshot.get());
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources == original);
   float limit = 12.f;
   scene_instances_set_size_filter([](const float center[3], float, void *user) {
     return center[0] > *static_cast<const float *>(user);
   }, &limit);
   std::vector<SceneBatch> frozen, live;
   scene_instances_collect_batches(nullptr, frozen);
+  for (const auto &batch : frozen)
+    for (const auto &item : batch.instances) SLRR_REQUIRE(item.transform[12] == 24.f);
   // Of x=8 and x=24, only the latter passes the size filter. Seen from
   // x=16, z=-8 it lies exactly on the +X and +Z seam.
   const auto views = compare_probe_faces({16.f, 1.f, -8.f});
   SLRR_REQUIRE(views[0] == 1 && views[1] == 0 && views[4] == 1);
   scene_instances_set_size_filter(nullptr, nullptr);
   scene_instances_bind_world(nullptr);
+  scene_instances_frame_cache(false);
+  gameref_set_matrix(&shell, 0, 0, 0, 0, 0, 0);
+  scene_instances_frame_cache(true);
   scene_instances_collect_batches(nullptr, live);
   scene_instances_frame_cache(false);
+  // Two-metre radius about the pivot. At 20 metres the first placement
+  // in the first cell is exactly on its 0.1 boundary.
+  view.crossfade = view.update = true;
+  const auto transition = [&](float height) {
+    view.eye = {8.f, height, 0.f};
+    scene_instances_set_lod_view(view);
+    std::vector<SceneBatch> draws;
+    scene_instances_collect_batches(nullptr, draws);
+    float hi = 0, lo = 0;
+    int members = 0, depth = 0;
+    for (const auto& batch : draws) {
+      for (const auto& item : batch.instances) {
+        if (item.transform[12] != 8.f || item.transform[14] != 0.f) continue;
+        ++members;
+        if (scene_prop_dominant(item.lod_cut)) ++depth;
+        (batch.geometry == high ? hi : lo) = item.lod_cut;
+      }
+    }
+    SLRR_REQUIRE(depth == 1 && hi == -lo);
+    SLRR_REQUIRE(members == (hi != 0 ? 2 : 1));
+    return hi;
+  };
+  SLRR_REQUIRE(transition(23.f) == 0);
+  const float far_cut = transition(21.f);
+  SLRR_REQUIRE(far_cut > 0 && far_cut < .5f);
+  SLRR_REQUIRE(transition(20.f) == .5f);
+  const float near_cut = transition(19.f);
+  SLRR_REQUIRE(near_cut > .5f && near_cut < 1.f);
+  SLRR_REQUIRE(transition(17.f) == 0);
+  SLRR_REQUIRE(transition(21.f) == far_cut);
+  view.crossfade = view.update = false;
+  SLRR_REQUIRE(transition(20.f) == 0);
+  view.crossfade = view.update = view.force_highest = true;
+  SLRR_REQUIRE(transition(20.f) == 0);
+  // Two shells referencing one map must also coexist in a single frame.
+  Object second;
+  auto *other = gameref_upsert(&second, GameRefKind::RenderRef);
+  other->type_id = static_cast<int32_t>(id(4));
+  other->empty = false;
+  gameref_set_parent(&second, &root);
+  gameref_set_matrix(&second, 40, 0, 0, 0, 0, 0);
+  std::vector<SceneBatch> both;
+  scene_instances_collect_batches(nullptr, both);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources.size() == 2);
+  SLRR_REQUIRE(sources[0].generation == sources[1].generation && sources[0].transform != sources[1].transform);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Unchanged);
+  std::array<size_t, 2> halves{};
+  for (const auto &batch : both)
+    for (const auto &item : batch.instances)
+      ++halves[item.transform[12] >= 40.f];
+  SLRR_REQUIRE(halves[0] == 2 * cells && halves[1] == 2 * cells);
+  gameref_remove(&second);
+  SLRR_REQUIRE(refresh() == ScenePropChange::Layout && sources == original);
   scene_instances_set_lod_view({});
   gameref_remove(&shell);
   gameref_remove(&root);

@@ -2,6 +2,7 @@
 #include "slrr/game_path.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/frame_profiler.hpp"
+#include "slrr/thread_placement.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/camera_director.hpp"
 #include "slrr/part_runtime.hpp"
@@ -39,6 +40,7 @@
 #include "slrr/job_system.hpp"
 #include "slrr/suspension_geometry.hpp"
 #include "slrr/vehicle_dynamics.hpp"
+#include "drawn_motion.hpp"
 #include "slrr/vehicle_contacts.hpp"
 #include <algorithm>
 #include <cctype>
@@ -168,9 +170,23 @@ struct SfxItem {
     return load_min == o.load_min && load_max == o.load_max && variant == o.variant;
   }
 };
+struct WheelDraw {
+  std::array<drawn_motion::Wheel, 4> wheels{};
+  float input = 0, correction = 0;
+  bool active = false, drawn = false;
+  std::array<PartMatrix, 4> hubs{};
+};
 struct Record {
   // This car's own tree revision (#658), on a chassis record.
   uint64_t tree_revision = 1;
+  // The gauge uses the closed, installed layout. Only the monitored
+  // chassis builds it. Conditions are sampled live, never cached.
+  struct HudLocation {
+    Object *key;
+    VehicleHudPart part;
+  };
+  uint64_t hud_revision = 0;
+  std::vector<HudLocation> hud_locations;
   // Creation order (#772): lists built from the records keep it, so the
   // physics batch and the AI's peers do not follow the heap's addresses.
   uint64_t created = 0;
@@ -263,6 +279,8 @@ struct Record {
   uint8_t ai_wait = 0;
   float ai_elapsed = 0;
   bool engine_running = false;
+  uint8_t signals = 0, signal_buttons = 0;
+  uint64_t signal_start = 0;
   InstalledPart state;
   std::shared_ptr<const PartConfig> config;
   // Mass accumulation and shell sweeps walk the installed tree. The first
@@ -303,6 +321,8 @@ struct Record {
   std::vector<Lamp> lamps;
   // Native traffic CFGs put every lens directly on the chassis.
   std::vector<TrafficFlare> markers;
+  uint8_t traffic_side = 0;
+  double traffic_phase = 0, traffic_hold = 0;
   // Hinge of this part on its parent's CFG `flap` slot (flap_hinge.hpp).
   // The state belongs to one mount; a part moved or taken off starts latched.
   physics::FlapState flap;
@@ -479,6 +499,7 @@ struct Record {
   physics::Vec3 render_from_position;
   physics::Quaternion render_from_orientation;
   PartMatrix render_parent{};
+  std::unique_ptr<WheelDraw> wheel_draw;
   // SfxTables (#532): 0 the engine under load, 1 off load (when it has
   // items; the stock blocks leave it empty), 2 the exhaust; 3 the backfire
   // pops and 4 the ignition cut's bang, both overriding the defaults.
@@ -559,9 +580,23 @@ std::unordered_set<Object *> repair_relink_pending;
 // Saved crash damage waiting for its part to be drawn (#576).
 std::unordered_map<Object *, std::string> pending_damage;
 void apply_pending_damage();
+struct BodyPose {
+  physics::Vec3 position;
+  physics::Quaternion orientation;
+};
+
+// Snapshot the pose on the worker, then keep the publication parent on the
+// host for redraws between ticks. Never carry a pose across a reparent.
+struct BodyDraw {
+  BodyPose from;
+  PartMatrix parent{};
+  void* root = nullptr;
+};
+
 struct LoosePanel {
   Object* part = nullptr;
   physics::RigidBody body;
+  BodyDraw draw;
   PartMatrix carrier_frame{};
   int32_t vehicle = 0;
   unsigned quiet_ticks = 0;
@@ -585,6 +620,7 @@ std::vector<Object *> settled_wheel_releases;
 // Script PhysicsRef bodies released by setStatic(0), keyed by their GameRef.
 struct FreeBody {
   bool configured = false;
+  BodyDraw draw;
   int32_t live_id = 0;  // guards against a reused key
   int32_t type_id = 0;
   physics::RigidBody body;
@@ -624,6 +660,7 @@ struct PedKind {
 };
 struct PedAgent {
   Object* render = nullptr;
+  drawn_motion::Walker draw;
   int kind = 0;
   float x = 0.f, z = 0.f, yaw = 0.f;
   bool placed = false;
@@ -883,20 +920,23 @@ Selection select(Object *child, Object *root, int own, int target,
   visit(visit, canonical(root));
   return best;
 }
-Object *car(Object *self) {
+Record *installed_chassis(Record *part) {
   // A part tree is a few levels deep; a longer walk is a cycle (#666: the
   // set that caught one cost a heap allocation per call, and the world list
   // asks for the car of every lamp mesh each frame).
-  self = canonical(self);
   int depth = 0;
-  while (auto *part = record(self)) {
+  while (part) {
     if (++depth > 256)
       return nullptr;
     if (!part->state.parent)
-      return part->config->native_kind == "car" ? self : nullptr;
-    self = part->state.parent;
+      return part->config->native_kind == "car" ? part : nullptr;
+    part = record(part->state.parent);
   }
   return nullptr;
+}
+Object *car(Object *self) {
+  const auto *root = installed_chassis(record(self));
+  return root ? root->state.object : nullptr;
 }
 // The part tree changed at `part` (#658): the global revision and that of
 // the car holding it. Call it while `part` is still linked to its car.
@@ -914,7 +954,7 @@ void collect_lamps(Record &rec) {
     return;
   bool head = false, brake = false;
   for (const auto &r : rec.config->renders) {
-    if (r.wheel >= 0 || (r.flags & 0x40u) || !(r.flags & 0x105u) ||
+    if (r.wheel >= 0 || (r.flags & 0x40u) || !(r.flags & 0x137u) ||
         !is_light_resource(*index, r.resource))
       continue;
     const auto light = load_light_resource(*index, r.resource);
@@ -922,7 +962,7 @@ void collect_lamps(Record &rec) {
       continue;
     // Keep the distinct CITY anchors, including the paired CITY | BRAKE
     // rears. The two stock fronts share a Spot resource with no cone.
-    const bool marker = rec.native_vehicle && (r.flags & 4u) && !(r.flags & 256u) &&
+    const bool marker = rec.native_vehicle && (r.flags & 0x37u) && !(r.flags & 256u) &&
         (light->type == LightResourceType::Spot || light->type == LightResourceType::FakeSpot) &&
         light->has_flare && light->flare.texture && light->flare.max_size > 0 && light->range > 0;
     Record::Lamp lamp;
@@ -935,6 +975,10 @@ void collect_lamps(Record &rec) {
       } else if (!brake && (r.flags & 1u)) {
         lamp.kind = CarLightKind::Brake;
         brake = true;
+      } else if (r.flags & 2u) {
+        lamp.kind = CarLightKind::Reverse;
+      } else if (r.flags & 48u) {
+        lamp.kind = CarLightKind::Indicator;
       } else {
         continue;
       }
@@ -948,6 +992,7 @@ void collect_lamps(Record &rec) {
     }
     if (marker) {
       TrafficFlare lens;
+      lens.flags = r.flags;
       lens.position = lamp.position;
       lens.direction = lamp.direction;
       lens.texture = light->flare.texture;
@@ -961,7 +1006,7 @@ void collect_lamps(Record &rec) {
       // CITY alone also occurs on rear markers, and the front spot
       // resource can be reused for reversing. Require a real spot facing
       // ahead in the mounted chassis frame (script -Z).
-      if (light->type == LightResourceType::Spot && lamp.direction[2] < 0.f) {
+      if ((r.flags & 4u) && light->type == LightResourceType::Spot && lamp.direction[2] < 0.f) {
         lens.diffuse = light->diffuse;
         lens.attenuation = light->attenuation;
       }
@@ -979,6 +1024,44 @@ void collect_lamps(Record &rec) {
     lamp.flags = r.flags;
     lamp.light = *light;
     rec.lamps.push_back(lamp);
+  }
+  // SLRR_rev traffic-lamps.ts: a front-only indicator pair can use
+  // the corresponding reversing or tail lens for its rear flash.
+  for (const uint32_t side : {16u, 32u}) {
+    const auto rear = [&](uint32_t flag) {
+      return std::find_if(rec.markers.begin(), rec.markers.end(), [&](const auto &m) {
+        return m.position[2] > 0 && (m.flags & flag) &&
+               (flag == side || (m.position[0] < 0 ? 16u : 32u) == side);
+      });
+    };
+    if (rear(side) != rec.markers.end()) continue;
+    auto anchor = rear(2u);
+    if (anchor == rec.markers.end()) anchor = rear(4u);
+    if (anchor == rec.markers.end()) continue;
+    auto signal = *anchor;
+    signal.flags = side;
+    signal.color = 0xff990000u | (signal.color & 255u);
+    signal.diffuse = {};
+    rec.markers.push_back(signal);
+  }
+}
+
+// Positive wheel yaw is a left turn. Start with a visible pulse and
+// retain brief steering inputs across successive lane samples. Advance
+// in simulation time, independently of render passes and time of day.
+void traffic_turn(Record &rec, double steer, double speed, double seconds) {
+  if (rec.markers.empty() || !(seconds > 0)) return;
+  const uint8_t side = std::abs(steer) > 5. * std::numbers::pi / 180. ? (steer > 0 ? 16 : 32) : 0;
+  rec.traffic_hold -= seconds;
+  if (speed <= .05 || (!side && rec.traffic_hold <= 0)) {
+    rec.traffic_side = 0;
+    return;
+  }
+  rec.traffic_phase = std::fmod(rec.traffic_phase + seconds, 1.);
+  if (side) {
+    if (side != rec.traffic_side) rec.traffic_phase = 0;
+    rec.traffic_side = side;
+    rec.traffic_hold = .8;
   }
 }
 // Lamp glass (#284): the stock `_CITY`/`_BRAKE` meshes are authored about
@@ -1419,6 +1502,7 @@ void retarget(Record &rec, uint32_t id) {
     return;
   gameref_set_type(*n, static_cast<int32_t>(id));
   n->empty = id == 0;
+  if (auto *vehicle = record(car(rec.state.object))) vehicle->hud_revision = 0;
 }
 PartSlot posed_slot(const Record &rec, const PartSlot &slot) {
   PartSlot copy = slot;
@@ -1663,10 +1747,12 @@ void relink_assembly(Object *part) {
         pending.push_back(child.second);
   }
 }
-double chassis_steering_angle(const Record& rec) {
+double column_angle(const Record& rec, float input, float correction) {
   const double max_steer = std::max(0.f, rec.config->max_steer);
-  return std::clamp(rec.steering_input * max_steer + rec.steering_correction,
-                    -max_steer, max_steer);
+  return std::clamp(input * max_steer + correction, -max_steer, max_steer);
+}
+double chassis_steering_angle(const Record& rec) {
+  return column_angle(rec, rec.steering_input, rec.steering_correction);
 }
 
 // The steering constants of a chassis, copied so the physics thread can
@@ -1789,6 +1875,7 @@ void place_child(Object *parent, int slot_id, bool refresh_links = true) {
   }
   if (p->deformation && !gear && c->config->category == 2)
     transform = p->deformation->carry_frame(transform);
+  node->render_pose = false;
   std::copy(transform.begin(), transform.end(), node->local_matrix);
   node->matrix_override = true;
   if (type >= 101 && type <= 104) {
@@ -2481,6 +2568,27 @@ std::vector<FlameJetView> part_flame_jets() {
 }
 
 namespace {
+bool city_lamps_on();
+
+// Sample once for all the light resources on the part. The lens meshes
+// use the same channels. Gear 7 is the engaged reverse ratio, including
+// during an automatic shift or an AI manoeuvre.
+uint32_t active_lamp_flags(const Record *chassis, bool city, uint32_t requested) {
+  if (!chassis || !chassis->engine_running) return 0;
+  const auto &dyn = chassis->dynamics;
+  uint32_t flags = city ? 4u : 0u;
+  if (dyn.drive.brake > kBrakeLampMin) flags |= 1u;
+  if (dyn.gear == 7) flags |= 2u;
+  if ((requested & chassis->signals) && dyn.ticks >= chassis->signal_start &&
+      (dyn.ticks - chassis->signal_start) % physics::VehicleDynamics::frequency <
+          physics::VehicleDynamics::frequency / 2)
+    flags |= chassis->signals;
+  if ((requested & 256u) && chassis->physics_released && !chassis->physics_suspended &&
+      chassis->nitro_flame && contact_visible(chassis->state.object))
+    flags |= 256u;
+  return flags;
+}
+
 // The same interpolated pose and script-to-render Z reflection for
 // road lights, nitrous and traffic lenses.
 template <typename Light>
@@ -2502,6 +2610,7 @@ void place_car_lamp(Light &light, const float *m, const std::array<float, 3> &p,
 
 std::vector<CarLight> part_car_lights(bool lit_only) {
   std::vector<CarLight> out;
+  const bool city = lit_only && runtime && city_lamps_on();
   if (light_list_dirty) {
     light_list.clear();
     for (auto &[part, rec] : records)
@@ -2527,26 +2636,23 @@ std::vector<CarLight> part_car_lights(bool lit_only) {
     }
     if (rec.lamps.empty())
       continue;
-    Object *chassis = car(part);
-    if (!chassis || chassis == part)
-      continue;
+    const auto *vehicle = installed_chassis(&rec);
+    if (!vehicle || vehicle == &rec) continue;
+    Object *chassis = vehicle->state.object;
     const float power = part_lamp_power(rec.state.wear * rec.state.tear);
     if (lit_only && power <= 0.f)
       continue;
     // Which lamps are lit before the render matrix (#676): in daylight
     // most parts have none, and the matrix lookup was most of the cost.
-    uint32_t lit = 0;
-    for (size_t i = 0; i < rec.lamps.size() && i < 32; ++i)
-      if (!lit_only || part_lamp_lit(part, rec.lamps[i].flags, false)) lit |= 1u << i;
-    if (!lit)
+    const uint32_t active = lit_only ? active_lamp_flags(vehicle, city, 0x137u) : ~0u;
+    if (!active || std::none_of(rec.lamps.begin(), rec.lamps.end(),
+                               [active](const auto &lamp) { return lamp.flags & active; }))
       continue;
     float m[16];
     if (!scene_instances_render_matrix(part, m))
       continue;
-    for (size_t i = 0; i < rec.lamps.size() && i < 32; ++i) {
-      if (!(lit & (1u << i)))
-        continue;
-      const auto &lamp = rec.lamps[i];
+    for (const auto &lamp : rec.lamps) {
+      if (!(lamp.flags & active)) continue;
       CarLight light;
       light.part = part;
       light.car = chassis;
@@ -2614,8 +2720,8 @@ bool city_lamps_on() {
 
 void part_traffic_flares(std::vector<TrafficFlare> &out) {
   out.clear();
-  if (!runtime || !city_lamps_on())
-    return;
+  if (!runtime) return;
+  const bool city = city_lamps_on();
   const auto *player = part_controlled_chassis();
   for (auto *chassis : race_visible_traffic()) {
     // Lane cars can be stopped or kinematic with engine_running cleared.
@@ -2624,6 +2730,13 @@ void part_traffic_flares(std::vector<TrafficFlare> &out) {
     if (chassis == player || !rec || rec->state.parent || rec->markers.empty() ||
         rec->renders.empty())
       continue;
+    uint32_t active = city ? 4u : 0u;
+    if (rec->traffic_phase < .5) active |= rec->traffic_side;
+    if (!rec->external_motion && rec->physics_released) {
+      if (rec->dynamics.drive.brake > kBrakeLampMin) active |= 1u;
+      if (rec->dynamics.drive.throttle < 0) active |= 2u;
+    }
+    if (!active) continue;
     auto *render = rec->renders.front();
     const auto *node = gameref_get(render);
     float power = part_lamp_power(rec->state.wear * rec->state.tear);
@@ -2634,6 +2747,7 @@ void part_traffic_flares(std::vector<TrafficFlare> &out) {
     if (!scene_instances_render_matrix(chassis, m))
       continue;
     for (const auto &local : rec->markers) {
+      if (!(local.flags & active)) continue;
       auto lens = local;
       lens.render = render;
       lens.power = std::min(power, 1.f);
@@ -2644,29 +2758,14 @@ void part_traffic_flares(std::vector<TrafficFlare> &out) {
 }
 
 bool part_lamp_lit(void *part, uint32_t flags, bool preview) {
-  if (!(flags & 0x105u) || (flags & 0x40u) || !runtime)
+  if (!(flags & 0x137u) || (flags & 0x40u) || !runtime)
     return false;
-  const Record *chassis = nullptr;
-  if (!preview) {
-    chassis = record(car(static_cast<Object *>(part)));
-    if (!chassis || !chassis->engine_running) return false;
-    // A broken lamp (#279): its part worn or torn past the threshold.
-    if (const auto *own = record(static_cast<Object *>(part));
-        own && part_lamp_power(own->state.wear * own->state.tear) <= 0.f)
-      return false;
-  }
-  // Both authored NOS mesh and fake-light children use the same simulation
-  // sample. Never demonstrate nitrous in the showroom or on a loose exhaust.
-  if ((flags & 256u) && chassis && chassis->physics_released &&
-      !chassis->physics_suspended && chassis->nitro_flame &&
-      contact_visible(chassis->state.object))
-    return true;
-  // Brake lamps (#279): the pedal of the car the part is installed on.
-  if ((flags & 1u) && chassis && chassis->dynamics.drive.brake > kBrakeLampMin)
-    return true;
-  if (!(flags & 4u))
-    return false;
-  return city_lamps_on();
+  if (preview) return (flags & 4u) && city_lamps_on();
+  auto *own = record(static_cast<Object *>(part));
+  if (!own || part_lamp_power(own->state.wear * own->state.tear) <= 0.f) return false;
+  const auto *chassis = installed_chassis(own);
+  if (!chassis || !chassis->engine_running) return false;
+  return (active_lamp_flags(chassis, (flags & 4u) && city_lamps_on(), flags) & flags) != 0;
 }
 
 Object *part_create(Jvm &jvm, RpkIndex &resources, Object *parent,
@@ -2959,7 +3058,10 @@ bool part_command(Object *part, const std::string &command) {
       }
     } else if (controlled_vehicle == id) {
       if (auto *target = gameref_find_live(id))
-        if (auto *rec = record(as_part(static_cast<Object *>(target->key)))) stop_nitro(*rec);
+        if (auto *rec = record(as_part(static_cast<Object *>(target->key)))) {
+          stop_nitro(*rec);
+          rec->signals = rec->signal_buttons = 0;
+        }
       controlled_vehicle = 0;
     }
     return true;
@@ -3145,6 +3247,7 @@ bool part_command(Object *part, const std::string &command) {
     if (!(input >> value) || !std::isfinite(value))
       return false;
     rec->steering_input = std::clamp(value, -1.f, 1.f);
+    rec->wheel_draw.reset();
     rec->steering_request = rec->steering_input;
     rec->steering_correction = 0.f;
     if (rec->dynamic_frames) {
@@ -3315,11 +3418,21 @@ bool part_command(Object *part, const std::string &command) {
   }
   return false;
 }
+PartRenderOwner part_render_link(void *key, PartRenderOwner parent) {
+  const auto found = records.find(static_cast<Object *>(key));
+  if (found == records.end()) return parent;
+  auto &part = found->second;
+  if (part.state.parent && part.state.parent == parent.part)
+    return {part.state.object, parent.chassis};
+  const auto *root = installed_chassis(&part);
+  return {part.state.object, root ? root->state.object : nullptr};
+}
+
 Object *part_render_owner(void *key) {
   for (int depth = 0; key && depth < 32; ++depth) {
-    if (record(static_cast<Object *>(key)))
-      return canonical(static_cast<Object *>(key));
     auto *node = gameref_get(key);
+    auto *owner = static_cast<Object *>(node ? node->key : key);
+    if (records.contains(owner)) return owner;
     if (!node)
       return nullptr;
     key = node->parent;
@@ -3448,7 +3561,10 @@ bool initialize_loose_body(physics::RigidBody& body,double mass,
 
 void invalidate_body_support(Object* part) {
   if (auto* chassis = car(part))
-    if (auto* rec = record(chassis)) rec->body_support_dirty = true;
+    if (auto* rec = record(chassis)) {
+      rec->body_support_dirty = true;
+      rec->hud_revision = 0;
+    }
 }
 
 void lift_scrape_points(Object* chassis, Record& rec);
@@ -4277,7 +4393,25 @@ void dynamics_sync(Object *chassis, Record &rec,
     finish_dynamics_sync(chassis, rec);
   }
 }
+// The solver and the interpolated pose use exactly the same steering axis,
+// compliance, arm geometry and wheel sign. Only the solver writes contact.
+void wheel_frames(const Record& rec, size_t i, const physics::WheelState& state, double steer,
+                  PartMatrix& travel, PartMatrix& steered, PartMatrix& rolling, bool& fitted) {
+  const auto inverse = part_matrix_inverse_rigid(part_pose_matrix(rec.config->wheels[i]));
+  const auto frames = physics::state_pose(rec.dynamics.wheels[i], state, state.length, steer, &fitted);
+  const auto hub = frames.hub_rotation *
+      physics::wheel_steering(frames.steer_axis, physics::steer_total(state, steer));
+  travel = part_matrix_multiply(
+      physics::corner_matrix(frames.arm_origin, fitted ? frames.arm_rotation : frames.hub_rotation), inverse);
+  steered = part_matrix_multiply(physics::corner_matrix(frames.hub_origin, hub), inverse);
+  // Forward is hub -Z. Apply left/right mesh orientation after the shared hub motion.
+  const double spin = rec.physics_released ? -state.rotation : 0;
+  const physics::Quaternion turn{std::sin(spin * .5), 0, 0, std::cos(spin * .5)};
+  rolling = part_matrix_multiply(physics::corner_matrix(frames.hub_origin, hub * turn), inverse);
+}
+
 void pose_wheels(Object *chassis, Record &rec) {
+  if (rec.wheel_draw) rec.wheel_draw->active = rec.wheel_draw->drawn = false;
   rec.dynamic_frames = true;
   for (size_t i = 0; i < 4; ++i) {
     const auto &cfg = rec.dynamics.wheels[i];
@@ -4287,31 +4421,15 @@ void pose_wheels(Object *chassis, Record &rec) {
     rec.geometry_solved[i] = false;
     rec.wheels[i].contact = cfg.enabled && state.contact;
     if (!cfg.enabled) continue;
-    const auto base = part_pose_matrix(rec.config->wheels[i]);
-    const auto inverse = part_matrix_inverse_rigid(base);
-    const double steer = wheel_steering_angle(rec, i);
-    // The bushings' give and compliance steer (#484) and a live axle's tilt
-    // and roll steer (#490), as the solver has them.
-    const auto frames = physics::state_pose(cfg, state, state.length, steer, &rec.geometry_solved[i]);
-    const auto hub_steered =
-        frames.hub_rotation * physics::wheel_steering(frames.steer_axis, physics::steer_total(state, steer));
-    rec.travel_frame[i] = part_matrix_multiply(
-        physics::corner_matrix(frames.arm_origin, rec.geometry_solved[i]
-            ? frames.arm_rotation : frames.hub_rotation), inverse);
-    rec.steered_frame[i] = part_matrix_multiply(
-        physics::corner_matrix(frames.hub_origin, hub_steered), inverse);
-    // Forward is hub -Z, so positive road speed rolls about hub -X.
-    // The left/right mesh orientation is applied after this shared hub motion.
-    const double spin = rec.physics_released ? -state.rotation : 0;
-    const physics::Quaternion rolling{std::sin(spin * .5), 0, 0, std::cos(spin * .5)};
-    rec.rolling_frame[i] = part_matrix_multiply(
-        physics::corner_matrix(frames.hub_origin, hub_steered * rolling), inverse);
+    wheel_frames(rec, i, state, wheel_steering_angle(rec, i), rec.travel_frame[i],
+                 rec.steered_frame[i], rec.rolling_frame[i], rec.geometry_solved[i]);
   }
   for (auto &wheel : rec.inline_wheels) {
     auto local =
         part_matrix_multiply(rec.rolling_frame[wheel.corner],
                              part_matrix_multiply(wheel.base, wheel.mesh));
     if (auto *n = gameref_get(wheel.node)) {
+      n->render_pose = false;
       std::copy(local.begin(), local.end(), n->local_matrix);
       n->matrix_override = true;
     }
@@ -5064,6 +5182,14 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
     apply_driving_options(rec);
   const bool controls = autonomous || !osd_has_modal();
   refresh.controls = controls;
+  // Manual signals blink on the solver clock. A held key must not
+  // retrigger on each host tick. A different button switches sides.
+  const uint8_t buttons = controlled && controls ? host_input().drive_signals : 0;
+  if (buttons & ~rec.signal_buttons) {
+    rec.signals = buttons == rec.signals ? 0 : buttons;
+    rec.signal_start = rec.dynamics.ticks;
+  }
+  rec.signal_buttons = buttons;
   if (autonomous) {
     rec.steering_input = rec.steering_request = ai.steer;
     rec.steering_correction = 0;
@@ -5074,6 +5200,8 @@ DriveRefresh configure_drive(Object *chassis, Record &rec, bool controlled) {
   // wheel meshes. It has no Java ratios/engine and still uses TrafficVehicle.
   if (rec.native_vehicle) {
     drive.native_traffic = true;
+    traffic_turn(rec, chassis_steering_angle(rec), rec.dynamics.body.velocity.dot(forward),
+                 1. / physics::VehicleDynamics::update_frequency);
     drive.throttle = autonomous ? (ai.reverse ? -ai.throttle : ai.throttle)
                      : controls ? host_input().drive_throttle
                                 : 0;
@@ -8251,6 +8379,7 @@ struct SimCar {
   unsigned quiet_ticks = 0;
   physics::Vec3 render_from_position;
   physics::Quaternion render_from_orientation;
+  WheelDraw wheel_draw;
   double nitro_remaining = 0, nitro_capacity = 0, nitro_rate = 0;
   float nitro_input = 0;
   bool nitro_requested = false, nitro_active = false, nitro_flame = false;
@@ -8303,6 +8432,7 @@ struct SimSound {
 };
 
 struct SimLoose {
+  BodyPose from;
   Object* part = nullptr;
   uint64_t created = 0;
   uint32_t resource = 0;
@@ -8328,6 +8458,7 @@ struct SimLoose {
 };
 
 struct SimFree {
+  BodyPose from;
   void* key = nullptr;
   int32_t live_id = 0;
   PhysicsShape shape = PhysicsShape::None;
@@ -9352,6 +9483,11 @@ void sim_step_car(SimBatch& batch, size_t index, unsigned tick, unsigned substep
     car.dynamics.drive.nitro = car.nitro_active ? car.nitro_input : 0.;
     const auto steps =
         car.dynamics.advance(physics::VehicleDynamics::timestep, terrain, car.stride > 1);
+    if (steps && car.wheel_draw.active)
+      for (size_t i = 0; i < car.wheel_draw.wheels.size(); ++i)
+        if (car.dynamics.wheels[i].enabled)
+          car.wheel_draw.wheels[i].step(car.dynamics.state[i],
+                                        steps * physics::VehicleDynamics::timestep);
     // MWM 454A42: RPM * .0002 * input * limiter * dt * script rate.
     // Consume once per solver step, never from sampling a curve or collecting
     // a camera/reflection. Empty tanks return to the dry bank next step.
@@ -9577,6 +9713,19 @@ void simulate_step(SimBatch& batch) {
         continue;
       }
       if (car.suspended && !car.pending) continue;
+      if (!batch.open && substep == 0 && tick + 1 == batch.ticks) {
+        auto& draw = car.wheel_draw;
+        // The first tick's controls were sampled by prepare_batch.
+        if (tick > 0) {
+          draw.input = car.steering_input;
+          draw.correction = car.steering_correction;
+        }
+        draw.active = true;
+        for (size_t corner = 0; corner < draw.wheels.size(); ++corner)
+          if (car.dynamics.wheels[corner].enabled)
+            draw.wheels[corner].start(car.dynamics.state[corner],
+                steered_wheel_angle(car.steering, draw.input, draw.correction, corner));
+      }
       if (substep == 0 && tick > 0 && car.configured)
         sim_refresh_drive(car, substeps * physics::VehicleDynamics::timestep);
       if (car.stride > 1 && (solver_step_clock + i) % car.stride != 0) {
@@ -9738,6 +9887,12 @@ void simulate_step(SimBatch& batch) {
     stats.pairs.add(double(pairs_end - cars_end) * 1e-6);
     if (pair_sweeps) stats.pair_tests.add(pair_sweeps);
     if (pair_contacts) stats.pair_hits.add(pair_contacts);
+    if (!batch.open && substep == 0 && tick + 1 == batch.ticks) {
+      // step_start belongs to collision detection and is overwritten at
+      // every solver substep. Draw from the start of the last host tick.
+      for (auto& item : batch.loose) item.from = {item.body.position, item.body.orientation};
+      for (auto& item : batch.free) item.from = {item.body.position, item.body.orientation};
+    }
     sim_loose_bodies(batch, vehicles);
     sim_free_bodies(batch, vehicles);
     sim_body_pairs(batch);
@@ -9995,6 +10150,8 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     }
     const int64_t setup_start = dbg::now_ns();
     SimCar car;
+    car.wheel_draw.input = rec.steering_input;
+    car.wheel_draw.correction = rec.steering_correction;
     const bool active = !(rec.physics_suspended && !rec.physics_pending_placement);
     PartMatrix frame, parent = eye_matrix();
     if (active) {
@@ -10443,6 +10600,12 @@ void commit_batch(SimBatch& batch) {
     } else if (car.publish) {
       dynamics_sync(car.chassis, rec, car.parent, car.publish > 1);
     }
+    if (car.wheel_draw.active && car.publish > 1 && rec.render_blend && !car.fault && !car.contact_fault) {
+      if (!rec.wheel_draw) rec.wheel_draw = std::make_unique<WheelDraw>();
+      *rec.wheel_draw = car.wheel_draw;
+    } else {
+      rec.wheel_draw.reset();
+    }
   }
   // One sound per car per batch, from its hardest hit: at 1000 Hz a crash
   // reports many ticks' contacts in the same frame.
@@ -10580,7 +10743,10 @@ void commit_batch(SimBatch& batch) {
     panel.far_awake_ticks = loose.far_awake_ticks;
     panel.exit_ticks = loose.exit_ticks;
     panel.rest_anchor = loose.rest_anchor;
+    panel.draw.root = nullptr;
     if (!loose.published || loose.end == SimLoose::End::Fault) continue;
+    if (const auto* node = gameref_get(loose.part); node && !batch.open)
+      panel.draw = {loose.from, loose.parent_frame, node->parent};
     auto* rec = record(loose.part);
     if (loose.native_dynamic && rec) {
       for (size_t i = 0; i < rec->renders.size() && i < panel.render_offsets.size(); ++i)
@@ -10620,7 +10786,10 @@ void commit_batch(SimBatch& batch) {
     body.body = free.body;
     body.quiet_ticks = free.quiet_ticks;
     body.rest_anchor = free.rest_anchor;
+    body.draw.root = nullptr;
+    state->render_pose = false;
     if (!free.published) continue;
+    if (!batch.open) body.draw = {free.from, free.parent_frame, state->parent};
     state->matrix_override = false;
     std::copy(free.pos.begin(), free.pos.end(), state->pos);
     std::copy(free.ypr.begin(), free.ypr.end(), state->ypr);
@@ -10642,39 +10811,119 @@ void commit_batch(SimBatch& batch) {
           detach_panel(part, *panel, chassis, *vehicle);
 }
 
-// Host ticks run at a fixed 60 Hz, but frames come at the display rate.
-// Drawing the last tick made turns and motion step whenever a frame ran zero
-// or two ticks, so each car is drawn between its last two ticks, by the
-// fraction of a tick that is still unsimulated. (The Classic framerate mode
-// that drew the last tick is gone.) Scripts and physics keep the ticked pose.
+PartMatrix drawn_body_frame(const BodyPose& start, const physics::RigidBody& body,
+                            const PartMatrix& parent, double alpha) {
+  const auto& from = start.orientation;
+  const auto& to = body.orientation;
+  // q and -q are equivalent. Interpolate along the shorter arc, keeping
+  // rotation about the body's centre of mass even for off-centre meshes.
+  const double sign =
+      from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w < 0 ? -1 : 1;
+  const double a = (1 - alpha) * sign;
+  physics::RigidBody drawn = body;
+  drawn.position = start.position + (body.position - start.position) * alpha;
+  drawn.orientation = physics::Quaternion{from.x * a + to.x * alpha,
+                                          from.y * a + to.y * alpha,
+                                          from.z * a + to.z * alpha,
+                                          from.w * a + to.w * alpha}.normalized();
+  return part_matrix_multiply(part_matrix_inverse_rigid(parent), drawn.frame());
+}
+
+void publish_body_draws(double alpha) {
+  for (const auto& [id, panel] : loose_panels) {
+    auto* node = gameref_get(panel.part);
+    if (!node) continue;
+    const bool draw = panel.draw.root && panel.draw.root == node->parent && alpha < 1;
+    PartMatrix local;
+    if (draw) local = drawn_body_frame(panel.draw.from, panel.body, panel.draw.parent, alpha);
+    if (panel.render_offsets.empty()) {
+      node->render_pose = false;
+      if (draw && node->matrix_override) gameref_publish_render_matrix(*node, local.data());
+      continue;
+    }
+    // Map objects have sibling render slots. Their CFG offsets must all
+    // use the same body frame, including the first slot on the object.
+    const auto* rec = record(panel.part);
+    if (!rec) continue;
+    for (size_t i = 0; i < rec->renders.size() && i < panel.render_offsets.size(); ++i) {
+      auto* slot = gameref_get(rec->renders[i]);
+      if (!slot) continue;
+      slot->render_pose = false;
+      if (draw && slot->parent == panel.draw.root && slot->matrix_override)
+        gameref_publish_render_matrix(*slot, part_matrix_multiply(local, panel.render_offsets[i]).data());
+    }
+  }
+  for (const auto& [key, body] : free_bodies) {
+    if (!body.draw.root) continue;
+    auto* node = gameref_get(key);
+    if (!node || node->live_id != body.live_id) continue;
+    node->render_pose = false;
+    if (!node->physics_simulated || node->state_velocity || node->matrix_override ||
+        node->parent != body.draw.root || alpha >= 1 ||
+        !std::equal(body.pos, body.pos + 3, node->pos) ||
+        !std::equal(body.ypr, body.ypr + 3, node->ypr)) continue;
+    gameref_publish_render_matrix(*node, drawn_body_frame(body.draw.from, body.body, body.draw.parent, alpha).data());
+  }
+}
+
+void publish_wheel_draws(Record& rec, double alpha) {
+  auto& draw = *rec.wheel_draw;
+  draw.drawn = true;
+  std::array<PartMatrix, 4> arm, hub, rim;
+  const auto steering = steering_geometry(rec);
+  for (size_t i = 0; i < 4; ++i) {
+    if (!rec.dynamics.wheels[i].enabled) continue;
+    const double steer = steered_wheel_angle(steering, rec.steering_input, rec.steering_correction, i);
+    physics::WheelState state;
+    const double angle = draw.wheels[i].sample(rec.dynamics.state[i], steer, alpha, state);
+    bool fitted = false;
+    wheel_frames(rec, i, state, angle, arm[i], hub[i], rim[i], fitted);
+    draw.hubs[i] = hub[i];
+    // Keep all local slot, mesh and mate offsets. Children such as tyres
+    // inherit this move once through their normal scene hierarchy.
+    arm[i] = part_matrix_multiply(arm[i], part_matrix_inverse_rigid(rec.travel_frame[i]));
+    hub[i] = part_matrix_multiply(hub[i], part_matrix_inverse_rigid(rec.steered_frame[i]));
+    rim[i] = part_matrix_multiply(rim[i], part_matrix_inverse_rigid(rec.rolling_frame[i]));
+  }
+  const auto move = [&](void* key, size_t corner, const auto& delta) {
+    if (corner >= 4 || !rec.dynamics.wheels[corner].enabled) return;
+    auto* node = gameref_get(key);
+    if (!node || !node->matrix_override) return;
+    PartMatrix local;
+    std::copy_n(node->local_matrix, 16, local.begin());
+    gameref_publish_render_matrix(*node, part_matrix_multiply(delta[corner], local).data());
+  };
+  for (const auto& wheel : rec.inline_wheels) move(wheel.node, wheel.corner, rim);
+  for (const auto& slot : rec.config->slots) {
+    if (!corner_gear(slot.type)) continue;
+    const auto child = rec.children.find(slot.id);
+    if (child != rec.children.end())
+      move(child->second, slot.type % 100 - 1, slot.type >= 301 ? arm : slot.type >= 201 ? hub : rim);
+  }
+}
+
+// The batch clock leaves a fraction of a host tick unsimulated. The
+// free-running clock publishes the latest solver pose (alpha == 1).
 void publish_render_poses(double alpha) {
   perf::Scope timing(perf::Zone::Interpolation);
   alpha = std::clamp(alpha, 0., 1.);
+  publish_body_draws(alpha);
   const auto cars = car_records();
   for (auto [chassis, rec_ptr] : *cars) {
     auto& rec = *rec_ptr;
+    if (rec.wheel_draw) rec.wheel_draw->drawn = false;
     auto* node = gameref_get(chassis);
     if (!node) continue;
     node->render_pose = false;
-    if (!rec.render_blend || !node->matrix_override) continue;
-    const auto& body = rec.dynamics.body;
-    auto from = rec.render_from_orientation;
-    const auto& to = body.orientation;
-    // Blend along the shorter arc.
-    const double sign =
-        from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w < 0 ? -1 : 1;
-    from = {from.x * sign, from.y * sign, from.z * sign, from.w * sign};
-    physics::RigidBody drawn = body;
-    drawn.position = rec.render_from_position + (body.position - rec.render_from_position) * alpha;
-    drawn.orientation = physics::Quaternion{from.x + (to.x - from.x) * alpha,
-                                            from.y + (to.y - from.y) * alpha,
-                                            from.z + (to.z - from.z) * alpha,
-                                            from.w + (to.w - from.w) * alpha}.normalized();
-    const auto local = part_matrix_multiply(part_matrix_inverse_rigid(rec.render_parent),
-                                            drawn.frame());
-    std::copy(local.begin(), local.end(), node->render_matrix);
-    std::copy(node->local_matrix, node->local_matrix + 16, node->render_basis);
-    node->render_pose = true;
+    if (!rec.render_blend || !node->matrix_override || alpha >= 1 ||
+        node->parent != rec.physics_parent ||
+        !std::equal(rec.published_frame.begin(), rec.published_frame.end(), node->local_matrix))
+      continue;
+    const auto local = drawn_body_frame({rec.render_from_position, rec.render_from_orientation},
+                                        rec.dynamics.body, rec.render_parent, alpha);
+    gameref_publish_render_matrix(*node, local.data());
+    if (rec.wheel_draw && rec.wheel_draw->active && rec.dynamic_frames)
+      publish_wheel_draws(rec, alpha);
   }
 }
 
@@ -10689,7 +10938,7 @@ float ped_unit() {
   return (ped_rng >> 8) * (1.f / 16777216.f);
 }
 
-void pose_steering_wheels() {
+void pose_steering_wheels(double alpha) {
   const auto cars = car_records();
   for (auto [chassis, rec_ptr] : *cars) {
     auto& rec = *rec_ptr;
@@ -10712,21 +10961,30 @@ void pose_steering_wheels() {
         part_slot_matrix(*wheel->config, slot, own);
         break;
       }
-    PartMatrix spin = eye_matrix();
     // A road car's steering ratio (#383): 14 degrees of steering wheel per
     // degree at the road wheels, about 1.4 turns to lock. The column used to
     // turn like the road wheels, a few degrees at speed.
-    constexpr double kSteeringRatio = 14;
-    const float angle = static_cast<float>(chassis_steering_angle(rec) * kSteeringRatio);
-    const float c = std::cos(angle), s = std::sin(angle);
-    spin[0] = c;
-    spin[1] = s;
-    spin[4] = -s;
-    spin[5] = c;
-    const PartMatrix posed = part_matrix_multiply(
-        mount_frame, part_matrix_multiply(spin, part_matrix_inverse_rigid(own)));
+    const auto inverse = part_matrix_inverse_rigid(own);
+    const auto column = [&](double steer) {
+      constexpr double kSteeringRatio = 14;
+      const float angle = static_cast<float>(steer * kSteeringRatio);
+      const float c = std::cos(angle), s = std::sin(angle);
+      PartMatrix spin = eye_matrix();
+      spin[0] = spin[5] = c;
+      spin[1] = s;
+      spin[4] = -s;
+      return part_matrix_multiply(mount_frame, part_matrix_multiply(spin, inverse));
+    };
+    const double steer = chassis_steering_angle(rec);
+    const auto posed = column(steer);
     std::copy(posed.begin(), posed.end(), node->local_matrix);
     node->matrix_override = true;
+    node->render_pose = false;
+    if (rec.wheel_draw && rec.wheel_draw->drawn) {
+      const auto& draw = *rec.wheel_draw;
+      const double from = column_angle(rec, draw.input, draw.correction);
+      gameref_publish_render_matrix(*node, column(std::lerp(from, steer, alpha)).data());
+    }
   }
 }
 
@@ -10777,16 +11035,14 @@ float wheel_rim_radius(Object* wheel) {
 
 void* chassis_root(Object* chassis);
 
-void release_driver(DriverSeat& seat) {
+void release_driver(Object* chassis, DriverSeat& seat) {
   gameref_release_render_mask(seat.duplicate_mask);
   if (seat.owned && seat.render && gameref_get(seat.render)) {
     gameref_remove(seat.render);
   } else if (auto* node = seat.render ? gameref_get(seat.render) : nullptr;
-             node && node->occupant) {
+             node && node->occupant && node->parent == chassis) {
     // A script's figure (corpse, a brain's driver) leaves the car, as the
     // executable detaches it (0x00449570).
-    node->occupant = false;
-    node->matrix_override = false;
     gameref_set_parent(seat.render, nullptr);
   }
   seat.render = nullptr;
@@ -10824,22 +11080,30 @@ std::unordered_map<Object*, Object*> seat_occupants;
 void seat_occupant_set(Object* chassis, Object* render) {
   const auto found = seat_occupants.find(chassis);
   if (found != seat_occupants.end() && found->second != render) {
-    if (auto* node = gameref_get(found->second)) {
-      node->occupant = false;
-      node->matrix_override = false;
+    if (auto* node = gameref_get(found->second); node && node->parent == chassis)
       gameref_set_parent(found->second, nullptr);
-    }
     seat_occupants.erase(found);
   }
-  if (render) seat_occupants[chassis] = render;
+  if (render) {
+    // Moving the same figure between cars must not alternate its parent
+    // every frame according to the map's iteration order.
+    std::erase_if(seat_occupants, [render](const auto& entry) { return entry.second == render; });
+    seat_occupants[chassis] = render;
+  }
 }
 
 // The controlled car's driver (the player's render, or a host vin), then
 // every render `corpse` seated in another car.
 void pose_driver() {
+  static auto& pick = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Seats", dbg::Kind::Time);
+  const auto start = dbg::now_ns();
   Object* controlled = part_controlled_chassis();
   for (auto it = seat_occupants.begin(); it != seat_occupants.end();) {
-    if (!gameref_get(it->first) || !gameref_get(it->second)) it = seat_occupants.erase(it);
+    const auto* node = gameref_get(it->second);
+    const auto previous = drivers.find(it->first);
+    const bool left = previous != drivers.end() && previous->second.render == it->second &&
+                      node && node->parent != it->first;
+    if (!gameref_get(it->first) || !node || left) it = seat_occupants.erase(it);
     else ++it;
   }
   // Race brains seat their figure (`renderinstance`) in the car they drive.
@@ -10851,14 +11115,16 @@ void pose_driver() {
   for (auto it = drivers.begin(); it != drivers.end();) {
     if (it->first != controlled && !seat_occupants.count(it->first) &&
         !brain_seats.count(it->first)) {
-      release_driver(it->second);
+      release_driver(it->first, it->second);
       it = drivers.erase(it);
     } else {
       ++it;
     }
   }
   if (!runtime || !index) return;
-  if (controlled) pose_seat(controlled, player_render(), true);
+  Object* player = controlled ? player_render() : nullptr;
+  pick.add(double(dbg::now_ns() - start) * 1e-6);
+  if (controlled) pose_seat(controlled, player, true);
   for (const auto& [car, render] : seat_occupants)
     if (car != controlled) pose_seat(car, render, false);
   for (const auto& [car, render] : brain_seats) pose_seat(car, render, false);
@@ -10866,12 +11132,29 @@ void pose_driver() {
 
 void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
   auto* rec = record(chassis);
-  if (!rec || !rec->config || !rec->config->has_seat) return;
+  if (!rec || !rec->config || !rec->config->has_seat) {
+    if (auto old = drivers.find(chassis); old != drivers.end()) {
+      release_driver(chassis, old->second);
+      drivers.erase(old);
+    }
+    return;
+  }
+  using K = dbg::Kind;
+  static auto& placement = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Placement and mask", K::Time);
+  static auto& upper_body = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Head and spine", K::Time);
+  static auto& arms = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Hands", K::Time);
+  static auto& legs = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Feet", K::Time);
+  static auto& missing = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Drivers without a wheel", K::Count);
+  int64_t mark = dbg::now_ns();
+  const auto lap = [&mark](dbg::Stat& stat) {
+    const auto now = dbg::now_ns();
+    stat.add(double(now - mark) * 1e-6);
+    mark = now;
+  };
   DriverSeat& seat = drivers[chassis];
   if (scripted) {
     if (seat.render != scripted) {
-      if (seat.owned && seat.render && gameref_get(seat.render))
-        gameref_remove(seat.render);
+      release_driver(chassis, seat);
       seat.render = scripted;
       seat.owned = false;
       std::fprintf(stderr, "[driver] vin seated\n");
@@ -10904,6 +11187,7 @@ void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
   std::copy(seat_m.begin(), seat_m.end(), node->local_matrix);
   node->matrix_override = true;
   hide_duplicate_drivers(chassis, seat.render, node->type_id, seat);
+  lap(placement);
   // Solve from the bind pose every frame. Carrying last frame's joints makes
   // the measured limb length shrink until the body collapses onto the wheel.
   character_reset_pose(seat.render);
@@ -10948,20 +11232,28 @@ void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
       character_solve_limb(seat.render, type, *index, spine, spine1, neck, target, pole);
     }
   }
-  const PartSlot* mount = nullptr;
-  for (const auto& slot : rec->config->slots)
-    if (slot.type == 11) mount = &slot;
-  Object* wheel = nullptr;
-  if (mount) {
-    const auto child = rec->children.find(mount->id);
-    if (child != rec->children.end()) wheel = child->second;
-  }
-  if (wheel) {
+  lap(upper_body);
+  {
+    dbg::Timer timer(arms);
+    const PartSlot* mount = nullptr;
+    for (const auto& slot : rec->config->slots)
+      if (slot.type == 11) mount = &slot;
+    Object* wheel = nullptr;
+    if (mount) {
+      const auto child = rec->children.find(mount->id);
+      if (child != rec->children.end()) wheel = child->second;
+    }
     const auto* wheel_node = gameref_get(wheel);
-    if (wheel_node) {
-      PartMatrix wheel_m;
-      std::copy(wheel_node->local_matrix, wheel_node->local_matrix + 16, wheel_m.begin());
-      const float grip_r = std::max(0.04f, wheel_rim_radius(wheel) - 0.015f);
+    if (!wheel_node) missing.add(1);
+    // An incomplete car still has a column. Aim at the configured steering
+    // frame using the default grip size instead of leaving the arms in bind.
+    if (wheel_node || rec->config->has_steering) {
+      PartMatrix wheel_m = part_pose_matrix(rec->config->steering);
+      if (wheel_node) {
+        const float* drawn = gameref_render_matrix(*wheel_node);
+        std::copy_n(drawn ? drawn : wheel_node->local_matrix, 16, wheel_m.begin());
+      }
+      const float grip_r = std::max(0.04f, wheel_rim_radius(wheel_node ? wheel : nullptr) - 0.015f);
       const char* sides[2] = {"L", "R"};
       // Gear-shift gesture (build 606, 0x0044D0C0 and 0x0044D260): on each
       // gear change the hand on the console side (the right one when the
@@ -11098,6 +11390,7 @@ void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
     }
   }
   if (rec->config->has_pedals) {
+    dbg::Timer timer(legs);
     const char* sides[2] = {"L", "R"};
     for (int side = 0; side < 2; ++side) {
       const float sign = side == 0 ? -1.f : 1.f;
@@ -11129,7 +11422,7 @@ std::vector<std::string> cfg_words(std::string line) {
   return words;
 }
 
-bool parse_ped_kind(uint32_t type_id, PedKind* out) {
+bool read_ped_kind(uint32_t type_id, PedKind* out) {
   if (!index || !out) return false;
   auto bytes = index->read_payload(type_id);
   std::string text(bytes.begin(), bytes.end());
@@ -11182,6 +11475,11 @@ bool parse_ped_kind(uint32_t type_id, PedKind* out) {
   out->anim = anim ? full(anim) : 0;
   if (!have_pose) pose = {};
   out->pose = pose;
+  return true;
+}
+
+bool parse_ped_kind(uint32_t type_id, PedKind* out) {
+  if (!read_ped_kind(type_id, out)) return false;
   if (const auto mesh = scene_instances_geometry(out->render)) {
     const float scale = mesh->position_scale > 0.f ? mesh->position_scale : 0.01f;
     out->sole = mesh->info.bbox_min[1] * scale;
@@ -11378,6 +11676,7 @@ void tick_pedestrians(double seconds) {
         if (found == crowds.end() || slot.index >= found->second.agents.size()) continue;
         PedAgent& agent = found->second.agents[slot.index];
         if (agent.sim_gen != slot.gen || !agent.line.ok) continue;
+        agent.draw.retarget(sim.dt);
         agent.line = slot.line;
         // Left through a gate with no row behind it: hide the body.
         if (!agent.line.ok) {
@@ -11555,6 +11854,7 @@ void tick_pedestrians(double seconds) {
         spare->z = spare->line.z;
         spare->yaw = spare->line.yaw;
         spare->placed = true;
+        spare->shown = false;  // a recycled slot must not blend across the city
         ++spare->sim_gen;
         spare = nullptr;
         ++active;
@@ -11597,6 +11897,7 @@ void tick_pedestrians(double seconds) {
       // Feet on the corridor point. The cfg render offset is not part of the
       // streamed mount; the mesh sole is the skinned bounds minimum.
       const float ground = routed ? agent.line.y : car_y;
+      const auto drawn = agent.draw.advance({agent.x, ground, agent.z, agent.yaw}, dt, !agent.shown);
       PartMatrix world = eye_matrix();
       const float cy = std::cos(agent.yaw), sy = std::sin(agent.yaw);
       world[0] = cy;
@@ -11609,6 +11910,18 @@ void tick_pedestrians(double seconds) {
       const PartMatrix local = rooted ? part_matrix_multiply(parent_inv, world) : world;
       std::copy(local.begin(), local.end(), node->local_matrix);
       node->matrix_override = true;
+      node->render_pose = false;
+      if (agent.draw.elapsed < agent.draw.duration) {
+        const float c = std::cos(drawn.yaw), s = std::sin(drawn.yaw);
+        world[0] = world[10] = c;
+        world[2] = -s;
+        world[8] = s;
+        world[12] = drawn.x;
+        world[13] = drawn.y - kind.sole;
+        world[14] = drawn.z;
+        const auto pose = rooted ? part_matrix_multiply(parent_inv, world) : world;
+        gameref_publish_render_matrix(*node, pose.data());
+      }
       // Kept in the scene so the skinned mesh is uploaded once, at spawn,
       // not on the frame the camera turns toward them. The draw itself
       // skips anyone behind the camera.
@@ -12039,6 +12352,7 @@ private:
       lock.unlock();
       std::exception_ptr error;
       try {
+        sample_thread(ThreadRole::Physics);
         simulate_batch(*batch);
       } catch (...) {
         error = std::current_exception();
@@ -12156,6 +12470,7 @@ private:
         std::exception_ptr error;
         const auto started = perf::now_ticks();
         try {
+          sample_thread(ThreadRole::Physics);
           simulate_step(*batch);
         } catch (...) {
           error = std::current_exception();
@@ -12446,7 +12761,7 @@ void finish_physics_frame(double frame_seconds, double alpha, bool committed) {
   publish_render_poses(alpha);
   part_lap(fx_poses);
   // After the solver, so a flap or a wheel placement cannot put the column back.
-  pose_steering_wheels();
+  pose_steering_wheels(std::clamp(alpha, 0., 1.));
   pose_cockpit_needles();
   part_lap(fx_cockpit);
   pose_driver();
@@ -12690,8 +13005,9 @@ float part_pedestrian_distance(void* ground, float x, float y, float z, int32_t 
 }
 
 void part_drop_actors() {
-  for (auto& entry : drivers) release_driver(entry.second);
+  for (auto& entry : drivers) release_driver(entry.first, entry.second);
   drivers.clear();
+  seat_occupants.clear();
   for (auto& entry : crowds) clear_ped_agents(entry.second);
   crowds.clear();
   skid_marks_clear();
@@ -12767,11 +13083,26 @@ PartMatrix hud_installed_frame(const Record& parent, int slot_id, Object* part) 
 // Engine, body and wheel parts in the rest chassis frame. Prefer chassis-only
 // bounds so removing a panel cannot rescale/reassign the surviving indicators.
 // Wheels keep their corner from the chassis slot (type 101 + corner).
-void hud_damage_parts(const Record &rec, VehicleHudState &state) {
+void hud_damage_parts(Record &rec, VehicleHudState &state) {
   state.part_count = 0;
   state.chassis_condition = std::clamp(rec.state.wear * rec.state.tear, 0.f, 1.f);
+  if (rec.hud_revision == rec.tree_revision) {
+    for (const auto &location : rec.hud_locations) {
+      const auto child = records.find(location.key);
+      if (child == records.end()) break;
+      const auto &live = child->second.state;
+      auto &part = state.parts[state.part_count++];
+      part = location.part;
+      part.condition = std::clamp(live.wear * live.tear, 0.f, 1.f);
+    }
+    if (state.part_count == rec.hud_locations.size()) return;
+    state.part_count = 0;
+  }
+  rec.hud_revision = 0;
+  rec.hud_locations.clear();
   struct Placed {
     VehicleHudPart part;
+    Object *key;
     float x, z;
   };
   std::array<Placed, std::tuple_size_v<decltype(state.parts)>> placed;
@@ -12789,7 +13120,8 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
     const auto kind = corner >= 0 ? VehicleHudPart::Kind::Wheel
         : category == 1 ? VehicleHudPart::Kind::Engine : VehicleHudPart::Kind::Body;
     TopBox box;
-    for (Object *render : child->renders) add_render_box(frame, render, box);
+    if (shown)
+      for (Object *render : child->renders) add_render_box(frame, render, box);
     if (!chassis_bounds && category == 2 && corner < 0 && box.any()) {
       car.x0 = std::min(car.x0, box.x0);
       car.x1 = std::max(car.x1, box.x1);
@@ -12798,6 +13130,7 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
     }
     if (shown && box.any() && count < placed.size()) {
       auto &entry = placed[count++];
+      entry.key = child->state.object;
       entry.part.kind = kind;
       entry.part.quarterpanel = kind == VehicleHudPart::Kind::Body &&
           runtime->tree_instance_of(part, "java.game.parts.bodypart.Quarterpanel");
@@ -12832,7 +13165,9 @@ void hud_damage_parts(const Record &rec, VehicleHudState &state) {
     part.x = 2.f * (placed[i].x - car.x0) / (car.x1 - car.x0) - 1.f;
     part.z = 2.f * (placed[i].z - car.z0) / (car.z1 - car.z0) - 1.f;
     state.parts[state.part_count++] = part;
+    rec.hud_locations.push_back({placed[i].key, part});
   }
+  rec.hud_revision = rec.tree_revision;
 }
 }  // namespace
 
@@ -12853,7 +13188,7 @@ bool part_vehicle_hud(VehicleHudState &state) {
   const auto *target = gameref_find_live(controlled_vehicle);
   if (Object *watched = hud_sender ? race_brain_car(hud_sender) : nullptr)
     target = gameref_get(watched);
-  const auto *rec = target ? record(as_part(static_cast<Object *>(target->key))) : nullptr;
+  auto *rec = target ? record(as_part(static_cast<Object *>(target->key))) : nullptr;
   if (!rec) return true; // The GPS frame also belongs to the empty HUD.
   state.layout = hud_preview_directory.empty() ? &rec->config->hud : &hud_preview;
   state.preview_directory = hud_preview_directory.empty() ? nullptr : &hud_preview_directory;
@@ -12909,11 +13244,12 @@ bool part_vehicle_hud(VehicleHudState &state) {
   return true;
 }
 
-void part_animate_external_wheels(Object *car, float metres, float steer) {
+void part_animate_external_wheels(Object *car, float metres, float steer, double seconds) {
   auto *rec = record(as_part(car));
   if (!rec || !rec->external_motion || !std::isfinite(metres) ||
       !std::isfinite(steer))
     return;
+  if (seconds > 0 && std::isfinite(seconds)) traffic_turn(*rec, steer, metres / seconds, seconds);
   for (auto &wheel : rec->inline_wheels) {
     wheel.spin =
         std::remainder(wheel.spin - metres / wheel.radius, 6.283185307179586);
@@ -12988,6 +13324,7 @@ void part_set_external_motion(Object *car, bool external) {
   auto *rec = record(as_part(car));
   if (rec) {
     rec->external_motion = external;
+    rec->traffic_side = 0;
     rec->physics_ready = false;
     ++tree_revision;
     ++rec->tree_revision;
@@ -13260,14 +13597,18 @@ void part_vehicle_footprints(std::vector<VehicleFootprint>& out) {
         // offset to recover its hub, independently of the wheel's spin.
         const auto* visual = gameref_get(wheel->node);
         if (!visual || visual->empty || visual->streamed_hidden) continue;
-        const auto hub = part_matrix_multiply(node_local(wheel->node),
-                                               part_matrix_inverse_rigid(wheel->mesh));
+        auto local = node_local(wheel->node);
+        if (const auto* drawn = gameref_render_matrix(*visual))
+          std::copy_n(drawn, 16, local.begin());
+        const auto hub = part_matrix_multiply(local, part_matrix_inverse_rigid(wheel->mesh));
         bottom = {hub[12], hub[13] - wheel->radius, hub[14], 0.f};
       } else {
         if (!rec.dynamic_frames || !cfg.enabled || cfg.metal_contact) continue;
         // pose_wheels stores the steered hub relative to the CFG wheel.
         const auto& p = rec.config->wheels[i].position;
-        transform_point(rec.steered_frame[i], p[0], p[1], p[2], bottom.data());
+        const auto& hub = rec.wheel_draw && rec.wheel_draw->drawn
+                              ? rec.wheel_draw->hubs[i] : rec.steered_frame[i];
+        transform_point(hub, p[0], p[1], p[2], bottom.data());
         bottom[1] -= float(cfg.radius);
       }
       // Inline traffic usually has no WheelRef.setWidth. Match the tyre
@@ -13280,7 +13621,26 @@ void part_vehicle_footprints(std::vector<VehicleFootprint>& out) {
   }
 }
 
-bool part_camera_pose(void* car, int camera, float* matrix) {
+bool part_wheel_camera_anchor(void* car, float* position) {
+  const auto* rec = record(as_part(static_cast<Object*>(car)));
+  constexpr size_t rear_left = 2;
+  if (!rec || !position || rec->config->wheels.size() <= rear_left) return false;
+  const auto& wheel = rec->dynamics.wheels[rear_left];
+  const auto& p = rec->config->wheels[rear_left].position;
+  float hub[3] = {p[0], p[1], p[2]};
+  if (rec->dynamic_frames && wheel.enabled && !wheel.metal_contact) {
+    const auto& frame = rec->wheel_draw && rec->wheel_draw->drawn
+                            ? rec->wheel_draw->hubs[rear_left] : rec->steered_frame[rear_left];
+    transform_point(frame, p[0], p[1], p[2], hub);
+  } else if (rec->dynamic_frames && !wheel.enabled) return false;
+  const float half_width = wheel.half_width > 0 ? float(wheel.half_width) : .1f;
+  hub[0] -= half_width;
+  if (!std::isfinite(hub[0]) || !std::isfinite(hub[1]) || !std::isfinite(hub[2])) return false;
+  std::copy_n(hub, 3, position);
+  return true;
+}
+
+bool part_camera_pose(void* car, int camera, float* matrix, float* fov) {
   auto* chassis = as_part(static_cast<Object*>(car));
   const auto* rec = record(chassis);
   PartMatrix frame;
@@ -13288,6 +13648,7 @@ bool part_camera_pose(void* car, int camera, float* matrix) {
   if (!rec || !scene_instances_render_matrix(chassis, frame.data())) return false;
   if (camera >= 0) {
     if (static_cast<size_t>(camera) >= rec->config->cameras.size()) return false;
+    if (fov) *fov = rec->config->cameras[camera].fov;
     const PartMatrix body = frame;
     frame = part_matrix_multiply(frame, part_pose_matrix(rec->config->cameras[camera]));
     const auto* controlled = gameref_find_live(controlled_vehicle);
@@ -15077,4 +15438,20 @@ void apply_pending_damage() {
 }
 }  // namespace
 void part_preload_city_walk() { city_walk(); }
+
+void part_preload_pedestrians(std::vector<uint32_t>& renders) {
+  if (!index || crowds.empty() || host_game_options().pedestrian_density <= 0.f) return;
+  for (const auto& [ground, crowd] : crowds) {
+    if (crowd.preloaded || crowd.map_density <= 0.f || !gameref_get(ground)) continue;
+    for (auto* type : crowd.types) {
+      // The script can still change its types. Use temporary metadata and
+      // leave the crowd, including failed entries, to the normal first tick.
+      const auto* ref = gameref_get(type);
+      PedKind kind;
+      if (!ref || !ref->type_id || !read_ped_kind(uint32_t(ref->type_id), &kind)) continue;
+      renders.push_back(kind.render);
+      character_preload_animation(int32_t(kind.render), int32_t(kind.anim), *index);
+    }
+  }
+}
 } // namespace slrr

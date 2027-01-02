@@ -223,7 +223,7 @@ current gaps to SLRR_rev code are in
 | Threads | `src/jvm/script_threads.cpp:script_threads_tick` | Win32 or Boost.Context fibers on the host thread |
 | GC | `src/jvm/gc.cpp:collect_garbage`, `src/jvm/gc.cpp:gc_safe_point` | Mark/sweep heap, root providers, parallel marking (#740) |
 | Script compiler | `src/jvm/script_compiler.cpp:script_compile_all`, `third_party/slrrc` | `System.compileAll` |
-| Native registry | `src/natives/native_registry.cpp:alternate_descriptor`, `src/natives/natives_internal.hpp:native_noop` | `class#method#descriptor` table |
+| Native registry | `src/natives/native_registry.cpp:omitted_void`, `src/natives/natives_internal.hpp:native_noop` | Class and method index, descriptor matching |
 | Natives | `src/natives/natives_boot.cpp:register_boot_natives` and the `natives_*.cpp` files | Script API adapters |
 | Resources | `src/resources/rpk_index.cpp:resolve_embedded_id`, `src/resources/rpk_index.cpp:model_for_resource` | RPK packs, RIDs, RSD properties |
 | Meshes and textures | `src/resources/scx_mesh.cpp:load_scx_geometry`, `src/resources/ptx_image.cpp:load_texture_file`, `src/resources/dds_image.cpp` | SCX v3/v4, PTX, DDS, PNG/TGA |
@@ -300,8 +300,8 @@ flare, FMV, OSD and HUD, previews, ImGui, `bgfx::frame`.
 
 - Natives are registered as `register_method("java.pkg.Class", "name",
   "(args)Ret", fn)`. Descriptors use dotted class names. A duplicate
-  registration throws. `descriptor_match` treats a missing return type as
-  `V` (`src/natives/native_registry.cpp:alternate_descriptor`).
+  registration throws. An omitted return type can match `V` when there
+  is no exact registration (`src/natives/native_registry.cpp:omitted_void`).
 - `Jvm::invoke` finds the most specific method up the class chain. For a
   native or empty method it looks up a host leaf with `native_has_alias`.
   A registered host leaf also overrides a Java body (`src/jvm/jvm.cpp:invoke`).

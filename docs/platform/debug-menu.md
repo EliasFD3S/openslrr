@@ -168,6 +168,9 @@ What is measured:
   report has them whichever tab is shown. Its CPU frame phases (and the
   report's `CPU ...` lines) end with the render flush and the submission
   thread split into work and wait (#742).
+  The Renderer tab's **Temporal AO (High)** control compares the accumulated
+  result with a single frame at the same resolution. AO reference sampling
+  always bypasses history. Both are temporary debug overrides (#746).
 - **All stats**: every stat.
 
 The full report holds the time, section, physics clock, the frame summary,
@@ -184,11 +187,18 @@ example at the end of a bench, without opening the menu.
   their times: it is CPU time, not wall time.
 - Spike causes list parent and child timers side by side (a child's time is
   inside its parent's).
-- A script that waits on the main thread (a modal dialog's `Object.wait`, a
-  sleep outside a script thread) runs nested frames through the script pump.
-  The spike log and `[long frame]` include these nested frames in the
-  outer interval. Loading screen frames between outer ticks contribute
-  to the first main-loop frame after the screen, including warm-up (#744).
-  A long modal wait can therefore appear even when the display is smooth.
+- Since #746 the spike log, `[long frame]` and performance samples include
+  each nested presentation once. `host` ends a main-loop tick, `pump` a modal
+  script frame, `loading` a loading-screen update and `present` a direct
+  presentation. A host timer spanning a pump contributes its elapsed portion
+  at each boundary and one call on return. A concurrent job reports on
+  completion, so it can appear one interval later.
+- Set `SLRR_FRAME_TRACE` to a writable CSV path for one row per interval.
+  It includes collection, depth cells, prop arrays, the four residency
+  stages, submission and present waits. `[entry]` shows timers over 1 ms on
+  intervals of at least 33 ms among the first 120. The last five columns
+  are decimal processor masks for host, submission, bgfx render, physics
+  and step-team work. A bit marks a logical processor sampled by that
+  role on Windows in group zero. Zero means no sample.
 - Profiler zones are off until the menu is opened or `--perf-log` is given;
   the registry's own stats always run (a few atomics per update).

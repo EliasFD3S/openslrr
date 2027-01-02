@@ -4,6 +4,7 @@
 // compiling it again. A worker preloads recent entries and handles all
 // writes. A request can also load one file on demand (#737, #713).
 #include "bgfx_callback.hpp"
+#include "slrr/thread_placement.hpp"
 #include "slrr/render_backend.hpp"
 
 #include <bimg/bimg.h>
@@ -312,6 +313,10 @@ void BgfxCallback::fatal(const char* path, uint16_t line, bgfx::Fatal::Enum code
   if (code == bgfx::Fatal::DebugCheck) bx::debugBreak();
   else std::abort();
 }
+
+#if defined(BGFX_HAS_RENDER_THREAD_FRAME)
+void BgfxCallback::renderThreadFrame() { sample_thread(ThreadRole::Render); }
+#endif
 
 void BgfxCallback::traceVargs(const char* path, uint16_t line, const char* format, va_list args) {
   char text[2048];

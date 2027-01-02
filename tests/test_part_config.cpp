@@ -55,6 +55,15 @@ SLRR_TEST(part_pose_preserves_matrix_product_rounding) {
       }
 }
 
+SLRR_TEST(part_config_preserves_camera_lenses_and_attachment) {
+  const auto config = slrr::parse_part_config(
+      "camera -0.4 1 0 0 0 0 78\ncamera 0 1 0 0 0 0\ncamera 0 1 0 0 0 0 -1\n"
+      "ext_camera 110 0,1.8,0 0,1,-2 1,-2,3 6\nrender 0x123\n");
+  SLRR_REQUIRE(config.cameras.size() == 3 && config.cameras[0].fov == 78.f);
+  SLRR_REQUIRE(config.cameras[1].fov == 90.f && config.cameras[2].fov == 90.f);
+  SLRR_REQUIRE(config.ext_camera.set && config.ext_camera.attach[1] == -2.f);
+}
+
 SLRR_TEST(part_config_reads_native_box_sphere_and_mesh_bodies) {
   const auto config = slrr::parse_part_config(
       "body 1 2 3 0.1 0.2 0.3 0 box 0.05 3 0.05\n"
@@ -196,6 +205,8 @@ SLRR_TEST(part_config_scales_mount_loss_relative_to_stock) {
 int main() {
   const slrr::standalone::Test tests[] = {
       part_matrix_rounds_products_before_adding_them,
+      part_pose_preserves_matrix_product_rounding,
+      part_config_preserves_camera_lenses_and_attachment,
       part_config_reads_native_box_sphere_and_mesh_bodies,
       part_config_keeps_the_mass_of_malformed_native_primitives,
       part_config_keeps_unknown_body_shapes_compatible,

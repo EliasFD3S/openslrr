@@ -78,8 +78,8 @@ The sizing follows the metre-scale approximation in
 The stock traffic resources omit the spot cone. Fade by facing over
 the forward hemisphere in this case and over the last quarter of the
 authored range. The short vertical axis fits the glow to the housing.
-No indicator or reverse state is inferred and no extra mounts are
-synthesised.
+See [turn and reverse lights](#turn-and-reverse-lights-746) for the
+other channels, including the rear indicator fallback.
 
 The bright lenses previously left the road ahead dark. The stock
 front CITY mounts resolve to real spots. Rear CITY mounts can use
@@ -127,10 +127,10 @@ then the remaining emitters sort by distance. Previously a camera change
 could leave the first selection using the previous focus, so even the
 six-tile shadow pass could lose the player's beams.
 
-The host resolves each vehicle render through its installed part to the
-owning chassis when headlight shadows need it. The shadow pass compares
-that frozen identity with the lamp's car, so an attached bumper or housing
-cannot block its own beam. Other cars still cast into the headlight tile.
+The host propagates the owning chassis down the drawn tree with the pose
+(#746). The shadow pass compares that frozen identity with the lamp's car,
+so an attached bumper or housing cannot block its own beam. Other cars
+and detached parts still cast into the headlight and brake tiles.
 
 Car lights occupy part of the local light budget. The scenery pass now
 deducts them once, leaving the full remaining allowance for active and
@@ -308,11 +308,11 @@ inventing new Java classes.
   - g3 (`misc/garage/g3/garazs3targyak.scx`, stuff 0x3c): group
     `Material #11345` (texture `g3cucc.dds`, emissive colour 0.82), 24 tubes →
     12 fittings, three along Z and nine along X, at y 5.52–6.43 (stepped
-    ceiling up to 8.80 m). Exactly the 12-fixture budget.
+    ceiling up to 8.80 m). Exactly the 12-tile shadow budget.
   - ROC (`misc/garage/g4`, ground 0x2f, stuff 0x51): an open-air scene
     (sand ground, tents, containers, stands); no ceiling fittings and no
-    emissive lamp group. No lights are created there; since #330 the sun
-    lights it (see "ROC garage: tent canvas and sunlight").
+    emissive lamp group. The sun lights it by day (#330). The service
+    canopy has a [night adapter](#work-bay-and-dealer-746).
   - Dark tubes in g2/g3 (user test at `bc2f8aa`): only
     `include/slrr/legacy_neon.hpp:adapt_legacy_neon_fixtures` turns tube faces
     into `self_illuminated` groups, and it matched only g1's `garazs1.dds`
@@ -330,9 +330,7 @@ inventing new Java classes.
     Brighter areas clip in the capture. The tube glow does not depend on
     these values.
 - Renderer: registry lights replace the adapter whenever one has a drawn parent,
-  even when disabled. Limits: one point light, 12 fixtures, inner cone fixed at
-  65° by `shaders/scene_shadow.sh`, fixture shadows all-or-nothing, rect drawn as
-  spot, garage only (`garage_`).
+  even when disabled. Updated [fixture limits](#script-fixtures-746) below.
 - Garage source: `sources/sl/Scripts/game/src/Garage.java` is the only copy on
   disk and is the MWM version (jack, `Mirans_Mod_protection`). Every
   non-comment string literal appears in the original MWM class; the known code
@@ -369,7 +367,104 @@ inventing new Java classes.
   validated in game by the user at `2f904ac` (20 November 2026): glowing tubes
   and intensity 30 / range 26 m accepted (24 was too dim, 48 and 36 too bright).
 - Phase 2: street lamps and scenery lights, see "Scenery lights and street
-  lamps (#237)" below. Still open: per-light spot shadows and inner cone.
+  lamps (#237)" below.
+
+## Script fixtures (#746)
+
+The original fixture shader fixed the inner cone at 65°, so the renderer
+also widened narrow outer cones. Rectangles used that same beam and the
+second point was dropped. The light texture now carries the inner cosine,
+dimensions and shadow tile at row 2, columns 84–95, plus the tangent at
+row 1, columns 240–251. These ranges leave scenery and car records intact.
+
+- Spots use both half-angles from the native. Equal angles use a step.
+- Rectangles sample four positions at ±1/√3 of each half-extent. Each
+  sample gets a quarter of the power, emits from the front and evaluates
+  its own diffuse and specular response. Width follows the parent X axis
+  projected into the emitting plane, falling back to Z and then Y.
+  A single 170° shadow projection at the centre approximates occlusion.
+  Contact hardening and a true penumbra remain open.
+- The first point keeps its separate cube. Up to 16 other emitters share
+  the 4×3 atlas. Shadow requests for spots and rectangles reserve one
+  tile each, then additional points take six tiles in axis order when
+  available. Disabling one shadow releases its tiles. A light that cannot
+  fit stays lit without sampling another light's depth.
+
+Windows Vulkan, `scene_shadow_gpu` with synthetic and MWM data. A vertical
+receiver distinguished soft and hard narrow cones, wide and tall rectangles,
+the unlit back face and an extra point casting a vehicle shadow. The test
+also disables just that point shadow and checks allocation for three extra
+points. The g1/g2/g3 tests retained 9/10/12 fittings. All three already
+have both script and legacy emitters.
+
+## Work bay and dealer (#746)
+
+The ROC paddock is outdoors. Its script deliberately omits the neon
+point source, which would replace the day cycle. The car sits under
+the only double canopy centred on the work origin. The night capture
+showed a nearly black car. The source meshes and script have no lamp
+below the floor. The source of the previously reported lower-body
+highlight remains unconfirmed.
+
+Two adapters in `legacy_neon.hpp` use connected components in local
+metres. Both require matching material and texture names as well as the
+shape, and both obey the Local lights setting.
+
+- The `satorteto` / `satortetoanyag.dds` work canopy spans 3.12 × 6.24 m.
+  Four 1.8 × 0.08 m rectangular work lights hang 4 cm below the eaves.
+  They are an approximation. Their intensity follows the night factor
+  and reaches zero in daylight. A registered garage script light,
+  including a disabled one, takes priority. The single tents, spectator
+  row and fabric emit no light. For the colour mix see
+  [materials](materials.md#opaque-canvas-746).
+- The dealer's `spot` / `plafonlampa.dds` section has 15 square fittings
+  30 cm across. Six sources sit at 4.292 m, nine at 5.592 m. The
+  downlights stay on indoors. The highest fittings get first choice of
+  the 12 shadow tiles, independently of camera direction. The remaining
+  three still light the room. The showroom uses the outdoor pass and can
+  use this atlas only when the scenery-light registry is empty.
+
+Release `map_alpha` checked the stock geometry, including the negative
+case of a standalone tent. `scene_shadow_gpu` checked an active sixteenth
+source with a full atlas and its release for scenery lamps. The UI replay
+used garage command 128 at 13:00 and 20:00 on validation-1. The tent
+lettering remained visible in the red fabric. At night the engine bay,
+door and tyres were visible. A fresh career and command 112 at 13:00
+showed the yellow dealer car under the ceiling lights with a shadow
+across the tiled floor.
+
+The dealer also exposed the cost of running the receiver-plane calculation
+for every light. The shader now rejects spot and point lights beyond their
+range or facing away before projecting the surface. It transforms the
+world derivatives taken before the first discard through the chosen light
+matrix. Both slopes therefore stay on the same cube face.
+
+Matched Release dealer runs, native Vulkan at 1920×1080, command 112
+on frame 60 of a fresh career, 13:00. The same 15 fixtures and 12 tiles
+were active in both builds. Median GPU time across samples 3–9 (after
+entry) in run order was 35.47 ms before rejection, 25.84 and 25.81 ms
+after, then 35.45 ms before. The last sample of the fourth run dropped
+to 15.11 ms, so the last sample alone is a poor guide here. The first
+pair of captures differed by at most 6/255 per channel at seconds 1–4
+and 29/255 at the transition. The earlier room with no ceiling lights
+was cheaper, at 18.78 ms in its last sample.
+
+## Two-sided local receivers (#746)
+
+The sun could reach the reverse side of SCX4 cards. Local lights still
+tested only the authored normal, and a car beam saw an upright cutout
+as a horizontal road. `fs_mesh_body.sh` now mirrors the normal through
+the geometric plane once for an authored two-sided surface. Take the
+larger cosine for each point, spot and rectangle sample. Vehicle lights
+including traffic carry a separate marker in row 2 of the light data.
+The street-light branch keeps the prior response and shadow projection.
+
+Release `scene_shadow_gpu` reads the centre of a vertical cutout. The
+RGB sum was 75 unlit. Lighting from behind went from 75 to 311 with a
+point and from 75 to 198 with a fixture, matching 198 from the front.
+The horizontal headlight went from 78 to 267. The street lamp and
+one-sided cutout controls both stayed at 78. The installed GPU suite
+passed, including lamp binning, shadow parity and garage fixtures.
 
 ## Scenery lights and street lamps (#237)
 
@@ -721,8 +816,43 @@ city at night.
   behind 500 → 2271 with green unchanged; toggle off or option 4 off equals
   the unlit image.
 - Headlight shadows came in #283 below and traffic lens sprites in #713
-  above. Individual installed-part flares, reverse and indicator lights
-  remain open.
+  above. Individual installed-part flares remain open.
+
+## Turn and reverse lights (#746)
+
+Use `[` and `]` to toggle the left and right indicators and `/` to
+toggle both. A binding in the current ControlSet takes priority.
+The stock music controls use comma and period. These three fallback
+keys are host additions. The stock Baiern left and right lamp CFGs
+name channels 16 and 32 on their overlays and type-13 sources. The
+selector used to skip both, as well as group 2 for reverse.
+
+The lenses and short-range illumination use the same active groups.
+Reverse follows engaged gear 7, so a rejected shift leaves the lights
+off. Use the diffuse white even when the resource retains red glow
+metadata. A signal starts lit, alternates every half second on the
+physics clock and stays selected until switched off or the driver
+leaves. The engine, installed part and wear gates still apply. The
+showroom demonstrates only CITY.
+
+Native traffic has no keyboard. Following
+[SLRR_rev](https://github.com/nedobylskiy/SLRR_rev/blob/b4d2b4e3995e369d6eda57fe95e9f7a46d1cea54/src/render/traffic-lamps.ts),
+wheel yaw over five degrees at forward speed above 0.05 m/s triggers a
+signal with a 0.8 s hold. If a rear indicator is missing, use the
+same side's reverse or tail anchor with an amber halo. Only forward
+CITY spots light the road. Physical traffic uses signed throttle for
+reverse and the brake input for BRAKE. Cars on rails have neither
+input and keep their direction indicators and CITY lights.
+
+Release tests with the supplied assets checked gear, per-side channels,
+flash timing, hazards and previews on a Baiern and steering, stop,
+daytime, fade and visibility on a Taxi. In fixed 60 Hz TestTrack
+drives with `cars/racers/Baiern.rpk:0x6`, use
+`--bench-keys assets/validation/perf-baseline/indicators.keys` and
+one-second captures. At both 13:00 and 23:00 the rear lamps showed
+left, right, both, then off at 4, 5, 6 and 7 s. The drive uses injected
+scan codes. A physical keyboard and every mod's lens alignment remain
+unchecked.
 
 ## Exhaust backfire flames and their light (#528)
 
@@ -846,7 +976,7 @@ show more road detail while nearby vertical markings remain legible.
   own D32F atlas, 3 × 2 tiles of half the local shadow resolution (128, 256
   or 512 px by Shadow quality), views 145–150, ordered before the world with
   the other shadow views (`draw_previews`).
-- Candidates are the lit headlight beams in the lamp array, so the #279 rules
+- Candidates are lit headlights and brake lights in the lamp array, so the #279 rules
   (installed part, running engine, condition above 0.25) already apply. The
   followed car's (`set_headlight_focus`, the same car as the lamp shadow
   focus) go first, then the others in the array's nearest-first order, up to
@@ -857,14 +987,12 @@ show more road detail while nearby vertical markings remain legible.
   direction (`u_smokeShadowMtx`). `bind_scene_shadow` binds it at stage 14
   for `fs_mesh.sc` and `fs_vehicle.sc` (`smokeShadowTransmit`). See
   [vehicles/driving-model.md](../vehicles/driving-model.md#tyre-smoke-ground-dust-and-skid-marks-454).
-- One perspective frustum per headlight part: from the lamp along its beam,
-  2 × the outer half-angle + 4° wide, near 0.15 m, far = the beam range
-  (60 m). Casters are the main view's instances (world meshes except the
-  ground polygon, vehicles except the light's own car through
-  `part_render_owner`/`part_chassis`, characters within reach) and the
-  instanced props whose bounds meet the frustum. A caster outside the camera
-  view casts nothing, a known gap; the beams point ahead of the followed car,
-  mostly inside the view. Tiles are redrawn every frame (the beams move).
+- Each beam's perspective frustum covers the outer cone with 4° margin,
+  capped at 170°. Near is 0.15 m and far is the light range (up to 60 m
+  for headlights, 6 m for brake lights). Opaque world meshes, nearby
+  characters and other cars cast shadows. The ground polygon and emitting
+  car are excluded. Each tile collects instanced and individual props
+  from the frozen map independently of camera culling (#746).
 - Each tile view is one `queue_or_run` job (#270), so it is submitted on a
   worker encoder when worker encoders are on.
 - Shader: a lamp entry's colour `.w` holds its tile + 1;
@@ -884,9 +1012,16 @@ show more road detail while nearby vertical markings remain legible.
   tiles), two runs: GPU +0.15 / +0.26 ms (the headlight views 0.234 / 0.247
   ms), render thread +0.17 / +0.36 ms, host submission +0.05 / +0.19 ms, 386
   more draws.
-- Not done: casters outside the camera view, brake light shadows, a
-  per-headlight shadow fade on budget changes (a tile switches on or off at
-  once), not validated in game.
+- Budget changes (#746) fade visibility over 150 ms. A displaced source
+  keeps its tile, redrawn at its current pose, until its weight falls to
+  zero. Reversing priority mid-fade continues from that weight. Switching
+  the light itself off frees the tile immediately. Row 2, column 128+i,
+  component w carries the shadow weight. The pixel test checks an
+  intermediate shadow and two cars exchanging one tile. The road behind
+  a box under a brake light went from 1057 to 900, also 900 with the
+  box only in the frozen map and absent from both camera lists.
+  A fixed night replay matched 12/12 scene fingerprints with no Vulkan
+  synchronization validation messages. The replay does not force a tile swap.
 
 ## Issue #141: separated clouds and stronger daylight
 
@@ -942,9 +1077,7 @@ in game, including noon, late afternoon, sunset, night and car reflections.
   G2 club garage, ROC, city) found 38 sections; only two have texels under
   half alpha: the canvas, and a plain Tex brace in the ROC (`1 - Default`,
   `tabmatte1_alphas.dds`, 70 % transparent, a diagonal strip) that needs the
-  cutout. ColorMixTex colour mixing (diffuse red under the canvas alpha) is
-  not applied to script RenderRefs or to type 7 map sections; the stock look of
-  that red is unverified.
+  cutout. #746 added the colour mix for script and type 7 map sections.
 - Sunlight. Stock `Garage` sets `internalScene = 1` in its constructor, so
   `Scene.addSceneElements` creates no sun, and it instances the
   `misc.garage:0x001D` neon, which the host turns into a point light 3.3 m above
@@ -957,7 +1090,8 @@ in game, including noon, late afternoon, sunset, night and car reflections.
   reuse the value set by `enter`. Effects in the ROC: the day-cycle sun,
   procedural sky, sun shadows and the time-of-day fog and envmap of
   `Scene.addSceneElements` (the envmap replaces `garageEnvMaps[3]` at the first
-  refresh). At night it is as dark as an outdoor map, with no lamp.
+  refresh). The original change left the bay dark at night, addressed by
+  [the work lights](#work-bay-and-dealer-746).
 - Validation: `map_alpha` 5/5 (new `roc_tent_canvas_is_not_cut`),
   `inventory_transition` 6/6 and `script_lights` 5/5 with the shipped class.
   In game (`--bench-career ... --auto-cmd 128`, a temporary env hook setting

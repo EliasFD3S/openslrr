@@ -1,6 +1,8 @@
 #include "slrr/host_clock.hpp"
 #include "slrr/race_runtime.hpp"
 #include "slrr/camera_director.hpp"
+#include "slrr/camera_config.hpp"
+#include "slrr/host_game_options.hpp"
 #include "slrr/gc_roots.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/script_events.hpp"
@@ -62,15 +64,39 @@ void unlink_from_parent(GameRefState* n) {
   ch.erase(std::remove(ch.begin(), ch.end(), n->key), ch.end());
 }
 
+// A draw pose is in the old parent's frame. A seat also owns the driver's
+// local pose and bone overrides until the figure leaves that car.
+void clear_parent_pose(GameRefState& node) {
+  node.render_pose = false;
+  if (!node.occupant) return;
+  node.occupant = false;
+  node.matrix_override = false;
+  character_reset_pose(node.key);
+}
+
 }  // namespace
 
 float gameref_now() { return static_cast<float>(host_clock_seconds()); }
 
 const float* gameref_render_matrix(const GameRefState& node) {
-  return node.render_pose && node.matrix_override &&
-                 std::equal(node.local_matrix, node.local_matrix + 16, node.render_basis)
-             ? node.render_matrix
-             : nullptr;
+  if (!node.render_pose || node.render_euler == node.matrix_override) return nullptr;
+  const bool current = node.render_euler
+      ? !node.state_velocity && std::equal(node.pos, node.pos + 3, node.render_basis) &&
+                                    std::equal(node.ypr, node.ypr + 3, node.render_basis + 3)
+      : std::equal(node.local_matrix, node.local_matrix + 16, node.render_basis);
+  return current ? node.render_matrix : nullptr;
+}
+
+void gameref_publish_render_matrix(GameRefState& node, const float* matrix) {
+  std::copy_n(matrix, 16, node.render_matrix);
+  node.render_euler = !node.matrix_override;
+  if (node.render_euler) {
+    std::copy_n(node.pos, 3, node.render_basis);
+    std::copy_n(node.ypr, 3, node.render_basis + 3);
+  } else {
+    std::copy_n(node.local_matrix, 16, node.render_basis);
+  }
+  node.render_pose = true;
 }
 
 void gameref_clear() {
@@ -197,8 +223,10 @@ void gameref_remove(void* key) {
   if (own != g_refs.end())
     for (void* child : own->second.children) {
       const auto it = g_refs.find(child);
-      if (it != g_refs.end() && it->second.parent == key)
+      if (it != g_refs.end() && it->second.parent == key) {
+        clear_parent_pose(it->second);
         it->second.parent = nullptr;
+      }
     }
   g_lights.erase(key);
   g_camera_refs.erase(key);
@@ -261,6 +289,7 @@ void gameref_set_parent(void* key, void* parent) {
   if (n->parent == parent) return;
   ++g_scene_revision;
   unlink_from_parent(n);
+  clear_parent_pose(*n);
   n->parent = parent;
   if (parent) {
     GameRefState* p = gameref_upsert(parent);
@@ -310,6 +339,7 @@ void gameref_set_matrix(void* key, float px, float py, float pz, float yaw,
   if(!n)n=gameref_upsert(key);
   if (!n) return;
   n->matrix_override=false;
+  n->render_pose = false;
   n->pos[0] = px;
   n->pos[1] = py;
   n->pos[2] = pz;
@@ -423,6 +453,7 @@ void gameref_set_physics_simulated(void* key, bool simulated) {
   GameRefState* st = gameref_get(key);
   if (!st) return;
   st->physics_simulated = simulated;
+  if (!simulated) st->render_pose = false;
   if (simulated) {
     gameref_make_live(st->key);
     g_simulated_refs.insert(st->key);
@@ -560,6 +591,7 @@ void refresh_aim(GameRefState* cam) {
     const float lift = cam->pos[1] - follow[1];
     eye[1] = follow[1] + (lift > 0.1f ? lift : 0.1f);
   }
+  if (cam->aim_move) camera_math::apply_attach(eye, at, cam->move_attach, cam->camera_roll);
   std::copy(eye, eye + 3, cam->aim_eye);
   std::copy(at, at + 3, cam->aim_at);
   aim_matrix(cam, eye, at);
@@ -580,6 +612,7 @@ void gameref_follow_vehicle(GameRefState& cam, int32_t car_id, uint64_t brain) {
   if (!car_id) return;
   cam.aim_look = cam.aim_move = cam.camera_attached = cam.camera_free = false;
   cam.camera_autozoom = false;
+  cam.camera_dynamic = true;
   cam.cam_pose_init = false;
   // A rebind is a fresh chase pose. Native "control" keeps the angle.
   cam.angle_gain = cam.angle_rate = 0.f;
@@ -633,8 +666,9 @@ bool gameref_scene_command(void* key, const std::string& line) {
     const int count = std::sscanf(text, "%*s %d %f , %f , %f %f %f , %f , %f",
         &id, &off[0], &off[1], &off[2], &dist, &attach[0], &attach[1], &attach[2]);
     st->camera_attached = count == 8 && dist <= .25f;
-    if (st->camera_attached)
-      for (int i = 0; i < 3; ++i) off[i] += attach[i];
+    // A move without the optional final triple clears an earlier mount.
+    for (int i = 0; i < 3; ++i)
+      st->move_attach[i] = count == 8 && std::isfinite(attach[i]) ? attach[i] : 0.f;
     st->move_id = id;
     std::copy(off, off + 3, st->move_off);
     st->move_dist = dist;
@@ -683,6 +717,11 @@ bool gameref_scene_command(void* key, const std::string& line) {
   if (std::strcmp(word, "force") == 0) {
     std::sscanf(text, "%*s %f %f %f", &st->cam_spring, &st->cam_damping,
                 &st->cam_perpdamp);
+    return true;
+  }
+  if (std::strcmp(word, "dynamic") == 0) {
+    int on;
+    if (std::sscanf(text, "%*s %d", &on) == 1) st->camera_dynamic = on != 0;
     return true;
   }
   if (std::strcmp(word, "zoom") == 0) {
@@ -964,11 +1003,16 @@ constexpr float kStockExtFov = 120.f, kStockExtDistance = 5.f;
 constexpr float kStockExtMove[3] = {0.f, 1.8f, 0.f}, kStockExtLook[3] = {0.f, 1.f, -2.f};
 static void update_chase_feel(GameRefState& cam, void* car, const float* frame, float dt,
                               float base_fov = kChaseFov) {
-  // Until the first timed step the pose reads kChaseFov.
   const bool fresh = cam.chase_fov <= 0.f;
-  if (dt <= 0.f) return;
+  if (dt <= 0.f) {
+    if (fresh) cam.chase_fov = base_fov;
+    return;
+  }
   float v[3];
-  if (!part_car_velocity(car, v)) return;
+  if (!part_car_velocity(car, v)) {
+    cam.chase_fov = base_fov;
+    return;
+  }
   // A view switched to at speed starts from that speed's angle, not 42.
   if (fresh) cam.chase_speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
   // Chassis -Z is forward; signed speed so reversing does not count as pulling.
@@ -979,10 +1023,12 @@ static void update_chase_feel(GameRefState& cam, void* car, const float* frame, 
   cam.chase_speed += (speed - prev) * -std::expm1(-dt * 4.f);
   const float accel = forward >= 0.f ? (cam.chase_speed - prev) / dt : 0.f;
   cam.chase_accel += (std::clamp(accel, -15.f, 15.f) - cam.chase_accel) * -std::expm1(-dt * 2.5f);
-  const float t = std::clamp((cam.chase_speed * 3.6f - 30.f) / 220.f, 0.f, 1.f);
-  // Up to 20/42 wider (+20 deg on the stock 42), in proportion to the car's
-  // own angle (#529): a tighter ext_camera widens less.
-  const float goal = base_fov * (1.f + 20.f / kChaseFov * t * t * (3.f - 2.f * t));
+  if (!cam.camera_dynamic || !host_camera_tuning().dynamic_fov) {
+    cam.chase_fov = base_fov;
+    return;
+  }
+  const float goal = std::clamp(base_fov * (1.f + camera_math::speed_zoom(forward, cam.chase_accel)),
+                                5.f, 120.f);
   cam.chase_fov = fresh ? goal : cam.chase_fov + (goal - cam.chase_fov) * -std::expm1(-dt * 2.f);
 }
 
@@ -1012,17 +1058,18 @@ static bool driving_camera_pose(GameRefState& cam, float* eye, float* at,
   const int target_id = attached ? cam.move_id : cam.follow_vehicle;
   const auto* target = gameref_find_live(target_id);
   PartMatrix frame;
-  if (!target || !part_camera_pose(target->key, cam.cockpit_index, frame.data()))
+  float lens = 90.f;
+  if (!target || !part_camera_pose(target->key, cam.cockpit_index, frame.data(), &lens))
     return false;
   // The car's ext_camera (#529), relative to the stock cars' line.
   PartConfig::ExtCamera ext;
   const bool own_ext = cam.cockpit_index < 0 && !cam.follow_variant &&
                        part_ext_camera(target->key, &ext);
-  const float ext_fov = own_ext ? kChaseFov * ext.fov / kStockExtFov : kChaseFov;
-  // The interior view widens with speed like the chase view (only its eye
-  // stays fixed); a script-attached camera keeps its own zoom.
-  if (!attached) update_chase_feel(cam, target->key, frame.data(), dt, ext_fov);
+  const auto& options = host_game_options();
+  const float base = float(host_camera_tuning().fov) * options.camera_fov_scale;
+  const float ext_fov = std::clamp(own_ext ? base * ext.fov / kStockExtFov : base, 5.f, 120.f);
   if (cam.cockpit_index >= 0) {
+    cam.chase_fov = std::clamp(base * lens / 90.f, 5.f, 120.f);
     std::copy_n(frame.data() + 12, 3, eye);
     for (int i = 0; i < 3; ++i) at[i] = eye[i] - frame[8 + i];
     if (up) std::copy_n(frame.data() + 4, 3, up);
@@ -1031,12 +1078,14 @@ static bool driving_camera_pose(GameRefState& cam, float* eye, float* at,
   if (attached) {
     target_point(&cam, cam.move_id, cam.move_off, eye);
     target_point(&cam, cam.look_id, cam.look_off, at);
+    camera_math::apply_attach(eye, at, cam.move_attach, cam.camera_roll);
     return true;
   }
 
+  update_chase_feel(cam, target->key, frame.data(), dt, ext_fov);
   const double distance = cam.follow_variant == 4 ? 11. : cam.follow_variant == 3 ? 12. :
       std::clamp(cam.cam_distance > 0.f ? cam.cam_distance
-                 : own_ext ? 7.f * ext.distance / kStockExtDistance : 7.f,
+                 : 7.f * options.camera_distance_scale * (own_ext ? ext.distance / kStockExtDistance : 1.f),
                  cam.script_dist_min, cam.script_dist_max);
   // Speed feel: the eye drops back while the car pulls and closes in while
   // it brakes. Only the drawn radius moves; the rope tow keeps `distance`.
@@ -1104,6 +1153,7 @@ static bool driving_camera_pose(GameRefState& cam, float* eye, float* at,
   at[1] = float(aimed.y);
   at[2] = float(aimed.z);
   std::copy_n(cam.eye_s, 3, eye);
+  if (own_ext) camera_math::apply_attach(eye, at, ext.attach.data());
   // Walls pull the eye in toward the followed point.
   float delta[3] = {eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]};
   SceneSphereHit hit;
@@ -1247,6 +1297,7 @@ static bool world_camera_pose(float eye[3], float at[3], float* fov, float* znea
     eye[1] = follow[1];
     eye[2] = follow[2];
   }
+  if (have_follow) camera_math::apply_attach(eye, at, cam->move_attach, cam->camera_roll);
   if (up && cam->camera_roll != 0.f) {
     const auto forward = physics::Vec3{at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]}.normalized();
     const auto right = forward.cross({0, 1, 0}).normalized();
@@ -1333,11 +1384,11 @@ void gameref_orbit_world_camera(float yaw_delta, float pitch_delta, float key_ya
   if (cam->cam_distance < 0.05f) {
     // A follow camera starts at its car's ext_camera distance (#561: a fixed
     // 7 m here hid the car's own distance from the chase view).
-    float follow = 7.f;
+    float follow = 7.f * host_game_options().camera_distance_scale;
     PartConfig::ExtCamera ext;
     if (const auto* car = cam->follow_vehicle ? gameref_find_live(cam->follow_vehicle) : nullptr;
         car && part_ext_camera(car->key, &ext) && ext.distance > 0.f)
-      follow = 7.f * ext.distance / kStockExtDistance;
+      follow *= ext.distance / kStockExtDistance;
     cam->cam_distance = cam->move_dist > 0.05f ? cam->move_dist :
                          cam->follow_vehicle ? follow : 3.5f;
   }

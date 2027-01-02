@@ -66,7 +66,9 @@ inline ScxSurface scx_surface(int version, const ScxGroup& group) {
   if (version == 4) {
     surface.blend = (flags & 0x40000000u) != 0;
     surface.cutout = !surface.blend && (flags & 0x20000000u) != 0;
-    surface.color_mix = group.material_type == 0x03u && !surface.blend && !surface.cutout;
+    // Plain and specular ColorMixTex have the same base colour operation.
+    surface.color_mix = (group.material_type == 0x03u || group.material_type == 0x07u) &&
+                        !surface.blend && !surface.cutout;
   } else if (version == 3) {
     surface.blend = (flags & 0x101u) == 0x101u;
     surface.cutout = !surface.blend && (flags & 1u) != 0;
@@ -117,7 +119,9 @@ inline void scx_modulate_blend(int version, const ScxGroup& group, float (&tint)
 struct ScxGeometry {
   ScxMeshInfo info;
   bool ground_polygons = false;
-  // Fixture anchors in local script-space metres, below their emitting tubes.
+  // Fixture anchors in local script-space metres.
+  enum class Fitting { Tubes, Recessed, Canopy };
+  Fitting fitting = Fitting::Tubes;
   std::vector<std::array<float,3>> ceiling_light_anchors;
   std::vector<float> positions;  // xyz * N
   std::vector<float> normals;    // xyz * N
@@ -142,6 +146,9 @@ struct ScxGeometry {
   // Bumped when skinned positions change so the GPU buffer can be replaced
   // without treating the mesh as a new object.
   uint32_t revision = 0;
+  // Set at creation on CPU pose copies. Only positions and normals change
+  // between revisions. Both index orders and all material ranges stay valid.
+  bool pose_only = false;
 };
 
 ScxMeshInfo parse_scx_file(const std::string& path);

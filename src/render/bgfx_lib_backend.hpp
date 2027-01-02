@@ -113,7 +113,9 @@ class LibBgfxBackend final : public IRenderBackend {
     return view < 72 || (view >= kWorldOpaqueView && view < kWorldOpaqueView + kWorldOpaqueViews);
   }
   // Reflection faces collect within this many metres of their origin.
-  static constexpr float kReflectionFar = 150.f;
+  static constexpr float kReflectionFar = 300.f;
+  // Past this range a walker covers about one texel of the far sun cascade.
+  static constexpr float kSkinnedShadowRange = 100.f;
 
  public:
   const char* name() const override { return "bgfx"; }
@@ -238,8 +240,10 @@ class LibBgfxBackend final : public IRenderBackend {
     bool operator==(const ResidencyUse&) const = default;
   };
   std::vector<ResidencyUse> residency_uses_, residency_scratch_;
+  std::vector<size_t> residency_changed_;  // visible entries at a new revision
   size_t residency_count_ = SIZE_MAX;  // instance_meshes_.size() after the sweep
   uint64_t residency_skips_ = 0;       // for tests
+  uint64_t residency_patches_ = 0;
   bool residency_cache_ = true;        // tests: false rebuilds every frame
 
   // `deformed`: the source is the owner's crash-deformed mesh
@@ -256,6 +260,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void warm_residency();
   std::vector<std::shared_ptr<const ScxGeometry>> resident_props_;
   std::vector<std::shared_ptr<const ScxGeometry>> warm_props_;
+  std::vector<std::shared_ptr<const ScxGeometry>> warm_actors_;
+  std::vector<std::string> warm_preview_files_;
   std::vector<uint32_t> warm_maps_;  // their maps, sorted: the prop arrays' key
   std::vector<uint32_t> world_maps_scratch_;
   uint32_t warm_frames_ = 0;  // frames shown since warm_props_ filled
@@ -492,7 +498,7 @@ class LibBgfxBackend final : public IRenderBackend {
   std::array<float, 3> lamp_grid_{};   // XZ lower corner, cells per metre
   uint64_t light_data_updates_ = 0;    // texture updates, for tests
   void upload_light_data();
-  bool bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group);
+  bool bind_pane(uint16_t view, const ScenePart& part, const ScxGroup* group, float lod_cut = 0);
   void bind_baked_light(const ScxGroup* group, bgfx::TextureHandle mix = BGFX_INVALID_HANDLE,
                         bool receive_static_shadow = false, const SceneSun* sun = nullptr,
                         const float* sky = nullptr, bgfx::TextureHandle emission_mask = BGFX_INVALID_HANDLE,
@@ -540,8 +546,33 @@ class LibBgfxBackend final : public IRenderBackend {
   // vs_vehicle_inst; otherwise extra is (1, 1, 1, 1) for vs_mesh_inst.
   bool car_instance_data(bgfx::InstanceDataBuffer& idb, const SceneInstance* const* parts,
                          size_t count, const float* post, bool paint);
+  // Four complete poses fit in 12 KiB, leaving room for view uniforms
+  // in a 16 KiB block. Keep in sync with vs_skin_body.sh.
+  static constexpr uint16_t kSkinBatchSize = 4;
+  struct SkinBatch {
+    std::array<const SceneInstance*, kSkinBatchSize> members{};
+    uint16_t count = 0;
+  };
+  struct SkinDraw {
+    bgfx::InstanceDataBuffer data;
+    std::array<float, kSkinBatchSize * 48 * 16> palettes;
+  };
+  void collect_skin(std::vector<SkinBatch>& batches, const SceneInstance& skin);
+  bool prepare_skin_draw(SkinDraw& draw, const SkinBatch& batch, const float* origin);
+  void bind_skin(const SceneInstance& skin, const float* matrix, const SkinDraw* draw);
+  template<class Submit>
+  void draw_skin_batches(const std::vector<SkinBatch>& batches, const float* origin, Submit submit) {
+    SkinDraw draw;
+    for (const auto& batch : batches) {
+      if (batch.count > 1 && prepare_skin_draw(draw, batch, origin))
+        submit(*batch.members[0], &draw);
+      else
+        for (uint16_t i = 0; i < batch.count; ++i) submit(*batch.members[i], nullptr);
+    }
+  }
   void draw_instance(uint16_t view_id,const SceneInstance& instance,const float* matrix,bool preview,int pass,
-                     const CarBatch* batch = nullptr, const SceneFrustum* reflection = nullptr);
+                     const CarBatch* batch = nullptr, const SceneFrustum* reflection = nullptr,
+                     const SkinDraw* skin_draw = nullptr);
   std::optional<SceneFrustum> ground_camera_;  // only during submit_world
   bool ground_culling_ = true;  // full-range reference in GPU regression
   // `shadow_local` < 0 reads static_shadow_local_; 0 / 1 override it, so a
@@ -551,10 +582,9 @@ class LibBgfxBackend final : public IRenderBackend {
   void draw_prop_batches(uint16_t view_id, const std::vector<SceneBatch>& batches,
                          bool shadow, bool conservative = false, bool reversed_depth = false,
                          int shadow_local = -1, bool skip_cell_opaque = false);
-  // Static depth cells (#613): every opaque section of the world's map props,
-  // in world space, positions only, merged per 128 m cell; one draw per
-  // visible cell in the sun cascades and the AO prepass. Built on the API
-  // thread when the world changes (ensure_depth_cells), read-only afterwards.
+  // Static depth cells (#613, #746): merge opaque sections of fixed map
+  // meshes into world-space position buffers. The cascades and AO prepass
+  // share them until a shell transform or the map layout changes.
   struct DepthCell {
     bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
@@ -563,14 +593,15 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   std::vector<DepthCell> depth_cells_;
   std::unordered_set<const ScxGeometry*> depth_cell_meshes_;
+  std::vector<ScenePropShell> depth_cell_shells_;
   void* depth_cells_world_ = nullptr;
   struct DepthCellStorage {
     size_t bytes = 0, cells16 = 0, indices16 = 0, indices32 = 0;
   } depth_cell_storage_;
   bgfx::ProgramHandle depth_program_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout depth_layout_;
-  // Built cells not handed to bgfx yet (#703): create_depth_cells creates a
-  // few megabytes of them per frame, and the cells are used once all exist.
+  // Each submission transforms and uploads a whole-cell slice. The build
+  // owns its immutable geometry and transforms until the last slice.
   struct PendingDepthCell {
     std::vector<float> positions;
     // Each worker fills exactly one index vector for the whole merged cell.
@@ -578,13 +609,13 @@ class LibBgfxBackend final : public IRenderBackend {
     std::vector<uint32_t> indices32;
     float lower[3] = {1e30f, 1e30f, 1e30f}, upper[3] = {-1e30f, -1e30f, -1e30f};
   };
-  std::vector<PendingDepthCell> depth_cells_pending_;
-  size_t depth_cells_next_ = 0;
+  struct DepthBuild;
+  std::shared_ptr<DepthBuild> depth_build_;
   void ensure_depth_cells();
   void create_depth_cells();
   void destroy_depth_cells();
   bool depth_cells_ready() const {
-    return !depth_cells_.empty() && depth_cells_pending_.empty() && bgfx::isValid(depth_program_) &&
+    return !depth_cells_.empty() && !depth_build_ && bgfx::isValid(depth_program_) &&
            frame_debug().depth_cells;
   }
   // `offset` is subtracted from the world positions (the shadow origin), or
@@ -596,10 +627,10 @@ class LibBgfxBackend final : public IRenderBackend {
   // meshes one shared vertex/index buffer whose vertices carry a row of the
   // material table. Each (array pair, state) key draws every visible mesh
   // with one indirect submit; a compute pass (kPropComputeView) writes the
-  // frame's arguments. Sections the arrays cannot take (missing or paint-stub
-  // textures, odd formats) stay on draw_prop_batches' per-mesh path.
+  // frame's arguments. Sections exceeding array limits stay on the
+  // per-mesh path. Missing maps use the same white as ordinary draws.
   struct PropArrayKey {
-    uint16_t base = 0, mix = 0xffff;  // indices into prop_arrays_; 0xffff: no mix
+    uint16_t base = 0, mix = 0xffff;  // indices into textures, 0xffff selects white
     uint8_t state = 0;                // kPropTwoSided | kPropFoliage
     bool operator==(const PropArrayKey&) const = default;
   };
@@ -626,53 +657,73 @@ class LibBgfxBackend final : public IRenderBackend {
     float base_layer = 0.f, mix_layer = 0.f;
   };
   static constexpr uint16_t kPropComputeView = 190;
-  std::vector<bgfx::TextureHandle> prop_arrays_;
-  std::vector<PropArrayKey> prop_array_keys_;
-  std::vector<PropMaterialSource> prop_materials_;
-  std::unordered_map<const ScxGeometry*, PropArrayMesh> prop_array_meshes_;
-  bgfx::TextureHandle prop_material_tex_ = BGFX_INVALID_HANDLE;
+  struct PropArrayDraw {
+    uint16_t key = 0;
+    uint32_t first = 0, count = 0;
+    bool base_only = false;
+  };
+  // One stream per simultaneously submitted view. A probe face must
+  // not overwrite the commands of the world or of another face.
+  struct PropStream {
+    bgfx::DynamicVertexBufferHandle instances = BGFX_INVALID_HANDLE;
+    bgfx::DynamicIndexBufferHandle commands = BGFX_INVALID_HANDLE;
+    bgfx::IndirectBufferHandle indirect = BGFX_INVALID_HANDLE;
+    std::vector<PropArrayDraw> draws;
+    SceneSun light{};
+    uint32_t instance_count = 0, command_count = 0;
+    int64_t frame = -1;
+    bool ensure(const bgfx::VertexLayout& layout, uint32_t capacity);
+    void release();
+  };
+  // Only the selected world and one incoming world can own arrays.
+  // The submission thread releases the handles before discarding a set.
+  struct PropArraySet {
+    std::vector<bgfx::TextureHandle> textures;
+    std::vector<PropArrayKey> keys;
+    std::vector<PropMaterialSource> materials;
+    std::unordered_map<const ScxGeometry*, PropArrayMesh> meshes;
+    bgfx::TextureHandle material_tex = BGFX_INVALID_HANDLE;
+    bgfx::TextureHandle probe_material_tex = BGFX_INVALID_HANDLE;
+    bgfx::VertexBufferHandle vbh = BGFX_INVALID_HANDLE;
+    bgfx::IndexBufferHandle ibh = BGFX_INVALID_HANDLE;
+    PropStream main;
+    std::array<PropStream, 6> faces;
+    uint32_t capacity = 0;
+    std::vector<uint32_t> maps;  // the maps they were built for, sorted
+    bool msaa = false;
+    size_t bytes = 0;
+    void release();
+  };
+  PropArraySet props_, incoming_props_;
   bgfx::TextureHandle prop_white_array_ = BGFX_INVALID_HANDLE;
-  bgfx::VertexBufferHandle prop_array_vbh_ = BGFX_INVALID_HANDLE;
-  bgfx::IndexBufferHandle prop_array_ibh_ = BGFX_INVALID_HANDLE;
-  bgfx::DynamicVertexBufferHandle prop_instance_dvb_ = BGFX_INVALID_HANDLE;
-  bgfx::DynamicIndexBufferHandle prop_command_dib_ = BGFX_INVALID_HANDLE;
-  bgfx::IndirectBufferHandle prop_indirect_ = BGFX_INVALID_HANDLE;
-  uint32_t prop_indirect_capacity_ = 0;
   bgfx::ProgramHandle prop_array_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_base_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_indirect_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_prop_materials_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_prop_command_count_ = BGFX_INVALID_HANDLE;
   bgfx::VertexLayout prop_array_layout_, prop_instance_layout_;
-  std::vector<uint32_t> prop_arrays_maps_;  // the maps they were built for, sorted
-  bool prop_material_msaa_ = false;
-  size_t prop_array_bytes_ = 0;
-  // This frame's draws, prepared on the host before the worker passes.
-  struct PropArrayDraw {
-    uint16_t key = 0;
-    uint32_t first = 0, count = 0;  // commands in prop_indirect_
-    bool base_only = false;
-  };
-  std::vector<PropArrayDraw> prop_array_draws_;
-  SceneSun prop_array_light_{};
-  uint32_t prop_array_instances_ = 0, prop_array_commands_ = 0;
-  int64_t prop_array_frame_ = -1;
   static std::vector<MeshVertex> build_mesh_vertices(const ScxGeometry& source);
   void create_prop_array_programs(bgfx::RendererType::Enum renderer);
   // For these maps (render ids, sorted); empty releases them.
   void ensure_prop_arrays(const std::vector<uint32_t>& maps);
   void destroy_prop_arrays();
-  void upload_prop_materials();
+  void sync_prop_arrays(const std::vector<uint32_t>* visible, const std::vector<uint32_t>& warm);
+  void build_prop_arrays(PropArraySet& set, const std::vector<uint32_t>& maps);
+  void upload_prop_materials(const PropArraySet& set, bool probe = false);
   void prepare_prop_arrays(const float* view = nullptr, const float* proj = nullptr,
                            unsigned width = 0, unsigned height = 0);
-  bool prop_arrays_this_frame() const { return prop_array_frame_ == int64_t(frames_); }
-  void draw_prop_arrays(uint16_t view_id);
+  void prepare_prop_stream(PropStream& stream, const std::vector<SceneBatch>& batches,
+                           const float* view = nullptr, const float* proj = nullptr,
+                           unsigned width = 0, unsigned height = 0);
+  bool prop_arrays_this_frame() const { return props_.main.frame == int64_t(frames_); }
+  void draw_prop_arrays(uint16_t view_id, const PropStream& stream);
   // submit_bound for an indirect draw: the same texture-stage bookkeeping.
   void submit_bound_indirect(uint16_t view, bgfx::ProgramHandle program, bgfx::IndirectBufferHandle indirect,
                              uint32_t first, uint32_t count);
   // Whether a batch of this mesh under `light` is drawn by draw_prop_arrays
   // this frame, and which of its sections (part.geo groups) are not.
-  const PropArrayMesh* prop_array_mesh(const ScxGeometry* geometry, const SceneSun& light) const;
+  const PropArrayMesh* prop_array_mesh(const ScxGeometry* geometry, const SceneSun& light,
+                                      const PropStream& stream) const;
   // Map props that draw_prop_batches cannot take, instanced per mesh in the
   // world view (#264): night overlays (`emissive`, from night_batches_) and
   // props with a blended section (grouped from instances_). Same material
@@ -680,6 +731,7 @@ class LibBgfxBackend final : public IRenderBackend {
   struct PropPlacement {
     const float* matrix;
     uint32_t color;
+    float lod_cut = 0;
   };
   void draw_props_instanced(uint16_t view_id, const ScenePart& part, const SceneSun& lighting,
                             bool emissive, int pass, const PropPlacement* placements,
@@ -784,6 +836,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void load_part_textures(ScenePart& part, bool share_map_textures = false);
   // A mesh's texture files, one per slot ("" for a slot without a file).
   static std::vector<std::string> part_texture_paths(const ScxGeometry& geo);
+  static bool paint_stub(const std::string& path, const DdsImage& image);
+  static bgfx::TextureFormat::Enum texture_format(const std::string& path, const DdsImage& image);
   // Decodes, on the job pool, the files that load_part_textures will read for
   // these new meshes (geometry, shares map textures). It then takes each
   // image from here instead of reading the file on the host thread.
@@ -810,6 +864,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void destroy_window();
 
   bgfx::TextureHandle tex_for_osd_icon(const std::string& path);
+  bgfx::TextureHandle cache_osd_image(const std::string& path, const DdsImage& image);
+  void warm_preview_textures();
   // Painter textures (paint_texture.hpp), uploaded again when their pixels
   // change. tex_for_osd_icon routes their "paint:" paths here.
   bgfx::TextureHandle paint_texture_handle(uint32_t id);
@@ -906,7 +962,10 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::ProgramHandle inst_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle prop_shadow_program_ = BGFX_INVALID_HANDLE;
   bgfx::ProgramHandle skin_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle skin_inst_program_ = BGFX_INVALID_HANDLE;
+  bgfx::ProgramHandle skin_inst_depth_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_skin_bones_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle u_skin_palettes_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle white_tex_ = BGFX_INVALID_HANDLE;
   // 1x1 far depth. The mesh shader's shadow sampler is a comparison
   // sampler, including the draws that do not receive a shadow.
@@ -978,7 +1037,7 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   std::array<SunSkinRect, 4> sun_skin_rect_{}; // preceding silhouettes, in tile texels
   std::atomic<bool> sun_submission_incomplete_{false};
-  double shadow_blend_start_ = 0.;    // seconds, steady clock
+  double shadow_blend_start_ = 0.;    // seconds on the frame's host clock
   std::array<float,3> atlas_sun_direction_{};
   bool atlas_sun_valid_ = false;
   void destroy_extra_sun_atlases() {
@@ -1052,6 +1111,7 @@ class LibBgfxBackend final : public IRenderBackend {
     float sky_fill = 0.f;    // diffuse daylight hemisphere strength
     float air_depth = 0.f;   // bounded additional ground-level extinction
     float sun_time = 0.f;      // scene_sun_time(), for day cycles
+    double seconds = 0.;       // host clock, fixed steps during replay
   };
   FrameEnv env_;
   void capture_frame_env();
@@ -1098,13 +1158,12 @@ class LibBgfxBackend final : public IRenderBackend {
   FrameDraws draws_;
   // The scene graph reads of the light and shadow passes (#676), made on the
   // host after sync_instances and before any pass: the street lamps placed
-  // by their parents' drawn matrices, each vehicle instance's chassis and
-  // the followed and controlled cars. The passes read this, never the graph.
+  // by their parents' drawn matrices and the followed and controlled cars.
+  // The passes read this and the posed instances, never the graph.
   struct FrameScene {
     SceneryLightsPlaced scenery;  // empty unless street lamps can light
     std::vector<VehicleFootprint> footprints;  // nearest visible cars, interpolated
     std::vector<TrafficFlare> traffic_flares;  // visible main-world lenses by texture
-    std::vector<const void*> chassis;  // per instances_ entry; null if none
     bool follow = false;               // a script camera follows a live car
     bool follow_placed = false;
     float follow_matrix[16] = {};
@@ -1215,6 +1274,7 @@ class LibBgfxBackend final : public IRenderBackend {
     const auto i = size_t(&w - osd_frame_.widgets.data());
     return i < osd_frame_.flags.size() ? osd_frame_.flags[i] : 0;
   }
+  uint16_t osd_plate_view(const OsdWidget& w) const;
   void collect_frame_scene(const GameRefState* script_camera, const VideoOptions& video);
   void place_scenery_lights();
   void capture_frame_draws();
@@ -1243,14 +1303,24 @@ class LibBgfxBackend final : public IRenderBackend {
   void ensure_glass_crack_texture();
   std::array<float, 4> local_light_{};
   void update_local_light();
+  void collect_room_fixtures(ScxGeometry::Fitting fitting, float strength);
+  // An opaque SCX4 wall atlas uses its alpha relief. A specular
+  // ColorMixTex keeps the texture's RGB including achromatic detail.
+  static float mesh_mix_mode(const ScxGroup& group) {
+    return group.material_type == 7 ? -5.f : -2.f;
+  }
   void update_scenery_lights();
   void update_ambient_occlusion(const float* view,const float* projection,uint16_t width,uint16_t height,uint16_t world_view);
   void bind_ambient_occlusion(bool enabled);
   void destroy_ao_targets();
   // HDR scene target (#598): RGBA16F colour + D24S8, multisampled like the
-  // window. The fullscreen world and the FMV layer draw into it; kPresentView
-  // copies it to the backbuffer before kOsdUnder, the previews and kOsdView,
-  // which get no post-process (#697).
+  // window. Only the fullscreen world uses it. Visible movie frames and
+  // inset previews are already display-referred UI (#697, #746).
+  bool direct_to_window(bool covered) const {
+    const auto& movie = draws_.movie;
+    return (preview_main_inset_ && !movie.playing) ||
+           (!covered && movie.playing && movie.ready);
+  }
   bool ensure_scene_target(uint16_t width, uint16_t height, uint64_t msaa);
   void destroy_scene_target();
   void present_scene();
@@ -1278,7 +1348,7 @@ class LibBgfxBackend final : public IRenderBackend {
   bool exposure_ready_=false;   // the chain exists
   bool exposure_primed_=false;  // an adapted value exists (else jump to it)
   uint8_t exposure_write_=0;
-  int64_t exposure_last_tick_=0;
+  double exposure_last_seconds_ = -1.;
   bgfx::ProgramHandle exposure_program_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_exposure_input_=BGFX_INVALID_HANDLE,s_exposure_prev_=BGFX_INVALID_HANDLE,
                       s_exposure_=BGFX_INVALID_HANDLE,u_exposure_pass_=BGFX_INVALID_HANDLE,
@@ -1297,13 +1367,24 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::TextureHandle ao_depth_tex_=BGFX_INVALID_HANDLE,ao_raw_tex_=BGFX_INVALID_HANDLE,ao_filter_tex_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_ao_depth_=BGFX_INVALID_HANDLE,s_ao_input_=BGFX_INVALID_HANDLE,s_ao_field_=BGFX_INVALID_HANDLE;
   // AO geometry pass (#256): AO-resolution linear depth (R32F) and normal
-  // (RGBA32F), written by view 141 and read by AO pass 1 and the filters.
+  // (octahedral RG16), written by view 141 and read by AO pass 1 and the filters.
   bgfx::UniformHandle s_ao_linear_=BGFX_INVALID_HANDLE,s_ao_normal_=BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle ao_geometry_fb_=BGFX_INVALID_HANDLE;
   bgfx::TextureHandle ao_linear_tex_=BGFX_INVALID_HANDLE,ao_normal_tex_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_ao_screen_=BGFX_INVALID_HANDLE,u_ao_projection_=BGFX_INVALID_HANDLE,u_ao_config_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_ao_params_=BGFX_INVALID_HANDLE,u_ao_sampling_=BGFX_INVALID_HANDLE,u_ao_field_size_=BGFX_INVALID_HANDLE;
   std::array<float,4> ao_projection_{};
+  // In High, the final vertical pass stores visibility and linear depth
+  // together. The pair alternates with the previous frame's field.
+  bgfx::FrameBufferHandle ao_history_fb_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle ao_history_tex_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_ao_history_ = BGFX_INVALID_HANDLE, u_ao_reproject_ = BGFX_INVALID_HANDLE;
+  struct AoHistory {
+    std::array<float, 16> view{}, projection{};
+    int32_t frame = -1;
+    int method = 0, radius = 0, phase = 0;
+    bool valid = false;
+  } ao_history_;
   uint16_t ao_width_=0,ao_height_=0,ao_screen_width_=0,ao_screen_height_=0,ao_world_view_=UINT16_MAX;
   // Views whose world draws receive AO: the AO world view, plus
   // kWorldOpaqueView when the opaque world is split off it (#359).
@@ -1316,8 +1397,11 @@ class LibBgfxBackend final : public IRenderBackend {
   // The AO depth prepass ran this frame, with or without AO (#454).
   bool scene_depth_active_=false;
 
-  static constexpr size_t kFixtureLights=12;
-  std::vector<SpotLight> fixture_lights_;
+  // Source count and 4x3 atlas capacity are independent (#746).
+  static constexpr size_t kFixtureLights = 16, kFixtureTiles = 12;
+  std::vector<FixtureLight> fixture_lights_;
+  // Atlas tile per light, or the first of six consecutive point faces.
+  std::array<int, kFixtureLights> fixture_shadow_slots_{};
   void update_fixture_shadows(const VideoOptions& video);
   void update_lamp_shadows(const VideoOptions& video);
   bgfx::FrameBufferHandle fixture_shadow_fb_=BGFX_INVALID_HANDLE;
@@ -1363,7 +1447,7 @@ class LibBgfxBackend final : public IRenderBackend {
   // Harness hook: when set, used instead of part_car_lights().
   std::optional<std::vector<CarLight>> car_lights_override_;
   bgfx::UniformHandle u_lamp_params_=BGFX_INVALID_HANDLE;
-  std::array<std::array<float,16>,kFixtureLights> fixture_shadow_matrices_{},fixture_cached_matrices_{};
+  std::array<std::array<float,16>,kFixtureTiles> fixture_shadow_matrices_{},fixture_cached_matrices_{};
   bool fixture_shadow_active_=false;
   uint16_t fixture_shadow_tile_=512;
   uint64_t fixture_shadow_revision_=0;
@@ -1400,6 +1484,12 @@ class LibBgfxBackend final : public IRenderBackend {
 
   void update_reflections(const float* eye);
   void destroy_reflections();
+  static constexpr uint16_t kProbeSize = 256;
+  void copy_probe_face(uint16_t view, uint16_t face, bgfx::TextureHandle source,
+                       bgfx::TextureHandle cube);
+  bgfx::ProgramHandle probe_filter_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_probe_face_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle probe_levels_ = BGFX_INVALID_HANDLE;
   std::array<bgfx::TextureHandle, 2> reflection_cubes_{{
       BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}};
   size_t reflection_write_ = 0;
@@ -1434,6 +1524,14 @@ class LibBgfxBackend final : public IRenderBackend {
   };
   std::vector<ShadowCasterStamp> fixture_shadow_casters_;
   std::vector<ShadowCasterStamp> interior_sun_casters_;
+  struct InteriorCasters {
+    std::vector<ShadowCasterStamp> stamps;
+    std::vector<const SceneInstance*> objects;
+  };
+  InteriorCasters collect_interior_casters();
+  void draw_interior_casters(uint16_t view, const InteriorCasters& casters,
+                             const SceneFrustum* frustum, const float* origin,
+                             bool aperture_pass = false);
   // Street lamp shadows (#237): the nearest kLampShadows lamps each get one
   // downward 150-degree perspective tile in the fixture atlas (free outside
   // garages). Static scenery is collected once per assignment; the tile is
@@ -1496,6 +1594,13 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle s_headlight_shadow_=BGFX_INVALID_HANDLE,u_headlight_shadow_=BGFX_INVALID_HANDLE;
   uint16_t headlight_shadow_tile_=0;
   size_t headlight_shadow_count_=0;
+  struct CarShadow {
+    const void *source = nullptr, *car = nullptr;
+    bool brake = false;
+    float weight = 0;
+  };
+  std::array<CarShadow, kHeadlightShadows> car_shadows_{};
+  double car_shadow_clock_ = -1;
   std::array<std::array<float,16>,kHeadlightShadows> headlight_shadow_matrices_{};
   std::array<std::array<float,4>,kHeadlightShadows> headlight_shadow_rects_{};
   uint64_t headlight_shadow_redraws_=0;  // tiles drawn, for tests
@@ -1548,6 +1653,9 @@ class LibBgfxBackend final : public IRenderBackend {
     std::array<float, 48 * 16> bones;
   };
   std::vector<SunSkinStamp> shadow_cached_skins_;
+  // CPU-posed characters and animated markers use ordinary vertex
+  // buffers, but their silhouettes belong with the live skin draws.
+  std::vector<ShadowCasterStamp> shadow_cached_moving_;
   struct SunCasterSettings {
     float outer_radius;
     std::array<float, 4> travel; // conservative exclusion margins

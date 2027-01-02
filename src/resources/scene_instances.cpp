@@ -136,10 +136,7 @@ struct GroundProp {
   RoadPoint signal_position{};
   int8_t lod_min = -1, lod_max = -1;  // stock `lod first last`; -1 always drawn
   int32_t lod_index = -1;             // GroundPropMap::lods entry of its placement
-  // World cache (#260): script-space centre and render-space instance matrix
-  // (S*shell*pose*S) for GroundPropMap::cached_shell.
-  std::array<float, 3> world_center{};
-  PartMatrix render_matrix{};
+  uint32_t world_slot = 0;  // immutable index in each shell's placements
 };
 // One per placement with a LOD chain (#252): shell-local centre and radius
 // covering all its LOD renders, the type's thresholds and the level chosen
@@ -149,6 +146,7 @@ struct PlacementLod {
   float radius = 0.f;
   std::vector<float> sizes;
   int level = -1;
+  float size = 0.f;  // published together with level by epoch
   uint64_t epoch = 0;  // g_lod_epoch of the update that chose `level` (#257)
 };
 // `hidden` changes on the game thread while a submission may read it (#676).
@@ -164,7 +162,24 @@ struct GroundPropCell {
   std::vector<uint32_t> unbatched;
   std::array<float, 3> center{};
   float radius = 0.f;
-  std::array<float, 3> world_center{};  // for GroundPropMap::cached_shell (#260)
+  uint32_t world_slot = 0;
+};
+// A frame may use a different transform of the same map, even while a
+// previous submission is reading it. Publish the whole placement cache
+// together. A stationary shell shares one copy across views and frames.
+struct PlacedProp {
+  std::array<float, 3> center;
+  PartMatrix render_matrix;  // S * shell * pose * S
+  uint32_t color;
+};
+struct ShellPlacements {
+  struct Cell {
+    std::array<float, 3> center;
+    float radius;
+  };
+  PartMatrix shell;
+  std::vector<Cell> cells;
+  std::vector<PlacedProp> props;
 };
 // A positive-mass placement stays an instanced render prop until a car comes
 // close. Only then does it become a live loose body, so a map with thousands of
@@ -182,6 +197,8 @@ struct DormantProp {
 };
 struct GroundPropMap {
   uint32_t render_id = 0;
+  uint64_t generation = 0;
+  uint64_t prop_revision = 0;
   // The props are stable after the map bake. Retain cell and prop order
   // for the signal overlay without visiting every prop on a phase change.
   std::vector<const GroundProp*> signals;
@@ -202,13 +219,12 @@ struct GroundPropMap {
   // new shell of this map attaches the same list to the light registry.
   SceneryLightList lights;
   std::vector<PlacementLod> lods;
-  // Static prop world cache (#260): props keep their world centre and
-  // instance matrix for this shell matrix; recomputed only when it changes.
-  PartMatrix cached_shell{};
-  bool world_cache_valid = false;
+  size_t prop_count = 0;
+  std::shared_ptr<const ShellPlacements> placements;
   // Persistent batch layout (#260): one slot per batchable mesh of the map.
   std::vector<uint32_t> batch_ids;
   std::vector<std::shared_ptr<const ScxGeometry>> batch_geometry;
+  std::unordered_set<const ScxGeometry*> movable_meshes;
   // The same for the night-only meshes, instanced as night overlays (#264).
   std::vector<uint32_t> night_ids;
   std::vector<std::shared_ptr<const ScxGeometry>> night_geometry;
@@ -221,6 +237,8 @@ uint64_t g_lod_epoch = 1;
 std::unordered_map<uint32_t, GroundPropMap> g_ground_props;
 // Maps whose shells were spawned since the main view last showed a world (#744).
 std::vector<uint32_t> g_spawned_maps;
+// Assigned on the game thread, including when a map id is loaded again.
+uint64_t g_prop_generation = 0;
 // The map is cached per render id and outlives its GroundRef: each visit to a
 // city builds a new GroundRef, so the one to parent a promoted prop to is
 // taken from the shell that woke it, never stored with the placement.
@@ -1200,10 +1218,14 @@ void dormant_cells(const DormantProp& entry, Visit&& visit) {
     for (int32_t z = z0; z <= z1; ++z) visit(floor_cell(x, z));
 }
 
-void show_dormant(DormantProp& entry, bool shown) {
+void show_dormant(GroundPropMap& map, DormantProp& entry, bool shown) {
+  bool batched = false;
   for (const auto& [cell, prop] : entry.props)
-    if (prop < cell->props.size())  // read by the submission's queries (#676)
+    if (prop < cell->props.size()) {  // read by the submission's queries (#676)
       AtomicRef<bool>(cell->props[prop].hidden).store(!shown, std::memory_order_relaxed);
+      batched |= cell->props[prop].batched;
+    }
+  if (batched) ++map.prop_revision;
 }
 }  // namespace
 
@@ -1265,7 +1287,7 @@ void scene_instances_promote_dynamics() {
     // The frame the loose solver places the body in (see advance_loose_panels).
     if (!scene_instances_ground_frame(ground, entry.live_shell.data())) entry.live_shell = shell;
     g_live_dormant[node] = {map, index};
-    show_dormant(entry, false);
+    show_dormant(*map, entry, false);
   }
 }
 
@@ -1293,6 +1315,9 @@ bool scene_instances_settle_dynamic(void* node, const float* world_frame) {
     }
   }
   if (moved) {
+    // Settlement changes both the pose and the enclosing cell's radius.
+    // Frames already holding the old placements may finish reading them.
+    map->placements.reset();
     for (const auto& [cell, prop_index] : entry.props) {
       if (prop_index >= cell->props.size()) continue;
       auto& prop = cell->props[prop_index];
@@ -1313,7 +1338,7 @@ bool scene_instances_settle_dynamic(void* node, const float* world_frame) {
   }
   entry.live = nullptr;
   entry.promoted = false;
-  show_dormant(entry, true);
+  show_dormant(*map, entry, true);
   return true;
 }
 
@@ -1384,12 +1409,15 @@ struct PosedNode {
   GameRefState* node;
   std::array<float, 16> matrix;
   float fade;
+  const void* chassis;
+  bool vehicle_subtree;
 };
 // collect_render_nodes with chain_matrix(drawn) built top-down in the same
 // pass (#638): the world list ran chain_matrix for every node, which walked
 // and rebuilt every ancestor's matrix again (about 2300 nodes per frame).
 void collect_posed(GameRefState* node, const float* parent, float parent_fade,
-                   std::vector<PosedNode>& out, unsigned depth = 0) {
+                   std::vector<PosedNode>& out, unsigned depth = 0,
+                   PartRenderOwner owner = {}, bool vehicle_subtree = false) {
   if (!node || node->empty || node->streamed_hidden || (node->flags & kWorldTreeLeaf) ||
       (depth && (node->flags & kWorldTreeRoot)) || depth >= 128)
     return;
@@ -1416,14 +1444,18 @@ void collect_posed(GameRefState* node, const float* parent, float parent_fade,
   else
     std::copy(local, local + 16, world);
   const float fade = parent_fade * node->fade;
+  owner = part_render_link(node->key, owner);
+  vehicle_subtree = vehicle_subtree || node->vehicle_material || owner.part;
   if (node->kind == GameRefKind::RenderRef && (node->type_id || node->line_geometry)) {
     auto& posed = out.emplace_back();
     posed.node = node;
     std::copy(world, world + 16, posed.matrix.begin());
     posed.fade = fade;
+    posed.chassis = owner.chassis;
+    posed.vehicle_subtree = vehicle_subtree;
   }
   for (auto* child : node->children)
-    collect_posed(gameref_get(child), world, fade, out, depth + 1);
+    collect_posed(gameref_get(child), world, fade, out, depth + 1, owner, vehicle_subtree);
 }
 
 // One triangle of a floor query, already in script space: keeps the highest
@@ -2543,12 +2575,15 @@ void place_instance(SceneInstance& instance, const PosedNode& posed) {
       if ((col == 2) != (row == 2))
         instance.transform[col * 4 + row] *= -1.f;
   instance.fade = posed.fade;
+  instance.chassis = posed.chassis;
+  instance.vehicle_subtree = posed.vehicle_subtree;
 }
 
 // Legacy resource cues (flags 640, e.g. finishObject) animate independently
 // of the script pose. Host timing/opacity defaults are documented in
 // docs/scripting/runtime.md; original per-bit semantics are not established.
 void animate_cue(SceneInstance& instance) {
+  instance.animated_cue = true;
   const float t = gameref_now();
   const float c = std::cos(t), s = std::sin(t);
   auto& m = instance.transform;
@@ -3097,6 +3132,13 @@ void scene_instances_frame_cache(bool enabled) {
   if (!enabled) g_frame_world_root = nullptr;
 }
 
+void scene_instances_prepare_secondary_pose(SceneInstance& instance) {
+  if (t_bound_world || !g_resources || !g_frame_cache || !instance.geometry ||
+      !instance.gpu_skin || !instance.skin.empty()) return;
+  instance.secondary_only = true;
+  complete_skin(instance);
+}
+
 void scene_instances_set_size_filter(SceneSizeFilter test, void* user) {
   g_size_filter = test;
   g_size_filter_user = user;
@@ -3239,20 +3281,26 @@ bool night_props_visible() { return scene_sun_is_night(); }
 // Brings the map's world cache to `shell` (#260). Ground shells do not move,
 // so this runs once per shell instead of a matrix product per placement and
 // frame.
-void refresh_world_cache(GroundPropMap& map, const PartMatrix& shell) {
-  if (map.world_cache_valid && map.cached_shell == shell) return;
-  for (auto& [key, cell] : map.cells) {
-    cell.world_center = transform_point(shell, cell.center);
-    for (auto& prop : cell.props) {
-      prop.world_center = transform_point(shell, prop.center);
-      prop.render_matrix = part_matrix_multiply(shell, prop.pose);
+std::shared_ptr<const ShellPlacements> shell_placements(GroundPropMap& map, const PartMatrix& shell) {
+  if (map.placements && map.placements->shell == shell) return map.placements;
+  auto placed = std::make_shared<ShellPlacements>();
+  placed->shell = shell;
+  placed->cells.resize(map.cells.size());
+  placed->props.resize(map.prop_count);
+  for (const auto& [key, cell] : map.cells) {
+    placed->cells[cell.world_slot] = {transform_point(shell, cell.center), cell.radius};
+    for (const auto& prop : cell.props) {
+      auto& world = placed->props[prop.world_slot];
+      world.center = transform_point(shell, prop.center);
+      world.render_matrix = part_matrix_multiply(shell, prop.pose);
+      world.color = prop.color;
       for (int col = 0; col < 4; ++col)
         for (int row = 0; row < 4; ++row)
-          if ((col == 2) != (row == 2)) prop.render_matrix[col * 4 + row] *= -1.f;
+          if ((col == 2) != (row == 2)) world.render_matrix[col * 4 + row] *= -1.f;
     }
   }
-  map.cached_shell = shell;
-  map.world_cache_valid = true;
+  map.placements = std::move(placed);
+  return map.placements;
 }
 
 // Frustum test of a script-space sphere (planes are render space).
@@ -3264,6 +3312,22 @@ bool sphere_visible(const SceneFrustum* frustum, const std::array<float, 3>& wor
   return true;
 }
 
+// Use the hysteresis band as a continuous transition in the main colour
+// view. Neighbouring bands can meet but must never overlap. Quantise the
+// cut to 1/256 so both members encode exactly the same threshold even if
+// they use different materials or one goes through the single mesh path.
+float lod_transition(const PlacementLod& lod, int boundary, float size) {
+  if (boundary < 0 || boundary >= int(lod.sizes.size())) return 0;
+  const float t = lod.sizes[boundary];
+  if (!(t > 0 && std::isfinite(t))) return 0;
+  float lo = t / 1.1f, hi = t * 1.1f;
+  if (boundary > 0) lo = std::max(lo, .5f * (t + lod.sizes[boundary - 1]));
+  if (boundary + 1 < int(lod.sizes.size())) hi = std::min(hi, .5f * (t + lod.sizes[boundary + 1]));
+  if (!(size > lo && size < hi && lo < t && t < hi)) return 0;
+  const float weight = .5f + .5f * (size - t) / (size < t ? t - lo : hi - t);
+  return std::clamp(std::round(weight * 256.f), 1.f, 255.f) / 256.f;
+}
+
 // Whether `prop` draws at its placement's current LOD (#252).
 // The batch loop calls this from several jobs at once (#266). A placement's
 // level and epoch are read and written through atomic_ref: two jobs may meet
@@ -3272,7 +3336,8 @@ bool sphere_visible(const SceneFrustum* frustum, const std::array<float, 3>& wor
 // job that reads a level another job has just stored still gets the same
 // answer, and the frame's choices match a serial loop's.
 bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatrix& shell,
-                      const ScenePropLodView& view) {
+                      const ScenePropLodView& view, float& cut) {
+  cut = 0;
   if (prop.lod_min < 0 || prop.lod_index < 0 ||
       static_cast<size_t>(prop.lod_index) >= map.lods.size())
     return true;
@@ -3280,6 +3345,8 @@ bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatr
   int level = static_cast<int>(entry.sizes.size());
   if (view.valid && !view.force_highest) {
     AtomicRef<int> stored_level(entry.level);
+    AtomicRef<float> stored_size(entry.size);
+    float size;
     AtomicRef<uint64_t> stored_epoch(entry.epoch);
     const uint64_t epoch = stored_epoch.load(std::memory_order_acquire);
     const int previous = stored_level.load(std::memory_order_relaxed);
@@ -3287,18 +3354,30 @@ bool prop_lod_visible(GroundPropMap& map, const GroundProp& prop, const PartMatr
       // Chosen this frame (the other chain member, the other collection
       // path) or a non-updating pass reusing the main view's choice.
       level = previous;
+      size = stored_size.load(std::memory_order_relaxed);
     } else {
       const auto world = transform_point(shell, entry.center);
       const float dx = world[0] - view.eye[0], dy = world[1] - view.eye[1],
                   dz = world[2] - view.eye[2];
       const float distance = std::sqrt(dx * dx + dy * dy + dz * dz) *
                              std::clamp(view.bias, .1f, 10.f);
-      level = scene_prop_lod_level(previous, entry.radius / std::max(distance, .01f),
-                                   entry.sizes);
+      size = entry.radius / std::max(distance, .01f);
+      level = scene_prop_lod_level(previous, size, entry.sizes);
       if (view.update) {
         stored_level.store(level, std::memory_order_relaxed);
+        stored_size.store(size, std::memory_order_relaxed);
         stored_epoch.store(g_lod_epoch, std::memory_order_release);
       }
+    }
+    if (view.crossfade) {
+      // A range shared between levels remains intact at the internal
+      // boundaries, e.g. the stock low mesh spans levels 0 and 1.
+      cut = lod_transition(entry, prop.lod_min - 1, size);
+      if (!cut) cut = -lod_transition(entry, prop.lod_max, size);
+      if (cut) return true;
+      // At a shared edge of two tightly spaced bands the old hysteretic
+      // level can lag by one. Only the middle mesh covers that exact edge.
+      level = scene_prop_lod_level(-1, size, entry.sizes);
     }
   }
   return level >= prop.lod_min && level <= prop.lod_max;
@@ -3312,7 +3391,9 @@ namespace {
 // submission read only this and the world list.
 struct WorldShell {
   GroundPropMap* map = nullptr;
+  std::shared_ptr<const ShellPlacements> placements;
   PartMatrix shell{};
+  uint64_t prop_revision = 0;
   SceneSun lighting{};
   std::shared_ptr<const ScxGeometry> glow;
 };
@@ -3349,7 +3430,8 @@ void build_world_frame(const std::vector<SceneInstance>& bases, WorldFrame& fram
     if (found == g_ground_props.end()) continue;
     WorldShell entry;
     if (!scene_instances_script_matrix(base.key, entry.shell.data())) continue;
-    refresh_world_cache(found->second, entry.shell);
+    entry.placements = shell_placements(found->second, entry.shell);
+    entry.prop_revision = found->second.prop_revision;
     entry.map = &found->second;
     entry.lighting = base.lighting;
     entry.glow = signal_geometry(found->second);
@@ -3372,8 +3454,7 @@ const WorldFrame& world_frame(const std::vector<SceneInstance>& bases, WorldFram
   return g_world_frame;
 }
 
-std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focus,
-                                                       float vehicle_reach, bool passes_only) {
+std::shared_ptr<const SceneWorldSnapshot> freeze_world(bool passes_only) {
   if (!g_frame_cache || t_bound_world) return nullptr;
   static auto& t_freeze = dbg::stat("CPU/Main thread/Render flush/World snapshot", dbg::Kind::Time, {},
                                     "Copying the world list and prop shells for the submission (#676)");
@@ -3393,54 +3474,12 @@ std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focu
   } else {
     snapshot->list = list;
   }
-  if (vehicle_focus) {
-    // The reflection faces leave vehicles out (#676): the submission reads
-    // the flag, not the GameRef tree the game keeps changing. Only the
-    // instances the faces can collect, and each node walked once: nodes
-    // share ancestors.
-    static auto& t_vehicles = dbg::stat("CPU/Main thread/Render flush/World snapshot/Vehicle subtrees",
-                                        dbg::Kind::Time);
-    dbg::Timer vehicles_timer(t_vehicles);
-    static std::unordered_map<void*, bool> under_vehicle;  // host thread only
-    under_vehicle.clear();
-    static std::vector<void*> path;
-    for (auto& instance : snapshot->list) {
-      if (instance.sky || instance.vehicle_material) continue;
-      const auto& m = instance.transform;
-      if (std::fabs(m[12] - vehicle_focus[0]) > vehicle_reach ||
-          std::fabs(m[13] - vehicle_focus[1]) > vehicle_reach ||
-          std::fabs(m[14] - vehicle_focus[2]) > vehicle_reach)
-        continue;
-      if (part_render_owner(instance.key)) {
-        instance.vehicle_subtree = true;
-        continue;
-      }
-      path.clear();
-      bool inside = false;
-      void* key = instance.key;
-      for (int depth = 0; key && depth < 32; ++depth) {
-        if (const auto known = under_vehicle.find(key); known != under_vehicle.end()) {
-          inside = known->second;
-          break;
-        }
-        const auto* node = gameref_get(key);
-        if (!node) break;
-        path.push_back(key);
-        if (node->vehicle_material) {
-          inside = true;
-          break;
-        }
-        key = node->parent;
-      }
-      for (void* walked : path) under_vehicle.emplace(walked, inside);
-      instance.vehicle_subtree = inside;
-    }
-  }
   snapshot->frame = frame;
   snapshot->lod = g_lod_view;
   snapshot->lod.update = false;  // the passes reuse the main view's choices
   snapshot->world = g_world;
-  // The palettes the main view built: the submission's collections copy
+  // The palettes the game thread built for this frame, including secondary
+  // views: the submission's collections copy
   // them and build none (the host thread clears the frame's map when the
   // collection ends, while the submission runs).
   snapshot->characters.reserve(g_frame_characters.size());
@@ -3450,14 +3489,12 @@ std::shared_ptr<const SceneWorldSnapshot> freeze_world(const float* vehicle_focu
 }
 }  // namespace
 
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world(const float* vehicle_focus,
-                                                                       float vehicle_reach) {
-  return freeze_world(vehicle_focus, vehicle_reach, false);
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_world() {
+  return freeze_world(false);
 }
 
-std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes(const float* vehicle_focus,
-                                                                        float vehicle_reach) {
-  return freeze_world(vehicle_focus, vehicle_reach, true);
+std::shared_ptr<const SceneWorldSnapshot> scene_instances_freeze_passes() {
+  return freeze_world(true);
 }
 
 void scene_instances_bind_world(const SceneWorldSnapshot* world) { t_bound_world = world; }
@@ -3491,10 +3528,74 @@ void scene_instances_note_ground_shell(uint32_t render_id) {
 
 void scene_instances_spawned_map_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out) {
   out.clear();
+  for (const auto id : g_spawned_maps) {
+    // The shell's POLY terrain and facades are separate from the placed
+    // prop list. They are already decoded when the shell is announced.
+    // Include maps without any props, and never load an unrelated mesh
+    // for a shell whose override was retired during the transition.
+    std::shared_lock lock(g_mesh_mutex);
+    if (const auto shell = g_overrides.find(id); shell != g_overrides.end() &&
+        shell->second && shell->second->ground_polygons)
+      out.push_back(shell->second);
+  }
   for (const auto id : g_spawned_maps)
     if (const auto found = g_ground_props.find(id); found != g_ground_props.end())
       for (const auto resource : found->second.resources)
         if (auto mesh = geometry(resource)) out.push_back(std::move(mesh));
+}
+
+void scene_instances_spawned_actor_resources(std::vector<std::shared_ptr<const ScxGeometry>>& out,
+                                           std::vector<std::string>& preview_files) {
+  out.clear();
+  preview_files.clear();
+  if (!g_resources || g_spawned_maps.empty()) return;
+  // A section can still have the outgoing world's camera. Find the
+  // incoming roots from their actual shell parents on this frame.
+  std::unordered_set<void*> roots;
+  std::vector<GameRefState*> nodes;
+  for (const auto* shell : gameref_render_nodes()) {
+    if (!shell->parent || std::find(g_spawned_maps.begin(), g_spawned_maps.end(),
+                                    uint32_t(shell->type_id)) == g_spawned_maps.end())
+      continue;
+    if (roots.insert(shell->parent).second)
+      collect_render_nodes(gameref_get(shell->parent), nodes);
+  }
+  std::vector<uint32_t> ids;
+  for (const auto* node : nodes) {
+    if (node->light_flags || node->line_geometry || node->sky_render || node->osd_rect ||
+        node->deformed_geometry || node->occupant || node->alias == "driver")
+      continue;
+    ids.push_back(uint32_t(node->type_id));
+  }
+  part_preload_pedestrians(ids);
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  preload_meshes(ids);
+  for (const auto id : ids)
+    if (auto mesh = geometry(id); mesh && !mesh->ground_polygons)
+      out.push_back(std::move(mesh));
+
+  // A preview may use one mesh for many tiles, each with a different
+  // resource substitution. File overrides and live paint can still
+  // change, so leave them to the normal draw path.
+  nodes.clear();
+  for (const auto* camera : gameref_active_cameras()) {
+    const auto* vp = gameref_get(camera->viewport);
+    if (!vp || vp->vp_w <= 0 || vp->vp_h <= 0 || !camera->parent ||
+        camera->parent == g_world || !roots.insert(camera->parent).second)
+      continue;
+    collect_render_nodes(gameref_get(camera->parent), nodes);
+  }
+  for (const auto* node : nodes) {
+    if (node->light_flags || node->osd_rect) continue;
+    for (const auto& [from, to] : node->texture_replacements) {
+      if (!from || !to || paint_texture_exists(to) || gameref_find_live(int32_t(to))) continue;
+      auto path = scene_instances_texture(to);
+      if (!path.empty()) preview_files.push_back(std::move(path));
+    }
+  }
+  std::sort(preview_files.begin(), preview_files.end());
+  preview_files.erase(std::unique(preview_files.begin(), preview_files.end()), preview_files.end());
 }
 
 void scene_instances_spawned_map_ids(std::vector<uint32_t>& out) {
@@ -3531,7 +3632,8 @@ bool static_caster(const SceneInstance& instance) {
 std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
                                          std::vector<std::shared_ptr<const ScxGeometry>>* resident_props,
                                          bool complete_character_palettes,
-                                         std::vector<SceneBatch>* night_batches, bool casters_only) {
+                                         std::vector<SceneBatch>* night_batches, bool casters_only,
+                                         bool props_only = false) {
   std::vector<SceneInstance> out;
   // Night layout (#264): entries keep their instance vectors' capacity.
   size_t night_total = 0;
@@ -3544,7 +3646,9 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
   // may drop: they are read from `bases`, the unfiltered list.
   std::vector<SceneInstance> local;
   const std::vector<SceneInstance>* bases = &out;
-  if (casters_only) {
+  if (props_only) {
+    bases = &world_instances(local);
+  } else if (casters_only) {
     const auto& world = world_instances(local);
     bases = &world;
     perf::Scope scope(perf::Zone::WorldCopy);
@@ -3675,20 +3779,23 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
     }
     for (const auto* cell_ptr : map.unbatched_cells) {
         const auto& cell = *cell_ptr;
-        if (!sphere_visible(frustum, cell.world_center, cell.radius)) continue;
+        const auto& bounds = entry.placements->cells[cell.world_slot];
+        if (!sphere_visible(frustum, bounds.center, bounds.radius)) continue;
         if (g_size_filter &&
-            !g_size_filter(cell.world_center.data(), cell.radius, g_size_filter_user)) continue;
+            !g_size_filter(bounds.center.data(), bounds.radius, g_size_filter_user)) continue;
         for (const auto index : cell.unbatched) {
           const auto& prop = cell.props[index];
           if (prop_hidden(prop) || (prop.night_only && !frame.night)) continue;
-          if (!prop_lod_visible(map, prop, shell, active_lod_view())) continue;
-          if (!sphere_visible(frustum, prop.world_center, prop.radius)) continue;
+          float cut;
+          if (!prop_lod_visible(map, prop, shell, active_lod_view(), cut)) continue;
+          const auto& world = entry.placements->props[prop.world_slot];
+          if (!sphere_visible(frustum, world.center, prop.radius)) continue;
           if (g_size_filter &&
-              !g_size_filter(prop.world_center.data(), prop.radius, g_size_filter_user)) continue;
+              !g_size_filter(world.center.data(), prop.radius, g_size_filter_user)) continue;
           if (casters_only && prop.night_only) continue;  // emissive, never a caster
           if (night_batches && prop.night_only && prop.night_slot >= 0) {
             auto& batch = (*night_batches)[night_offset + static_cast<size_t>(prop.night_slot)];
-            if (batch.geometry) batch.instances.push_back({prop.render_matrix, prop.color});
+            if (batch.geometry) batch.instances.push_back({world.render_matrix, prop.color, cut});
             continue;
           }
           auto mesh = geometry(prop.render_id);
@@ -3696,12 +3803,13 @@ std::vector<SceneInstance> collect_scene(const SceneFrustum* frustum,
           SceneInstance instance;
           instance.cull_backfaces = true;
           instance.ground_prop = true;
+          instance.lod_cut = cut;
           instance.type_id = static_cast<int32_t>(prop.render_id);
           instance.color = prop.color;
           instance.emissive_overlay = prop.night_only;
           instance.lighting = lighting;
           instance.geometry = std::move(mesh);
-          instance.transform = prop.render_matrix;
+          instance.transform = world.render_matrix;
           out.push_back(std::move(instance));
         }
       }
@@ -3722,6 +3830,10 @@ std::vector<SceneInstance> scene_instances_collect_casters(const SceneFrustum* f
   return collect_scene(frustum, nullptr, false, nullptr, true);
 }
 
+std::vector<SceneInstance> scene_instances_collect_prop_casters(const SceneFrustum* frustum) {
+  return collect_scene(frustum, nullptr, false, nullptr, true, true);
+}
+
 
 void scene_instances_world_map_ids(std::vector<uint32_t>& out) {
   out.clear();
@@ -3732,6 +3844,28 @@ void scene_instances_world_map_ids(std::vector<uint32_t>& out) {
     out.push_back(entry.map->render_id);
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+ScenePropChange scene_instances_refresh_prop_shells(std::vector<ScenePropShell>& previous) {
+  if (!scene_instances_world() || g_ground_props.empty()) {
+    const bool changed = !previous.empty();
+    previous.clear();
+    return changed ? ScenePropChange::Layout : ScenePropChange::Unchanged;
+  }
+  std::vector<SceneInstance> local;
+  WorldFrame local_frame;
+  const auto& shells = world_frame(world_instances(local), local_frame).shells;
+  bool layout = previous.size() != shells.size(), batches = false;
+  previous.resize(shells.size());
+  for (size_t i = 0; i < shells.size(); ++i) {
+    const auto& shell = shells[i];
+    auto& old = previous[i];
+    layout |= old.generation != shell.map->generation || old.transform != shell.shell;
+    batches |= old.revision != shell.prop_revision;
+    old = {shell.shell, shell.map->generation, shell.prop_revision};
+  }
+  if (layout) return ScenePropChange::Layout;
+  return batches ? ScenePropChange::Batches : ScenePropChange::Unchanged;
 }
 
 void scene_instances_map_batch_meshes(const std::vector<uint32_t>& maps,
@@ -3766,6 +3900,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
     GroundPropMap* map;
     PartMatrix shell;
     const SceneSun* lighting;
+    const ShellPlacements* placements;
     size_t offset;
   };
   std::vector<Shell> shells;
@@ -3773,7 +3908,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
   WorldFrame local_frame;
   const auto& frame = world_frame(world_instances(local), local_frame);
   for (const auto& entry : frame.shells) {
-    shells.push_back({entry.map, entry.shell, &entry.lighting, total});
+    shells.push_back({entry.map, entry.shell, &entry.lighting, entry.placements.get(), total});
     total += entry.map->batch_ids.size();
   }
   const auto prepare = [&](std::vector<SceneBatch>& batches) {
@@ -3838,10 +3973,11 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
     for (const auto& [key, cell] : entry.map->cells) {
       (void)key;
       if (cell.batches.empty()) continue;
-      const uint32_t mask = visible_faces(all_faces, cell.world_center, cell.radius);
+      const auto& bounds = entry.placements->cells[cell.world_slot];
+      const uint32_t mask = visible_faces(all_faces, bounds.center, bounds.radius);
       if (!mask) continue;
       if (size_filter &&
-          !size_filter(cell.world_center.data(), cell.radius, size_filter_user)) continue;
+          !size_filter(bounds.center.data(), bounds.radius, size_filter_user)) continue;
       cells.push_back({&entry, &cell, mask});
     }
   if (cells.empty()) return;
@@ -3874,7 +4010,8 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
   struct Hit {
     uint32_t slot;
     uint32_t face_mask_or_pos;  // single views assign a batch index in the merge
-    const GroundProp* prop;
+    const PlacedProp* prop;
+    float cut;
   };
   static thread_local std::vector<std::vector<Hit>> t_hit_runs;
   auto& hit_runs = t_hit_runs;  // the jobs below must see the caller's
@@ -3889,17 +4026,19 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
                                   const GroundProp& prop) {
         // LOD first (#257): the non-selected chain member costs one cached
         // lookup instead of a frustum test.
-        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view)) return;
-        const uint32_t mask = visible_faces(visible.face_mask, prop.world_center, prop.radius);
+        float cut;
+        if (!prop_lod_visible(*visible.shell->map, prop, visible.shell->shell, lod_view, cut)) return;
+        const auto& world = visible.shell->placements->props[prop.world_slot];
+        const uint32_t mask = visible_faces(visible.face_mask, world.center, prop.radius);
         if (!mask) return;
         if (size_filter &&
-            !size_filter(prop.world_center.data(), prop.radius, size_filter_user)) return;
+            !size_filter(world.center.data(), prop.radius, size_filter_user)) return;
         if (reflection_origin) {
-          const auto& c = prop.world_center;
-          if (!reflection_size_visible(*draw.geometry, prop.render_matrix, {c[0], c[1], -c[2]},
+          const auto& c = world.center;
+          if (!reflection_size_visible(*draw.geometry, world.render_matrix, {c[0], c[1], -c[2]},
                                        reflection_origin)) return;
         }
-        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), mask, &prop});
+        list.push_back({static_cast<uint32_t>(visible.shell->offset + batch.slot), mask, &world, cut});
       });
     }
   });
@@ -3911,7 +4050,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
         uint32_t mask = hit.face_mask_or_pos;
         while (mask) {
           auto& batch = faces[std::countr_zero(mask)].batches[hit.slot];
-          batch.instances.push_back({hit.prop->render_matrix, hit.prop->color});
+          batch.instances.push_back({hit.prop->render_matrix, hit.prop->color, hit.cut});
           mask &= mask - 1;
         }
       }
@@ -3928,7 +4067,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
   if (runs == 1 || hit_total < kParallelMergeMin) {
     for (size_t run = 0; run < runs; ++run)
       for (const auto& hit : hit_runs[run])
-        out[hit.slot].instances.push_back({hit.prop->render_matrix, hit.prop->color});
+        out[hit.slot].instances.push_back({hit.prop->render_matrix, hit.prop->color, hit.cut});
     return;
   }
   static thread_local std::vector<uint32_t> t_slot_fill;
@@ -3943,6 +4082,7 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
       auto& instance = out[hit.slot].instances[hit.face_mask_or_pos];
       instance.transform = hit.prop->render_matrix;
       instance.color = hit.prop->color;
+      instance.lod_cut = hit.cut;
     }
   });
 }
@@ -3950,6 +4090,21 @@ static void collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>
 void scene_instances_collect_batches(const SceneFrustum* frustum, std::vector<SceneBatch>& out,
                                      const float* reflection_origin) {
   collect_batches<false>(frustum, out, reflection_origin, {});
+}
+
+void scene_instances_collect_depth_batches(std::vector<SceneBatch>& out) {
+  scene_instances_collect_batches(nullptr, out);
+  if (out.empty()) return;
+  std::vector<SceneInstance> local;
+  WorldFrame local_frame;
+  const auto& shells = world_frame(world_instances(local), local_frame).shells;
+  // The depth passes skip a whole mesh once its opaque sections are
+  // baked. Leave it on the normal path if *any* shell can move a copy.
+  std::erase_if(out, [&](const auto& batch) {
+    return std::any_of(shells.begin(), shells.end(), [&](const auto& shell) {
+      return shell.map->movable_meshes.contains(batch.geometry.get());
+    });
+  });
 }
 
 void scene_instances_collect_reflection_batches(std::span<SceneReflectionFace> faces,
@@ -4750,6 +4905,9 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
           props_map.batch_geometry.push_back(geometry(batch.render_id));
         }
         batch.slot = found->second;
+        if (std::any_of(batch.indices.begin(), batch.indices.end(),
+                        [&](uint32_t i) { return cell.props[i].dormant >= 0; }))
+          props_map.movable_meshes.insert(props_map.batch_geometry[batch.slot].get());
       }
     std::unordered_map<uint32_t, uint32_t> night_slot_of;
     for (auto& [key, cell] : cells)
@@ -4767,9 +4925,17 @@ void scene_instances_add_ground_props(const GroundMapData& map) {
         }
         prop.night_slot = static_cast<int32_t>(found->second);
       }
-    props_map.world_cache_valid = false;
   }
   std::erase_if(cells, [](const auto& entry) { return entry.second.props.empty(); });
+  props_map.placements.reset();
+  props_map.generation = ++g_prop_generation;
+  props_map.prop_count = 0;
+  uint32_t cell_slot = 0;
+  for (auto& [key, cell] : cells) {
+    cell.world_slot = cell_slot++;
+    for (auto& prop : cell.props)
+      prop.world_slot = static_cast<uint32_t>(props_map.prop_count++);
+  }
   merge_static_meshes(props_map.collision_meshes);
   ++props_map.collision_stamp;
   if (!props_map.collision_meshes.empty() || props_map.collision_shapes.size()) {

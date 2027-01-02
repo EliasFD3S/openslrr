@@ -160,6 +160,9 @@ class Jvm : public TreeHost {
   void seed_static_fields(const TufaClass& cls);
   void enrich_static_fields(const TufaClass& cls);
   void apply_field_defaults(Object* obj);
+  Value invoke_typed(const std::string& class_fqn, const std::string& method,
+                     const std::string& jni_sig, Object* self,
+                     const std::vector<Value>& call_args, bool is_static);
   const TufaMember* find_method(const TufaClass& cls, const std::string& method,
                                 const std::string& jni_sig,
                                 bool prefer_static) const;
@@ -178,9 +181,8 @@ class Jvm : public TreeHost {
                          const std::string& jni_sig,
                          std::string* out_owner_fqn) const;
   // TUFA uses short class names; host natives register FQNs — try both.
-  bool native_has_alias(const std::string& class_name, const std::string& method,
-                        const std::string& jni_sig,
-                        std::string* out_registry_key) const;
+  const NativeFn* find_native(const std::string& class_name, const std::string& method,
+                              const std::string& jni_sig, std::string* out_registry_key = nullptr) const;
   static int count_args(const std::string& jni_sig);
   void halt_unbound(const std::string& owner, const std::string& method,
                     const std::string& jni);
@@ -191,6 +193,25 @@ class Jvm : public TreeHost {
   std::string classpath_error_;
   std::vector<std::pair<std::string, std::string>> classpath_;
   std::unordered_map<std::string, TufaClass> by_name_;
+  // Last all-numeric overload per method name. Loaded members have
+  // stable addresses. Never retain a receiver or a native binding.
+  struct NumericCall {
+    std::string receiver_class, owner;
+    const TufaClass* declaring;
+    const TufaMember* member;
+    uint32_t signature;
+  };
+  std::unordered_map<std::string, NumericCall> numeric_calls_;
+  // An explicit descriptor is independent of argument values. Reuse
+  // only the script declaration, even when it dispatches to a native.
+  struct TypedCall {
+    std::string receiver_class, owner, descriptor;
+    const TufaClass* declaring;
+    const TufaMember* member;
+    bool is_static;
+  };
+  std::unordered_map<std::string, TypedCall> typed_calls_;
+  std::unordered_map<const TufaClass*, std::unordered_map<std::string, int>> field_kinds_;
   // tree_instance_of results by class name, then type (#636). Classes are
   // only ever added, so a resolved superclass chain never changes; a result
   // that met a class that failed to load is not kept.

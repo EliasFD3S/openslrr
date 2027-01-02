@@ -457,7 +457,10 @@ sleeps, GameType timers, `System.currentTime`, loading plates and traffic
 occlusion use this clock. Script threads yield after a fixed number of
 interpreter checkpoints. The host visits cars in creation order and ignores
 keyboard, mouse and gamepad input. Alt+F4 still closes the window.
-`--bench-realtime` disables the frame lock.
+`--bench-realtime` disables the frame lock. Its telemetry uses the first
+observation in each tenth of a second and its fingerprints use the first
+in each second. The timestamp labels the start of the interval. A long
+frame can skip an interval entirely. The log leaves that gap empty.
 
 Use the same build, game data, settings and `--seed` to check repeatability.
 Across builds, check the fingerprints even with the same seed. In the

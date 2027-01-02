@@ -95,6 +95,7 @@ add_library(slrr_runtime OBJECT
   src/jvm/script_compiler.cpp
   src/platform/game_root.cpp
   src/platform/frame_profiler.cpp
+  src/platform/thread_placement.cpp
   src/platform/host_input.cpp
   src/platform/host_input_devices.cpp
   src/platform/host_clipboard.cpp
@@ -393,7 +394,7 @@ endif()
 # first FetchContent_Declare of a name wins, so bgfx.cmake's own bgfx pin is
 # not used. bx and bimg stay on bgfx.cmake's pins.
 set(SLRR_BGFX_REPOSITORY "https://github.com/EliasFD3S/bgfx.git")
-set(SLRR_BGFX_COMMIT "b9e9f50790acf17eae8a88fa0409a07d02cd100c")
+set(SLRR_BGFX_COMMIT "d10a709dcc5ba48e7d1213a558bd4ba16214ced9")
 # The upstream commit the fork branches from. The shared shaderc is keyed by
 # it and by the fork's changes outside src/renderer_*, which shaderc does not
 # compile, so renderer patches reuse the cached shaderc.
@@ -408,7 +409,7 @@ if(SLRR_TOOLS_CACHE_DIR)
 else()
   FetchContent_Declare(bgfx
     URL "https://codeload.github.com/EliasFD3S/bgfx/tar.gz/${SLRR_BGFX_COMMIT}"
-    URL_HASH SHA256=f0d85adf5ae92465945affe23edaeb8550c01161a6d8fba1a20967c1a8e77073)
+    URL_HASH SHA256=0b7165b9f1133ded4a664a6396d6e22b85e062b3afcf74361efedefdd4b7a725)
   FetchContent_Declare(bimg
     URL https://codeload.github.com/bkaradzic/bimg/tar.gz/9bfbd6493b48a15238f2d1374a718ec026524515
     URL_HASH SHA256=b531e97fa5db1060a11b9831dedc7c9a5190eab4fcf3b3c9553b64d0f66596b0)
@@ -619,6 +620,7 @@ target_include_directories(slrr_runtime PRIVATE
 bgfx_compile_shaders(
   TYPE VERTEX
   SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_sky.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_osd_text.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr_base.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_vehicle_inst.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_depth.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_prop_shadow.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_ao.sc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_particle.sc"
+          "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin_inst.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -655,6 +657,8 @@ endif()
 foreach(header IN LISTS SLRR_VS_SHADER_HEADERS)
   if(header MATCHES "/vs_mesh_arr(_base)?(_grid16)?[.]sc[.]bin[.]h$")
     add_custom_command(OUTPUT "${header}" APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_mesh_arr_body.sh")
+  elseif(header MATCHES "/vs_skin(_inst)?[.]sc[.]bin[.]h$")
+    add_custom_command(OUTPUT "${header}" APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vs_skin_body.sh")
   endif()
 endforeach()
 
@@ -669,10 +673,11 @@ bgfx_compile_shaders(
   OUT_FILES_VAR SLRR_FS_SHADER_HEADERS
 )
 
-# Map props from texture arrays (#619): the indirect draw arguments.
+# Indirect prop draws (#619) and filtered reflection faces (#746).
 bgfx_compile_shaders(
   TYPE COMPUTE
   SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cs_prop_indirect.sc"
+          "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cs_probe_filter.sc"
   VARYING_DEF "${CMAKE_CURRENT_SOURCE_DIR}/shaders/varying.def.sc"
   OUTPUT_DIR "${SLRR_SHADER_OUT}"
   INCLUDE_DIRS "${_bgfx_shader_inc}"
@@ -697,6 +702,12 @@ add_custom_command(
   OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_pane.sc.bin.h"
   APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fog.sh" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/coat.sh"
 )
+foreach(_lod_shader IN ITEMS mesh mesh_arr mesh_arr_base pane)
+  add_custom_command(
+    OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_lod_shader}.sc.bin.h"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/prop_lod.sh"
+  )
+endforeach()
 foreach(_shadow_receiver IN ITEMS mesh mesh_arr mesh_arr_base vehicle sky)
   add_custom_command(
     OUTPUT "${SLRR_SHADER_OUT}/${SLRR_SHADER_PROFILE}/fs_${_shadow_receiver}.sc.bin.h"

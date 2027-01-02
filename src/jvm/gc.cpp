@@ -311,7 +311,7 @@ bool Jvm::needs_finalizer(const std::string &name) {
   const auto *cls = owner.empty() ? nullptr : find_class(owner);
   std::string native_owner;
   const bool bound = !owner.empty() &&
-                     native_has_alias(owner, "finalize", "()V", &native_owner);
+                     find_native(owner, "finalize", "()V", &native_owner);
   const bool script = method && cls && method->tree < cls->trees.size() &&
                       !cls->trees[method->tree].empty();
   // String owns its payload in C++; avoid clearing a finalizer's arguments.

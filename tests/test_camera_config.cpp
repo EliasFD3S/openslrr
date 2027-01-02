@@ -47,6 +47,10 @@ int main() {
     CHECK(bumper && bumper->back == "rear");
     const auto* interior = config.find("interior");
     CHECK(interior && interior->anchor == CameraAnchor::Seat && interior->hide_head);
+    CHECK(interior && !interior->dynamic);
+    CHECK(chase && chase->speed_model == CameraSpeed::Longitudinal);
+    CHECK(bumper && bumper->dynamic && bumper->speed_model == CameraSpeed::Curve);
+    CHECK(config.free.pause && config.free.keys[FreeCameraConfig::Up].primary == 0x39);
     const auto* top = config.find("top");
     CHECK(top && top->level && near(top->offset[1], 10.f));
     CHECK(near(config.dynamic_max, 8.f) && near(config.dynamic_from, 30.f));
@@ -107,6 +111,34 @@ int main() {
   {
     const auto config = parse_camera_config("view x\n rig chase\n");
     CHECK(config.views.size() == 1 && config.errors.size() == 1);
+  }
+  {
+    const auto config = parse_camera_config(
+        "view first\n dynamic 1\n rig mounted\n anchor seat\nend\n"
+        "view second\n rig mounted\n anchor camera 2\nend\n"
+        "view first\n dynamic_model longitudinal\nend\n"
+        "free bind up 0x12 32\nfree bind up 256\nfree bind left 0\n"
+        "free pause 0\nfree pause 2\nfree bind fast -1\n");
+    CHECK(config.errors.size() == 3 && config.views.size() == 2);
+    CHECK(config.views[0].dynamic && config.views[0].speed_model == CameraSpeed::Longitudinal);
+    CHECK(!config.views[1].dynamic);
+    CHECK(!config.free.pause && config.free.keys[FreeCameraConfig::Up].primary == 18);
+    CHECK(config.free.keys[FreeCameraConfig::Up].alternate == 32);
+    CHECK(config.free.keys[FreeCameraConfig::Left].primary == 0 &&
+          config.free.keys[FreeCameraConfig::Left].alternate == 0);
+  }
+  {
+    const float at[] = {0, 0, 0}, mount[] = {1, 2, 3};
+    float eye[] = {0, 0, 7}, rotated[] = {7, 0, 0}, vertical[] = {0, 7, 0};
+    camera_math::apply_attach(eye, at, mount);
+    CHECK(near(eye[0], -1) && near(eye[1], -2) && near(eye[2], 4));
+    camera_math::apply_attach(rotated, at, mount);
+    CHECK(near(rotated[0], 4) && near(rotated[1], -2) && near(rotated[2], 1));
+    camera_math::apply_attach(vertical, at, mount);
+    CHECK(near(vertical[0], -1) && near(vertical[1], 4) && near(vertical[2], 2));
+    CHECK(near(camera_math::speed_zoom(20, 5), .08f));
+    CHECK(near(camera_math::speed_zoom(-10, 0), -.03f));
+    CHECK(near(camera_math::speed_zoom(0, 0), 0.f));
   }
   // Speed widening: none below `from`, `max` from `to`, never more.
   {
