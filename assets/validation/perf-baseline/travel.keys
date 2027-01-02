@@ -1,0 +1,13 @@
+# Pause just after each map opens. Release before the next switch.
+2 60 1
+4 60 0
+116 60 1
+118 60 0
+122 60 1
+124 60 0
+236 60 1
+238 60 0
+265 60 1
+267 60 0
+356 60 1
+358 60 0

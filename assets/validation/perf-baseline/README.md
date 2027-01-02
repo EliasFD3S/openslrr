@@ -54,6 +54,13 @@ the indicated drive frame. Loading pumps do not advance the drive clock.
 Give increasing frame numbers starting at zero or later, strictly before
 the end of a fixed drive. Omit replay paths and crash presets.
 
+For matched screenshots add `--bench-keys assets/validation/perf-baseline/travel.keys
+--bench-shots <directory> --bench-shot-every 0.25` and use native Vulkan
+(`BGFX_VK_PRESENT=native`). F2 holds the car after each map opens and
+releases it before the next switch. The last hold starts at frame 265
+so the returning camera can settle. This gives 25 captures, including
+both endpoints. Run again without the keys to cover full-throttle travel.
+
 ## Drive
 
 - `drive.path`: a 135 s drive through Valo City recorded by Elias with

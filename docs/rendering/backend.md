@@ -1414,6 +1414,9 @@ the build also had the #719 blend-state fix.
 
 ## Render thread descriptor sets and uniforms (#733)
 
+The [#746 changes](#vulkan-upload-and-recording-workers-746) below
+extend this cache to compute and narrow its invalidation rules.
+
 Step 2 of the multithreaded Vulkan plan. The bgfx fork (`renderer_vk.cpp`,
 `renderer_vk.h`, `bgfx_p.h`, `openslrr` commit `f6779f552`) cuts two per-draw
 costs of the Vulkan render thread. Before it, an instrumented serial run
@@ -1700,7 +1703,7 @@ no rendering issue seen. Not validated in game since those changes.
 ## Vulkan upload and recording workers (#746)
 
 The [OpenSLRR bgfx fork](https://github.com/EliasFD3S/bgfx/pull/1)
-at `9d8dcb6ccac1e9889d157a6cdf25af14ee090cd4`
+at `6c1255617f7b53b4a15c7ae8c838b51c6dc73401`
 groups up to 256 consecutive static buffer and texture creates. Other
 commands end the group. Below eight creates, or with uploads disabled,
 creation stays serial. The render thread reserves table entries first.
@@ -1739,6 +1742,23 @@ Workers reserve aligned offsets atomically. Submit flushes before GPU use
 and the older chunks handle overflow. Descriptor keys can now reuse the
 same buffer across frames. The instance layout also keeps the bound
 stride while declaring only attributes consumed by that shader.
+
+Graphics and compute share immutable [descriptor sets](https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html).
+The key includes the uniform buffer only for programs with a uniform
+block. Dynamic offsets stay on the bind command. Each referenced texture,
+index buffer and vertex buffer contributes its handle and revision.
+Indirect draw buffers use vertex buffer slots. The render thread advances
+the revision on destruction, outside the workers' recording window.
+Resizing a texture retires its old slot the same way. This prevents a
+recycled index from finding an old view or buffer and preserves unrelated
+sets. Cache hits still perform the required image transitions.
+
+Old keys stay unreachable until the next global reset. Program teardown,
+palette or sampler changes, image view eviction, revision wrap or more
+than 32,768 entries trigger a reset at a frame boundary. Pool destruction
+waits for in-flight users. The `scene_shadow_gpu` readbacks reuse each
+handle in turn for the prop command and indirect buffers and for the
+reflection source and storage image. They check the resulting pixels.
 
 `BGFX_VK_FRAME_LOG` names a CSV file. `create_ms` is elapsed time.
 Texture and buffer CPU times can overlap. `worker_uploads` excludes the

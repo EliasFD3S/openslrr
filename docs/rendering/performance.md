@@ -3216,8 +3216,8 @@ resources behind the loading screen. See the [queue and memory contract](backend
 | Descriptor writes per frame, p95 | 80 | 1 | 14 | 1 |
 | Peak cached sets | 16,366 | 1,400 | 7,018 | 1,571 |
 
-One transient compute set is written each frame. Graphics cache growth
-at p95 was zero. Texture turnover still invalidates sets. In two E4
+At that stage one transient compute set was written each frame. Graphics
+cache growth at p95 was zero. Texture turnover still flushed the cache. In two E4
 comparisons with 0, 1 and 2 recording helpers, mean intervals were
 14.46 / 9.71 / 14.82 ms and 15.32 / 12.23 / 16.31 ms. One helper is the
 four-core default. The affinity mask cannot validate a physical quad core.
@@ -3228,6 +3228,35 @@ The first capture matched byte for byte. At 10 and 20 s, 292 and 441 of
 8,294,400 channels differed by up to 4/255. Two parallel runs also differed
 by up to 4/255. Two 25 s realtime runs with Khronos synchronization
 validation enabled (all, E4) produced no warnings or errors.
+
+### Reusing compute descriptors
+
+Adding the reflection filter raised the steady count to five sets per
+frame. Four more 25 s realtime drives compared `b901ecbf` (bgfx
+`9d8dcb6c`) with the [shared cache](backend.md#vulkan-upload-and-recording-workers-746).
+The order was all before, all after, E4 after, E4 before. Same route,
+same 2.2 s warm-up as above. Count a reset when the number of cached
+sets falls. The two drops in each control occurred at frames 314 and 428.
+
+| Steady frames | Mean sets written | p95 | p99 | Peak cached | Resets | Mean recording wait (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| All before (1,818) | 6.46 | 5 | 28 | 1,264 | 2 | 0.008 |
+| All after (1,761) | 0.60 | 0 | 4 | 2,193 | 0 | 0.008 |
+| E4 before (1,680) | 6.73 | 5 | 39 | 1,394 | 2 | 0.004 |
+| E4 after (1,793) | 0.56 | 0 | 3 | 2,144 | 0 | 0.017 |
+
+New bindings still cost up to 266 sets in a single frame. Retaining
+unrelated sets and old revisions uses more memory. At 2,193 entries
+and a maximum 640 bytes per key, the key payload fits in 1.34 MiB.
+The three revision arrays use 48 KiB. These bounds exclude container
+overhead, reserved capacity and driver allocations.
+
+With Khronos synchronization validation enabled, both realtime drives
+and both Valo City → TestTrack → Valo City round trips completed without
+warnings or errors. For the fixed 25 s `drive.path` replay, compare
+one frame per second including both endpoints. Each of the four runs
+(all and E4, serial and default workers) matched its control byte for
+byte in all 26 screenshots and matched all 26 vehicle fingerprints.
 
 ### Processor sampling
 
@@ -3268,8 +3297,14 @@ visible selection used the matching set. The 2,087 / 28 / 2,087 prop
 sections all used arrays. A separate round trip used DeadIslandTrack,
 which has no array set. Seven fingerprints matched between all cores
 and E4 on the TestTrack route under Vulkan synchronization validation.
-Smoke varied between captures. This checks two different array sets
-and an empty one. A second populated city was unavailable.
+Smoke varied between full-throttle captures. This checks two different
+array sets and an empty one. A second populated city was unavailable.
+
+For a separate image control, [`travel.keys`](../../assets/validation/perf-baseline/travel.keys)
+pauses in each map with F2 before the tyres spin up. At 0.25 s intervals
+all 25 captures and seven fingerprints matched across the two CPU masks
+and against the `9d8dcb6c` renderer. These runs test map changes and
+resource reuse with a held camera. They do not measure frame times.
 
 Depth-cell construction now transforms and uploads the same slice of whole
 cells per frame (8 MiB, or one oversize cell). A shared build pins source

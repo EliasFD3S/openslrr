@@ -43,6 +43,21 @@ void spawn_ground_shell(Jvm &, const RpkIndex &, Object *);
 using namespace slrr;
 namespace slrr {
 struct SceneShadowRegression {
+  // Drain deferred destroys before relying on HandleAlloc2's first-free
+  // allocation order. Each test must hit the same slot to check #746.
+  static void drain_destroys() {
+    for (int i = 0; i < 4; ++i) bgfx::frame();
+  }
+
+  template <class Handle, class Create>
+  static void recycle(Handle& handle, Create create) {
+    const auto index = handle.idx;
+    bgfx::destroy(handle);
+    drain_destroys();
+    handle = create();
+    SLRR_REQUIRE(bgfx::isValid(handle) && handle.idx == index);
+  }
+
   // A small inline pass, a worker-sized pass on another target and a
   // small inline pass again. The crash replay ends the middle pass with
   // transient 16-bit particles, then the GPS draws a 32-bit mesh (#746).
@@ -3561,6 +3576,20 @@ struct SceneShadowRegression {
     const auto array = capture(true, 0, 1);
     for (size_t i = 0; i < array.size(); ++i)
       SLRR_REQUIRE(std::abs(int(array[i]) - int(general[i])) <= 1);
+    // Rebuild in the lowest free slots, then independently retire each
+    // storage buffer from the cached prop compute dispatch.
+    auto& stream = b.props_.main;
+    stream.release();
+    drain_destroys();
+    SLRR_REQUIRE(capture(true, 0, 1) == array);
+    recycle(stream.commands, [&] {
+      return bgfx::createDynamicIndexBuffer(std::max<uint32_t>(8, capacity * 8),
+          BGFX_BUFFER_INDEX32 | BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_ALLOW_RESIZE);
+    });
+    SLRR_REQUIRE(capture(true, 0, 1) == array);
+    recycle(stream.indirect, [&] { return bgfx::createIndirectBuffer(std::max<uint32_t>(1, capacity)); });
+    SLRR_REQUIRE(capture(true, 0, 1) == array);
+    std::puts("PASS prop descriptors follow recycled command and indirect buffer handles");
     // Repeated small objects behind an opaque triangle. A green one
     // sits in front of it, and another straddles the right edge.
     SceneBatch row = batch, blocker = batch;
@@ -4245,6 +4274,7 @@ struct SceneShadowRegression {
         !(bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE))
       return;
     SLRR_REQUIRE(bgfx::isValid(b.probe_filter_) && bgfx::isValid(b.s_probe_face_));
+    drain_destroys();
     constexpr auto side = b.kProbeSize;
     constexpr auto format = bgfx::TextureFormat::RGBA8;
     const auto old_levels = b.probe_levels_;
@@ -4285,11 +4315,6 @@ struct SceneShadowRegression {
     all.init(sheet);
     const auto ready = bgfx::read(all, pixels.data());
     for (int i = 0; i < 16 && bgfx::frame() < ready; ++i) {}
-    for (auto source : sources) bgfx::destroy(source);
-    bgfx::destroy(sheet);
-    bgfx::destroy(cube);
-    bgfx::destroy(b.probe_levels_);
-    b.probe_levels_ = old_levels;
     int error = 0;
     for (int f = 0; f < 6; ++f) for (int level = 1; level <= 3; ++level) {
       const int size = side >> level;
@@ -4302,6 +4327,43 @@ struct SceneShadowRegression {
     }
     std::printf("PROBE six faces, three linear-light levels, max error %d\n", error);
     SLRR_REQUIRE(error <= 1);
+
+    // Reuse each side of a compute binding independently (#746).
+    // A cached descriptor for that index must never see the old view.
+    const auto check_face = [&](uint8_t value) {
+      std::fill(pixels.begin(), pixels.end(), value);
+      bgfx::updateTexture2D(sources[0], 0, 0, 0, 0, side, side,
+                            bgfx::copy(pixels.data(), side * side * 4));
+      b.copy_probe_face(73, 0, sources[0], cube);
+      bgfx::TextureRegion src, dst;
+      src.init(cube, 0, 0, side / 2, side / 2);
+      src.z = 0;
+      src.depth = 1;
+      src.mip = 1;
+      dst.init(sheet, 0, 0, side / 2, side / 2);
+      bgfx::blit(100, dst, src);
+      bgfx::frame();
+      std::fill(pixels.begin(), pixels.end(), 0);
+      const auto done = bgfx::read(all, pixels.data());
+      for (int i = 0; i < 16 && bgfx::frame() < done; ++i) {}
+      for (int y = 0; y < side / 2; ++y) for (int x = 0; x < side / 2; ++x)
+        SLRR_REQUIRE(std::abs(int(pixels[4 * (y * side + x) + 1]) - value) <= 1);
+    };
+    // The six initial sources have immutable creation data. Only update
+    // the replacement created without initial data.
+    recycle(sources[0], [&] { return bgfx::createTexture2D(side, side, false, 1, format); });
+    check_face(43);
+    check_face(107);
+    recycle(b.probe_levels_, [&] {
+      return bgfx::createTexture2D(side / 2, 3 * side / 4, false, 1, format, BGFX_TEXTURE_COMPUTE_WRITE);
+    });
+    check_face(211);
+    std::puts("PASS probe descriptors follow recycled source and storage image handles");
+    for (auto source : sources) bgfx::destroy(source);
+    bgfx::destroy(sheet);
+    bgfx::destroy(cube);
+    bgfx::destroy(b.probe_levels_);
+    b.probe_levels_ = old_levels;
   }
 
   static void reflection_size() {

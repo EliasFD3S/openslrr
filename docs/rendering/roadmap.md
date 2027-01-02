@@ -120,8 +120,9 @@ The delivered increments of the overhaul (#201) follow as history.
   still cost time during a transition. The render thread shares recording
   work. A four-processor run defaults to one recording helper.
 - Known pipelines are built at load (#737). A new variant or invalidated
-  cache can still require compilation. Descriptor writes in the steady
-  replay were down to one per frame at p95 (#746).
+  cache can still require compilation. [Descriptor writes](performance.md#reusing-compute-descriptors)
+  reached zero at p95 in the steady replay. Binding changes still require
+  new sets and retired entries remain until a global reset (#746).
 
 ### Weather and effects
 
