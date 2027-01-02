@@ -1026,3 +1026,19 @@ camera's height above the marker, its field of view and the viewport aspect.
 Validation: night city entry from a career (23 h): the start trigger and its
 marker are created, far markers are scaled back (factors 0.06 to 0.26), and
 Elias saw the garage pins and the start flag on the GPS edge in game.
+
+## City entry script work (#746)
+
+The first Valo City warning dialog repeatedly asks for video dimensions
+while building text. When a framebuffer size is available, return it
+before looking up Config. Otherwise use the same script fallback. The
+controller also rebuilds and loads its ControlSet several times during
+the transition. The VM now borrows the immutable TUFA reference strings,
+copies TREE arguments in stack order and looks up a native once per call.
+It still resolves the declaring class and overload every time, including
+registrations added after an earlier call. There is no cached receiver.
+
+`vm_lookup` checks exact and omitted-void aliases, late registration,
+duplicates and missing natives. `gc_runtime` exercises finalization.
+See [the entry trace](../rendering/performance.md#entry-intervals) for
+real-time validation and the remaining variability.

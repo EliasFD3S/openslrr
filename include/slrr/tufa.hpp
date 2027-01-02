@@ -59,14 +59,16 @@ struct TufaClass {
   std::vector<std::vector<TufaNode>> trees;
 
   const std::string& utf8(uint32_t index) const;
-  std::string class_name(uint32_t index) const;
-  std::string name() const;
+  const std::string& class_name(uint32_t index) const;
+  const std::string& name() const;
   std::string super_name() const;  // empty if none
 
+  // Borrowed from the declaring class's immutable constant pool. Loaded
+  // classes outlive all their executing and suspended TREE frames.
   struct Ref {
-    std::string owner;
-    std::string name;
-    std::string descriptor;
+    const std::string& owner;
+    const std::string& name;
+    const std::string& descriptor;
   };
   Ref reference(uint32_t index) const;
 

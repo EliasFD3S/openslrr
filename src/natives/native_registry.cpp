@@ -20,7 +20,10 @@ std::string alternate_descriptor(const std::string& sig) {
 std::string NativeRegistry::key(const std::string& class_fqn,
                                 const std::string& method,
                                 const std::string& java_sig) {
-  return class_fqn + "#" + method + "#" + java_sig;
+  std::string result;
+  result.reserve(class_fqn.size() + method.size() + java_sig.size() + 2);
+  result.append(class_fqn).append("#").append(method).append("#").append(java_sig);
+  return result;
 }
 
 void NativeRegistry::register_method(const std::string& class_fqn,
@@ -34,24 +37,25 @@ void NativeRegistry::register_method(const std::string& class_fqn,
 
 bool NativeRegistry::has(const std::string& class_fqn, const std::string& method,
                          const std::string& java_sig) const {
-  if (methods_.count(key(class_fqn, method, java_sig)) != 0) return true;
-  const auto alternate = alternate_descriptor(java_sig);
-  return !alternate.empty() && methods_.count(key(class_fqn, method, alternate)) != 0;
+  return find(class_fqn, method, java_sig) != nullptr;
+}
+
+const NativeFn* NativeRegistry::find(const std::string& class_fqn, const std::string& method,
+                                      const std::string& java_sig) const {
+  auto it = methods_.find(key(class_fqn, method, java_sig));
+  if (it == methods_.end()) {
+    const auto alternate = alternate_descriptor(java_sig);
+    if (!alternate.empty()) it = methods_.find(key(class_fqn, method, alternate));
+  }
+  return it == methods_.end() ? nullptr : &it->second;
 }
 
 Value NativeRegistry::invoke(const std::string& class_fqn,
                              const std::string& method,
                              const std::string& java_sig, Object* self,
                              const std::vector<Value>& args) const {
-  auto it = methods_.find(key(class_fqn, method, java_sig));
-  if (it == methods_.end()) {
-    const auto alternate = alternate_descriptor(java_sig);
-    if (!alternate.empty()) it = methods_.find(key(class_fqn, method, alternate));
-  }
-  if (it == methods_.end())
-    throw std::runtime_error("Missing native: " + class_fqn + "#" + method +
-                             "#" + java_sig);
-  return it->second(self, args);
+  if (const auto* fn = find(class_fqn, method, java_sig)) return (*fn)(self, args);
+  throw std::runtime_error("Missing native: " + key(class_fqn, method, java_sig));
 }
 
 std::vector<std::string> NativeRegistry::signatures() const {

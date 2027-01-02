@@ -20,6 +20,10 @@ class NativeRegistry {
 
   bool has(const std::string& class_fqn, const std::string& method,
            const std::string& java_sig) const;
+  // A registration stays put for the registry's lifetime. Resolve once
+  // for an immediate call, including the omitted-void descriptor alias.
+  const NativeFn* find(const std::string& class_fqn, const std::string& method,
+                       const std::string& java_sig) const;
 
   Value invoke(const std::string& class_fqn, const std::string& method,
                const std::string& java_sig, Object* self,

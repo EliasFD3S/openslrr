@@ -178,9 +178,8 @@ class Jvm : public TreeHost {
                          const std::string& jni_sig,
                          std::string* out_owner_fqn) const;
   // TUFA uses short class names; host natives register FQNs — try both.
-  bool native_has_alias(const std::string& class_name, const std::string& method,
-                        const std::string& jni_sig,
-                        std::string* out_registry_key) const;
+  const NativeFn* find_native(const std::string& class_name, const std::string& method,
+                              const std::string& jni_sig, std::string* out_registry_key = nullptr) const;
   static int count_args(const std::string& jni_sig);
   void halt_unbound(const std::string& owner, const std::string& method,
                     const std::string& jni);

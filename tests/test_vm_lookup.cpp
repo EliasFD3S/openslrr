@@ -13,6 +13,8 @@ int main() {
   SLRR_REQUIRE(r.has("A", "bare", "()V"));
   SLRR_REQUIRE(r.invoke("A", "voidCall", "(I)", nullptr, {}).v.i == 1);
   SLRR_REQUIRE(r.invoke("A", "bare", "()V", nullptr, {}).v.i == 2);
+  const auto* alias = r.find("A", "bare", "()V");
+  SLRR_REQUIRE(alias && !r.find("A", "bare", "()I"));
   SLRR_REQUIRE(!r.has("A", "value", "()"));
   SLRR_REQUIRE(!r.has("A", "value", "()F"));
   SLRR_REQUIRE(!r.has("B", "value", "()I"));
@@ -24,6 +26,8 @@ int main() {
   r.register_method("A", "bare", "()V", returns(4));
   SLRR_REQUIRE(r.invoke("A", "bare", "()", nullptr, {}).v.i == 2);
   SLRR_REQUIRE(r.invoke("A", "bare", "()V", nullptr, {}).v.i == 4);
+  SLRR_REQUIRE((*alias)(nullptr, {}).v.i == 2);
+  SLRR_REQUIRE(r.find("A", "bare", "()V") != alias);
   SLRR_REQUIRE(!r.has("Late", "method", "()"));
   r.register_method("Late", "method", "()V", returns(6));
   SLRR_REQUIRE(r.has("Late", "method", "()"));

@@ -287,14 +287,14 @@ const std::string& TufaClass::utf8(uint32_t index) const {
   return constants[index].text;
 }
 
-std::string TufaClass::class_name(uint32_t index) const {
+const std::string& TufaClass::class_name(uint32_t index) const {
   if (index >= constants.size() ||
       constants[index].kind != TufaConstKind::Class)
     throw std::runtime_error("expected class constant");
   return utf8(constants[index].a);
 }
 
-std::string TufaClass::name() const { return class_name(name_index); }
+const std::string& TufaClass::name() const { return class_name(name_index); }
 
 std::string TufaClass::super_name() const {
   if (super_index == kTufaNone) return {};
@@ -316,7 +316,10 @@ TufaClass::Ref TufaClass::reference(uint32_t index) const {
   }
   if (c.kind == TufaConstKind::NameAndType)
     return Ref{name(), utf8(c.a), utf8(c.b)};
-  if (c.kind == TufaConstKind::Utf8) return Ref{name(), c.text, {}};
+  if (c.kind == TufaConstKind::Utf8) {
+    static const std::string no_descriptor;
+    return Ref{name(), c.text, no_descriptor};
+  }
   throw std::runtime_error("expected reference constant");
 }
 
