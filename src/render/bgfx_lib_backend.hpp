@@ -596,10 +596,10 @@ class LibBgfxBackend final : public IRenderBackend {
   // meshes one shared vertex/index buffer whose vertices carry a row of the
   // material table. Each (array pair, state) key draws every visible mesh
   // with one indirect submit; a compute pass (kPropComputeView) writes the
-  // frame's arguments. Sections the arrays cannot take (missing or paint-stub
-  // textures, odd formats) stay on draw_prop_batches' per-mesh path.
+  // frame's arguments. Sections exceeding array limits stay on the
+  // per-mesh path. Missing maps use the same white as ordinary draws.
   struct PropArrayKey {
-    uint16_t base = 0, mix = 0xffff;  // indices into prop_arrays_; 0xffff: no mix
+    uint16_t base = 0, mix = 0xffff;  // indices into textures, 0xffff selects white
     uint8_t state = 0;                // kPropTwoSided | kPropFoliage
     bool operator==(const PropArrayKey&) const = default;
   };
@@ -793,6 +793,8 @@ class LibBgfxBackend final : public IRenderBackend {
   void load_part_textures(ScenePart& part, bool share_map_textures = false);
   // A mesh's texture files, one per slot ("" for a slot without a file).
   static std::vector<std::string> part_texture_paths(const ScxGeometry& geo);
+  static bool paint_stub(const std::string& path, const DdsImage& image);
+  static bgfx::TextureFormat::Enum texture_format(const std::string& path, const DdsImage& image);
   // Decodes, on the job pool, the files that load_part_textures will read for
   // these new meshes (geometry, shares map textures). It then takes each
   // image from here instead of reading the file on the host thread.

@@ -4283,24 +4283,6 @@ std::string map_texture_key(std::string path) {
           continue;
         }
       }
-      // Paintable body slots (g1Auto.dds etc.) are solid lime placeholders;
-      // stock replaces them with the paint color — default white.
-      auto is_paint_stub = [](const std::string& p, const DdsImage& img) {
-        std::string low = p;
-        for (char& c : low)
-          c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (low.find("auto.dds") != std::string::npos) return true;
-        if (!img.ok || img.format != DdsFormat::DXT1 || img.data.size() < 8)
-          return false;
-        const uint8_t* b = img.data.data();
-        const uint16_t c0 =
-            static_cast<uint16_t>(b[0] | (static_cast<uint16_t>(b[1]) << 8));
-        const int r = ((c0 >> 11) & 31) * 255 / 31;
-        const int g = ((c0 >> 5) & 63) * 255 / 63;
-        const int bl = (c0 & 31) * 255 / 31;
-        return g > 140 && r > 100 && bl < 40 && g >= r;
-      };
-
       DdsImage read;
       const DdsImage& img = prefetched != prefetched_textures_.end()
                                 ? prefetched->second.image
@@ -4311,23 +4293,14 @@ std::string map_texture_key(std::string path) {
       }
       std::printf("[bgfx] DDS slot %zu %s %ux%u\n", i, path.c_str(), img.width,
                   img.height);
-      if (is_paint_stub(path, img)) {
+      if (paint_stub(path, img)) {
         part.tex[i] = white_tex_;
         ++loaded;
         std::printf("[bgfx] DDS slot %zu paint stub → white\n", i);
         continue;
       }
-      bgfx::TextureFormat::Enum fmt = bgfx::TextureFormat::Unknown;
-      if (img.format == DdsFormat::DXT1) fmt = bgfx::TextureFormat::BC1;
-      else if (img.format == DdsFormat::DXT3) fmt = bgfx::TextureFormat::BC2;
-      else if (img.format == DdsFormat::DXT5) fmt = bgfx::TextureFormat::BC3;
-      else if (img.format == DdsFormat::RGBA8) {
-        std::string ext=path.size()>=4?path.substr(path.size()-4):"";
-        for(char& c:ext)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        fmt=ext==".dds"?bgfx::TextureFormat::BGRA8:bgfx::TextureFormat::RGBA8;
-      }
-      else
-        continue;
+      const auto fmt = texture_format(path, img);
+      if (fmt == bgfx::TextureFormat::Unknown) continue;
       const bool has_mips = img.complete_mip_size != 0;
       const bgfx::Memory* mem =
           bgfx::copy(img.data.data(), has_mips ? img.complete_mip_size : img.mip0_size);

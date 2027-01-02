@@ -2896,7 +2896,9 @@ struct SceneShadowRegression {
                                           {0, 6, "native object small.cfg\n"}, {0, 7, "", 14},
                                           {0, 8, "native object broken.cfg\n"}, {0, 9, "", 14},
                                           {0, 10, "native object wide.cfg\n"}, {0, 11, "", 14},
-                                          {0, 12, "native object late.cfg\n"}, {0, 13, "", 14}, {0, 14, "", 14}});
+                                          {0, 12, "native object late.cfg\n"}, {0, 13, "", 14}, {0, 14, "", 14},
+                                          {0, 15, "native object fallback.cfg\n"}, {0, 16, "", 14}});
+    std::ofstream(f.root / "fallback.cfg") << "render 0x10\n";
     std::ofstream(f.root / "prop.cfg") << "render 0x2\n";
     std::ofstream(f.root / "wall.cfg") << "render 0x5\n";
     std::ofstream(f.root / "small.cfg") << "render 0x7\n";
@@ -2966,6 +2968,16 @@ struct SceneShadowRegression {
     }
     scene_instances_set_resources(&f.packs);
     scene_instances_override_mesh(id(2), mesh);
+    auto fallback = std::make_shared<ScxGeometry>(*mesh);
+    fallback->textures.push_back((f.root / "absent.tga").string());
+    const auto placeholder = f.root / "paintAuto.dds.tga";
+    fs::copy_file(mesh->textures[1], placeholder);
+    fallback->textures.push_back(placeholder.string());
+    fallback->groups[0].texture_index = 3;
+    fallback->groups[1].mix_index = 3;
+    fallback->groups[2].texture_index = 4;
+    fallback->groups[3].texture_index = 0xffff;
+    scene_instances_override_mesh(id(16), fallback);
     const auto triangle = [&](uint32_t render, float size, uint32_t count) {
       auto g = std::make_shared<ScxGeometry>();
       g->info.ok = true;
@@ -2994,7 +3006,7 @@ struct SceneShadowRegression {
     next.base_map.offset_u = .25f;
     broken->groups.push_back(next);
     // An unloaded map is retried. A loaded map with no usable textures
-    // must release its buffers and keep using ordinary draws until reset.
+    // needs only the shared white array until reset.
     const auto late = triangle(13, 8.f, 1);
     const auto late_path = f.root / "late.tga";
     late->textures.front() = late_path.string();
@@ -3007,12 +3019,14 @@ struct SceneShadowRegression {
     scene_instances_add_ground_props(delayed);
     b.ensure_prop_arrays(delayed_maps);
     SLRR_REQUIRE(b.props_.maps == delayed_maps && b.props_.textures.empty());
+    SLRR_REQUIRE(bgfx::isValid(b.props_.vbh) && !b.props_.meshes.at(late.get()).any_legacy);
+    SLRR_REQUIRE(b.props_.keys.size() == 1 && b.props_.keys.front().base == 0xffff);
     fs::copy_file(mesh->textures.front(), late_path);
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(!bgfx::isValid(b.props_.vbh));
+    SLRR_REQUIRE(b.props_.textures.empty() && bgfx::isValid(b.props_.vbh));
     b.ensure_prop_arrays({});
     b.ensure_prop_arrays(delayed_maps);
-    SLRR_REQUIRE(bgfx::isValid(b.props_.vbh));
+    SLRR_REQUIRE(bgfx::isValid(b.props_.vbh) && !b.props_.textures.empty());
     const auto previous_buffer = b.props_.vbh.idx;
 
     // The array builder caps dimensions at 4096. A larger secondary
@@ -3033,7 +3047,7 @@ struct SceneShadowRegression {
     }
     GroundMapData map;
     map.render_id = id(3);
-    for (uint32_t kind : {1u, 4u, 6u, 8u}) map.placements.push_back({id(kind), 0, {}});
+    for (uint32_t kind : {1u, 4u, 6u, 8u, 15u}) map.placements.push_back({id(kind), 0, {}});
     if (wide_supported) map.placements.push_back({id(10), 0, {}});
     scene_instances_add_ground_props(map);
     const auto flags = b.reset_flags_;
@@ -3110,7 +3124,8 @@ struct SceneShadowRegression {
         const auto& keys = b.prop_array_draws_;
         const auto base_count = std::count_if(keys.begin(), keys.end(),
             [](const auto& draw) { return draw.base_only; });
-        if (!projection) SLRR_REQUIRE(keys.size() > 1 && base_count == (expect_base ? 1 : 0));
+        if (!projection && b.prop_batches_.front().geometry == mesh)
+          SLRR_REQUIRE(keys.size() > 1 && base_count == (expect_base ? 1 : 0));
       }
       const auto before = b.view_draws_[view];
       if (single) {
@@ -3158,6 +3173,19 @@ struct SceneShadowRegression {
       total += lit(plain, i);
     }
     SLRR_REQUIRE(total > 1000 && selected > total * .35 && selected < total * .40);
+    {
+      const auto& entry = b.props_.meshes.at(fallback.get());
+      SLRR_REQUIRE(!entry.any_legacy && !entry.runs.empty());
+      b.cache_scene_mesh(fallback, nullptr, true);
+      b.prop_batches_.front().geometry = fallback;
+      const auto direct = capture(false, fallback->groups.size(), 0);
+      const auto indirect = capture(true, 0, 1);
+      for (size_t i = 0; i < direct.size(); ++i)
+        SLRR_REQUIRE(std::abs(int(direct[i]) - int(indirect[i])) <= 1);
+      b.destroy_part(b.instance_meshes_.at(fallback.get()));
+      b.instance_meshes_.erase(fallback.get());
+      b.prop_batches_.front().geometry = mesh;
+    }
     if (wide_supported) {
       const auto& uploaded = b.props_.meshes.at(wide.get());
       SLRR_REQUIRE(uploaded.any_legacy && uploaded.legacy.front() && !uploaded.runs.empty());

@@ -97,7 +97,7 @@ The delivered increments of the overhaul (#201) follow as history.
   collection keeps both chain meshes.
 - Not instanced: reflection faces, pedestrians, lamps. Lamp shadow slots,
   fixture lights, point shadows and the interior sun draw car parts one by
-  one. Prop sections with a missing or stub texture draw per mesh.
+  one. Missing and placeholder prop maps now use the white array (#746).
 - GPU residency never skips in career (no incremental update).
 - Depth cells take about 54 MB on Valo City.
 - Car instancing (fade-in, damage, lights, culling at the screen edge) is not

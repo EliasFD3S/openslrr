@@ -95,9 +95,11 @@ std::string lower_path(std::string path) {
   return path;
 }
 
-// load_part_textures' paint placeholders (g1Auto.dds and lime DXT1 fills),
-// which it replaces with white: those sections stay on the per-mesh path.
-bool paint_stub(const std::string& path, const DdsImage& image) {
+}  // namespace
+
+// The single mesh loader and the array builder agree on paint placeholders
+// (g1Auto.dds and lime DXT1 fills) and channel order.
+bool LibBgfxBackend::paint_stub(const std::string& path, const DdsImage& image) {
   if (lower_path(path).find("auto.dds") != std::string::npos) return true;
   if (!image.ok || image.format != DdsFormat::DXT1 || image.data.size() < 8) return false;
   const uint8_t* b = image.data.data();
@@ -107,7 +109,7 @@ bool paint_stub(const std::string& path, const DdsImage& image) {
 }
 
 // The bgfx format load_part_textures gives the image, or Unknown.
-bgfx::TextureFormat::Enum texture_format(const std::string& path, const DdsImage& image) {
+bgfx::TextureFormat::Enum LibBgfxBackend::texture_format(const std::string& path, const DdsImage& image) {
   switch (image.format) {
     case DdsFormat::DXT1: return bgfx::TextureFormat::BC1;
     case DdsFormat::DXT3: return bgfx::TextureFormat::BC2;
@@ -120,8 +122,6 @@ bgfx::TextureFormat::Enum texture_format(const std::string& path, const DdsImage
     default: return bgfx::TextureFormat::Unknown;
   }
 }
-}  // namespace
-
 void LibBgfxBackend::create_prop_array_programs(bgfx::RendererType::Enum renderer) {
   constexpr uint64_t kNeeded = BGFX_CAPS_DRAW_INDIRECT | BGFX_CAPS_COMPUTE | BGFX_CAPS_INDEX32;
   const auto* caps = bgfx::getCaps();
@@ -167,7 +167,7 @@ void LibBgfxBackend::create_prop_array_programs(bgfx::RendererType::Enum rendere
       .add(bgfx::Attrib::TexCoord3, 4, bgfx::AttribType::Float)
       .end();
   // Arrays need two layers to be arrays at all (bgfx makes one layer a 2D
-  // texture); the white one stands for an absent mix map.
+  // texture). White replaces a missing base or absent mix map.
   const uint32_t white[2] = {0xffffffffu, 0xffffffffu};
   prop_white_array_ = bgfx::createTexture2D(1, 1, false, 2, bgfx::TextureFormat::RGBA8, 0,
                                             bgfx::copy(white, sizeof(white)));
@@ -250,7 +250,7 @@ void LibBgfxBackend::build_prop_arrays(PropArraySet& set, const std::vector<uint
   // screen gets its arrays there, before its world is selected.
   if (maps == set.maps) return;
   set.release();
-  if (maps.empty() || !bgfx::isValid(prop_array_program_)) return;
+  if (maps.empty() || !bgfx::isValid(prop_array_program_) || !bgfx::isValid(prop_white_array_)) return;
   std::vector<std::shared_ptr<const ScxGeometry>> meshes;
   scene_instances_map_batch_meshes(maps, meshes);
   if (meshes.empty()) return;  // the maps' props may not be loaded yet
@@ -278,15 +278,20 @@ void LibBgfxBackend::build_prop_arrays(PropArraySet& set, const std::vector<uint
 
   // Layer of each usable file in its bucket's array.
   struct Layer {
-    int32_t bucket = -1;
+    int32_t bucket = -1;  // -1 is a real texture that requires an ordinary draw
     uint32_t layer = 0;
   };
+  constexpr Layer white{0xffff, 0};
   std::vector<Layer> layer_of(files.size());
   std::map<TextureBucket, std::vector<size_t>> buckets;
   for (size_t f = 0; f < files.size(); ++f) {
     const auto& image = images[f];
+    if (!image.ok || paint_stub(files[f], image)) {
+      layer_of[f] = white;
+      continue;
+    }
     const auto format = texture_format(files[f], image);
-    if (!image.ok || format == bgfx::TextureFormat::Unknown || paint_stub(files[f], image) ||
+    if (format == bgfx::TextureFormat::Unknown ||
         image.width == 0 || image.height == 0 || image.width > 4096 || image.height > 4096)
       continue;
     const bool mips = image.complete_mip_size != 0;
@@ -385,9 +390,9 @@ void LibBgfxBackend::build_prop_arrays(PropArraySet& set, const std::vector<uint
     }
     const auto& paths = mesh_paths[i];
     const auto layer_for = [&](uint16_t slot) -> Layer {
-      if (slot >= paths.size() || paths[slot].empty()) return {};
+      if (slot >= paths.size() || paths[slot].empty()) return white;
       const auto found = file_of.find(lower_path(paths[slot]));
-      return found == file_of.end() ? Layer{} : layer_of[found->second];
+      return found == file_of.end() ? white : layer_of[found->second];
     };
     const bool v4 = geo.info.version == 4;
     for (size_t g = 0; g < geo.groups.size(); ++g) {
@@ -409,6 +414,9 @@ void LibBgfxBackend::build_prop_arrays(PropArraySet& set, const std::vector<uint
           ++out.legacy_sections;
           continue;
         }
+        // A missing mix map disables the secondary UV operation, exactly
+        // as draw_prop_batches does when the loader returns white_tex_.
+        if (mix.bucket == white.bucket) mix = {};
       }
       const uint32_t flags = group.material_flags;
       const bool cut = surface.cutout || (geo.info.version != 3 && !v4);
@@ -732,7 +740,8 @@ void LibBgfxBackend::draw_prop_arrays(uint16_t view_id) {
     const auto mix = key.mix != 0xffff ? props_.textures[key.mix] : prop_white_array_;
     bind_baked_light(nullptr, mix, true,
                      outdoor_lighting_ && graphics.dynamic_lighting ? &prop_array_light_ : nullptr, nullptr);
-    set_texture(0, s_tex_, props_.textures[key.base], world_sampler());
+    const auto base = key.base != 0xffff ? props_.textures[key.base] : prop_white_array_;
+    set_texture(0, s_tex_, base, world_sampler());
     set_texture(15, s_prop_materials_, props_.material_tex,
                 BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
     bind_ambient_occlusion(ao_receiver_view(view_id));

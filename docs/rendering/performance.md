@@ -1587,11 +1587,25 @@ set of maps since #744):
   is `fs_mesh_body.sh` (the former `fs_mesh.sc`) with `PROP_ARRAY`: the
   material comes from the table row (`v_material`, from `vs_mesh_arr.sc`)
   and the maps from the arrays.
-- **What stays on the per-mesh path**. Sections with a missing, paint-stub
-  or unsupported texture (8 on Valo City), batches under another light than
+- **What stays on the per-mesh path**. Sections with an unsupported or
+  oversized texture, batches under another light than
   the first, and every other pass: shadows and AO use the depth cells,
   reflections their own lists. Debug menu Passes: "Map props from texture
   arrays (indirect)" (`render_debug().prop_arrays`).
+
+Missing and paint-stub base textures now use the shared two-layer white
+array (#746). Missing mix maps disable the secondary UV operation. Both
+paths share format and placeholder detection. A reset reloads the files.
+An oversized or failed array upload still goes to the ordinary mesh path
+so a usable texture is never dropped. For the same 535 Valo City models,
+2,079 array sections and eight ordinary sections became 2,087 array
+sections, 23 arrays, 25 draw keys and 32.9 MB (was 32.6 MB).
+
+`scene_shadow_gpu` compares readbacks with absent and placeholder textures,
+with and without MSAA, and checks a late file across map reload. Both
+11 s fixed Valo City repeats matched all 12 pre-change scene fingerprints
+and four full captures each. Later captures varied. One repeat reached a
+53/255 channel difference at 5 s, the other stayed within 7/255.
 
 Recorded Valo City drive, day, scattered, arrays off then on (all cores
 once, 4 E-cores in two interleaved pairs):
