@@ -307,6 +307,10 @@ struct Record {
   // Hinge of this part on its parent's CFG `flap` slot (flap_hinge.hpp).
   // The state belongs to one mount; a part moved or taken off starts latched.
   physics::FlapState flap;
+  // What its open panels' contacts gave the car since the last batch (#336):
+  // linear velocity and angular momentum, added to the body when the next
+  // batch takes it, so the published state stays the batch's.
+  physics::Vec3 panel_velocity, panel_momentum;
   physics::FlapGeometry flap_geometry;
   Object *flap_parent = nullptr;
   int flap_slot = 0;
@@ -570,6 +574,7 @@ struct LoosePanel {
   // Ticks left during which a body released from inside the car (the engine)
   // skips the car contacts while it leaves; see leaving_carrier.
   unsigned exit_ticks = 0;
+  std::chrono::steady_clock::time_point last_sound{};  // see play_body_sound
 };
 // Loose bodies exchange impulses with a car one after another. Keep them
 // in Record::created order so pointer layout cannot change the solution.
@@ -582,11 +587,13 @@ std::vector<Object *> settled_wheel_releases;
 struct FreeBody {
   bool configured = false;
   int32_t live_id = 0;  // guards against a reused key
+  int32_t type_id = 0;
   physics::RigidBody body;
   PartMatrix carrier_frame{};
   unsigned quiet_ticks = 0;
   physics::Vec3 rest_anchor;  // see map_object_quiet_ticks
   float pos[3] = {}, ypr[3] = {};  // last published pose; a change is setMatrix
+  std::chrono::steady_clock::time_point last_sound{};  // see play_body_sound
 };
 std::unordered_map<void *, FreeBody> free_bodies;
 std::unordered_set<uint32_t> invalid_dynamic_types;
@@ -4685,6 +4692,26 @@ void part_set_free_rolling(Object *car, bool rolling) {
   }
 }
 void part_apply_state(Object *object, const float* velocity, const float* angular) {
+  if (auto* state = gameref_get(object)) {
+    std::copy_n(velocity, 3, state->vel);
+    std::copy_n(angular, 3, state->angular_vel);
+    // An ordinary GameRef can own the same positive-mass native CFG as a
+    // map prop. Only opt it in on an explicit setState, and keep it out of
+    // the static world once the free-body solver takes ownership.
+    if ((state->kind == GameRefKind::Generic || state->kind == GameRefKind::GameType) &&
+        state->physics_shape == PhysicsShape::None && !state->dynamic_native &&
+        state->parent && state->type_id > 0 && state->trigger_shape == TriggerShape::None &&
+        !record(static_cast<Object*>(state->key)) &&
+        scene_instances_dynamic_type(static_cast<uint32_t>(state->type_id))) {
+      state->physics_shape = PhysicsShape::Resource;
+      state->physics_static = false;
+      gameref_set_physics_simulated(state->key, true);
+    }
+    if (state->physics_shape != PhysicsShape::None) {
+      state->state_velocity = true;
+      return;
+    }
+  }
   Object* chassis = as_part(object);
   auto* rec = record(chassis);
   auto* node = gameref_get(chassis);
@@ -7201,6 +7228,11 @@ PanelContact panel_contact(Record& rec, physics::Vec3 impact) {
   return result;
 }
 
+double mount_damage_scale(Object* part) {
+  const auto* installed = record(part);
+  return installed && installed->config ? installed->config->damage_scale(10.f) : 1.0;
+}
+
 // SLRR_rev 77b0fb6 wheel release (physics::wheel_mount_condition), impact
 // half: the impact energy reaching a corner's hardware adds up against 55 kJ.
 // The impulse is the one that stops the closing speed through the effective
@@ -7222,7 +7254,15 @@ void damage_wheel_mounts(Record& rec, const physics::RigidBody& body,
     if (!(at_wheel[corner] > 0)) continue;
     auto& condition = rec.wheel_strut[corner];
     const auto& center = rec.config->wheels[corner].position;
-    condition = physics::wheel_mount_condition(condition, 0, at_wheel[corner], 0);
+    // The strut is the installed suspension (Chassis.updatevariables),
+    // distinct from the wheel, spring and damper. Strength scales only its
+    // impact loss. Arm bending and cage travel still see the actual crash.
+    const auto suspension = rec.children.find(121 + static_cast<int>(corner));
+    const double scale = suspension == rec.children.end() ? 1.0 : mount_damage_scale(suspension->second);
+    condition = physics::wheel_mount_condition(condition, 0, at_wheel[corner] * scale, 0);
+    if (std::getenv("SLRR_CRASH_LOG"))
+      std::fprintf(stderr, "[crash-mount] strut %zu %.1f kJ x %.3f condition %.3f\n",
+                   corner, at_wheel[corner] / 1000, scale, condition);
     if (condition <= 0) corner_wheel_parts(rec, corner, released);
     if (at_wheel[corner] > 4000) {
       const double excess = (at_wheel[corner] - 4000) / 1000;
@@ -7360,10 +7400,14 @@ void damage_engine_mount(Object* chassis, Record& rec, const physics::RigidBody&
                          std::vector<Object*>& released) {
   Object* engine = chassis_engine(rec);
   if (!engine || rec.engine_release == engine || !(energy > 0)) return;
+  const double scale = mount_damage_scale(engine);
   const auto frame = part_matrix_multiply(part_matrix_inverse_rigid(world_matrix(chassis)),
                                           world_matrix(engine));
-  rec.engine_mount = physics::wheel_mount_condition(rec.engine_mount, 0, energy, 0,
+  rec.engine_mount = physics::wheel_mount_condition(rec.engine_mount, 0, energy * scale, 0,
                                                     physics::kEngineMountTuning);
+  if (std::getenv("SLRR_CRASH_LOG"))
+    std::fprintf(stderr, "[crash-mount] engine %.1f kJ x %.3f condition %.3f\n",
+                 energy / 1000, scale, rec.engine_mount);
   if (rec.engine_mount > 0) return;
   const physics::Vec3 at = body.position + body.orientation.rotate(
       physics::Vec3{frame[12], frame[13], frame[14]} - body.center);
@@ -7446,6 +7490,7 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
     int own_slot;
     bool hood, door, rigid;
     bool radiator = false;
+    bool trinket = false;
   };
   std::vector<PanelPart> panels;
   std::vector<std::pair<Vec3, Vec3>> seats;
@@ -7499,8 +7544,25 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
                              file.find("taillight") != std::string::npos ||
                              file.find("window") != std::string::npos ||
                              file.find("windshield") != std::string::npos;
-    if (!panel && !rigid_shell) continue;
+    // A small exterior part its CFG makes fragile (#793: a mirror, a number
+    // plate, a neon, a work light; `damage` below the exe's default 1)
+    // breaks off as a light does. One inside the body (a speaker, dice)
+    // stays: its shell must reach within 8 cm of the body's bounds.
+    bool trinket = false;
+    if (!panel && !rigid_shell && part->config->damage > 0 && part->config->damage < 1) {
+      const auto shell = panel_contact(*part, {});
+      if (shell.maximum.x >= shell.minimum.x) {
+        Vec3 part_lo, part_hi;
+        box_of(m, shell.minimum, shell.maximum, part_lo, part_hi);
+        constexpr double edge = .08;
+        trinket = part_lo.x < body.minimum.x + edge || part_hi.x > body.maximum.x - edge ||
+                  part_lo.y < body.minimum.y + edge || part_hi.y > body.maximum.y - edge ||
+                  part_lo.z < body.minimum.z + edge || part_hi.z > body.maximum.z - edge;
+      }
+    }
+    if (!panel && !rigid_shell && !trinket) continue;
     panels.push_back({installed.object, part, m, installed.own_slot, hood, door, !panel});
+    panels.back().trinket = trinket;
     if (!panel) continue;
     const auto shell = panel_contact(*part, {});
     if (!(shell.maximum.x >= shell.minimum.x)) continue;
@@ -7665,7 +7727,12 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       // lens is gone past about 6 m/s, a window past 8; hits add up. A
       // windscreen is laminated: it crazes but never falls out.
       const double speed = hit.speed * std::clamp(1 - contact.distance / .65, 0., 1.);
-      double take = speed > 2 ? (speed - 2) / (lens ? 4.0 : 6.0) * internal : 0.0;
+      // Its CFG `damage` (#793) divides the loss, against a stock lens's
+      // 0.10: a rally lamp (0.33) takes 3.3 times the hit, a mirror (0.20)
+      // twice. Without the line (windows) the host's rate stands.
+      double take = speed > 2 ? (speed - 2) / (lens || p.trinket ? 4.0 : 6.0) * internal *
+                                    part->config->damage_scale(.10f) : 0.0;
+      const double struck = take;
       // A pane also breaks when the body round it is bent out of shape: the
       // dent's spread across its corners (its own move taken out), from 1.5
       // cm; 9 cm is all of it. The crack starts at the most bent corner.
@@ -7703,6 +7770,23 @@ void damage_chassis(Object* chassis, Record& rec, const physics::RigidBody& body
       if (!lens) {
         const double cabin = std::clamp((path.cabin - 15e3) / 200e3, 0.0, 1.0) * internal * (windscreen ? 1.0 : .6);
         if (cabin > 1 - part->state.tear) take = std::max(take, cabin - (1 - part->state.tear));
+      }
+      // A fragile exterior part has no glass: the hit near it takes its
+      // condition, and it comes off at zero or with the body it sits on, as
+      // a light.
+      if (p.trinket) {
+        if (part->state.tear <= 0) continue;
+        part->state.tear = float(std::max(0.0, part->state.tear - struck));
+        if (part->state.tear <= 0 || pushed > .2) {
+          part->state.tear = 0;
+          released.push_back(p.object);
+        }
+        p.object->fields["tear"] = Value::make_float(part->state.tear);
+        if (std::getenv("SLRR_CRASH_LOG") && struck > 0)
+          std::fprintf(stderr, "[fragile] %s condition %.2f (damage %.2f, hit %.1f m/s)%s\n", file.c_str(),
+                       part->state.tear, part->config->damage, speed,
+                       part->state.tear <= 0 ? ", torn off" : "");
+        continue;
       }
       // A light comes off with the body it sits in: when that is pushed in
       // past 20 cm, or the light itself is struck past 14 m/s. Its glass
@@ -8097,6 +8181,9 @@ Object* part_add_dynamic_native(const PartConfig& config,
 namespace {
 // A promoted map prop at rest this far beyond car reach becomes scenery again.
 constexpr double kSettleDistance = 40.0;
+// A resting body's corner contacts jitter its speed by 0.1-0.3 m/s a step
+// (see map_object_quiet_ticks): that is no collision to hear.
+constexpr double kSoundSpeedChange = .5;
 // One that is still moving out there after this long (fell off the map, keeps
 // rolling) goes back to where the map placed it, and so does one below this.
 unsigned lost_ticks_limit() { return physics::VehicleDynamics::frequency * 10; }
@@ -8201,6 +8288,21 @@ struct SimImpact {
   size_t other = SIZE_MAX;  // the batch car it hit, for car pairs
 };
 
+// The CFG `material` collision sound of a loose or free body and its force
+// (#336), and the hardest hit of the batch: mass times the speed change of
+// one step.
+struct SimSound {
+  uint32_t id = 0;
+  double threshold = 0, impulse = 0;
+  physics::Vec3 point;
+  void hit(double mass, const physics::Vec3 &change, const physics::Vec3 &at) {
+    const double speed = change.length();
+    if (!id || speed < kSoundSpeedChange || !(mass * speed > impulse)) return;
+    impulse = mass * speed;
+    point = at;
+  }
+};
+
 struct SimLoose {
   Object* part = nullptr;
   uint64_t created = 0;
@@ -8219,6 +8321,11 @@ struct SimLoose {
   bool published = false;
   PartMatrix local{}, end_frame{};
   std::string message;
+  // This solver step's start, for the body pair sweep (#336); set when the
+  // body was advanced or touched this step.
+  physics::RigidBody step_start;
+  bool stepped = false;
+  SimSound sound;
 };
 
 struct SimFree {
@@ -8233,6 +8340,9 @@ struct SimFree {
   std::array<float, 6> motion{};
   bool published = false, disabled = false;
   std::string message;
+  physics::RigidBody step_start;  // as SimLoose's (#336)
+  bool stepped = false;
+  SimSound sound;
 };
 
 struct ContactSphere {
@@ -8240,11 +8350,23 @@ struct ContactSphere {
   double radius = 0;
 };
 
+// One loose or free body in sim_body_pairs' sweep (#336).
+struct SimPairBody {
+  physics::RigidBody* body = nullptr;
+  const physics::RigidBody* start = nullptr;
+  SimLoose* loose = nullptr;
+  SimFree* free = nullptr;
+  physics::Vec3 center;
+  double radius = 0;
+  size_t order = 0;
+  bool awake = false, touched = false;
+};
+
 // A car's terms for sim_near, computed once (#634).
 struct SimReach {
   physics::Vec3 position;
   double extent = 0, speed = 0;
-  bool live = false;
+  bool live = false, kinematic = false;
 };
 
 struct SimBatch {
@@ -8271,6 +8393,7 @@ struct SimBatch {
   std::vector<SimLoose> loose;
   std::vector<SimFree> free;
   std::vector<SimReach> reach;  // sim_loose_bodies' scratch (#634)
+  std::vector<SimPairBody> pair_bodies;  // sim_body_pairs' scratch (#336)
   std::vector<SimImpact> impacts;
   std::vector<WakeBox> wake;
   std::vector<size_t> loose_ended;  // loose bodies that left the batch, in order
@@ -8377,7 +8500,7 @@ bool sim_near(const physics::RigidBody& body, const SimCar& vehicle, double padd
 SimReach sim_reach(const SimCar& car) {
   const auto& body = car.dynamics.body;
   return {body.position, (body.maximum - body.minimum).length(), body.velocity.length(),
-          sim_live(car)};
+          sim_live(car), car.kinematic};
 }
 bool sim_near(const physics::RigidBody& body, double extent, double speed, const SimReach& car,
               double padding = 0) {
@@ -8510,6 +8633,7 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
   for (size_t vehicle : vehicles) reach[vehicle] = sim_reach(batch.cars[vehicle]);
   for (size_t index = 0; index < batch.loose.size(); ++index) {
     auto& loose = batch.loose[index];
+    loose.stepped = false;
     if (loose.end != SimLoose::End::None) continue;
     SimCarriers carrier_backups;
     SimContacts impacts;
@@ -8526,7 +8650,11 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
           const auto& car = reach[vehicle];
           if (!car.live) continue;
           near |= sim_near(body, extent, speed, car);
-          far &= !sim_near(body, extent, speed, car, kSettleDistance);
+          // Lane traffic keeps a prop loose only while it can reach it within
+          // twice the time it wakes props ahead (#336): in a city some lane
+          // car is always within 40 m, and the props it woke stayed loose.
+          far &= !sim_near(body, extent, speed, car,
+                           car.kinematic ? car.speed * .5 : kSettleDistance);
           if (near && !far) break;  // both settled
         }
       }
@@ -8545,7 +8673,10 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       const Vec3 before = body.position;
       const auto previous_body = body;
       const auto previous = body.corners();
+      loose.step_start = previous_body;
+      loose.stepped = true;
       if (!sleeping) body.integrate(physics::VehicleDynamics::timestep);
+      const Vec3 free_velocity = body.velocity;  // before this step's contacts
       if (loose.exit_ticks) {
         const physics::RigidBody* carrier =
             loose.carrier >= 0 ? &batch.cars[static_cast<size_t>(loose.carrier)].dynamics.body
@@ -8569,8 +8700,13 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
           // corners against the shells, so a cone or bollard hit mid-face
           // went up to a metre into the car with no impact.
           const auto car_before = car.dynamics.body;
-          if (const auto pair = physics::resolve_swept_vehicle_contact(
-                  body, car.dynamics.body, previous_body, car.previous)) {
+          // Lane traffic answers as a body a thousand times heavier and keeps
+          // the motion its owner gave, as in the car pairs (#620, #336).
+          if (car.kinematic) car.dynamics.body.mass *= 1000;
+          const auto pair = physics::resolve_swept_vehicle_contact(
+              body, car.dynamics.body, previous_body, car.previous);
+          if (car.kinematic) car.dynamics.body = car_before;
+          if (pair) {
             hit = body_pair_impact(car_before, car.dynamics.body, pair->point, -pair->normal,
                                    pair->normal_impulse, pair->speed);
             // Damage from the energy the hit takes out, half the reduced
@@ -8585,7 +8721,9 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
             contact = true;
           }
         } else {
+          const auto car_before = car.dynamics.body;
           contact = collide_loose_with_car(body, previous, before, car, car.previous.frame(), hit);
+          if (car.kinematic) car.dynamics.body = car_before;
         }
         if (contact) {
           carrier_contact = true;
@@ -8603,6 +8741,7 @@ void sim_loose_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
             body.velocity.dot(body.velocity) < .0025 && body.omega().dot(body.omega()) < .01;
         loose.quiet_ticks = quiet ? loose.quiet_ticks + 1 : 0;
       }
+      loose.sound.hit(body.mass, body.velocity - free_velocity, body.position);
       if (loose.quiet_ticks >= rest_ticks) body.velocity = body.momentum = {};
       sim_validate_exchange(batch, body, carrier_backups, impacts);
       const auto local =
@@ -8778,6 +8917,7 @@ void disable_free_body(GameRefState& state, void* key, const std::array<float, 3
 void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
   using physics::Vec3;
   for (auto& free : batch.free) {
+    free.stepped = false;
     if (free.disabled) continue;
     SimCarriers carrier_backups;
     SimContacts impacts;
@@ -8793,7 +8933,10 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       const Vec3 before = body.position;
       const auto previous_body = body;
       const auto previous = body.corners();
+      free.step_start = previous_body;
+      free.stepped = true;
       if (!sleeping) body.integrate(physics::VehicleDynamics::timestep);
+      const Vec3 free_velocity = body.velocity;  // before this step's contacts
       bool carrier_contact = false;
       for (size_t vehicle : vehicles) {
         auto& car = batch.cars[vehicle];
@@ -8807,14 +8950,18 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
           // SLRR_rev v221 vehicle-3d.ts freeContactsCore: unshaped bodies use
           // the chassis OBB. Corner-only mesh probes miss a box whose upper and
           // lower corners straddle the whole car shell.
-          if (const auto pair = physics::resolve_swept_vehicle_contact(body, car_body, previous_body,
-                                                                       car.previous)) {
+          if (car.kinematic) car_body.mass *= 1000;  // as in sim_loose_bodies
+          const auto pair =
+              physics::resolve_swept_vehicle_contact(body, car_body, previous_body, car.previous);
+          if (car.kinematic) car_body = car_before;
+          if (pair) {
             hit = body_pair_impact(car_before, car_body, pair->point, -pair->normal,
                                    pair->normal_impulse, pair->speed);
             contact = true;
           }
         } else {
           contact = collide_loose_with_car(body, previous, before, car, car.previous.frame(), hit);
+          if (car.kinematic) car_body = car_before;
         }
         if (contact) {
           carrier_contact = true;
@@ -8825,6 +8972,7 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       const auto support = collide_loose_with_scene(body, before, free.key);
       free.quiet_ticks = map_object_quiet_ticks(body, !carrier_contact && support.touching,
                                                 free.quiet_ticks, free.rest_anchor);
+      free.sound.hit(body.mass, body.velocity - free_velocity, body.position);
       if (free.quiet_ticks >= rest_ticks) body.velocity = body.momentum = {};
       const auto frame = body.frame();
       if (!std::all_of(frame.begin(),frame.end(),[](float v){return std::isfinite(v);}))
@@ -8844,6 +8992,134 @@ void sim_free_bodies(SimBatch& batch, const std::vector<size_t>& vehicles) {
       free.disabled = true;
     }
     if (completed) sim_commit_impacts(batch, impacts);
+  }
+}
+
+// The force read as over a 100 Hz step: 500 is 5 N s, a 4 kg cone hit at
+// 1.25 m/s. Resting contacts stay far under it.
+SimSound body_sound(const PartConfig &config) {
+  SimSound sound;
+  sound.id = config.collision_sound;
+  sound.threshold = std::max(0.f, config.collision_force) * .01;
+  return sound;
+}
+
+// A loose or free body's CFG collision sound (#336), once a batch for its
+// hardest hit from the CFG force on, at most every 160 ms like a car's.
+void play_body_sound(std::chrono::steady_clock::time_point &last, const SimSound &hit,
+                     const physics::Vec3 &velocity) {
+  if (!hit.id || !(hit.impulse >= std::max(hit.threshold, 1e-3))) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last < std::chrono::milliseconds(160)) return;
+  if (!(distance_gain(hit.point, 3.f, 70.f) > 0)) return;
+  const auto &sound = sound_resource(hit.id);
+  if (sound.path.empty()) return;
+  last = now;
+  // Full volume at ten times the threshold.
+  const float strength = static_cast<float>(
+      std::clamp(hit.impulse / std::max(hit.threshold * 10, 1e-3), 0., 1.));
+  host_sfx_play_at(sound.path, car_place(hit.point, velocity, 3.f, 70.f), 1.f,
+                   (.35f + .65f * strength) * sound.volume);
+}
+
+// Loose bodies against each other (#336): map props, fallen parts and free
+// PhysicsRef bodies, with the swept box contact of the car pairs. Each pair
+// runs once a solver step, after the car and scene contacts; a pair needs one
+// body the step advanced, so two sleeping props cost nothing. The parts that
+// fell off one car start inside each other and do not collide.
+void sim_body_pairs(SimBatch& batch) {
+  using physics::Vec3;
+  auto& bodies = batch.pair_bodies;
+  bodies.clear();
+  const auto add = [&](physics::RigidBody& body, const physics::RigidBody& start, bool stepped,
+                       SimLoose* loose, SimFree* free) {
+    SimPairBody entry;
+    entry.order = bodies.size();
+    entry.body = &body;
+    entry.start = stepped ? &start : nullptr;
+    entry.loose = loose;
+    entry.free = free;
+    entry.awake = stepped;
+    entry.center = body.position + body.orientation.rotate((body.minimum + body.maximum) * .5 -
+                                                           body.center);
+    entry.radius = (body.maximum - body.minimum).length() * .5 +
+                   (stepped ? (body.position - start.position).length() : 0.);
+    if (entry.center.finite() && std::isfinite(entry.radius)) bodies.push_back(entry);
+  };
+  for (auto& loose : batch.loose)
+    if (loose.end == SimLoose::End::None) add(loose.body, loose.step_start, loose.stepped, &loose, nullptr);
+  for (auto& free : batch.free)
+    if (!free.disabled) add(free.body, free.step_start, free.stepped, nullptr, &free);
+  if (bodies.size() < 2) return;
+  // Sweep along x: a pair whose spheres are apart there cannot touch.
+  std::sort(bodies.begin(), bodies.end(), [](const SimPairBody& a, const SimPairBody& b) {
+    const double left_a = a.center.x - a.radius, left_b = b.center.x - b.radius;
+    return left_a == left_b ? a.order < b.order : left_a < left_b;
+  });
+  const auto same_car = [](const SimPairBody& a, const SimPairBody& b) {
+    return a.loose && b.loose && !a.loose->native_dynamic && !b.loose->native_dynamic &&
+           a.loose->vehicle == b.loose->vehicle;
+  };
+  const auto quiet = [](SimPairBody& entry) -> unsigned& {
+    return entry.loose ? entry.loose->quiet_ticks : entry.free->quiet_ticks;
+  };
+  for (size_t i = 0; i < bodies.size(); ++i) {
+    auto& a = bodies[i];
+    const double right = a.center.x + a.radius;
+    for (size_t j = i + 1; j < bodies.size() && bodies[j].center.x - bodies[j].radius <= right; ++j) {
+      auto& b = bodies[j];
+      if ((!a.awake && !b.awake) || same_car(a, b)) continue;
+      if ((a.center - b.center).length() > a.radius + b.radius) continue;
+      const auto before_a = *a.body, before_b = *b.body;
+      std::optional<physics::VehicleContact> pair;
+      try {
+        pair = physics::resolve_swept_vehicle_contact(*a.body, *b.body,
+            a.start ? *a.start : before_a, b.start ? *b.start : before_b);
+        if (!pair) continue;
+        if (!finite_frame(a.body->frame()) || !finite_frame(b.body->frame()))
+          throw std::runtime_error("non-finite body pair frame");
+      } catch (const std::exception&) {
+        // An invalid or failed pair leaves both bodies as they were; their
+        // own steps report a body that cannot be simulated.
+        *a.body = before_a;
+        *b.body = before_b;
+        continue;
+      }
+      // A push that moves a body wakes it; a resting contact keeps its rest.
+      for (auto* entry : {&a, &b}) {
+        entry->touched = true;
+        if (entry->body->velocity.dot(entry->body->velocity) > .0025) {
+          quiet(*entry) = 0;
+          entry->awake = true;
+        }
+        const auto& before = entry == &a ? before_a : before_b;
+        auto& sound = entry->loose ? entry->loose->sound : entry->free->sound;
+        sound.hit(entry->body->mass, entry->body->velocity - before.velocity, pair->point);
+      }
+    }
+  }
+  for (auto& entry : bodies) {
+    if (!entry.touched) continue;
+    if (auto* loose = entry.loose) {
+      const auto local =
+          part_matrix_multiply(part_matrix_inverse_rigid(loose->parent_frame), loose->body.frame());
+      if (!finite_frame(local)) continue;
+      loose->local = local;
+      loose->published = true;
+    } else {
+      auto& free = *entry.free;
+      auto pos = free.pos, ypr = free.ypr;
+      auto motion = free.motion;
+      try {
+        free_body_pose(free.body, free.parent_frame, pos, ypr, motion);
+      } catch (const std::exception&) {
+        continue;
+      }
+      free.pos = pos;
+      free.ypr = ypr;
+      free.motion = motion;
+      free.published = true;
+    }
   }
 }
 
@@ -9465,6 +9741,7 @@ void simulate_step(SimBatch& batch) {
     if (pair_contacts) stats.pair_hits.add(pair_contacts);
     sim_loose_bodies(batch, vehicles);
     sim_free_bodies(batch, vehicles);
+    sim_body_pairs(batch);
     const int64_t loose_end = dbg::now_ns();
     stats.loose.add(double(loose_end - pairs_end) * 1e-6);
     for (size_t index : vehicles) {
@@ -9693,6 +9970,22 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
       car.resource = rec.state.resource;
       car.world = frame;
       car.dynamics.body = body;
+      {
+        // Map props in its path become loose bodies, as before a released
+        // car (#336): its box and where it is a quarter second on, plus
+        // half a metre. A lane car passing a sidewalk prop does not wake it.
+        const auto ahead = body.velocity * .25;
+        WakeBox box{1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
+        for (const auto& corner : body.corners())
+          for (const auto& p : {corner, corner + ahead})
+            for (int axis = 0; axis < 3; ++axis) {
+              const float v = float(axis == 0 ? p.x : axis == 1 ? p.y : p.z);
+              box[axis] = std::min(box[axis], v - .5f);
+              box[axis + 3] = std::max(box[axis + 3], v + .5f);
+            }
+        if (std::all_of(box.begin(), box.end(), [](float v) { return std::isfinite(v); }))
+          batch.wake.push_back(box);
+      }
       car.ready = true;
       continue;
     }
@@ -9805,6 +10098,9 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     car.parent = parent;
     car.world = frame;
     car.dynamics = rec.dynamics;
+    car.dynamics.body.velocity += rec.panel_velocity;
+    car.dynamics.body.momentum += rec.panel_momentum;
+    rec.panel_velocity = rec.panel_momentum = {};
     car.floor_patch = rec.floor_patch;
     car.ready = rec.physics_ready;
     car.released = rec.physics_released;
@@ -9915,6 +10211,7 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     sim.created = current->first;
     sim.resource = rec ? rec->state.resource : 0;
     sim.native_dynamic = native_dynamic;
+    if (rec && rec->config) sim.sound = body_sound(*rec->config);
     sim.parent_frame = parent_frame;
     sim.body = loose.body;
     sim.vehicle = loose.vehicle;
@@ -9939,7 +10236,8 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
   for (auto* state : gameref_simulated_bodies()) {
     void* key = state->key;
     PartMatrix parent_frame;
-    if (!state->parent || !scene_instances_script_matrix(state->parent, parent_frame.data()))
+    if (!state->parent || !contact_visible(static_cast<Object*>(key)) ||
+        !scene_instances_script_matrix(state->parent, parent_frame.data()))
       continue;
     live.insert(key);
     auto& free = free_bodies[key];
@@ -9953,11 +10251,15 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     try {
       const bool moved = !std::equal(free.pos, free.pos + 3, state->pos) ||
                          !std::equal(free.ypr, free.ypr + 3, state->ypr);
-      if (!free.configured || free.live_id != state->live_id || moved) {
-        // New body, reused key or setMatrix: start at rest at the script pose.
-        if (!free.configured || free.live_id != state->live_id) {
+      const bool changed = !free.configured || free.live_id != state->live_id ||
+                           free.type_id != state->type_id;
+      if (changed || moved || state->state_velocity) {
+        // New body, reused key, setMatrix or setState: start at the script
+        // pose, at rest unless setState gave velocities.
+        if (changed) {
           free = FreeBody{};
           free.live_id = state->live_id;
+          free.type_id = state->type_id;
           if (!configure_free_body(*state, free.body)) {
             gameref_set_physics_simulated(key, false);
             continue;
@@ -9970,6 +10272,18 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
         std::copy(local, local + 16, script_local.begin());
         free.body.set_frame(part_matrix_multiply(parent_frame, script_local));
         free.body.velocity = free.body.momentum = {};
+        if (state->state_velocity) {
+          // GameRef.setState (#336): its velocities are in the parent's
+          // frame, as script_motion publishes them.
+          const auto world = [&](const float* v) {
+            return physics::Vec3{parent_frame[0] * v[0] + parent_frame[4] * v[1] + parent_frame[8] * v[2],
+                                 parent_frame[1] * v[0] + parent_frame[5] * v[1] + parent_frame[9] * v[2],
+                                 parent_frame[2] * v[0] + parent_frame[6] * v[1] + parent_frame[10] * v[2]};
+          };
+          free.body.velocity = world(state->vel);
+          free.body.set_omega(world(state->angular_vel));
+          state->state_velocity = false;
+        }
         free.quiet_ticks = 0;
         std::copy(state->pos, state->pos + 3, free.pos);
         std::copy(state->ypr, state->ypr + 3, free.ypr);
@@ -9983,6 +10297,9 @@ SimBatch prepare_batch(unsigned ticks, bool open = false, unsigned horizon_steps
     sim.key = key;
     sim.live_id = state->live_id;
     sim.shape = state->physics_shape;
+    // A resource body has its object's CFG; a box or sphere has none.
+    if (state->physics_shape == PhysicsShape::Resource && state->type_id > 0)
+      sim.sound = body_sound(*configuration(static_cast<uint32_t>(state->type_id)));
     sim.parent_frame = parent_frame;
     sim.body = free.body;
     sim.quiet_ticks = free.quiet_ticks;
@@ -10258,6 +10575,7 @@ void commit_batch(SimBatch& batch) {
     const auto found = loose_panels.find(loose.created);
     if (found == loose_panels.end()) continue;
     auto& panel = found->second;
+    play_body_sound(panel.last_sound, loose.sound, loose.body.velocity);
     panel.body = loose.body;
     panel.quiet_ticks = loose.quiet_ticks;
     panel.far_awake_ticks = loose.far_awake_ticks;
@@ -10291,12 +10609,15 @@ void commit_batch(SimBatch& batch) {
   for (const auto& free : batch.free) {
     auto* state = gameref_get(free.key);
     const auto found = free_bodies.find(free.key);
-    if (!state || state->live_id != free.live_id || found == free_bodies.end()) continue;
+    if (!state || !state->physics_simulated || state->live_id != free.live_id ||
+        found == free_bodies.end() || state->type_id != found->second.type_id ||
+        state->state_velocity) continue;
     if (free.disabled) {
       disable_free_body(*state, free.key, free.pos, free.ypr, free.message.c_str());
       continue;
     }
     auto& body = found->second;
+    play_body_sound(body.last_sound, free.sound, free.body.velocity);
     body.body = free.body;
     body.quiet_ticks = free.quiet_ticks;
     body.rest_anchor = free.rest_anchor;
@@ -11358,6 +11679,16 @@ double flap_elapsed = 0;
 // turns the panel out of the obstacle, swings it shut or tears it off
 // (flap_contact); the car itself does not feel the panel's contacts.
 // Returns false without a contact.
+// A rigid body's bounds as a collision box; false for an unusable body.
+bool body_bounds_box(const physics::RigidBody &body, collision::Box &box) {
+  const auto &q = body.orientation;
+  box.half_extents = (body.maximum - body.minimum) * .5;
+  box.center = body.position + q.rotate((body.minimum + body.maximum) * .5 - body.center);
+  box.axes = {q.rotate({1, 0, 0}), q.rotate({0, 1, 0}), q.rotate({0, 0, 1})};
+  return box.center.finite() && box.half_extents.finite() && box.half_extents.x > 0 &&
+         box.half_extents.y > 0 && box.half_extents.z > 0;
+}
+
 bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &geometry,
                         const PartMatrix &parent_world, const physics::RigidBody &body,
                         physics::FlapContact &outcome) {
@@ -11392,6 +11723,82 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
     hit = shape_hit && (!wall_hit || shape.penetration >= wall.penetration) ? shape : wall;
     found = true;
   }
+  // The ground, loose and free bodies and other cars (#336), in the drawn
+  // pose; the deepest contact wins. A loose or free body is pushed back
+  // against the car; another car does not feel the panel, as a wall.
+  physics::RigidBody *struck = nullptr;
+  const physics::RigidBody *obstacle = nullptr;
+  Record *obstacle_car = nullptr;
+  unsigned *struck_quiet = nullptr;
+  {
+    collision::Box panel;
+    panel.center = centre;
+    panel.axes = {Vec3{world[0], world[1], world[2]}, Vec3{world[4], world[5], world[6]},
+                  Vec3{world[8], world[9], world[10]}};
+    panel.half_extents = {half[0], half[1], half[2]};
+    const double reach = panel.half_extents.length();
+    const auto consider = [&](const Vec3 &normal, const Vec3 &point, double penetration,
+                              const physics::RigidBody *other, physics::RigidBody *pushed,
+                              unsigned *quiet, Record *other_car = nullptr) {
+      if (found && penetration <= hit.penetration) return;
+      for (int i = 0; i < 3; ++i) {
+        hit.normal[i] = float(i == 0 ? normal.x : i == 1 ? normal.y : normal.z);
+        hit.point[i] = float(i == 0 ? point.x : i == 1 ? point.y : point.z);
+      }
+      hit.penetration = float(penetration);
+      found = true;
+      obstacle = other;
+      obstacle_car = other_car;
+      struck = pushed;
+      struck_quiet = quiet;
+    };
+    for (int corner = 0; corner < 8; ++corner) {
+      const Vec3 p = centre + panel.axes[0] * (corner & 1 ? half[0] : -half[0]) +
+                     panel.axes[1] * (corner & 2 ? half[1] : -half[1]) +
+                     panel.axes[2] * (corner & 4 ? half[2] : -half[2]);
+      SceneFloorHit floor;
+      if (!scene_instances_sample_floor(float(p.x), float(p.z), float(p.y + .25), part, floor) ||
+          !(floor.height > p.y))
+        continue;
+      consider({floor.normal[0], floor.normal[1], floor.normal[2]}, {p.x, floor.height, p.z},
+               floor.height - p.y, nullptr, nullptr, nullptr);
+    }
+    const auto against = [&](physics::RigidBody &other, unsigned *quiet, bool push,
+                             Record *other_car = nullptr) {
+      collision::Box box;
+      if (!body_bounds_box(other, box) ||
+          (box.center - centre).length() > reach + box.half_extents.length())
+        return;
+      if (const auto c = collision::overlap_boxes(panel, box))
+        consider(c->normal, c->point, c->penetration, &other, push ? &other : nullptr, quiet,
+                 other_car);
+    };
+    Object *chassis = car(part);
+    const auto *owner = chassis ? gameref_get(chassis) : nullptr;
+    for (auto &[created, loose] : loose_panels) {
+      if (loose.part == part) continue;
+      // Parts fallen off this car start inside it. A map prop's `vehicle`
+      // is only the car that woke it.
+      const auto *loose_rec = record(loose.part);
+      const bool prop = loose_rec && loose_rec->config &&
+                        loose_rec->config->native_kind == "native_dynamic";
+      if (!prop && owner && loose.vehicle == owner->live_id) continue;
+      against(loose.body, &loose.quiet_ticks, true);
+    }
+    // The same depth can be reached by two bodies. Choose in stable live-ID
+    // order as the solver does, and skip stale or deactivated bodies.
+    for (const auto* state : gameref_simulated_bodies()) {
+      const auto found = free_bodies.find(state->key);
+      if (found == free_bodies.end()) continue;
+      auto& free = found->second;
+      if (free.configured && state->live_id == free.live_id && state->type_id == free.type_id &&
+          !state->state_velocity && contact_visible(static_cast<Object*>(state->key)))
+        against(free.body, &free.quiet_ticks, true);
+    }
+    for (const auto &[object, other] : *car_records())
+      if (object != chassis && other->physics_ready && !other->state.parent && contact_visible(object))
+        against(other->dynamics.body, nullptr, false, other);
+  }
   if (!found) return false;
   // Into the parent frame.
   const Vec3 point{hit.point[0] - parent_world[12], hit.point[1] - parent_world[13],
@@ -11407,12 +11814,54 @@ bool flap_world_contact(Object *part, Record &rec, const physics::FlapGeometry &
   const Vec3 axis{geometry.axis[0], geometry.axis[1], geometry.axis[2]};
   const Vec3 arm = local_point - Vec3{geometry.pivot[0], geometry.pivot[1], geometry.pivot[2]};
   const Vec3 swing = axis.cross(arm - axis * arm.dot(axis)) * rec.flap.rate;
-  const Vec3 velocity =
-      inward(body.point_velocity({hit.point[0], hit.point[1], hit.point[2]})) + swing;
+  const Vec3 world_point{hit.point[0], hit.point[1], hit.point[2]};
+  const Vec3 velocity = inward(body.point_velocity(world_point) -
+                               (obstacle ? obstacle->point_velocity(world_point) : Vec3{})) +
+                        swing;
   const double p[3] = {local_point.x, local_point.y, local_point.z};
   const double n[3] = {local_normal.x, local_normal.y, local_normal.z};
-  outcome = physics::flap_contact(rec.flap, geometry, p, n, -velocity.dot(local_normal),
-                                  hit.penetration);
+  // A loose or free body gives way: the panel takes the body's share of the
+  // approach speed and overlap, m / (m + panel). An 8 kg cone met at 30 km/h
+  // tore a door off as a wall does.
+  const double yield = struck ? struck->mass / (struck->mass + std::max(geometry.mass, 1.0)) : 1.0;
+  outcome = physics::flap_contact(rec.flap, geometry, p, n, -velocity.dot(local_normal) * yield,
+                                  hit.penetration * yield);
+  const Vec3 normal{hit.normal[0], hit.normal[1], hit.normal[2]};
+  // The car's share is kept on its record for the next batch (panel_velocity).
+  auto car_after = body;
+  Record *carrier = nullptr;
+  if (Object *chassis = car(part)) carrier = record(chassis);
+  const auto keep = [](Record *owner, const physics::RigidBody &before,
+                       const physics::RigidBody &after) {
+    // Lane traffic keeps its owner's motion; a parked car is not moved.
+    if (!owner || owner->external_motion || !owner->physics_released) return;
+    owner->panel_velocity += after.velocity - before.velocity;
+    owner->panel_momentum += after.momentum - before.momentum;
+  };
+  if (struck) {
+    // The body feels the car through the panel: a door swung into a cone
+    // throws it. It wakes for its next step.
+    struck->contact(world_point, normal * -1.0, .08, .6, &car_after);
+    if (struck_quiet) *struck_quiet = 0;
+  } else if (outcome == physics::FlapContact::Blocked) {
+    // On its stop or pushed along its hinge the panel is part of the car: a
+    // door open against a post stops the car there, and another car takes
+    // the opposite impulse.
+    auto other_after = obstacle ? *obstacle : physics::RigidBody{};
+    car_after.contact(world_point, normal, .12, .6, obstacle ? &other_after : nullptr);
+    if (obstacle) keep(obstacle_car, *obstacle, other_after);
+  } else {
+    // A panel that swings away or tears off takes the momentum of its own
+    // mass at that point, the hinge's effective mass: the car gets it back.
+    const double approach = -velocity.dot(local_normal);
+    const double r = std::max(arm.length(), .1);
+    const double effective = geometry.mass * std::min(1.0, geometry.inertia / (r * r));
+    if (approach > 0 && std::isfinite(effective))
+      car_after.impulse(
+          normal * (effective * approach * (1 + physics::FlapTuning::contact_restitution)),
+          world_point);
+  }
+  keep(carrier, body, car_after);
   return true;
 }
 

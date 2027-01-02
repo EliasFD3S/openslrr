@@ -1335,6 +1335,12 @@ bool scene_instances_native_body(uint32_t type, std::shared_ptr<const ScxGeometr
   return true;
 }
 
+bool scene_instances_dynamic_type(uint32_t type) {
+  if (!g_resources || !type) return false;
+  const auto& native = native_collision_data(*g_resources, type);
+  return native.dynamic && native.mesh && std::isfinite(native.mass);
+}
+
 bool scene_instances_ground_frame(void *ground, float *matrix) {
   if (!ground || !matrix) return false;
   const auto* parent = gameref_get(ground);

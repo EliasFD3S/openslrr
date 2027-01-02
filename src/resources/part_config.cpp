@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -390,6 +391,12 @@ PartConfig parse_part_config(const std::string &source,
       } else if (command == "shifter" && t.size() >= 4) {
         open_wheel = -1;
         for (int i = 0; i < 3; ++i) out.shifter[i] = number(t, 1 + i);
+      } else if (command == "material" && t.size() >= 4) {
+        // `material <?> <?> <sound> [force]` (#336): the map objects'
+        // comment reads "sound on collision, from a force of 500". Cars give
+        // three ids (their collision sound) and no force.
+        out.collision_sound = rid(t[3]);
+        if (t.size() >= 5) out.collision_force = number(t, 4);
       } else if (command == "sfx_loop" && t.size() >= 2) {
         open_wheel = -1;
         out.sfx_loop = rid(t[1]);
@@ -453,6 +460,12 @@ PartConfig parse_part_config(const std::string &source,
       } else if (command == "category") {
         open_wheel = -1;
         out.category = integer(t, 1);
+      } else if (command == "damage" && t.size() >= 2) {
+        open_wheel = -1;
+        // Read leniently: a stray value must not lose the whole part.
+        char *end = nullptr;
+        const float value = std::strtof(t[1].c_str(), &end);
+        if (end && !*end && std::isfinite(value) && value > 0) out.damage = value;
       } else if (command == "body" && t.size() >= 8) {
         open_wheel = -1;
         PartBody body;

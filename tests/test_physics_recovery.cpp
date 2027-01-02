@@ -1,4 +1,4 @@
-#include "save_io_fixture.hpp"
+#include "rpk_fixture.hpp"
 #include "slrr/gameref.hpp"
 #include "slrr/part_runtime.hpp"
 #include "slrr/scene_instances.hpp"
@@ -11,7 +11,7 @@ const float nan_value=std::numeric_limits<float>::quiet_NaN();
 struct WorldFixture:Fixture {
  Object world;
  WorldFixture(){gameref_clear();register_part_natives(vm,packs);auto* root=gameref_upsert(&world,GameRefKind::Dummy);root->empty=false;root->flags=kWorldTreeRoot;scene_instances_select(&world,nullptr,false);}
- ~WorldFixture(){scene_instances_select(nullptr,nullptr,false);gameref_clear();}
+ ~WorldFixture(){scene_instances_select(nullptr,nullptr,false);scene_instances_set_resources(nullptr);gameref_clear();}
  void body(Object& object){physicsref_create_box(&object,&world,1,1,1,"fixture");gameref_set_matrix(&object,0,10,0,0,0,0);gameref_set_physics_simulated(&object,true);}
 };
 void matrix_rejects_nonfinite(){
@@ -235,4 +235,152 @@ void malformed_dynamic_native_creation_is_transactional(){
  SLRR_REQUIRE(gameref_get(&f.world)->children.size()==before);
  std::puts("PASS invalid dynamic-native creation cleans its partial state and suppresses repeated retries");
 }
-int main(){const standalone::Test tests[]={matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,traffic_motion_list_tracks_chassis_lifetime,lane_contacts_keep_live_id_order,corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,malformed_dynamic_native_creation_is_transactional};return standalone::run("physics_recovery",tests);}
+struct BodyFixture : WorldFixture {
+  BodyFixture() {
+    register_gameref_natives(vm, packs, sections);
+    register_physicsref_natives(vm);
+  }
+  void launch(Object& object, float x, float y, float vx, float spin = 0) {
+    Object pos, velocity, angular;
+    pos.fields["x"] = Value::make_float(x);
+    pos.fields["y"] = Value::make_float(y);
+    velocity.fields["x"] = Value::make_float(vx);
+    angular.fields["y"] = Value::make_float(spin);
+    registry.invoke("java.util.resource.GameRef", "setState",
+        "(Ljava.lang.Vector3;Ljava.lang.Ypr;Ljava.lang.Vector3;Ljava.lang.Vector3;)V", &object,
+        {Value::make_obj(&pos), Value::make_obj(nullptr),
+         Value::make_obj(&velocity), Value::make_obj(&angular)});
+  }
+  void fix(Object& object, bool fixed) {
+    registry.invoke("java.util.resource.PhysicsRef", "setStatic", "(I)V", &object,
+                    {Value::make_int(fixed)});
+  }
+};
+
+// #336: free bodies collide with each other; setState starts one moving.
+void free_bodies_collide_and_set_state_gives_velocity(){
+ BodyFixture f;Object resting,thrown;f.body(resting);f.body(thrown);
+ f.launch(thrown,4,10,-12);
+ auto* state=gameref_get(&thrown);
+ part_physics_advance(1./60.);
+ SLRR_REQUIRE(!state->state_velocity && state->pos[0]<4 && state->vel[0]<-11);
+ for(int i=0;i<30;++i)part_physics_advance(1./60.);
+ const auto* hit=gameref_get(&resting);
+ // The thrown 1 m box stays on its side and shares its momentum.
+ SLRR_REQUIRE(state->pos[0]>hit->pos[0]+.95f);
+ SLRR_REQUIRE(std::fabs(state->vel[0]+hit->vel[0]+12)<.5f);
+ SLRR_REQUIRE(hit->pos[0]<-1 && hit->vel[0]<-3);
+ std::printf("PASS free bodies collide: thrown x %.2f, hit x %.2f vx %.2f\n",state->pos[0],hit->pos[0],hit->vel[0]);
+}
+
+void set_state_respects_motion_changes_between_batches() {
+  BodyFixture f;
+  Object box, pos;
+  f.body(box);
+  f.launch(box, 0, 10, 6);
+  part_physics_advance(1. / 60);
+  const auto* state = gameref_get(&box);
+  const float x = state->pos[0], y = state->pos[1];
+  SLRR_REQUIRE(x > .08f);
+  // The old batch has already copied the motion. A same-pose launch must win.
+  part_physics_begin(1. / 60);
+  f.launch(box, x, y, -4);
+  part_physics_end();
+  SLRR_REQUIRE(state->pos[0] == x && state->vel[0] == -4);
+  part_physics_advance(1. / 60);
+  SLRR_REQUIRE(state->pos[0] < x && state->vel[0] < -3.9f);
+  f.launch(box, 99, 10, nan_value);
+  SLRR_REQUIRE(state->pos[0] < x && state->vel[0] < -3.9f);
+  pos.fields["x"] = Value::make_float(state->pos[0]);
+  pos.fields["y"] = Value::make_float(state->pos[1]);
+  physicsref_set_matrix(&box, &pos, nullptr);
+  part_physics_advance(1. / 60);
+  SLRR_REQUIRE(std::fabs(state->vel[0]) < .001f);
+  f.launch(box, 4, 10, 8);
+  part_physics_advance(1. / 60);
+  f.fix(box, true);
+  f.fix(box, false);
+  part_physics_advance(1. / 60);
+  SLRR_REQUIRE(std::fabs(state->vel[0]) < .001f);
+  f.fix(box, true);
+  f.launch(box, 7, 10, 8);
+  part_physics_advance(1. / 60);
+  SLRR_REQUIRE(!state->physics_simulated && state->pos[0] == 7);
+}
+
+void generic_set_state_releases_only_dynamic_resources() {
+  BodyFixture f;
+  write_pack(f.root / "props.rpk", {}, {{0, 1, "native object crate.cfg\n"},
+      {0, 2, "native object fixed.cfg\n"}, {0, 3, "native object mixed.cfg\n"},
+      {0, 4, "native object visual.cfg\n"}, {0, 5, "native object absent.cfg\n"}});
+  const char* moving = "body 0 0 0 0 0 0 50 box .5 .5 .5\n";
+  const char* fixed = "body 0 0 0 0 0 0 0 box .5 .5 .5\n";
+  std::ofstream(f.root / "crate.cfg") << moving;
+  std::ofstream(f.root / "fixed.cfg") << fixed;
+  std::ofstream(f.root / "mixed.cfg") << moving << fixed;
+  std::ofstream(f.root / "visual.cfg") << moving << "nocollision\n";
+  const auto pack = f.packs.open_lib("props.rpk");
+  scene_instances_set_resources(&f.packs);
+  scene_instances_select(&f.world, nullptr, false);
+  Object parent, prop, others[6];
+  gameref_set_parent(&parent, &f.world);
+  gameref_set_matrix(&parent, 10, 0, 5, 1.57f, 0, 0);
+  auto attach = [&](Object& object, int local, GameRefKind kind = GameRefKind::Generic) {
+    auto* state = gameref_upsert(&object, kind);
+    gameref_set_type(*state, RpkIndex::make_full_id(pack, local));
+    gameref_set_parent(&object, &parent);
+    return state;
+  };
+  auto* state = attach(prop, 1);
+  SLRR_REQUIRE(!state->physics_simulated);
+  f.launch(prop, 0, 10, 6, 2);
+  SLRR_REQUIRE(state->physics_simulated && state->physics_shape == PhysicsShape::Resource);
+  for (int i = 0; i < 6; ++i) {
+    auto* other = attach(others[i], i < 4 ? i + 2 : 1,
+                         i == 5 ? GameRefKind::RenderRef : GameRefKind::GameType);
+    if (i == 4) other->trigger_shape = TriggerShape::Box;
+    f.launch(others[i], 20.f + i * 5, 10, 8);
+    SLRR_REQUIRE(!other->physics_simulated && other->vel[0] == 8);
+  }
+  part_physics_advance(1. / 60);
+  SLRR_REQUIRE(state->pos[0] > .08f && std::fabs(state->pos[2]) < .001f && state->pos[1] < 10);
+  SLRR_REQUIRE(state->vel[0] > 5.9f && state->angular_vel[1] > 1.9f && state->ypr[0] > .02f);
+  SLRR_REQUIRE(gameref_simulated_bodies().size() == 1);
+  gameref_set_type(*state, RpkIndex::make_full_id(pack, 2));
+  SLRR_REQUIRE(!state->physics_simulated && state->physics_shape == PhysicsShape::None);
+  f.launch(prop, 4, 10, 6);
+  part_physics_advance(1. / 60);
+  SLRR_REQUIRE(state->pos[0] == 4 && state->pos[1] == 10 && gameref_simulated_bodies().empty());
+}
+
+void lane_car_pushes_a_free_body_without_losing_its_motion() {
+  CarFixture f;
+  part_destroy(f.bad);
+  f.bad = nullptr;
+  const float lane_speed[3]{6, 0, 0}, incoming[3]{-10, 0, 0}, spin[3]{};
+  part_apply_state(f.good, lane_speed, spin);
+  part_set_external_motion(f.good, true);
+  const auto* car = gameref_get(f.good);
+  Object box;
+  f.body(box);
+  gameref_set_matrix(&box, 3, car->pos[1], 0, 0, 0, 0);
+  part_apply_state(&box, incoming, spin);
+  for (int i = 0; i < 18; ++i) part_physics_advance(1. / 60);
+  const auto* pushed = gameref_get(&box);
+  SLRR_REQUIRE(pushed->physics_simulated && pushed->pos[0] > 1.4f && pushed->vel[0] > 4);
+  SLRR_REQUIRE(car->pos[0] == 0 && car->vel[0] == 6);
+}
+
+int main(){
+ const standalone::Test tests[]={
+  matrix_rejects_nonfinite,malformed_free_body_does_not_stop_other_bodies,
+  invalid_free_frame_recovers_last_pose,degenerate_chassis_is_suspended,
+  traffic_motion_list_tracks_chassis_lifetime,lane_contacts_keep_live_id_order,
+  corrupt_chassis_restores_pose,wheel_setters_reject_nonfinite_atomically,
+  numerical_failure_keeps_native_pump_alive,released_car_without_driver_hits_static_wall,
+  malformed_dynamic_native_creation_is_transactional,free_bodies_collide_and_set_state_gives_velocity,
+  set_state_respects_motion_changes_between_batches,generic_set_state_releases_only_dynamic_resources,
+  lane_car_pushes_a_free_body_without_losing_its_motion
+ };
+ return standalone::run("physics_recovery",tests);
+}

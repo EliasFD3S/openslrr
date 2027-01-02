@@ -135,6 +135,15 @@ struct PartConfig {
   std::string name;
   int category = 0;
   float mass = 0;
+  // `damage <strength>` (#793; MWM EXE handler 0x46CF50, part +0x11d8): the
+  // condition a part loses per impact is divided by it. The exe's default
+  // is 1.0; 0 here means the line is absent.
+  float damage = 0;
+  // The host calibrates each failure mode on a stock part. Keep that
+  // calibration exactly when the CFG omits the line or names the reference.
+  double damage_scale(float stock_strength) const {
+    return damage > 0 ? static_cast<double>(stock_strength) / damage : 1.0;
+  }
   std::vector<PartBody> bodies;
   // The main body (#555): the first `body`, or the body before a `bone` line
   // (EXE handlers 0x46BB80 and 0x46C280, [part+0xFF0]). -1 without bodies.
@@ -184,6 +193,11 @@ struct PartConfig {
   std::vector<uint32_t> stock;
   // `sfx_loop <sound>` of a native car: the sound resource of its radio loop.
   uint32_t sfx_loop = 0;
+  // `material <?> <?> <sound> [force]` (#336): the sound a collision plays,
+  // from that force on (map objects give 500). The first two fields are not
+  // decoded.
+  uint32_t collision_sound = 0;
+  float collision_force = 0;
   std::vector<PartRender> renders;
   // `lods N s0 s1 ...` (map objects): the size ratios at which the object
   // switches to LOD level 1, 2, ... (ascending). Renders choose their levels

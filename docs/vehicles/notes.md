@@ -6072,3 +6072,165 @@ Not in CI: `swaybars` and `nitrous` (they run scripts in the VM), `port_flow`
 `tests/test_port_flow.cpp:240` has a raw line break in a string literal and
 does not compile), `physicsref`, `vehicle_contacts_runtime` and the other
 suites that link the full `slrr_host` objects.
+
+## CFG damage as part strength (#793, from #747)
+
+346 stock part CFGs carry `damage <strength>`: lights 0.10 (taillights of
+one car 0.15, rally lamps 0.33), mirrors, neons, number plates and
+speakers 0.20, rims and tyres 3.0, suspension and engine parts 10.0. The
+MWM EXE (StreetLegal_Redline.exe) stores it at part +0x11d8 (handler
+0x46CF50). Without the line the part constructor (0x46E320) gives 1.0. Each
+impact takes impact × `external_damage` / `damage` from the part's
+condition (0x474E09, 0x458AE4). The impact's unit is still unknown.
+
+The host keeps its own impact measures. `PartConfig::damage_scale` divides
+the reference strength by the part's positive CFG value. An absent, invalid
+or non-positive value leaves the original loss unchanged.
+
+- Lights and windows scale the loss from the hit's speed near them against
+  a reference of 0.10. A stock lens is unchanged and a rally
+  lamp takes 3.3 times the hit. Windows have no line and keep the host's
+  rate.
+- A small exterior part with `damage` below the exe's 1.0 is fragile: its
+  shell must reach within 8 cm of the body's bounds (mirrors, plates,
+  neons, work lights; a speaker or dice inside stay). It loses condition
+  like a lens, with no glass, and comes off at zero or when the body under
+  it is pushed in past 20 cm, as a light.
+- The suspension on chassis slot 121 + corner (as in
+  `Chassis.updatevariables`) and the engine block found by `chassis_engine`
+  scale the load reaching their mounts against 10.0. Stock parts keep the
+  SLRR_rev thresholds of 55 kJ and 240 kJ. A strength of 20 halves the loss
+  on that mount. The energy bending the arms and the displacement of the
+  chassis hardpoints stay independent of mount strength.
+
+Validation, Flat Test, Duhen, `--bench-crash tbone --crash-aside 1.2`
+(the new option moves the parked car along its length, so the bullet car
+strikes its side at the mirror, at z −0.65):
+
+- The mirrors are taken as fragile; nothing inside the car is.
+- 50 km/h: the hit is 7.8 m/s, 3.6 m/s at the mirror (it sits above the
+  load point), and the mirror drops to 0.80.
+- 80 km/h: the side is pushed in 23 cm, and the mirror drops to 0.49. Two
+  such hits take it off.
+- Head-on and offset runs are unchanged: lenses crack and shatter as before.
+
+Repeat on an isolated MWM install, Release, seed 3, 90 km/h head-on.
+`SLRR_CRASH_LOG=1` reports the energy before scaling and condition after
+each hit. On the first car the front struts took 79.1 kJ each and failed
+at stock strength. With `damage 20` on the installed McPherson struts they
+retained 0.281. The block took 95.9 kJ. Its mount retained 0.600 with
+the stock CFG (no line), 0.800 at 20 and 0.201 at 5. The 50 and 80 km/h
+side hits reproduced 0.80 and 0.49 on the mirror in the same build.
+
+Body contacts are boxes, so a mirror only feels hits on the body near it.
+Rim and tyre strength do not affect the suspension mount. The
+`external_damage` option is not mapped.
+The crash runs are automated and headless. Manual play is unverified.
+
+## Loose bodies collide with each other (#336, from #747)
+
+Map props promoted to loose bodies, parts fallen off a car and free
+`PhysicsRef` bodies collided with the cars and the scene only: a car
+pushing one crate of a stack passed it through the others, a top crate
+fell into the bottom one once both were loose, and two thrown boxes went
+through each other.
+
+- `sim_body_pairs` (`src/resources/part_runtime.cpp`) runs after the car and
+  scene contacts of each solver step. Bodies are sorted along x by their
+  swept bounding spheres; a pair whose spheres meet, and of which the step
+  advanced at least one, goes through `resolve_swept_vehicle_contact` (the
+  chassis OBB contact, 64-sample sweep). A push that leaves a body over
+  5 cm/s wakes it; a resting contact keeps its sleep count. Touched bodies
+  are published again. Parts fallen off the same car start inside each
+  other and skip each other.
+- Lane traffic (kinematic, #620) now wakes map props: `prepare_batch` adds a
+  wake box of the car's box and where it is a quarter second on, plus
+  0.5 m. Against loose and free bodies a lane car answers as a body a
+  thousand times heavier and keeps its motion, as in the car pairs; until
+  now it was kicked inside the batch like a normal car.
+- `GameRef.setState` on a free `PhysicsRef` body gives it the velocities
+  (parent frame, as `getVel` returns them); before, the body restarted at
+  rest at the new pose. `GameRefState::state_velocity` carries it to the
+  next `prepare_batch`.
+- A script-created GameRef or GameType could still store a velocity with
+  no solver to consume it. On `setState` the host checks the same cached
+  positive-mass CFG geometry as native prop promotion and assigns the free
+  solver. An older batch cannot overwrite a new launch. A type change
+  clears the old shape. The v221 SLRR_rev reference (b4d2b4e,
+  `game-type-native.ts` and `game-object.ts`) passes and stores both
+  velocities but has no generic contact solver to migrate.
+
+Validation:
+
+| Check | Result |
+| --- | --- |
+| `physics_recovery`, 15 cases | The native throws a 1 m box at 12 m/s into another. The boxes stay on their respective sides and share momentum (-5.5 and -6.5 m/s). A lane car pushes a free box without losing its own motion. |
+| Generic `setState` via the native registry | A positive-mass crate under a rotated parent translates and spins. Mixed, fixed, missing and non-colliding shapes, render nodes and triggers stay put. Changing type removes the moving body. A same-pose relaunch survives an outstanding batch. |
+| `vehicle_contacts_runtime`, `vehicle_dynamics` suites | pass |
+| Flat Test, Duhen at 50 km/h into the stacked crates (`--crash-at -19.2,-492`) | the front crates push the row behind at 9 m/s and the two levels touch (contacts at 0.92 m); 66 impacts, settled after 2 s, no fault |
+| Valo City bench drive, 15 s | 14 loose props against 4 (traffic wakes them); no lane car hit a prop in 30 s; physics 2.59 ms a frame against 2.46 with the change off (one run each) |
+| Windows Release rerun after integration | 78 CTest checks and 25 game-data programs passed. The optional Tsukuba map was absent. All 11 threaded and inline scene samples matched through impact. A 26 s Valo City drive ended with 23 cars and two impacts. The Flat Test crate run reproduced 66 impacts. |
+
+### Limits worked after the first pass
+
+- **Props woken by traffic settle again.** A loose prop goes back to
+  scenery once it sleeps and no car can reach it; every lane car counted
+  with the 40 m settle distance, and in Valo City the props it woke stayed
+  loose (14 after 15 s and rising). A lane car now counts with its reach
+  plus half a second of travel, twice the time it wakes props ahead:
+  4 to 9 loose props over a 30 s drive.
+- **Collision sounds.** The map objects' CFG line `material 0 0 <sound>
+  500` (Hungarian comment: "sound on collision, from a force of 500") is
+  read into `PartConfig::collision_sound` / `collision_force`; cars give the
+  same field with three ids and no force (their collision sound). A loose
+  prop plays it once a batch for its hardest hit, mass times the speed
+  change of one step, from the car, another body or the ground, at most
+  every 160 ms. The force is read as over a 100 Hz step (500 is 5 N s, a
+  4 kg cone hit at 1.25 m/s): an assumption, the original's unit is not
+  known. A speed change under 0.5 m/s is no hit, so the 0.1-0.3 m/s jitter
+  of a resting body stays silent. Flat Test at 50 km/h: 114 crate hits,
+  7 bin hits, 2 hydrant hits; nothing at rest.
+- **Open panels meet the ground, loose and free bodies and other cars.**
+  `flap_world_contact` adds the floor under the panel box's corners, the
+  boxes of loose and free bodies (map props even when the car woke them;
+  parts fallen off the same car are skipped) and other cars' chassis boxes,
+  the deepest contact first. A struck body is pushed through
+  `RigidBody::contact` against the car's body and woken, and the panel takes
+  only its share m / (m + panel mass) of the approach speed and overlap: an
+  8 kg cone met by an open Duhen door at 30 km/h tore the door off as a wall
+  would. Flat Test, door opened by a temporary switch, cone at x 0: 30 km/h
+  throws the cone at 4.4 m/s, 50 km/h at 10.3 m/s, the door stays on; a
+  70 kg hydrant at 20 km/h moves at 0.9 m/s and turns the door.
+
+- **The car feels its open panels.** A panel that swings away or tears off
+  gives the car the momentum of the hinge's effective mass
+  (mass × inertia / r², at most the panel mass) at the approach speed, with
+  the hinge restitution; a blocked panel is a rigid point of the car
+  (`RigidBody::contact`, the other car taking the opposite impulse). Applied
+  on the host, the change broke `vehicle_contacts_runtime`'s side hit (the
+  published yaw rate no longer matched the body), so it waits on the record
+  (`panel_velocity`, `panel_momentum`) and `prepare_batch` adds it; lane and
+  parked cars are not moved. Flat Test, open left door into the end of the
+  container wall at 20 km/h: the door is pushed shut and the car loses
+  0.12 m/s.
+- **The objects' `damage 1000` line.** It is the part `damage <strength>`
+  keyword of [EXTERNAL_RESEARCH §4](../research/EXTERNAL_RESEARCH.md)
+  (MWM EXE handler 0x46CF50): the condition a part loses per impact is
+  divided by it, and a part at zero condition breaks off. In objects.rpk,
+  262 objects have 1000, including buildings with massless bodies, and two
+  have 10 (a building facade and the traffic light `trlight`). Car parts
+  have 0.10 (lights), 0.20 (mirrors), 3.0 (rims, tyres), 10.0 (struts,
+  traffic templates). Against a headlight, 1000 is 10,000 times stronger,
+  so map objects are effectively never broken. The impact measure's unit
+  and what "breaks off" means for a map object are not known, and SLRR_rev
+  and slrr-reverse have nothing on it. Damage between props is therefore not
+  added.
+- **Free PhysicsRef bodies play the sound too** when they are a resource
+  body (`PhysicsRef.create`): its object's CFG through `configuration`. Boxes
+  and spheres have no CFG and stay silent. Crate crash after the
+  refactor: 58 sounds played.
+
+Not fixed: body pairs are boxes, not meshes (a bin is its bounding box;
+Elias: not a problem); no damage between loose bodies; panels do not collide with each other; the
+blocked-panel case and the panel's ground and other-car contacts were not
+exercised on the bench. The drives were automated. Manual play remains unverified.

@@ -315,7 +315,7 @@ simulation depends on reads time from `host_clock_seconds()`
 cars in `car_records()` order. Installed subtrees visit siblings by
 parent slot ID. Stock installation still follows the CFG slot declarations.
 Loose panels and promoted props enter the solver in part creation order.
-Free PhysicsRef bodies enter in live ID order, including after reactivation.
+Free PhysicsRef and GameRef bodies enter in live ID order, including after reactivation.
 Contact resolution can change the velocity seen by the next body, so these
 orders matter even for serial steps. For the limits of comparing two
 different builds, see [the city drive checks](../world/notes.md#desktop-game-checks-55).
@@ -733,9 +733,18 @@ such a slot is a one-degree-of-freedom hinged plate
   `detach_panel` and becomes a loose body. Driving forward also blows an open
   door shut through the wind and the car's acceleration.
 
-The car does not feel its panels' contacts, and the panels do not collide
-with each other, loose bodies, other cars or the ground (floor triangles are
-left out, as for the chassis walls). In the garage, where the car is
+Since #336 an open panel also meets the ground (its box corners against the
+floor), loose and free bodies and other cars' chassis boxes, the deepest
+contact first. A loose or free body is pushed through the panel against the
+car (`RigidBody::contact` with the car's body), and the panel takes only the
+body's share m / (m + panel mass) of the approach speed and overlap, so a
+cone throws instead of tearing a door off. The car feels its panels'
+contacts: a panel that swings away or tears off gives it back the momentum
+of the hinge's effective mass at that point; a blocked panel (on its stop,
+or pushed along its hinge) is a rigid point of the car, and another car
+takes the opposite impulse. These changes wait on the record
+(`panel_velocity`, `panel_momentum`) for the next batch, so the published
+state stays the batch's. Panels do not collide with each other. In the garage, where the car is
 suspended, a panel opens without world contacts. The script spring's gain and
 95% target are build 606's (flap solver 0x0043F850); its light damping and
 the other constants are an OpenSLRR design, and SLRR_rev has no `flap`
@@ -772,14 +781,27 @@ mesh, mass and centre, starts asleep, wakes on car contact, and exchanges
 equal/opposite impulses with both car and static scene. A sleeping loose body
 skips the per-part car test unless its bounding sphere can reach the car's.
 Free `PhysicsRef` bodies (`setStatic(0)`) use the same loose-body contacts.
+An explicit `GameRef.setState` on a parented GameRef or GameType can release
+an ordinary native object, building or traffic-light resource (#336). Its
+collision geometry must exist and every collision body must have positive
+mass. Triggers, visual nodes, parts and already promoted map placements keep
+their existing owners. A simulated object leaves the static scene index.
+Linear and angular velocities are in parent axes. A new pose takes precedence
+over the previous batch even at identical coordinates. `setMatrix` resets
+motion, and changing resource type ends a generic object's simulation.
 Native/mechanical chassis also resolve unique finite-mass OBB pairs on shared
 solver substeps (1000 Hz by default, #380). Dynamic-body reach, wake, contact and map-prop demotion consider
 all active physical cars, not just the controlled car; only a freshly detached
 engine temporarily ignores its original carrier. See the #197 audit for the
 bounded translational sweep, actual-impulse damage and remaining limits.
-This is a host loose-body approximation, not a general dynamic triangle-mesh
-engine: loose bodies collide with the car and the static scene, not with
-each other.
+Loose bodies and free bodies also collide with each other (#336): after the
+car and scene contacts of each solver step, `sim_body_pairs` resolves every
+pair whose swept spheres meet with the chassis OBB contact, if the step
+advanced one of the two; parts fallen off the same car skip each other. Lane
+traffic (kinematic, #620) wakes the props on its path and answers them as a
+body a thousand times heavier, as in the car pairs. This is a host
+loose-body approximation, not a general dynamic triangle-mesh engine: body
+pairs are boxes, not meshes.
 
 Rigid-body validation exceptions are contained by the owning body runtime.
 Keep strict kernel checks; do not catch a whole frame and silently skip the

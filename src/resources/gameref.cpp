@@ -212,6 +212,17 @@ void gameref_remove(void* key) {
 
 void gameref_set_type(GameRefState& node, int32_t type) {
   if (node.type_id == type) return;
+  // A generic body's eligibility and collision geometry came from the old
+  // resource. The next setState must check the replacement independently.
+  if ((node.kind == GameRefKind::Generic || node.kind == GameRefKind::GameType) &&
+      node.physics_shape == PhysicsShape::Resource) {
+    gameref_set_physics_simulated(node.key, false);
+    node.physics_shape = PhysicsShape::None;
+    node.physics_static = true;
+    node.state_velocity = false;
+    std::fill_n(node.vel, 3, 0.f);
+    std::fill_n(node.angular_vel, 3, 0.f);
+  }
   node.type_id = type;
   ++g_scene_revision;
 }
@@ -309,6 +320,7 @@ void gameref_set_matrix(void* key, float px, float py, float pz, float yaw,
   n->ypr[2] = roll;
   std::fill(std::begin(n->vel), std::end(n->vel), 0.f);
   std::fill(std::begin(n->angular_vel), std::end(n->angular_vel), 0.f);
+  n->state_velocity = n->physics_shape != PhysicsShape::None;
   // ROCTrack.moveCamera and City.startRace stage the bound follow camera and
   // keep the binding until the race starts. Put the body there and hold it.
   if (n->kind == GameRefKind::Camera && n->follow_vehicle && n->cockpit_index < 0 &&
