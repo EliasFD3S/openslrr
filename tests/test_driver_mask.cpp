@@ -47,5 +47,18 @@ int main() {
  gameref_release_render_mask(mask);SLRR_REQUIRE(!gameref_get(&late)->empty);
  gameref_mask_duplicate_renders(mask,&root,&keep,7);
  gameref_clear();gameref_release_render_mask(mask);
+ // Reusing a character outside the car drops the seat pose immediately,
+ // including on a parent deletion without an explicit detach.
+ auto* seated = render(keep, &root, 7);
+ seated->occupant = seated->matrix_override = seated->render_pose = true;
+ gameref_set_parent(&keep, &root);
+ SLRR_REQUIRE(seated->occupant && seated->matrix_override && seated->render_pose);
+ gameref_set_parent(&keep, &other_world);
+ SLRR_REQUIRE(!seated->occupant && !seated->matrix_override && !seated->render_pose);
+ gameref_set_parent(&keep, &root);
+ seated->occupant = seated->matrix_override = seated->render_pose = true;
+ gameref_remove(&root);
+ SLRR_REQUIRE(!seated->parent && !seated->occupant && !seated->matrix_override && !seated->render_pose);
+ gameref_clear();
  std::puts("PASS >4096 nodes; 10000 cache hits; motion, creation, type, parent, world, alias/cycle, release and key reuse");
 }

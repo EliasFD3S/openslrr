@@ -5,6 +5,31 @@ dashboard, nitrous, opening panels and the seated driver. The driving
 model is in [driving-model.md](driving-model.md); the physics clock and
 engine calibration in [physics-tick.md](physics-tick.md).
 
+## Driver placement and lifetime (#746)
+
+The script can reparent a seated render or remove the car before the
+next driver update. The existing `corpse 0 0` and driver release paths
+missed these cases. A change of parent now clears the seat flag, local
+seat override, bone overrides and interpolated pose. Replacing a figure
+releases the previous seat and duplicate mask. A figure moved to a
+different car keeps its new parent. Repeating the same parent is a no-op.
+`driver_mask` exercises reparenting, idempotence and orphaning.
+
+The career replay exposed an outstretched arm through the MC GT's door.
+The stock ROC save used for this check has a steering mount and no wheel
+installed (741 seated frames in the 11 s fixed Valo replay). The old
+grip solve ran only for an installed wheel. In this case use the CFG
+steering frame and the existing fallback rim radius. Both arms stayed
+inside in the matched chase view. A stock Baiern with its wheel installed
+still uses the rim mesh and follows the column. The fallback does not
+install a part or alter the save.
+
+Driver timers now separate seat lookup, placement and duplicate masking,
+head and spine, hands, and feet. The Baiern replay measured 0.055 ms on
+average, 0.253 ms worst, with placement and masking at 0.219 ms worst.
+The MC replay measured 0.037 ms and 0.126 ms respectively. Neither
+reproduced the 1.1 ms outlier reported in #662.
+
 ## Free-running physics waits (#713)
 
 The host can pause and resume the same batch storage before the solver

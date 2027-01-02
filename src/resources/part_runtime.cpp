@@ -10778,16 +10778,14 @@ float wheel_rim_radius(Object* wheel) {
 
 void* chassis_root(Object* chassis);
 
-void release_driver(DriverSeat& seat) {
+void release_driver(Object* chassis, DriverSeat& seat) {
   gameref_release_render_mask(seat.duplicate_mask);
   if (seat.owned && seat.render && gameref_get(seat.render)) {
     gameref_remove(seat.render);
   } else if (auto* node = seat.render ? gameref_get(seat.render) : nullptr;
-             node && node->occupant) {
+             node && node->occupant && node->parent == chassis) {
     // A script's figure (corpse, a brain's driver) leaves the car, as the
     // executable detaches it (0x00449570).
-    node->occupant = false;
-    node->matrix_override = false;
     gameref_set_parent(seat.render, nullptr);
   }
   seat.render = nullptr;
@@ -10825,22 +10823,30 @@ std::unordered_map<Object*, Object*> seat_occupants;
 void seat_occupant_set(Object* chassis, Object* render) {
   const auto found = seat_occupants.find(chassis);
   if (found != seat_occupants.end() && found->second != render) {
-    if (auto* node = gameref_get(found->second)) {
-      node->occupant = false;
-      node->matrix_override = false;
+    if (auto* node = gameref_get(found->second); node && node->parent == chassis)
       gameref_set_parent(found->second, nullptr);
-    }
     seat_occupants.erase(found);
   }
-  if (render) seat_occupants[chassis] = render;
+  if (render) {
+    // Moving the same figure between cars must not alternate its parent
+    // every frame according to the map's iteration order.
+    std::erase_if(seat_occupants, [render](const auto& entry) { return entry.second == render; });
+    seat_occupants[chassis] = render;
+  }
 }
 
 // The controlled car's driver (the player's render, or a host vin), then
 // every render `corpse` seated in another car.
 void pose_driver() {
+  static auto& pick = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Seats", dbg::Kind::Time);
+  const auto start = dbg::now_ns();
   Object* controlled = part_controlled_chassis();
   for (auto it = seat_occupants.begin(); it != seat_occupants.end();) {
-    if (!gameref_get(it->first) || !gameref_get(it->second)) it = seat_occupants.erase(it);
+    const auto* node = gameref_get(it->second);
+    const auto previous = drivers.find(it->first);
+    const bool left = previous != drivers.end() && previous->second.render == it->second &&
+                      node && node->parent != it->first;
+    if (!gameref_get(it->first) || !node || left) it = seat_occupants.erase(it);
     else ++it;
   }
   // Race brains seat their figure (`renderinstance`) in the car they drive.
@@ -10852,14 +10858,16 @@ void pose_driver() {
   for (auto it = drivers.begin(); it != drivers.end();) {
     if (it->first != controlled && !seat_occupants.count(it->first) &&
         !brain_seats.count(it->first)) {
-      release_driver(it->second);
+      release_driver(it->first, it->second);
       it = drivers.erase(it);
     } else {
       ++it;
     }
   }
   if (!runtime || !index) return;
-  if (controlled) pose_seat(controlled, player_render(), true);
+  Object* player = controlled ? player_render() : nullptr;
+  pick.add(double(dbg::now_ns() - start) * 1e-6);
+  if (controlled) pose_seat(controlled, player, true);
   for (const auto& [car, render] : seat_occupants)
     if (car != controlled) pose_seat(car, render, false);
   for (const auto& [car, render] : brain_seats) pose_seat(car, render, false);
@@ -10867,12 +10875,29 @@ void pose_driver() {
 
 void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
   auto* rec = record(chassis);
-  if (!rec || !rec->config || !rec->config->has_seat) return;
+  if (!rec || !rec->config || !rec->config->has_seat) {
+    if (auto old = drivers.find(chassis); old != drivers.end()) {
+      release_driver(chassis, old->second);
+      drivers.erase(old);
+    }
+    return;
+  }
+  using K = dbg::Kind;
+  static auto& placement = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Placement and mask", K::Time);
+  static auto& upper_body = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Head and spine", K::Time);
+  static auto& arms = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Hands", K::Time);
+  static auto& legs = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Driver/Feet", K::Time);
+  static auto& missing = dbg::stat("Physics/Sync/Feedback, flaps, poses, particles/Drivers without a wheel", K::Count);
+  int64_t mark = dbg::now_ns();
+  const auto lap = [&mark](dbg::Stat& stat) {
+    const auto now = dbg::now_ns();
+    stat.add(double(now - mark) * 1e-6);
+    mark = now;
+  };
   DriverSeat& seat = drivers[chassis];
   if (scripted) {
     if (seat.render != scripted) {
-      if (seat.owned && seat.render && gameref_get(seat.render))
-        gameref_remove(seat.render);
+      release_driver(chassis, seat);
       seat.render = scripted;
       seat.owned = false;
       std::fprintf(stderr, "[driver] vin seated\n");
@@ -10905,6 +10930,7 @@ void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
   std::copy(seat_m.begin(), seat_m.end(), node->local_matrix);
   node->matrix_override = true;
   hide_duplicate_drivers(chassis, seat.render, node->type_id, seat);
+  lap(placement);
   // Solve from the bind pose every frame. Carrying last frame's joints makes
   // the measured limb length shrink until the body collapses onto the wheel.
   character_reset_pose(seat.render);
@@ -10949,20 +10975,28 @@ void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
       character_solve_limb(seat.render, type, *index, spine, spine1, neck, target, pole);
     }
   }
-  const PartSlot* mount = nullptr;
-  for (const auto& slot : rec->config->slots)
-    if (slot.type == 11) mount = &slot;
-  Object* wheel = nullptr;
-  if (mount) {
-    const auto child = rec->children.find(mount->id);
-    if (child != rec->children.end()) wheel = child->second;
-  }
-  if (wheel) {
+  lap(upper_body);
+  {
+    dbg::Timer timer(arms);
+    const PartSlot* mount = nullptr;
+    for (const auto& slot : rec->config->slots)
+      if (slot.type == 11) mount = &slot;
+    Object* wheel = nullptr;
+    if (mount) {
+      const auto child = rec->children.find(mount->id);
+      if (child != rec->children.end()) wheel = child->second;
+    }
     const auto* wheel_node = gameref_get(wheel);
-    if (wheel_node) {
-      PartMatrix wheel_m;
-      std::copy(wheel_node->local_matrix, wheel_node->local_matrix + 16, wheel_m.begin());
-      const float grip_r = std::max(0.04f, wheel_rim_radius(wheel) - 0.015f);
+    if (!wheel_node) missing.add(1);
+    // An incomplete car still has a column. Aim at the configured steering
+    // frame using the default grip size instead of leaving the arms in bind.
+    if (wheel_node || rec->config->has_steering) {
+      PartMatrix wheel_m = part_pose_matrix(rec->config->steering);
+      if (wheel_node) {
+        const float* drawn = gameref_render_matrix(*wheel_node);
+        std::copy_n(drawn ? drawn : wheel_node->local_matrix, 16, wheel_m.begin());
+      }
+      const float grip_r = std::max(0.04f, wheel_rim_radius(wheel_node ? wheel : nullptr) - 0.015f);
       const char* sides[2] = {"L", "R"};
       // Gear-shift gesture (build 606, 0x0044D0C0 and 0x0044D260): on each
       // gear change the hand on the console side (the right one when the
@@ -11099,6 +11133,7 @@ void pose_seat(Object* chassis, Object* scripted, bool default_driver) {
     }
   }
   if (rec->config->has_pedals) {
+    dbg::Timer timer(legs);
     const char* sides[2] = {"L", "R"};
     for (int side = 0; side < 2; ++side) {
       const float sign = side == 0 ? -1.f : 1.f;
@@ -12693,8 +12728,9 @@ float part_pedestrian_distance(void* ground, float x, float y, float z, int32_t 
 }
 
 void part_drop_actors() {
-  for (auto& entry : drivers) release_driver(entry.second);
+  for (auto& entry : drivers) release_driver(entry.first, entry.second);
   drivers.clear();
+  seat_occupants.clear();
   for (auto& entry : crowds) clear_ped_agents(entry.second);
   crowds.clear();
   skid_marks_clear();

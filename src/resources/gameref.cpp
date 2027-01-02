@@ -64,6 +64,16 @@ void unlink_from_parent(GameRefState* n) {
   ch.erase(std::remove(ch.begin(), ch.end(), n->key), ch.end());
 }
 
+// A draw pose is in the old parent's frame. A seat also owns the driver's
+// local pose and bone overrides until the figure leaves that car.
+void clear_parent_pose(GameRefState& node) {
+  node.render_pose = false;
+  if (!node.occupant) return;
+  node.occupant = false;
+  node.matrix_override = false;
+  character_reset_pose(node.key);
+}
+
 }  // namespace
 
 float gameref_now() { return static_cast<float>(host_clock_seconds()); }
@@ -199,8 +209,10 @@ void gameref_remove(void* key) {
   if (own != g_refs.end())
     for (void* child : own->second.children) {
       const auto it = g_refs.find(child);
-      if (it != g_refs.end() && it->second.parent == key)
+      if (it != g_refs.end() && it->second.parent == key) {
+        clear_parent_pose(it->second);
         it->second.parent = nullptr;
+      }
     }
   g_lights.erase(key);
   g_camera_refs.erase(key);
@@ -263,6 +275,7 @@ void gameref_set_parent(void* key, void* parent) {
   if (n->parent == parent) return;
   ++g_scene_revision;
   unlink_from_parent(n);
+  clear_parent_pose(*n);
   n->parent = parent;
   if (parent) {
     GameRefState* p = gameref_upsert(parent);
