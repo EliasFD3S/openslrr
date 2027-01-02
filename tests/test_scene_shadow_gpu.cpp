@@ -6638,6 +6638,53 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(white > 100 && std::abs(script - white * (191.f / 255.f)) < 4 && placed == script);
     }
     {
+      // A vertical card at Z=.5 faces +Z. Light it from the other side,
+      // including a horizontal car beam that would miss a ground normal.
+      const auto saved = instance;
+      const auto flags = surface.material_flags;
+      const auto lamps = b.scenery_lamps_;
+      const auto local = b.local_light_;
+      const auto fixtures = b.fixture_lights_;
+      instance.cull_backfaces = true;
+      std::fill_n(instance.lighting.diffuse, 3, 0.f);
+      surface.material_flags = 0x22000000u;
+      const auto card = [&] { return pixel(false, false, .9f, b.kWorldView); };
+      const auto dark = card();
+      b.local_light_ = {0, 0, -2, 8};
+      const auto point = card();
+      b.local_light_ = local;
+      FixtureLight fixture;
+      fixture.position = {0, 0, -2};
+      fixture.direction = {0, 0, 1};
+      fixture.intensity = 1.f;
+      b.fixture_lights_ = {fixture};
+      const auto rear = card();
+      b.fixture_lights_[0].position[2] = 3;
+      b.fixture_lights_[0].direction[2] = -1;
+      const auto front = card();
+      b.fixture_lights_ = fixtures;
+      LampLight source;
+      source.position = {0, 0, -2};
+      source.intensity = .25f;
+      b.scenery_lamps_ = {source};
+      const auto street = card();
+      source.headlight = true;
+      source.direction = {0, 0, 1};
+      source.cos_inner = .95f;
+      source.cos_outer = .8f;
+      b.scenery_lamps_ = {source};
+      const auto headlight = card();
+      surface.material_flags = 0x20000000u;
+      const auto one_side = card();
+      surface.material_flags = flags;
+      instance = saved;
+      b.scenery_lamps_ = lamps;
+      std::printf("CARD dark %d point %d rear %d front %d street %d headlight %d one %d\n",
+                  dark, point, rear, front, street, headlight, one_side);
+      SLRR_REQUIRE(point > dark + 20 && rear > dark + 20 && std::abs(front - rear) <= 3);
+      SLRR_REQUIRE(headlight > dark + 20 && street <= dark + 3 && one_side <= dark + 3);
+    }
+    {
       // Compare the light transmitted through a pane over a grey backdrop.
       // With the emitter off, absorption should not brighten the tint.
       const auto saved_instance = instance;

@@ -259,9 +259,9 @@ not negative.
 Authored two-sided SCX4 surfaces (flag 0x02000000 on map placements, single
 and batched) now add 4 to `u_alphaTest.z`. When the sun is on the other side
 of the card than the normal, `fs_mesh` mirrors the normal through the card's
-geometric plane (screen-space derivatives of the world position) for the sun
-term only. Single-sided surfaces, lightmapped maps, local lights, lamps and
-fixtures are unchanged; sun shadows between crossing cards remain.
+geometric plane (screen-space derivatives of the world position). The
+[local lights](lighting.md#two-sided-local-receivers-746) use this same
+pair of normals. Sun shadows between crossing cards remain.
 
 Validation: in game on a copy of `game/` with the addon (bench drive, 13:00,
 MSAA on), the dark half-planes are lit; clumps in tree shadow stay dark.

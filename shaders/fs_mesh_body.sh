@@ -324,20 +324,15 @@ void main()
 	}
 	vec3 sun = vec3(0.0, 1.0, 0.0);
 	float sunCosine = 1.0;
+	vec3 back = n;
+	float faceLength = length(face);
+	if (twoSided && faceLength > 1e-12) {
+		vec3 f = face / faceLength;
+		back = n - 2.0 * dot(n, f) * f;
+	}
 	if (u_sunDir.w > 0.5) {
 		sun = normalize(u_sunDir.xyz);
-		// A two-sided card (Track Wizard foliage) has one normal, bent up
-		// toward its authored front. With the sun behind that front, the
-		// card went dark while its crossing card stayed lit. The sun lights
-		// whichever face it reaches: mirror the normal through the card.
-		vec3 sunNormal = n;
-		float faceLength = length(face);
-		if (twoSided && faceLength > 1e-12) {
-			vec3 f = face / faceLength;
-			float across = dot(n, f);
-			if (across * dot(sun, f) < 0.0) sunNormal = n - 2.0 * across * f;
-		}
-		sunCosine = max(dot(sunNormal, sun), 0.0);
+		sunCosine = surfaceFacing(n, back, sun);
 	}
 	// Direct light vanishes on a back-facing receiver. Positional lights
 	// and the fallback shading still need their own visibility terms.
@@ -401,19 +396,17 @@ void main()
 	if (u_localLight.w > 0.0) {
 		vec3 delta = u_localLight.xyz - v_worldPos;
 		float d2 = dot(delta, delta);
-		float facing = max(dot(n, delta * inversesqrt(max(d2, 0.001))), 0.0);
+		float facing = surfaceFacing(n, back, delta * inversesqrt(max(d2, 0.001)));
 		illumination += localLightRadiance(delta,u_localLight.w,u_sunDir.w < -0.5)*facing*localVisibility;
 	}
     vec3 fixtureDiffuse,fixtureHighlight;
-    fixtureLighting(n,vec3(0.0,1.0,0.0),v_worldPos,worldDx,worldDy,1.0,false,0.0,fixtureDiffuse,fixtureHighlight);
+    fixtureLighting(n,back,vec3(0.0,1.0,0.0),v_worldPos,worldDx,worldDy,1.0,false,0.0,fixtureDiffuse,fixtureHighlight);
     illumination+=fixtureDiffuse;
-    // Cutout cards (grass, bushes, leaves) have normals that face a side of
-    // the card, not the plant: a headlight at bumper height lit them like a
-    // wall while the ground beside them stayed grazing-dark. Lamps light them
-    // as the ground they stand on.
+    // Keep the ground approximation for street lamps and one-sided
+    // cutouts. Vehicle lights can illuminate either side of a card.
     bool cutoutCard=alphaTest.x>0.5 || alphaTest.x<0.0;
 	vec3 lampSpecular;
-	vec3 lamps = lampLighting(cutoutCard ? vec3(0.0, 1.0, 0.0) : n, v_worldPos,
+	vec3 lamps = lampLighting(cutoutCard ? vec3(0.0, 1.0, 0.0) : n, n, back, twoSided, v_worldPos,
 	                           worldDx, worldDy, roadView, paving > 0.0 ? 0.5 : 0.0, true, lampSpecular);
 	illumination += lamps;
 	illumination += interiorSunDiffuse(n,v_worldPos);

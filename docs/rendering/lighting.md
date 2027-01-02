@@ -449,6 +449,23 @@ pair of captures differed by at most 6/255 per channel at seconds 1–4
 and 29/255 at the transition. The earlier room with no ceiling lights
 was cheaper, at 18.78 ms in its last sample.
 
+## Two-sided local receivers (#746)
+
+The sun could reach the reverse side of SCX4 cards. Local lights still
+tested only the authored normal, and a car beam saw an upright cutout
+as a horizontal road. `fs_mesh_body.sh` now mirrors the normal through
+the geometric plane once for an authored two-sided surface. Take the
+larger cosine for each point, spot and rectangle sample. Vehicle lights
+including traffic carry a separate marker in row 2 of the light data.
+The street-light branch keeps the prior response and shadow projection.
+
+Release `scene_shadow_gpu` reads the centre of a vertical cutout. The
+RGB sum was 75 unlit. Lighting from behind went from 75 to 311 with a
+point and from 75 to 198 with a fixture, matching 198 from the front.
+The horizontal headlight went from 78 to 267. The street lamp and
+one-sided cutout controls both stayed at 78. The installed GPU suite
+passed, including lamp binning, shadow parity and garage fixtures.
+
 ## Scenery lights and street lamps (#237)
 
 Phase 2 of #235: type-13 light resources placed by map objects now light the

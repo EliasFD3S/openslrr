@@ -281,7 +281,7 @@ void main()
     vec3 fixtureDiffuse,fixtureHighlight;
     vec3 fixtureView=normalize(mul(u_invView,vec4(-v_viewPos,0.0)).xyz);
     bool roomCoat = coated && u_sunDir.w < -0.5;
-    fixtureLighting(fixtureNormal,fixtureView,v_worldPos,worldDx,worldDy,max(u_vehicleSpec.a,1.0),true,
+    fixtureLighting(fixtureNormal,fixtureNormal,fixtureView,v_worldPos,worldDx,worldDy,max(u_vehicleSpec.a,1.0),true,
                     roomCoat ? coatAlpha : 0.0,fixtureDiffuse,fixtureHighlight);
     illum+=fixtureDiffuse;
     float weight = u_vehicleLayers.y;
@@ -289,7 +289,7 @@ void main()
     float nv = saturate(dot(n, viewDir));
     float fres = (1.0 - nv) * (1.0 - nv) * (1.0 - nv);
     vec3 lampHighlight;
-    illum += lampLighting(fixtureNormal, v_worldPos, worldDx, worldDy, fixtureView,
+    illum += lampLighting(fixtureNormal, fixtureNormal, fixtureNormal, false, v_worldPos, worldDx, worldDy, fixtureView,
                           coatAlpha, false, lampHighlight);
     vec3 color = albedo * illum;
     vec3 halfDir = lightDir + viewDir;

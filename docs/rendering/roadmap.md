@@ -54,9 +54,9 @@ The delivered increments of the overhaul (#201) follow as history.
 - [Garage emitters](lighting.md#script-fixtures-746) support narrow cones,
   multiple points and per-light shadows. Rectangle shadows use one central
   projection. Additional points need six free tiles per shadow.
-- Lamps, local lights and garage fixtures lack the sun's two-sided card
-  treatment: an upright cutout (a fence) is lit like a road, and a canopy
-  above a headlight gets no light.
+- [Two-sided cards](lighting.md#two-sided-local-receivers-746) receive
+  local, vehicle and fixture light on either side. Street lamps retain
+  the ground approximation for cutouts.
 - [ROC night lighting](lighting.md#work-bay-and-dealer-746) uses inferred
   work strips. The dealer has 15 active fittings and 12 shadow tiles.
 - `GroundRef.setFog` near and far are not read; the weather fog density

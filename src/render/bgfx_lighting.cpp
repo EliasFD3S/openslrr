@@ -1234,8 +1234,8 @@ void LibBgfxBackend::upload_light_data() {
     // Row 2 from 128 (after the headlight shadow rects): beam shaping.
     put(128 + x, 2, lamp.above_axis_cut, float(beam_row[i]), lamp.traffic_spot ? 1.f : 0.f,
         lamp.shadow_weight);
-    if (beam_row[i])
-      put(192 + x, 2, lamp.right[0], lamp.right[1], lamp.right[2], 0.f);
+    if (beam_row[i] || lamp.car || lamp.headlight || lamp.brake || lamp.traffic_spot)
+      put(192 + x, 2, lamp.right[0], lamp.right[1], lamp.right[2], 1.f);
   }
   const size_t shadowed = lamp_shadow_atlas_bound_
       ? std::min({lamp_shadow_count_, scenery_lamps_.size(), kLampSpecial}) : size_t(0);

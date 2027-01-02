@@ -47,7 +47,7 @@ uniform vec4 u_fixtureParams; // count, inverse atlas size xy, shadows enabled
 // tile [96+s], car tile matrix [120+4s,124+4s) and tile [216+s]. Row 2:
 // Headlight shadow matrices
 // [96,120), tiles [120,126), cutoff + profile row [128,192), horizontal
-// axis [192,256). Matrices are stored by column.
+// axis + vehicle-light marker [192,256). Matrices are stored by column.
 // Row 3: 128 X and 128 Z intervals, each holding four 16-bit lamp masks.
 // Rows 4 and 5: per vehicle, centre/fade, right/half-width, forward/
 // half-length, projected sun (chassis XZ slope, half height, tyre
@@ -105,7 +105,14 @@ void fixtureSample(vec3 n,vec3 viewDirection,vec3 toward,float facing,vec3 incid
         highlight+=radiance*facing*pow(max(dot(n,h),0.0),power);
     }
 }
-void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,vec3 dwx,vec3 dwy,float power,bool specular,
+// Reflect the authored normal through the geometric face once per pixel.
+// The larger cosine picks the lit side without losing a bent leaf normal.
+float surfaceFacing(vec3 n, vec3 back, vec3 toward)
+{
+    return max(0.0, max(dot(n, toward), dot(back, toward)));
+}
+
+void fixtureLighting(vec3 n,vec3 back,vec3 viewDirection,vec3 world,vec3 dwx,vec3 dwy,float power,bool specular,
                      float coatAlpha,out vec3 diffuse,out vec3 highlight)
 {
     diffuse=vec3(0.0,0.0,0.0);highlight=vec3(0.0,0.0,0.0);
@@ -124,7 +131,7 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,vec3 dwx,vec3 dwy,floa
         if(shape.x>=0.0)
             cone=shape.x>direction.w ? smoothstep(direction.w,shape.x,angle) : step(direction.w,angle);
         float window=saturate(1.0-pow(d2/(position.w*position.w),2.0));
-        float facing=max(dot(n,toward),0.0);
+        float facing=surfaceFacing(n,back,toward);
         if(rect ? angle<=0.0 : facing<=0.0 || cone<=0.0) continue;
         float visibility=1.0;
         if(u_fixtureParams.w>0.5 && shape.w>0.5) {
@@ -203,7 +210,7 @@ void fixtureLighting(vec3 n,vec3 viewDirection,vec3 world,vec3 dwx,vec3 dwy,floa
                 float falloff=saturate(1.0-pow(r2/(position.w*position.w),2.0));
                 float emit=max(dot(-ray,direction.xyz),0.0);
                 vec3 incident=source.rgb*(source.w*emit*falloff*falloff/max(r2,0.25));
-                fixtureSample(n,viewDirection,ray,max(dot(n,ray),0.0),incident,
+                fixtureSample(n,viewDirection,ray,surfaceFacing(n,back,ray),incident,
                               visibility,power,specular,coatAlpha,r2,0.25,diffuse,highlight);
             }
         } else {
@@ -460,7 +467,8 @@ vec3 daylightDiffuse(vec3 ambient, vec3 sun, float direct, float weight)
 // The ground combines reflected light with squared diffuse colour.
 // Decode each source before summing so a second lamp cannot brighten
 // another lamp's glint. Car clear coat uses its own calibrated gain.
-vec3 lampLighting(vec3 n, vec3 world, vec3 dwx, vec3 dwy, vec3 view,
+vec3 lampLighting(vec3 n, vec3 cardFront, vec3 cardBack, bool twoSided,
+                  vec3 world, vec3 dwx, vec3 dwy, vec3 view,
                   float coatAlpha, bool squareIncident, out vec3 highlight)
 {
     vec3 sum=vec3(0.0,0.0,0.0);
@@ -546,6 +554,10 @@ vec3 lampLighting(vec3 n, vec3 world, vec3 dwx, vec3 dwy, vec3 view,
         d2=max(d2,0.001);
         float inv=inversesqrt(d2);
         float facing=max(dot(n,delta*inv),0.0);
+        // Only car lights carry this marker. Street lamps keep their
+        // original receiver and shadow sampling.
+        if(twoSided && lightData(192+i,2).w>0.5)
+            facing=surfaceFacing(cardFront,cardBack,delta*inv);
         if(facing<=0.0) continue;
         float cone=lampCone(i,delta*inv,facing);
         if(cone<=0.0) continue;
