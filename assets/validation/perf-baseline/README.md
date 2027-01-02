@@ -7,11 +7,25 @@ bindings. Add `--bench-drive 11 --bench-keys assets/validation/perf-baseline/cam
 --bench-shot-every 1 --bench-shots <directory>` to a frame-locked career
 or car benchmark. A drive without a kinematic path also checks the physics
 hold. The camera log records the active view, simulation clock, position,
-field of view and hold state every 15 frames.
+field of view, hold state and bump amplitude in degrees every 15 frames.
+
+Use `map.keys` for an 8 s Valo City run to alternate the full map and the
+GPS. For the crash and look-back, use `impact.keys` with `--bench-map
+TestTrack --spawn-car cars/racers/Baiern.rpk:0x6 --bench-time 13 --seed 3
+--bench-drive 14` without a replay path. The shipped camera disables shake.
 
 Each row contains a nondecreasing drive frame at 60 Hz, decimal DirectInput
 scan code (1–255) and 1 for pressed or 0 for released. Lines beginning with
 `#` are comments. The benchmark keeps live player input disabled.
+
+### Direct map changes
+
+Use a disposable career with a car. For a round trip add `--bench-map Valo
+--bench-map-at 120 TestTrack --bench-map-at 240 Valo --bench-drive 6
+--bench-time 13 --seed 3`. Each event goes through MapRegistry after
+the indicated drive frame. Loading pumps do not advance the drive clock.
+Give increasing frame numbers starting at zero or later, strictly before
+the end of a fixed drive. Omit replay paths and crash presets.
 
 ## Drive
 

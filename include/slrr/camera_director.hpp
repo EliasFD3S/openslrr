@@ -51,6 +51,7 @@ bool camera_director_hides_head(const void* chassis);
 bool camera_director_free_camera();
 // A local simulation hold. Script time-warp ownership stays with the VM.
 bool camera_director_pauses_simulation();
-const char* camera_director_view();
+// Optional replay diagnostic, in degrees before the transition blend.
+const char* camera_director_view(float* shake_amplitude = nullptr);
 
 }  // namespace slrr

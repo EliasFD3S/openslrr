@@ -65,6 +65,12 @@ struct BootOptions {
   // --bench-map: from the garage, load through MapRegistry the map whose
   // scene class or map name contains this text, case ignored (#765).
   std::string bench_map;
+  // Direct MapRegistry transitions on the fixed drive clock (#746).
+  struct BenchMapChange {
+    int32_t frame;
+    std::string map;
+  };
+  std::vector<BenchMapChange> bench_map_changes;
   // --bench-traffic: java.util.Config.trafficDensity for the bench map
   // (0..1; -1 keeps the saved option). Measures physics with traffic (#380).
   float bench_traffic = -1.f;

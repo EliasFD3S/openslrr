@@ -3252,7 +3252,18 @@ The loading plate now includes POLY ground and facade meshes from the
 spawned maps. The old city keeps its own array handles while the new city
 warms. The first world selection promotes the matching set. An abandoned
 warm-up drops the unused set. The GPU regression checks both transitions
-with and without MSAA. Real city-to-city travel still needs a manual run.
+with and without MSAA.
+
+The [direct map replay](../../assets/validation/perf-baseline/README.md#direct-map-changes)
+exercised Valo City → TestTrack → Valo City without entering the garage.
+An instrumented run retained all 166 active materials while warming the
+14 TestTrack materials, then retained those 14 during the return. Every
+visible selection used the matching set. The 2,087 / 28 / 2,087 prop
+sections all used arrays. A separate round trip used DeadIslandTrack,
+which has no array set. Seven fingerprints matched between all cores
+and E4 on the TestTrack route under Vulkan synchronization validation.
+Smoke varied between captures. This checks two different array sets
+and an empty one. A second populated city was unavailable.
 
 Depth-cell construction now transforms and uploads the same slice of whole
 cells per frame (8 MiB, or one oversize cell). A shared build pins source

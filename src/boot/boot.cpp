@@ -267,6 +267,13 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
   const bool ui_bench = opt.bench_ui_seconds > 0.f;
   float bench_seconds = ui_bench ? opt.bench_ui_seconds : opt.bench_drive_seconds;
   constexpr int kBenchRate = 60;
+  if (!opt.bench_map_changes.empty() &&
+      (opt.bench_map.empty() || opt.bench_realtime || opt.auto_demo || !opt.replay_path.empty() ||
+       !opt.bench_crash.empty() || !(opt.bench_drive_seconds > 0.f) ||
+       opt.bench_map_changes.back().frame >= bench_seconds * kBenchRate)) {
+    std::fprintf(stderr, "[bench] --bench-map-at requires a fixed --bench-map drive without a path or crash\n");
+    return 13;
+  }
   if (ui_bench && (opt.bench_drive_seconds > 0.f || opt.bench_realtime || opt.auto_demo ||
                    !opt.bench_map.empty() || !opt.replay_path.empty() ||
                    !opt.bench_crash.empty() || !opt.record_path.empty())) {
@@ -728,6 +735,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
     constexpr int kBenchSettle = 2 * kBenchRate;
     int bench_frames = ui_bench ? -kBenchSettle : 0;
     bool bench_map_started = opt.bench_map.empty();
+    size_t next_map = 0;
     int bench_shot = 0;
     std::vector<std::shared_ptr<const Screenshot>> captures;
     // A track without ground props (Test Track, drag strip) never reports
@@ -825,10 +833,13 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
       MainLoopFrameResult fr = mainloop_frame(jvm, render, sections, frame_dt);
       if (!key_events.empty() && bench_running && bench_frames >= 0 && bench_frames % 15 == 0) {
         float eye[3], at[3], fov;
-        if (gameref_world_camera(eye, at, &fov, nullptr, nullptr))
-          std::printf("[camera] frame=%d view=%s sim=%.5f eye=%.3f,%.3f,%.3f fov=%.2f hold=%d\n",
-                      bench_frames, camera_director_view(), jvm.sim_time(), eye[0], eye[1], eye[2], fov,
-                      int(camera_director_pauses_simulation()));
+        if (gameref_world_camera(eye, at, &fov, nullptr, nullptr)) {
+          float shake;
+          const char* view = camera_director_view(&shake);
+          std::printf("[camera] frame=%d view=%s sim=%.5f eye=%.3f,%.3f,%.3f fov=%.2f hold=%d shake_deg=%.4f\n",
+                      bench_frames, view, jvm.sim_time(), eye[0], eye[1], eye[2], fov,
+                      int(camera_director_pauses_simulation()), shake);
+        }
       }
       if (path_writer.is_open() && !bench_running) {
         float local[16];
@@ -845,8 +856,17 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
         break;
       }
       if (fr.quit) break;
-      if (!bench_map_started && sections.actual() &&
-          sections.actual()->class_name.find("Garage") != std::string::npos) {
+      const bool from_garage = !bench_map_started && sections.actual() &&
+                               sections.actual()->class_name.find("Garage") != std::string::npos;
+      const bool change_map = bench_map_started && bench_running &&
+                              next_map < opt.bench_map_changes.size() &&
+                              bench_frames == opt.bench_map_changes[next_map].frame;
+      if (from_garage || change_map) {
+        const auto& requested = change_map ? opt.bench_map_changes[next_map++].map : opt.bench_map;
+        if (change_map && !can_start_map()) {
+          exit_code = 12;
+          break;
+        }
         // --bench-traffic: the city traffic density, without the options menu.
         if (opt.bench_traffic >= 0.f)
           jvm.set_static("java.util.Config", "trafficDensity",
@@ -879,7 +899,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
                      ? it->second.v.o->str
                      : std::string{};
         };
-        const std::string wanted = lower(opt.bench_map);
+        const std::string wanted = lower(requested);
         Object* map = nullptr;
         for (int i = 0; entries && i < count && i < static_cast<int>(entries->slots.size()); ++i) {
           const Value& entry = entries->slots[static_cast<size_t>(i)];
@@ -907,7 +927,7 @@ int boot_game(Jvm& jvm, IRenderBackend& render, const BootOptions& opt) {
           mainloop_sync_section_render(render, sections);
           host_input().bench_hold_brake = false;
         } else {
-          std::fprintf(stderr, "[bench] no map matches %s\n", opt.bench_map.c_str());
+          std::fprintf(stderr, "[bench] no map matches %s\n", requested.c_str());
           exit_code = 13;
           break;
         }

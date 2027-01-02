@@ -554,6 +554,16 @@ frame 390 through 465. Driving resumed by frame 480 at 22.73333 s.
 Script timers and an externally replayed car path still run during a
 simulation hold. The traffic, fake racer and police cfg files stay stock.
 
+The TestTrack Baiern run with `impact.keys` stayed at zero shake on the
+shipped configuration. Enabling `shake_bump 2` and chase `shake 1` in a
+disposable copy gave zero at 95.08 km/h (frame 540). The car hit the
+barrier around 9.2 s. The chase amplitude before blending measured
+1.1733°, 0.1588°, 0.0215° and 0.0029° at frames 555, 570, 585 and 600
+and returned to zero by frame 630. This checks the impact envelope.
+It does not quantify perceived judder on every surface. In Valo City
+`map.keys` showed the chase inset over the large map and restored the
+GPS in the main view twice.
+
 ## Driving camera director and camera.cfg (#561)
 
 Request (Elias): rebuild the driving camera on `ext_camera`. Ihor's camera
@@ -642,7 +652,8 @@ Validation:
 - In game (Elias): chase follow, shake removal and the orbit spring were
   tuned over four rounds, then approved for merge.
 
-Limitations:
+Limitations at #561 (see [the later checks](#camera-settings-and-validation-746))
+
 - The free camera, the F1 views and the blend between views were not
   reported on in game; the bench car crashed into a house within 10 s and
   stood still for most bench views.

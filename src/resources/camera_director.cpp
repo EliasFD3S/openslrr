@@ -805,12 +805,16 @@ bool camera_director_pauses_simulation() {
   return camera_director_free_camera() && director().config.free.pause && camera_director_engaged();
 }
 
-const char* camera_director_view() {
+const char* camera_director_view(float* shake_amplitude) {
   auto& d = director();
+  if (shake_amplitude) *shake_amplitude = 0.f;
   if (!d.posing) return "script";
   if (d.free) return "free";
   const auto key = current_key(d);
-  return key.view >= 0 ? view_of(d, key.view).name.c_str() : "none";
+  if (key.view < 0) return "none";
+  const auto& view = view_of(d, key.view);
+  if (shake_amplitude && d.bump > 1e-4f) *shake_amplitude = view.shake * d.bump;
+  return view.name.c_str();
 }
 
 }  // namespace slrr
