@@ -408,6 +408,70 @@ struct SceneShadowRegression {
       SLRR_REQUIRE(differ<=width*height/100);
       SLRR_REQUIRE(contact_fast*10>=contact_ref*8 && contact_fast*10<=contact_ref*12);
     }
+    // #746: exercise actual consecutive submissions. Each capture above
+    // intentionally reuses the same frame number for spatial comparisons.
+    if(bgfx::getCaps()->formats[bgfx::TextureFormat::RG16F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) {
+      for(int method=1;method<=2;++method) {
+        b.destroy_ao_targets();
+        const auto next=[&]{++b.frames_;return capture(method,2);};
+        auto previous=next();
+        SLRR_REQUIRE(b.ao_history_.valid && b.ao_history_.phase==0);
+        const auto contact=[&](const auto &image) {
+          unsigned count=0;
+          for(size_t i=0;i<image.size();i+=4) count+=int(plain[i])-int(image[i])>3;
+          return count;
+        };
+        const unsigned reference=contact(previous);
+        unsigned least=reference,most=reference,worst=0,changed=0;
+        for(int frame=0;frame<8;++frame) {
+          const auto old=b.ao_raw_tex_;
+          auto image=next();
+          SLRR_REQUIRE(b.ao_history_.phase==frame%4+1 && old.idx==b.ao_history_tex_.idx);
+          const unsigned area=contact(image);
+          least=std::min(least,area);most=std::max(most,area);
+          unsigned different=0;
+          for(size_t i=0;i<image.size();i+=4) {
+            const int delta=std::abs(int(previous[i])-int(image[i]));
+            different+=delta>8;changed+=delta>0;
+          }
+          worst=std::max(worst,different);
+          previous=std::move(image);
+        }
+        // Pan past a moving blocker, then uncover the whole floor.
+        blocker.transform[12]=1.5f;
+        b.instances_={receiver,blocker};
+        bx::mtxLookAt(view,{3.1f,3,-4},{0,0,3});
+        const auto moved=next();
+        SLRR_REQUIRE(b.ao_history_.phase==1);
+        const auto spatial=capture(method,2);
+        SLRR_REQUIRE(b.ao_history_.phase==0);
+        unsigned trails=0;
+        for(size_t i=0;i<moved.size();i+=4) trails+=int(spatial[i])-int(moved[i])>8;
+        SLRR_REQUIRE(trails<width*height/500);
+        blocker.transform[12]=0.f;
+        b.instances_={receiver};draw_blocker=false;
+        bx::mtxLookAt(view,{3,3,-4},{0,0,3});
+        const auto uncovered=next();
+        SLRR_REQUIRE(b.ao_history_.phase==1);
+        unsigned stale=0;
+        for(size_t i=0;i<uncovered.size();i+=4) stale+=int(flat_plain[i])-int(uncovered[i])>3;
+        std::printf("AO history method=%d contact %u..%u vs %u, changed %u, worst >8 %u, stale %u\n",
+                    method,least,most,reference,changed,worst,stale);
+        SLRR_REQUIRE(reference>10 && least*10>=reference*8 && most*10<=reference*12);
+        SLRR_REQUIRE(changed>0 && worst<width*height/100 && stale==0);
+        b.instances_={receiver,blocker};draw_blocker=true;
+        bx::mtxLookAt(view,{-3,3,-4},{0,0,3});
+        next();SLRR_REQUIRE(b.ao_history_.phase==0);
+        bx::mtxLookAt(view,{3,3,-4},{0,0,3});
+        next();SLRR_REQUIRE(b.ao_history_.phase==0);
+        next();SLRR_REQUIRE(b.ao_history_.phase==1);
+        ++b.frames_;
+        next();SLRR_REQUIRE(b.ao_history_.phase==0);
+        render_debug().ao_temporal=false;
+        next();SLRR_REQUIRE(!bgfx::isValid(b.ao_history_fb_) && !b.ao_history_.valid);
+        render_debug().ao_temporal=true;
+      }
+    }
     // #248: GPU time of the AO passes at 2560x1440, per method and quality,
     // with High also forced to the old full resolution (scale 2).
     if (timing) {
@@ -419,6 +483,7 @@ struct SceneShadowRegression {
         float big[16];bx::mtxProj(big,60.f,2560.f/1440.f,.05f,100.f,bgfx::getCaps()->homogeneousDepth);
         double pass1=0,all=0;int samples=0;
         for(int frame=0;frame<40;++frame) {
+          ++b.frames_;
           b.capture_frame_options();b.update_ambient_occlusion(view,big,2560,1440,5);
           bgfx::frame();
           const auto* stats=bgfx::getStats();
@@ -435,10 +500,13 @@ struct SceneShadowRegression {
         return std::pair{pass1/std::max(samples,1),all/std::max(samples,1)};
       };
       for(int method=1;method<=2;++method) {
-        const auto low=ao_ms(method,0,1.f),medium=ao_ms(method,1,1.f),high=ao_ms(method,2,1.f),old_high=ao_ms(method,2,2.f);
-        std::printf("AO 2560x1440 %s pass1/all ms: Low %.3f/%.3f, Medium %.3f/%.3f, High (half) %.3f/%.3f, "
+        const auto low=ao_ms(method,0,1.f),medium=ao_ms(method,1,1.f),high=ao_ms(method,2,1.f);
+        render_debug().ao_temporal=false;
+        const auto spatial=ao_ms(method,2,1.f),old_high=ao_ms(method,2,2.f);
+        render_debug().ao_temporal=true;
+        std::printf("AO 2560x1440 %s pass1/all ms: Low %.3f/%.3f, Medium %.3f/%.3f, High %.3f/%.3f, High spatial %.3f/%.3f, "
                     "High full-res (old) %.3f/%.3f\n",method==1?"HBAO":"GTAO",low.first,low.second,medium.first,medium.second,
-                    high.first,high.second,old_high.first,old_high.second);
+                    high.first,high.second,spatial.first,spatial.second,old_high.first,old_high.second);
         SLRR_REQUIRE(high.first<old_high.first);
       }
       bgfx::setDebug(BGFX_DEBUG_NONE);
@@ -468,6 +536,7 @@ struct SceneShadowRegression {
       host_enhanced_graphics().ao_radius=300;
       std::map<uint16_t,double> per_view;int samples=0;
       for(int frame=0;frame<60;++frame) {
+        ++b.frames_;
         b.capture_frame_options();b.update_ambient_occlusion(street_view,street_proj,2560,1440,5);
         bgfx::frame();
         const auto* stats=bgfx::getStats();
@@ -3517,7 +3586,12 @@ struct SceneShadowRegression {
     auto saved_parts=std::move(b.parts_);auto saved_batches=std::move(b.prop_batches_);
     b.parts_.clear();b.prop_batches_.clear();
     host_enhanced_graphics().local_lights=host_enhanced_graphics().dynamic_lighting=true;
-    host_enhanced_graphics().ao_method=0;
+    // collect_world freezes options before the passes. Starting with
+    // AO off would shorten only the first run's history by one frame.
+    host_enhanced_graphics().ao_method=day || workers ? 2 : 0;
+    host_enhanced_graphics().ao_quality=2;
+    host_enhanced_graphics().ao_radius=300;
+    host_enhanced_graphics().ao_strength=100;
     b.garage_=false;b.outdoor_lighting_=true;b.fog_enabled_=false;
     b.interior_sun_active_=false;b.static_shadow_active_=false;b.car_depth_active_=false;
     b.fixture_shadow_active_=false;b.point_light_.reset();b.local_light_={};b.fixture_lights_.clear();
@@ -3663,6 +3737,9 @@ struct SceneShadowRegression {
     perf::enable("");
     auto run=[&](bool caches,int frames,int warmup,bool cold=false) {
       b.uniform_cache_=b.texture_cache_=b.residency_cache_=caches;
+      // Each comparison starts the same camera sequence. Do not import
+      // visibility from the final walker poses of the previous run.
+      b.ao_history_.valid=false;
       Run out;int samples=0;
       const auto u0=b.main_bind_.uniform_sets,s0=b.main_bind_.uniform_skips,t0=b.main_bind_.texture_sets,k0=b.main_bind_.texture_skips,r0=b.residency_skips_;
       for(int frame=0;frame<frames;++frame) {
@@ -3697,8 +3774,6 @@ struct SceneShadowRegression {
           b.set_lamp_shadow_focus(car_script);
           b.update_lamp_shadows(video);
           b.update_headlight_shadows(video);  // #283; no car lights unless the cost run sets them
-          host_enhanced_graphics().ao_method=2;host_enhanced_graphics().ao_quality=2;
-          host_enhanced_graphics().ao_radius=300;host_enhanced_graphics().ao_strength=100;
           b.update_ambient_occlusion(view,projection,width,height,view_id);
           b.reflection_scene_=true;
           const float probe[3]={frame_matrix[12]+14.f,frame_matrix[13]+.5f,frame_matrix[14]+1.5f};
@@ -3718,9 +3793,6 @@ struct SceneShadowRegression {
             std::printf("CITY FRAME day lamps: %zu lit, %zu shadow slots, %zu car tiles, atlas bound %d, registered %zu\n",
                         b.scenery_lamps_.size(),b.lamp_shadow_count_,b.car_shadow_tiles_.size(),
                         int(b.lamp_shadow_atlas_bound_),scenery_lights_count());
-          // Elias's settings: GTAO High, 3 m radius.
-          host_enhanced_graphics().ao_method=2;host_enhanced_graphics().ao_quality=2;
-          host_enhanced_graphics().ao_radius=300;host_enhanced_graphics().ao_strength=100;
           b.update_ambient_occlusion(view,projection,width,height,view_id);
         }
         bgfx::setViewFrameBuffer(view_id,fb);bgfx::setViewRect(view_id,0,0,width,height);
@@ -3913,7 +3985,8 @@ struct SceneShadowRegression {
         SLRR_REQUIRE(tiles==6 && with.draws>without.draws);
       }
     }
-    const auto off=run(false,30,10);
+    // Match the whole pose sequence and final AO sampling phase.
+    const auto off=run(false,40,15);
     const auto on=run(true,40,15);
     const auto cold=run(true,40,15,true);
     for(const auto* r:{&off,&on,&cold})
@@ -4058,7 +4131,8 @@ struct SceneShadowRegression {
     bgfx::frame();bgfx::destroy(fb);bgfx::destroy(readback);
     host_enhanced_graphics()=saved;scene_sun_set_time(old_time);
     if(day) {b.static_shadow_active_=false;b.shadow_cascades_active_=false;b.shadow_cache_valid_=false;}
-    if(workers) {b.reflection_scene_=false;b.destroy_reflections();b.destroy_ao_targets();b.lamp_shadow_dt_override_=-1.f;}
+    if(day || workers) b.destroy_ao_targets();
+    if(workers) {b.reflection_scene_=false;b.destroy_reflections();b.lamp_shadow_dt_override_=-1.f;}
     for(const auto& walker:walkers) {character_release_animation(walker.render);gameref_remove(walker.render);}
     for(auto* node:extra_nodes) gameref_remove(node);
     if(paint_id) paint_texture_release(paint_id);

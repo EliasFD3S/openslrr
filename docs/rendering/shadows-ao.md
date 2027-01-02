@@ -435,6 +435,46 @@ and 2.85 ms for HBAO, against 2.01 and 2.12 ms with compact normals in
 raster order (2.04 and 2.06 ms originally). The renderer keeps raster
 order. These measurements isolate spatial AO before temporal filtering.
 
+## Temporal AO (#746)
+
+High keeps the previous filtered visibility and view depth in RG16F.
+View 142 writes the other RG16F target, 143 filters into R8, and 144
+writes the new pair over the raw field. Only 144 reads the old pair.
+These fields and the compact geometry data occupy 14.94 MiB at 1440p.
+Low, Medium, reference sampling and hardware without renderable RG16F
+use the spatial R8 pair. AO off needs only the depth prepass while
+soft particles are present.
+
+The first frame uses all 10 HBAO directions or 5 GTAO slices. Consecutive
+frames cycle four rotation and step offsets, with 7 directions or 3 slices.
+Project the receiver from its current view space through the previous
+camera, compensating for the full-resolution texel selected by the depth
+pass. Reject off-screen samples, negative clip w and depth disagreements
+over the larger of 3 cm and 0.2% of view depth. Clip the old visibility
+to the current filter neighbourhood, reducing the history weight from
+70% to zero for a large change. This also limits trails where a moving
+occluder reveals a stationary road. There are no per-object motion vectors.
+
+A skipped frame, new view, resize, method or radius change, large lens
+change, camera cut or incomplete pass restarts spatial sampling. Compare
+using **Temporal AO (High)** in the renderer debug menu.
+
+On the 1080p validation-1 drive the median AO time for GTAO High fell
+from 2.01 to 1.39 ms and for HBAO High from 2.12 to 1.33 ms. Both
+11 s runs matched all 12 spatial replay fingerprints. The largest
+channel change in the captures at seconds 0 and 10 was 9/255. Both
+camera-key replays passed Vulkan synchronization validation. The GPU
+test pans past a moving box, removes it and checks for stale shading,
+then tests a cut, a frame gap and the spatial override.
+
+At 1440p with the 400 boxes, view 142 took 7.78 ms with history,
+down from 11.69 ms with the compact spatial path. For the city cache
+comparison, set the graphics options before collecting the first frame
+and restart the same 40-frame pose sequence for each sample. Previously
+the first run enabled AO a frame late and used a shorter warmup. With
+history this compared different sampling phases. After alignment the
+largest cache or worker difference was 1/255 in four bytes or fewer.
+
 ## AO darkens large walls seen at a grazing angle (#274)
 
 - Symptom (Elias, Valo City suburb, daytime): a house facade very dark with

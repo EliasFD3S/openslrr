@@ -168,6 +168,9 @@ What is measured:
   report has them whichever tab is shown. Its CPU frame phases (and the
   report's `CPU ...` lines) end with the render flush and the submission
   thread split into work and wait (#742).
+  The Renderer tab's **Temporal AO (High)** control compares the accumulated
+  result with a single frame at the same resolution. AO reference sampling
+  always bypasses history. Both are temporary debug overrides (#746).
 - **All stats**: every stat.
 
 The full report holds the time, section, physics clock, the frame summary,

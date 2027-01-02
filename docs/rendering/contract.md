@@ -286,13 +286,16 @@ Startup reports each failed program as `[bgfx] program <name> failed to link`.
 
 Ambient occlusion uses a separate camera-matched reversed-Z D32F prepass in view
 140, an AO-resolution geometry pass (linear depth and normal) in view 141,
-then R8 horizon evaluation and separable depth-aware filtering in views
+then horizon evaluation and separable depth-aware filtering in views
 142–144 before the main world draw. It does not replace the swapchain or require
 a colour post-process chain; the world itself draws into the HDR scene target
 (#598, `scene_fb_`, presented in view 69 before the under-world UI, the
 previews and the OSD, which get no post-process since #697, see
-[backend.md](backend.md)). Every AO quality runs at half resolution (#248); high
-uses more directions/slices (HBAO 10×6, GTAO 5×8) instead of full resolution.
+[backend.md](backend.md)). Every AO quality runs at half resolution (#248).
+High starts with HBAO 10×6 or GTAO 5×8. With valid history it rotates
+7×6 or 3×8 samples across four frames (#746). Reproject only consecutive
+frames of the same view and reject cuts, disocclusions and unsupported
+history. The reference mode always takes the full spatial sample count.
 HBAO and GTAO are independent horizon/slice implementations, not vendor SDKs.
 Reconstruct sample positions at the exact depth texel centres, including the
 centre used by normal reconstruction; otherwise flat receivers develop false AO.
@@ -317,9 +320,10 @@ hash (such as interleaved gradient noise) without temporal accumulation: both
 leave occluder silhouettes stamped on the ground as parallel streaks.
 Only main-view opaque indirect diffuse is attenuated. Direct sun/lamps, emission,
 transparent glass, preview/inset views, cubemap captures and UI opt out. Off or
-zero strength destroys the AO targets; resizing/quality changes recreate them.
+zero strength releases the AO fields. Soft particles may still need the
+depth prepass. Resizing or changing the field format invalidates history.
 Do not sample an earlier camera's field in another view. Samplers 9/10 are AO/depth.
-No temporal accumulation, depth pyramid, bent normals or HDR is implied.
+AO uses one depth layer and no bent normals.
 
 Host shadow quality selects local projection tiles 256/512/1024, interior sun
 512/1024/2048, and vehicle depth/exterior cascade tiles 1024/2048/2048.

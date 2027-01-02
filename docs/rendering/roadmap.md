@@ -86,9 +86,10 @@ The delivered increments of the overhaul (#201) follow as history.
   props in each beam and fade on tile changes. The atlas holds six beams.
 - The sun normal offset (one texel) reaches about 1 m in the farthest 2K
   cascade, so thin far shadows may detach (cost of the #595 acne fix).
-- AO: one depth layer, no temporal accumulation or deinterleaving, half
-  resolution targets of about 18 MB at 2560×1440; its GPU cost was never
-  optimised (Nsight and compute versions untried).
+- [AO](shadows-ao.md#temporal-ao-746) still has one depth layer. High
+  reprojects prior samples. The half-resolution fields need 8.79 MiB
+  (14.94 MiB with history) at 2560×1440. Deinterleaving cost more in
+  the city drive. Compute and Nsight profiling remain open.
 - Pole-shadow scintillation and the glitches on deformed bodies still need
   an in-game check.
 
@@ -242,7 +243,7 @@ in [planning/performance-roadmap.md](../planning/performance-roadmap.md)
    render thread helping record the chunks it waits for (about 1 ms a
    frame). The plan is in [backend.md](backend.md) #714, #717, #719 and
    #729.
-7. Temporal AO.
+7. AO on layered geometry and moving receivers without velocity data.
 
 ## Delivered increments of the overhaul (#201)
 

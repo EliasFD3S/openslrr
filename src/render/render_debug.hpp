@@ -137,6 +137,7 @@ struct RenderDebugOverrides {
   bool car_instancing = true;
   float ao_resolution_scale = 1.f; // multiplies the half-res AO buffer (0.25-2, 2 = full)
   bool ao_reference = false;       // AO pass 1 samples the full-res depth (pre-#256)
+  bool ao_temporal = true;         // High quality reprojects the filtered field
   float lod_bias = 1.f;            // map prop LOD distance multiplier (>1: lower detail sooner)
   bool force_highest_lod = false;  // map props always at their highest LOD (pre-#252)
   float far_cull_px = 4.f;         // beyond 40 m, props under this projected size are dropped
@@ -264,6 +265,7 @@ inline std::string render_debug_overrides_text(const RenderDebugOverrides &o) {
   number("shadow crossfade", o.shadow_crossfade, d.shadow_crossfade, " s");
   number("AO resolution scale", o.ao_resolution_scale, d.ao_resolution_scale, "x");
   flag("AO reference sampling", o.ao_reference, d.ao_reference);
+  flag("Temporal AO (High)", o.ao_temporal, d.ao_temporal);
   number("prop LOD bias", o.lod_bias, d.lod_bias, "x");
   flag("force highest prop LOD", o.force_highest_lod, d.force_highest_lod);
   number("far size cull", o.far_cull_px, d.far_cull_px, " px");

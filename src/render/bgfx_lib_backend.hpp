@@ -1341,6 +1341,17 @@ class LibBgfxBackend final : public IRenderBackend {
   bgfx::UniformHandle u_ao_screen_=BGFX_INVALID_HANDLE,u_ao_projection_=BGFX_INVALID_HANDLE,u_ao_config_=BGFX_INVALID_HANDLE;
   bgfx::UniformHandle u_ao_params_=BGFX_INVALID_HANDLE,u_ao_sampling_=BGFX_INVALID_HANDLE,u_ao_field_size_=BGFX_INVALID_HANDLE;
   std::array<float,4> ao_projection_{};
+  // In High, the final vertical pass stores visibility and linear depth
+  // together. The pair alternates with the previous frame's field.
+  bgfx::FrameBufferHandle ao_history_fb_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle ao_history_tex_ = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_ao_history_ = BGFX_INVALID_HANDLE, u_ao_reproject_ = BGFX_INVALID_HANDLE;
+  struct AoHistory {
+    std::array<float, 16> view{}, projection{};
+    int32_t frame = -1;
+    int method = 0, radius = 0, phase = 0;
+    bool valid = false;
+  } ao_history_;
   uint16_t ao_width_=0,ao_height_=0,ao_screen_width_=0,ao_screen_height_=0,ao_world_view_=UINT16_MAX;
   // Views whose world draws receive AO: the AO world view, plus
   // kWorldOpaqueView when the opaque world is split off it (#359).
